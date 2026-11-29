@@ -112,7 +112,7 @@ const ui = {
   frontOnly: { brush: false, lasso: true },
   perspective: false,
   lastView: '3d',
-  scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0, byReal: false, real: [null, null, null], realAt: 32 },
+  scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0, byReal: false, real: [null, null, null, null], realAt: 32, wheelbase: null },
   slice: { axis: 'z', at: null, keep: 'above', tilt: 0, lean: 'x', cap: true },
   cutoff: { cuts: [], active: 0, mirror: false, open: false, mode: 'translate', editingId: null },
   measure: [],
@@ -338,6 +338,7 @@ async function startProject(p, alreadyLoaded = false, panel = 'home') {
   ui.solid = null;
   ui.scale.length = null;
   ui.scale.from = null;
+  ui.scale.wheelbase = null;
   setPointer('look');
   viewport.clear();
   if (!alreadyLoaded) loaded = false;
@@ -684,13 +685,24 @@ function panelOrient() {
 }
 
 const SIZE_NAMES = ['length', 'width', 'height'];
+// What Scale › To a size can measure: the body's three sizes, and its wheelbase.
+const SCALE_DIMS = [...SIZE_NAMES, 'wheelbase'];
+
+// The model's wheelbase: as typed in, or else between the middles of the two
+// wheel arches Anvil finds. NaN while that is being worked out or not found.
+function modelWheelbase() {
+  if (ui.scale.wheelbase > 0) return ui.scale.wheelbase;
+  const a = lookup('arches');
+  return a?.arches.length === 2 ? a.arches[1].x - a.arches[0].x : NaN;
+}
+const scaleDimSize = (d) => (d === 3 ? modelWheelbase() : result.stats.bounds.size[d]);
 
 function scaleFactor() {
   const s = ui.scale;
   if (s.mode === 'from') return s.from > 0 && s.to > 0 ? s.from / s.to : NaN;
   if (s.mode === 'length') {
     const want = s.byReal ? realTarget(s.dim ?? 0) : s.length;
-    return want > 0 ? want / result.stats.bounds.size[s.dim ?? 0] : NaN;
+    return want > 0 ? want / scaleDimSize(s.dim ?? 0) : NaN;
   }
   return s.factor;
 }
@@ -727,10 +739,15 @@ function panelScale(editing) {
       <div class="f">Make it<div class="row">1 : ${numField('scale-to', s.to, '')}<span class="seg">${[24, 32, 43].map((n) => `<button data-act="scale-to" data-v="${n}" class="${s.to === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>`;
   else if (s.mode === 'length') {
     const d = s.dim ?? 0,
-      name = SIZE_NAMES[d];
+      name = SCALE_DIMS[d],
+      now = scaleDimSize(d);
     const cap = (n) => n[0].toUpperCase() + n.slice(1);
-    body = `<div class="f">Measure the<span class="seg">${SIZE_NAMES.map((n, i) => `<button data-act="scale-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
-      <div class="f">${cap(name)} now<div class="row mono">${fmtLen(size[d], u)}</div></div>
+    body = `<div class="f">Measure the<span class="seg">${SCALE_DIMS.map((n, i) => `<button data-act="scale-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
+      ${
+        d === 3
+          ? `<div class="f">Wheelbase now<div class="row">${numField('scale-wheelbase', now > 0 ? round(toUnits(now, u)) : '', u)}<span class="muted">${ui.scale.wheelbase > 0 ? 'as you typed it' : now > 0 ? 'between the middles of the wheel arches' : lookups.arches.busy ? 'finding the wheel arches…' : 'no wheel arches found: measure it with Measure › distance and type it here'}</span></div></div>`
+          : `<div class="f">${cap(name)} now<div class="row mono">${fmtLen(size[d], u)}</div></div>`
+      }
       <div class="f">Set it from<span class="seg"><button data-act="scale-real" data-v="0" class="${s.byReal ? '' : 'on'}">The model size</button><button data-act="scale-real" data-v="1" class="${s.byReal ? 'on' : ''}">The real car</button></span></div>`;
     if (!s.byReal) body += `<div class="f">Make the ${name}<div class="row">${numField('scale-length', s.length ? round(toUnits(s.length, u)) : '', u)}</div></div>`;
     else {
@@ -740,12 +757,12 @@ function panelScale(editing) {
       <div class="f">Makes the ${name}<div class="row mono">${t > 0 ? fmtLen(t, u) : '–'}</div></div>`;
       // The other sizes, set beside the real car's when those are known: a model
       // that is not true to the car shows here, and is not stretched to fit.
-      const f = t / size[d];
-      const others = [0, 1, 2].filter((k) => k !== d);
-      body += others.map((k) => `<div class="f">The real car's ${SIZE_NAMES[k]}<div class="row">${numField(`scale-real-other-${k}`, s.real[k] ? round(toUnits(s.real[k], u)) : '', u)}<span class="muted">to compare, if you have it</span></div></div>`).join('');
-      const diff = others.filter((k) => s.real[k] > 0 && t > 0).map((k) => {
-        const got = size[k] * f, want = realTarget(k), off = (got / want - 1) * 100;
-        return `${cap(SIZE_NAMES[k])} ${fmtLen(got, u)}, the real car gives ${fmtLen(want, u)}${Math.abs(off) >= 1 ? ` (${off > 0 ? '+' : ''}${round(off, 1)}%)` : ''}`;
+      const f = t / now;
+      const others = [0, 1, 2, 3].filter((k) => k !== d);
+      body += others.map((k) => `<div class="f">The real car's ${SCALE_DIMS[k]}<div class="row">${numField(`scale-real-other-${k}`, s.real[k] ? round(toUnits(s.real[k], u)) : '', u)}<span class="muted">to compare, if you have it</span></div></div>`).join('');
+      const diff = others.filter((k) => s.real[k] > 0 && t > 0 && scaleDimSize(k) > 0).map((k) => {
+        const got = scaleDimSize(k) * f, want = realTarget(k), off = (got / want - 1) * 100;
+        return `${cap(SCALE_DIMS[k])} ${fmtLen(got, u)}, the real car gives ${fmtLen(want, u)}${Math.abs(off) >= 1 ? ` (${off > 0 ? '+' : ''}${round(off, 1)}%)` : ''}`;
       });
       if (diff.length) body += `<div class="muted" style="font-size:12px">${diff.join('<br>')}. Only the ${name} sets the scale, so the body keeps its shape.</div>`;
     }
@@ -4181,12 +4198,12 @@ const actions = {
   },
   'scale-mode'(v) {
     ui.scale.mode = v;
-    if (v === 'length' && !ui.scale.length) ui.scale.length = result.stats.bounds.size[ui.scale.dim ?? 0];
+    if (v === 'length' && !ui.scale.length) ui.scale.length = scaleDimSize(ui.scale.dim ?? 0) || null;
     renderPanel();
   },
   'scale-dim'(v) {
     ui.scale.dim = Number(v);
-    ui.scale.length = result.stats.bounds.size[ui.scale.dim];
+    ui.scale.length = scaleDimSize(ui.scale.dim) || null;
     renderPanel();
   },
   'scale-real'(v) {
@@ -4206,6 +4223,7 @@ const actions = {
     if (!(f > 0)) return;
     addOrUpdateStep('scale', { factor: f });
     if (ui.scale.mode === 'length') ui.scale.length = null;
+    ui.scale.wheelbase = null; // a wheelbase typed in was the old size's
   },
   'slice-axis'(v) {
     ui.slice.axis = v;
@@ -5370,6 +5388,7 @@ document.addEventListener('change', (e) => {
   else if (f === 'scale-real-size') ui.scale.real[ui.scale.dim ?? 0] = v > 0 ? fromUnits(v, u) : null;
   else if (f.startsWith('scale-real-other-')) ui.scale.real[Number(f.slice(17))] = v > 0 ? fromUnits(v, u) : null;
   else if (f === 'scale-real-at') ui.scale.realAt = v;
+  else if (f === 'scale-wheelbase') ui.scale.wheelbase = v > 0 ? fromUnits(v, u) : null;
   else if (f === 'slice-at') {
     ui.slice.at = fromUnits(v, u);
     applyGuide();
