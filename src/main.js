@@ -112,7 +112,7 @@ const ui = {
   frontOnly: { brush: false, lasso: true },
   perspective: false,
   lastView: '3d',
-  scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0, byReal: false, real: [null, null, null, null], realAt: 32, wheelbase: null },
+  scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0, byReal: false, real: [null, null, null, null], realAt: 32, wheelbase: null, oneDim: 0, oneTo: null },
   slice: { axis: 'z', at: null, keep: 'above', tilt: 0, lean: 'x', cap: true },
   cutoff: { cuts: [], active: 0, mirror: false, open: false, mode: 'translate', editingId: null },
   measure: [],
@@ -720,19 +720,69 @@ function guessScale(length) {
   return scales.reduce((best, s) => (Math.abs(Math.log(s / ratio)) < Math.abs(Math.log(best / ratio)) ? s : best));
 }
 
+// Scale › One way only: the final say on one size, the other sizes left as they are.
+// Length, width and height scale the body that one way; the wheelbase is
+// stretched between the wheel arches, so the arches keep their shape.
+function oneWayPlan() {
+  const s = ui.scale,
+    d = s.oneDim,
+    now = scaleDimSize(d),
+    want = s.oneTo;
+  if (!(now > 0) || !(want > 0) || Math.abs(want - now) < 1e-6) return null;
+  if (d < 3) return { type: 'scale', params: { factor: want / now, along: 'xyz'[d] }, grow: [0, 1, 2].map((k) => (k === d ? want - now : 0)) };
+  const a = lookup('arches');
+  if (s.wheelbase > 0 || a?.arches.length !== 2) return null;
+  return { type: 'stretch', params: { axis: 'x', amount: round(want - now, 3), ...stretchZone(a) }, grow: [want - now, 0, 0] };
+}
+
+function oneWayBody() {
+  const s = ui.scale,
+    u = project.units,
+    size = result.stats.bounds.size,
+    d = s.oneDim,
+    name = SCALE_DIMS[d],
+    now = scaleDimSize(d);
+  const cap = (n) => n[0].toUpperCase() + n.slice(1);
+  const a = lookup('arches');
+  const noArches = d === 3 && a && a.arches.length !== 2;
+  const c = project.chassis;
+  const plan = oneWayPlan();
+  const how = {
+    0: 'Everything gets longer or shorter, the wheel arches too. To change only the distance between the wheels, choose Wheelbase.',
+    1: 'The body gets wider or narrower; its length and height stay as they are.',
+    2: 'The body gets higher or lower from the ground up; its length and width stay as they are.',
+    3: 'The body is stretched or shortened between the wheel arches: the arches keep their shape, and the length changes by the same amount.',
+  }[d];
+  const after = plan ? `New size: ${fmtLen(size[0] + plan.grow[0], u)} long, ${fmtLen(size[1] + plan.grow[1], u)} wide, ${fmtLen(size[2] + plan.grow[2], u)} high${d === 3 ? `, wheelbase ${fmtLen(s.oneTo, u)}` : ''}` : '';
+  return `<div class="muted" style="font-size:12px">Change one size and leave the others as they are: the final say after scaling, such as a wheelbase that must match your chassis.</div>
+    <div class="f">Change the<span class="seg">${SCALE_DIMS.map((n, i) => `<button data-act="scale-one-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
+    <div class="f">${cap(name)} now<div class="row mono">${now > 0 ? fmtLen(now, u) : '–'}</div></div>
+    ${noArches ? '<div class="note warn">Anvil needs to find both wheel arches to stretch between them. Use Length instead.</div>' : ''}
+    <div class="f">Make it<div class="row">${numField('scale-one-to', s.oneTo > 0 ? round(toUnits(s.oneTo, u)) : '', u)}${d === 3 && c ? `<button class="btn sm ghost" data-act="scale-one-chassis">Match the chassis (${fmtLen(c.wheelbase, u, 1)})</button>` : ''}</div></div>
+    <div class="muted" style="font-size:12px">${how}</div>
+    ${plan ? `<div class="note">${after}</div>` : ''}
+    <div class="row"><button class="btn primary sm" data-act="scale-one-apply"${plan ? '' : ' disabled'}>Set the ${name}</button></div>`;
+}
+
 function panelScale(editing) {
   const s = ui.scale,
     u = project.units,
     size = result.stats.bounds.size;
   if (editing) {
+    // A step is changed by its factor; the panel goes back to the way it was after.
+    if (s.mode !== 'factor') s.back = s.mode;
     s.mode = 'factor';
     if (s.editingId !== editing.id) {
       s.factor = editing.params.factor;
       s.editingId = editing.id;
     }
-  } else s.editingId = null;
+  } else {
+    s.editingId = null;
+    if (s.back) [s.mode, s.back] = [s.back, null];
+  }
   if (s.from == null) s.from = guessScale(size[0]);
   const f = scaleFactor();
+  const modeSeg = `<span class="seg"><button data-act="scale-mode" data-v="from" class="${s.mode === 'from' ? 'on' : ''}">From a scale</button><button data-act="scale-mode" data-v="length" class="${s.mode === 'length' ? 'on' : ''}" title="To a length, width or height">To a size</button><button data-act="scale-mode" data-v="factor" class="${s.mode === 'factor' ? 'on' : ''}">By a factor</button><button data-act="scale-mode" data-v="one" class="${s.mode === 'one' ? 'on' : ''}" title="Change one size and leave the others">One way only</button></span>`;
   let body = '';
   if (s.mode === 'from')
     body = `<div class="f">The file is at<div class="row">1 : ${numField('scale-from', s.from, '')}<span class="muted">${s.from === guessScale(size[0]) ? 'guessed from its length' : '1 = real car size'}</span></div></div>
@@ -767,13 +817,16 @@ function panelScale(editing) {
       if (diff.length) body += `<div class="muted" style="font-size:12px">${diff.join('<br>')}. Only the ${name} sets the scale, so the body keeps its shape.</div>`;
     }
   }
-  else body = `<div class="f">Multiply every size by<div class="row">${numField('scale-factor', s.factor, '×')}</div></div>`;
+  else if (s.mode === 'one') body = oneWayBody();
+  else body = `<div class="f">Multiply ${editing?.params.along ? `the ${SIZE_NAMES['xyz'.indexOf(editing.params.along)]}` : 'every size'} by<div class="row">${numField('scale-factor', s.factor, '×')}</div></div>`;
+  if (s.mode === 'one' && !editing) return `${head('Scale', 'Make the body the right size for your scale. Measure › distance can also set the scale from a known length.')}
+    ${modeSeg}${body}`;
   const ok = Number.isFinite(f) && f > 0;
   const preview = editing
     ? ''
     : `<div class="note">${ok ? `New size: ${fmtLen(size[0] * f, u)} long, ${fmtLen(size[1] * f, u)} wide, ${fmtLen(size[2] * f, u)} high · ×${round(f, 4)}` : 'Enter the numbers above.'}</div>`;
   return `${head(editing ? 'Change scale step' : 'Scale', 'Make the body the right size for your scale. Measure › distance can also set the scale from a known length.')}
-    ${editing ? '' : `<span class="seg"><button data-act="scale-mode" data-v="from" class="${s.mode === 'from' ? 'on' : ''}">From a scale</button><button data-act="scale-mode" data-v="length" class="${s.mode === 'length' ? 'on' : ''}" title="To a length, width or height">To a size</button><button data-act="scale-mode" data-v="factor" class="${s.mode === 'factor' ? 'on' : ''}">By a factor</button></span>`}
+    ${editing ? '' : modeSeg}
     ${body}${preview}
     <div class="row"><button class="btn primary sm" data-act="scale-apply"${ok ? '' : ' disabled'}>${editing ? 'Update step' : 'Scale'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
 }
@@ -3640,7 +3693,7 @@ function stepLine(step, info) {
   const p = step.params,
     u = project.units;
   if (step.type === 'orient') return `front ${p.front}, roof ${p.up}${p.turn ? `, turned ${p.turn}°` : ''}${p.tilt ? `, tilted ${p.tilt}°` : ''}${p.lean ? `, leaned ${p.lean}°` : ''}${p.mirror ? ', mirrored' : ''}`;
-  if (step.type === 'scale') return `× ${round(p.factor, 4)}`;
+  if (step.type === 'scale') return `× ${round(p.factor, 4)}${p.along ? ` ${{ x: 'in length', y: 'in width', z: 'in height' }[p.along]} only` : ''}`;
   if (step.type === 'slice')
     return `${AXIS_NAMES[p.axis].toLowerCase()} at ${fmtLen(p.at, u)}${p.tilt ? `, tilted ${p.tilt}° along the ${LEAN_NAMES[p.lean]}` : ''} · keep ${p.keep === 'both' ? 'both' : KEEP_NAMES[p.axis][p.keep].toLowerCase()}${p.cap ? ' · closed' : ''}${info?.glue ? ` · ${info.glue} glue tab${info.glue === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'cutoff')
@@ -4218,10 +4271,27 @@ const actions = {
     ui.scale.to = Number(v);
     renderPanel();
   },
+  'scale-one-dim'(v) {
+    ui.scale.oneDim = Number(v);
+    ui.scale.oneTo = null;
+    renderPanel();
+  },
+  'scale-one-chassis'() {
+    ui.scale.oneTo = project.chassis.wheelbase;
+    renderPanel();
+  },
+  'scale-one-apply'() {
+    const plan = oneWayPlan();
+    if (!plan) return;
+    if (plan.type === 'scale') addOrUpdateStep('scale', plan.params);
+    else addBeforeHollow('stretch', plan.params);
+    ui.scale.oneTo = null;
+  },
   'scale-apply'() {
     const f = scaleFactor();
     if (!(f > 0)) return;
-    addOrUpdateStep('scale', { factor: f });
+    const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'scale');
+    addOrUpdateStep('scale', editing?.params.along ? { factor: f, along: editing.params.along } : { factor: f });
     if (ui.scale.mode === 'length') ui.scale.length = null;
     ui.scale.wheelbase = null; // a wheelbase typed in was the old size's
   },
@@ -5389,6 +5459,7 @@ document.addEventListener('change', (e) => {
   else if (f.startsWith('scale-real-other-')) ui.scale.real[Number(f.slice(17))] = v > 0 ? fromUnits(v, u) : null;
   else if (f === 'scale-real-at') ui.scale.realAt = v;
   else if (f === 'scale-wheelbase') ui.scale.wheelbase = v > 0 ? fromUnits(v, u) : null;
+  else if (f === 'scale-one-to') ui.scale.oneTo = v > 0 ? fromUnits(v, u) : null;
   else if (f === 'slice-at') {
     ui.slice.at = fromUnits(v, u);
     applyGuide();

@@ -67,6 +67,7 @@ Anvil works along eight menus, roughly in the order you build a body: **Repair, 
 
 - **From a scale to a scale:** Anvil guesses the file's scale from the car's length; make it **1/24, 1/32 or 1/43**, or any scale you like.
 - **From the real car:** type the real car's length, width, height or wheelbase from its spec sheet and pick the scale; Anvil works out the model size. The wheelbase is measured between the wheel arches, or type it if Anvil can't find them. Add the car's other real sizes to see how true the model is to it (the body is never stretched to fit).
+- **One way only:** the final say after scaling. Set just the length, width, height or wheelbase and leave the other sizes as they are. The wheelbase is stretched between the wheel arches, so the arches keep their shape; **Match the chassis** sets it to your chassis's wheelbase.
 - **To a length, width or height, or by a factor:** type the width your chassis or class rules ask for, or measure a known distance on the car and set the scale from that.
 - **Millimetres or inches** throughout.
 

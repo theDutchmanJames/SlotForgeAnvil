@@ -307,10 +307,14 @@ export function guessOrient(mesh) {
 
 // ---------------------------------------------------------------- scale
 
-export function applyScale(mesh, { factor }) {
+// With `along` ('x', 'y' or 'z') only that one way is scaled: longer, wider
+// or higher, and the other two stay as they are.
+export function applyScale(mesh, { factor, along = null }) {
   if (!(factor > 0) || !Number.isFinite(factor)) throw Error('Enter a scale factor above 0.');
+  const k = along ? 'xyz'.indexOf(along) : -1;
+  if (along && k < 0) throw Error('Choose length, width or height.');
   const out = new Float32Array(mesh.positions.length);
-  for (let i = 0; i < out.length; i++) out[i] = mesh.positions[i] * factor;
+  for (let i = 0; i < out.length; i++) out[i] = k < 0 || i % 3 === k ? mesh.positions[i] * factor : mesh.positions[i];
   return { positions: out, indices: mesh.indices };
 }
 
