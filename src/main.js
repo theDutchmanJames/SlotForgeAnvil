@@ -112,7 +112,7 @@ const ui = {
   frontOnly: { brush: false, lasso: true },
   perspective: false,
   lastView: '3d',
-  scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0 },
+  scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0, byReal: false, real: [null, null, null], realAt: 32 },
   slice: { axis: 'z', at: null, keep: 'above', tilt: 0, lean: 'x', cap: true },
   cutoff: { cuts: [], active: 0, mirror: false, open: false, mode: 'translate', editingId: null },
   measure: [],
@@ -688,8 +688,17 @@ const SIZE_NAMES = ['length', 'width', 'height'];
 function scaleFactor() {
   const s = ui.scale;
   if (s.mode === 'from') return s.from > 0 && s.to > 0 ? s.from / s.to : NaN;
-  if (s.mode === 'length') return s.length > 0 ? s.length / result.stats.bounds.size[s.dim ?? 0] : NaN;
+  if (s.mode === 'length') {
+    const want = s.byReal ? realTarget(s.dim ?? 0) : s.length;
+    return want > 0 ? want / result.stats.bounds.size[s.dim ?? 0] : NaN;
+  }
   return s.factor;
+}
+
+// The model size a real car's length, width or height comes to at the chosen scale.
+function realTarget(d) {
+  const s = ui.scale;
+  return s.real[d] > 0 && s.realAt > 0 ? s.real[d] / s.realAt : NaN;
 }
 
 // A real car is about 4.4 m long: guess which common scale the file is at.
@@ -719,9 +728,27 @@ function panelScale(editing) {
   else if (s.mode === 'length') {
     const d = s.dim ?? 0,
       name = SIZE_NAMES[d];
-    body = `<div class="f">Measure the<span class="seg">${SIZE_NAMES.map((n, i) => `<button data-act="scale-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${n[0].toUpperCase() + n.slice(1)}</button>`).join('')}</span></div>
-      <div class="f">${name[0].toUpperCase() + name.slice(1)} now<div class="row mono">${fmtLen(size[d], u)}</div></div>
-      <div class="f">Make the ${name}<div class="row">${numField('scale-length', s.length ? round(toUnits(s.length, u)) : '', u)}</div></div>`;
+    const cap = (n) => n[0].toUpperCase() + n.slice(1);
+    body = `<div class="f">Measure the<span class="seg">${SIZE_NAMES.map((n, i) => `<button data-act="scale-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
+      <div class="f">${cap(name)} now<div class="row mono">${fmtLen(size[d], u)}</div></div>
+      <div class="f">Set it from<span class="seg"><button data-act="scale-real" data-v="0" class="${s.byReal ? '' : 'on'}">The model size</button><button data-act="scale-real" data-v="1" class="${s.byReal ? 'on' : ''}">The real car</button></span></div>`;
+    if (!s.byReal) body += `<div class="f">Make the ${name}<div class="row">${numField('scale-length', s.length ? round(toUnits(s.length, u)) : '', u)}</div></div>`;
+    else {
+      const t = realTarget(d);
+      body += `<div class="f">The real car's ${name}<div class="row">${numField('scale-real-size', s.real[d] ? round(toUnits(s.real[d], u)) : '', u)}<span class="muted">from its spec sheet</span></div></div>
+      <div class="f">At<div class="row">1 : ${numField('scale-real-at', s.realAt, '')}<span class="seg">${[24, 32, 43].map((n) => `<button data-act="scale-real-at" data-v="${n}" class="${s.realAt === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>
+      <div class="f">Makes the ${name}<div class="row mono">${t > 0 ? fmtLen(t, u) : '–'}</div></div>`;
+      // The other sizes, set beside the real car's when those are known: a model
+      // that is not true to the car shows here, and is not stretched to fit.
+      const f = t / size[d];
+      const others = [0, 1, 2].filter((k) => k !== d);
+      body += others.map((k) => `<div class="f">The real car's ${SIZE_NAMES[k]}<div class="row">${numField(`scale-real-other-${k}`, s.real[k] ? round(toUnits(s.real[k], u)) : '', u)}<span class="muted">to compare, if you have it</span></div></div>`).join('');
+      const diff = others.filter((k) => s.real[k] > 0 && t > 0).map((k) => {
+        const got = size[k] * f, want = realTarget(k), off = (got / want - 1) * 100;
+        return `${cap(SIZE_NAMES[k])} ${fmtLen(got, u)}, the real car gives ${fmtLen(want, u)}${Math.abs(off) >= 1 ? ` (${off > 0 ? '+' : ''}${round(off, 1)}%)` : ''}`;
+      });
+      if (diff.length) body += `<div class="muted" style="font-size:12px">${diff.join('<br>')}. Only the ${name} sets the scale, so the body keeps its shape.</div>`;
+    }
   }
   else body = `<div class="f">Multiply every size by<div class="row">${numField('scale-factor', s.factor, '×')}</div></div>`;
   const ok = Number.isFinite(f) && f > 0;
@@ -4162,6 +4189,14 @@ const actions = {
     ui.scale.length = result.stats.bounds.size[ui.scale.dim];
     renderPanel();
   },
+  'scale-real'(v) {
+    ui.scale.byReal = v === '1';
+    renderPanel();
+  },
+  'scale-real-at'(v) {
+    ui.scale.realAt = Number(v);
+    renderPanel();
+  },
   'scale-to'(v) {
     ui.scale.to = Number(v);
     renderPanel();
@@ -5332,6 +5367,9 @@ document.addEventListener('change', (e) => {
   else if (f === 'scale-to') ui.scale.to = v;
   else if (f === 'scale-factor') ui.scale.factor = v;
   else if (f === 'scale-length') ui.scale.length = fromUnits(v, u);
+  else if (f === 'scale-real-size') ui.scale.real[ui.scale.dim ?? 0] = v > 0 ? fromUnits(v, u) : null;
+  else if (f.startsWith('scale-real-other-')) ui.scale.real[Number(f.slice(17))] = v > 0 ? fromUnits(v, u) : null;
+  else if (f === 'scale-real-at') ui.scale.realAt = v;
   else if (f === 'slice-at') {
     ui.slice.at = fromUnits(v, u);
     applyGuide();
