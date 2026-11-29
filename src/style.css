@@ -205,6 +205,33 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 .pair .ph { display: flex; align-items: center; gap: 8px; color: var(--ink); }
 .pair .ph .ico { color: #6fb6ff; }
 .pair .ph .lock { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+/* Fields in a grid line up on their boxes, however long a label is. */
+.g2, .g3 { align-items: end; }
+.panel .hint { font-size: 11.5px; color: var(--muted); line-height: 1.45; font-weight: 400; }
+/* A folding section of a panel: a card with a header that opens and closes it; folded, its values in a short line. */
+.sec { border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--bg) 35%, var(--panel)); flex-shrink: 0; }
+.sec-hd { display: flex; align-items: center; gap: 6px; padding-right: 10px; }
+.sec-hd:not(:has(.sw)) { padding-right: 0; }
+.sec-t { flex: 1; min-width: 0; display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 8px; padding: 9px 10px; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; border-radius: 11px; }
+.sec-t:disabled { cursor: default; }
+.sec-t b { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.sec-n { width: 18px; height: 18px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 10%, var(--panel)); font: 600 10.5px var(--font-ui); display: grid; place-items: center; color: var(--muted); }
+.sec-sum { font: 500 11.5px var(--font-mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; min-width: 0; }
+.sec-cv { color: var(--muted); font-size: 15px; line-height: 1; transition: transform .15s; }
+.sec.open .sec-cv { transform: rotate(90deg); }
+.sec.open .sec-sum { visibility: hidden; }
+.sec-bd { display: none; padding: 0 11px 12px; flex-direction: column; gap: 10px; }
+.sec.open > .sec-bd { display: flex; }
+.sec.off .sec-t b, .sec.off .sec-n { opacity: .6; }
+.sec-bd .seg { align-self: flex-start; }
+/* An on/off switch. */
+.sw { position: relative; flex-shrink: 0; cursor: pointer; }
+.sw input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.sw i { display: block; width: 30px; height: 17px; border-radius: 9px; background: color-mix(in srgb, var(--ink) 20%, var(--panel)); position: relative; transition: background .15s; }
+.sw i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--ink); transition: left .15s; }
+.sw input:checked + i { background: var(--accent-fill); }
+.sw input:checked + i::after { left: 15px; background: var(--on-accent); }
+.sw input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------- library */
 .lrow { cursor: default; }

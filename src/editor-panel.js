@@ -54,14 +54,17 @@ export function createEditorTools(api) {
     }
     const len = (k, label) => field(`shape-${k}`, label, round(toUnits(shape[k], u), u === 'in' ? 4 : 2), u);
     const pct = (k, label) => field(`shape-${k}`, label, shape[k], '%');
-    return `${api.head(editing ? 'Change body shaping' : 'Body shaping', 'Taper or widen a stretch of the body, and raise or lower it above a chosen height. Both ends fade smoothly to no change. X runs from the nose back; width changes the same on both sides.')}
-    <div class="f">Region<div class="g2">${len('from', 'Starts at X')}${len('to', 'Ends at X')}${len('blend', 'Blend at each end')}</div></div>
-    <div class="f">Width<div class="g2">${pct('front', 'Change at the front')}${pct('rear', 'Change at the rear')}</div></div>
-    <div class="f">Height<div class="g2">${len('base', 'Base height (Z)')}${pct('height', 'Change above the base')}</div><span class="muted" style="font-weight:400;font-size:12px">Below the base nothing moves, so the sills and the floor stay put.</span></div>
+    // The fields change without drawing the panel again, so the folded lines carry no values.
+    return `${api.head(editing ? 'Change body shaping' : 'Body shaping', 'Taper or widen a stretch of the body, and raise or lower it above a chosen height.')}
+    ${api.S('region', 'Region', '', `<div class="g2">${len('from', 'Starts at X')}${len('to', 'Ends at X')}${len('blend', 'Blend at each end')}</div><div class="hint">X runs from the nose back. Both ends fade smoothly to no change.</div>`)}
+    ${api.S('width', 'Width', '', `<div class="g2">${pct('front', 'Change at the front')}${pct('rear', 'Change at the rear')}</div><div class="hint">Plus makes it bigger, minus smaller. Width changes the same on both sides.</div>`, { open: true })}
+    ${api.S('height', 'Height', '', `<div class="g2">${len('base', 'Base height (Z)')}${pct('height', 'Change above the base')}</div><div class="hint">Below the base nothing moves, so the sills and the floor stay put.</div>`, { open: true })}
+    <div class="hint" id="editor-preview-status" role="status"></div>
     <div class="row"><button class="btn sm" data-editor-act="shape-preview">${api.icon('eye')}Preview</button><button class="btn sm ghost" data-editor-act="shape-cancel">Cancel preview</button><button class="btn primary sm" data-editor-act="shape-apply">${editing ? 'Update shaping' : 'Apply shaping'}</button></div>
-    <div class="muted" id="editor-preview-status" role="status" style="font-size:12px"></div>
-    <div class="note">Plus makes it bigger, minus smaller. A new shaping step goes before Hollow and the fitted details, so walls are made on the shaped body. Windows, lights, posts and parts already placed do not follow the new shape: check them afterwards. A coarse mesh has fewer points to bend, so its blends are coarser.</div>
-    <div class="muted" style="font-size:12px">A project with body shaping needs this version of Anvil or newer to open. To share it with an older Anvil, export the STL.</div>`;
+    ${api.about(
+      '<div class="hint">A new shaping step goes before Hollow and the fitted details, so walls are made on the shaped body. Windows, lights, posts and parts already placed do not follow the new shape: check them afterwards. A coarse mesh has fewer points to bend, so its blends are coarser.</div>',
+      '<div class="hint">A project with body shaping needs this version of Anvil or newer to open. To share it with an older Anvil, export the STL.</div>',
+    )}`;
   }
 
   function layoutPanel() {
@@ -75,17 +78,22 @@ export function createEditorTools(api) {
     const step = steps.find((s) => s.id === layout.step),
       items = step ? layoutItems(step) : [];
     if (layout.item !== 'all' && Number(layout.item) >= items.length) layout.item = 'all';
-    const head = api.head('Feature layout', 'Move posts, lights, windows, text or an added part by an exact amount, or repeat them in a row. Each copy sits one spacing further on. One click is one undo.');
-    if (!step) return `${head}<div class="muted" style="font-size:12px">Place posts, lights, windows, text or an added part first.</div>`;
+    const head = api.head('Feature layout', 'Move posts, lights, windows, text or an added part by an exact amount, or repeat them in a row.');
+    if (!step) return `${head}<div class="hint">Place posts, lights, windows, text or an added part first.</div>`;
     const len = (k, label) => field(`layout-${k}`, label, round(toUnits(layout[k], u), u === 'in' ? 4 : 2), u);
     const itemName = (item, i) => item.name || item.label || (step.type === 'addpart' ? stepName(step) : `${stepName(step)} ${i + 1}`);
+    const what = `<div class="f">Placement step<select class="num" style="width:100%" data-editor="layout-step">${steps.map((s) => `<option value="${esc(s.id)}"${s.id === layout.step ? ' selected' : ''}>${esc(stepName(s))}${s.enabled ? '' : ' (off)'}</option>`).join('')}</select></div>
+    ${step.type === 'addpart' ? '' : `<div class="f">Feature<select class="num" style="width:100%" data-editor="layout-item"><option value="all">All ${items.length} in this step</option>${items.map((item, i) => `<option value="${i}"${String(i) === layout.item ? ' selected' : ''}>${i + 1}: ${esc(itemName(item, i))}</option>`).join('')}</select></div>`}`;
+    const picked = step.type === 'addpart' || layout.item === 'all' ? `${esc(stepName(step))}${step.type === 'addpart' ? '' : ` · all ${items.length}`}` : esc(itemName(items[Number(layout.item)], Number(layout.item)));
+    // The offset fields change without drawing the panel again, so their folded line carries no values.
     return `${head}
-    <div class="f">Placement step<select class="num" style="width:100%" data-editor="layout-step">${steps.map((s) => `<option value="${esc(s.id)}"${s.id === layout.step ? ' selected' : ''}>${esc(stepName(s))}${s.enabled ? '' : ' (off)'}</option>`).join('')}</select></div>
-    ${step.type === 'addpart' ? '' : `<div class="f">Feature<select class="num" style="width:100%" data-editor="layout-item"><option value="all">All ${items.length} in this step</option>${items.map((item, i) => `<option value="${i}"${String(i) === layout.item ? ' selected' : ''}>${i + 1}: ${esc(itemName(item, i))}</option>`).join('')}</select></div>`}
-    <div class="f">Offset, or spacing between copies<div class="g2">${len('x', 'X (along)')}${len('y', 'Y (across)')}${step.type === 'posts' ? '' : len('z', 'Z (up)')}${field('layout-count', 'Copies', layout.count)}</div>
-      ${step.type === 'posts' ? '<span class="muted" style="font-weight:400;font-size:12px">Posts move in X and Y: their height follows the body.</span>' : ''}</div>
+    ${api.S('what', 'What to move', picked, what)}
+    ${api.S('offset', 'Offset', '', `<div class="f">Offset, or spacing between copies<div class="g2">${len('x', 'X (along)')}${len('y', 'Y (across)')}${step.type === 'posts' ? '' : len('z', 'Z (up)')}${field('layout-count', 'Copies', layout.count)}</div>
+      ${step.type === 'posts' ? '<span class="hint">Posts move in X and Y: their height follows the body.</span>' : ''}</div>
+      <div class="hint">Each copy sits one spacing further on. One click is one undo.</div>`, { open: true })}
+    ${p.mirror ? '<div class="note">Mirror is on: a light or text and its other side move together, mirrored across.</div>' : ''}
     <div class="row"><button class="btn sm" data-editor-act="layout-move">Move</button><button class="btn primary sm" data-editor-act="layout-copy">Repeat</button></div>
-    <div class="note">${p.mirror ? 'Mirror is on: a light or text and its other side move together, mirrored across. ' : ''}Positions are measured as they are at this step. Lights, text and window outlines keep the direction they face and are not laid onto another panel: check them on curved panels. Copies are separate features, not linked.</div>`;
+    ${api.about('<div class="hint">Positions are measured as they are at this step. Lights, text and window outlines keep the direction they face and are not laid onto another panel: check them on curved panels. Copies are separate features, not linked.</div>')}`;
   }
 
   function metadataPanel(step) {

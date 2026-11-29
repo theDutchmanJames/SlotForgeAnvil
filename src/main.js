@@ -192,6 +192,8 @@ const editor = createEditorTools({
   renderSteps: () => renderSteps(),
   selectStep: (id) => (ui.editStep = id),
   head: (title, text) => head(title, text),
+  S: (...a) => S(...a),
+  about: (...a) => about(...a),
   icon,
   preview: (steps) => call('previewSteps', { steps }),
   showPreview: (r) => viewport.setModel(r),
@@ -572,9 +574,35 @@ function applySection() {
 
 // ------------------------------------------------------------ the side panel
 
+// The panel's heading: the menu it is in, its name, and a line on what it does.
+let panelMenu = '';
 function head(title, text) {
-  return `<div class="head"><div class="cond">${title}</div><div class="muted">${text}</div></div>`;
+  return `<div class="head">${panelMenu && panelMenu.toLowerCase() !== String(title).toLowerCase() ? `<span class="eyebrow">${panelMenu}</span>` : ''}<div class="cond">${title}</div>${text ? `<div class="muted">${text}</div>` : ''}</div>`;
 }
+// A part of a panel that folds: its number and name, and when folded its values in a short line. Open or
+// folded stays as you left it while the app runs; o.open is how it starts. o.sw: an on/off switch in its
+// header, as { on, act, v } (off, the section shows as off and stays folded).
+const secOpen = {};
+function sec(key, title, sum, body, o = {}) {
+  const sw = o.sw ? !!o.sw.on : true,
+    open = sw && (secOpen[key] ?? o.open ?? !!o.sw);
+  return `<div class="sec ${open ? 'open' : ''} ${sw ? '' : 'off'}">
+    <div class="sec-hd"><button class="sec-t" data-act="sec" data-v="${esc(key)}" ${sw ? '' : 'disabled'}>${o.n != null ? `<span class="sec-n">${o.n}</span>` : ''}<b>${title}</b><span class="sec-sum">${sum ?? ''}</span>${o.sw ? '' : '<span class="sec-cv">›</span>'}</button>${o.sw ? `<label class="sw" title="${sw ? 'Turn off' : 'Turn on'}"><input type="checkbox" data-act="${o.sw.act}"${o.sw.v != null ? ` data-v="${esc(String(o.sw.v))}"` : ''} ${sw ? 'checked' : ''}><i></i></label>` : ''}</div>
+    <div class="sec-bd">${body}</div></div>`;
+}
+// A section of the open panel: numbered in order, open or folded as you left it on this panel (the first
+// one starts open unless o.open says otherwise).
+let secN = 0,
+  secPanel = '';
+const S = (id, title, sum, body, o = {}) => {
+  secN += 1;
+  return sec(`${secPanel}:${id}`, title, sum, body, { n: secN, open: secN === 1 || !!o.sw?.on, ...o });
+};
+// The panel's longer explanations, in a folded section at the end.
+const about = (...notes) => {
+  const b = notes.filter(Boolean).join('');
+  return b ? sec(`${secPanel}:about`, 'How it works', '', b, { open: false }) : '';
+};
 function numField(field, value, units, step = 'any', attrs = '') {
   return `<span class="num"><input data-field="${field}" type="number" step="${step}" value="${value}"${attrs ? ' ' + attrs : ''}>${units ? `<small>${units}</small>` : ''}</span>`;
 }
@@ -590,6 +618,9 @@ function renderPanel() {
   }
   const editing = project.steps.find((s) => s.id === ui.editStep);
   const panel = editing ? STEP_PANEL[editing.type] : ui.panel;
+  secN = 0;
+  secPanel = panel;
+  panelMenu = MENUS.find((m) => m.tools.some(([id]) => id === panel))?.name ?? '';
   el.innerHTML = {
     bodyshape: editor.shapePanel,
     featurelayout: editor.layoutPanel,
@@ -651,8 +682,8 @@ function panelHome() {
   const b = result.stats.bounds.size,
     u = project.units;
   return `${head('Your body', 'Pick a tool from the menus above, or use the tools on the left of the car.')}
-    <div class="note">Length ${fmtLen(b[0], u)} · width ${fmtLen(b[1], u)} · height ${fmtLen(b[2], u)}</div>
-    <div class="muted" style="font-size:12.5px">Right mouse button turns the view while a tool is active, the middle button moves it, the wheel zooms.</div>`;
+    ${S('size', 'Size', `${fmtLen(b[0], u)} × ${fmtLen(b[1], u)} × ${fmtLen(b[2], u)}`, `<div class="kv"><span>Length</span><b>${fmtLen(b[0], u)}</b><span>Width</span><b>${fmtLen(b[1], u)}</b><span>Height</span><b>${fmtLen(b[2], u)}</b></div>`)}
+    ${about('<div class="hint">Right mouse button turns the view while a tool is active, the middle button moves it, the wheel zooms.</div>')}`;
 }
 
 function orientStep() {
@@ -668,11 +699,11 @@ function panelOrient() {
     `<div class="axes">${AXES.map((a) => `<button data-act="${act}" data-v="${a}" class="${current === a ? 'on' : ''}"${a[1] === other[1] ? ' disabled' : ''}>${a.toUpperCase()}</button>`).join('')}</div>`;
   return `${head('Orient', 'Which way the front and the roof point in the file you opened. Anvil stands the car on its wheels with the front to the left in the side view.')}
     ${s ? '' : '<div class="note warn">There is no Orient step. Choosing a direction adds one.</div>'}
-    <div class="f">Front of the car points to${axisButtons('orient-front', p.front, p.up)}</div>
+    ${S('dir', 'Direction', `front ${p.front.toUpperCase()} · roof ${p.up.toUpperCase()}${p.mirror ? ' · mirrored' : ''}`, `<div class="f">Front of the car points to${axisButtons('orient-front', p.front, p.up)}</div>
     <div class="f">Roof points to${axisButtons('orient-up', p.up, p.front)}</div>
     <div class="row"><button class="btn sm" data-act="orient-turn" title="Swap the front and the back">Turn around</button><button class="btn sm" data-act="orient-flip" title="Roll the car over onto its wheels">Upside down</button><button class="btn sm${p.mirror ? ' on' : ''}" data-act="orient-mirror" title="Swap left and right">Mirror</button></div>
-    ${p.mirror ? '<div class="note warn">Mirrored: the body is a mirror image of the file, so a left-hand drive car becomes right-hand drive. Use it only if the file itself came mirrored.</div>' : ''}
-    <div class="f">Straighten<div class="muted" style="font-weight:400;font-size:12px">For a car that sits at an angle in the file. Auto squares it up on all three; check it in the Top, Side and Front views.</div>
+    ${p.mirror ? '<div class="note warn">Mirrored: the body is a mirror image of the file, so a left-hand drive car becomes right-hand drive. Use it only if the file itself came mirrored.</div>' : ''}`)}
+    ${S('straight', 'Straighten', `${round(p.turn ?? 0, 2)}° · ${round(p.tilt ?? 0, 2)}° · ${round(p.lean ?? 0, 2)}°`, `<div class="hint">For a car that sits at an angle in the file. Auto squares it up on all three; check it in the Top, Side and Front views.</div>
       ${[
         ['turn', 'Turn', 'Seen from above', 'Top'],
         ['tilt', 'Tilt', 'Plus lifts the nose', 'Side'],
@@ -680,7 +711,7 @@ function panelOrient() {
       ]
         .map(([k, label, hint, view]) => `<div class="row" title="${hint}; check it in the ${view} view"><span style="width:38px;font-size:12px">${label}</span><button class="btn sm icon" data-act="orient-angle" data-v="${k}:-0.5" title="${label} 0.5° one way">−</button>${numField(`orient-${k}`, p[k] ?? 0, '°')}<button class="btn sm icon" data-act="orient-angle" data-v="${k}:0.5" title="${label} 0.5° the other way">+</button></div>`)
         .join('')}
-      <div class="row"><button class="btn sm" data-act="orient-straighten">Auto</button><button class="btn sm ghost" data-act="orient-level">Reset to 0</button></div></div>
+      <div class="row"><button class="btn sm" data-act="orient-straighten">Auto</button><button class="btn sm ghost" data-act="orient-level">Reset to 0</button></div>`, { open: true })}
     <div class="note">Length ${fmtLen(b[0], u)} · width ${fmtLen(b[1], u)} · height ${fmtLen(b[2], u)}</div>`;
 }
 
@@ -738,7 +769,6 @@ function oneWayPlan() {
 function oneWayBody() {
   const s = ui.scale,
     u = project.units,
-    size = result.stats.bounds.size,
     d = s.oneDim,
     name = SCALE_DIMS[d],
     now = scaleDimSize(d);
@@ -746,22 +776,18 @@ function oneWayBody() {
   const a = lookup('arches');
   const noArches = d === 3 && a && a.arches.length !== 2;
   const c = project.chassis;
-  const plan = oneWayPlan();
   const how = {
     0: 'Everything gets longer or shorter, the wheel arches too. To change only the distance between the wheels, choose Wheelbase.',
     1: 'The body gets wider or narrower; its length and height stay as they are.',
     2: 'The body gets higher or lower from the ground up; its length and width stay as they are.',
     3: 'The body is stretched or shortened between the wheel arches: the arches keep their shape, and the length changes by the same amount.',
   }[d];
-  const after = plan ? `New size: ${fmtLen(size[0] + plan.grow[0], u)} long, ${fmtLen(size[1] + plan.grow[1], u)} wide, ${fmtLen(size[2] + plan.grow[2], u)} high${d === 3 ? `, wheelbase ${fmtLen(s.oneTo, u)}` : ''}` : '';
-  return `<div class="muted" style="font-size:12px">Change one size and leave the others as they are: the final say after scaling, such as a wheelbase that must match your chassis.</div>
+  return `<div class="hint">Change one size and leave the others as they are: the final say after scaling, such as a wheelbase that must match your chassis.</div>
     <div class="f">Change the<span class="seg">${SCALE_DIMS.map((n, i) => `<button data-act="scale-one-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
     <div class="f">${cap(name)} now<div class="row mono">${now > 0 ? fmtLen(now, u) : '–'}</div></div>
     ${noArches ? '<div class="note warn">Anvil needs to find both wheel arches to stretch between them. Use Length instead.</div>' : ''}
     <div class="f">Make it<div class="row">${numField('scale-one-to', s.oneTo > 0 ? round(toUnits(s.oneTo, u)) : '', u)}${d === 3 && c ? `<button class="btn sm ghost" data-act="scale-one-chassis">Match the chassis (${fmtLen(c.wheelbase, u, 1)})</button>` : ''}</div></div>
-    <div class="muted" style="font-size:12px">${how}</div>
-    ${plan ? `<div class="note">${after}</div>` : ''}
-    <div class="row"><button class="btn primary sm" data-act="scale-one-apply"${plan ? '' : ' disabled'}>Set the ${name}</button></div>`;
+    <div class="hint">${how}</div>`;
 }
 
 function panelScale(editing) {
@@ -814,21 +840,33 @@ function panelScale(editing) {
         const got = scaleDimSize(k) * f, want = realTarget(k), off = (got / want - 1) * 100;
         return `${cap(SCALE_DIMS[k])} ${fmtLen(got, u)}, the real car gives ${fmtLen(want, u)}${Math.abs(off) >= 1 ? ` (${off > 0 ? '+' : ''}${round(off, 1)}%)` : ''}`;
       });
-      if (diff.length) body += `<div class="muted" style="font-size:12px">${diff.join('<br>')}. Only the ${name} sets the scale, so the body keeps its shape.</div>`;
+      if (diff.length) body += `<div class="hint">${diff.join('<br>')}. Only the ${name} sets the scale, so the body keeps its shape.</div>`;
     }
   }
   else if (s.mode === 'one') body = oneWayBody();
   else body = `<div class="f">Multiply ${editing?.params.along ? `the ${SIZE_NAMES['xyz'.indexOf(editing.params.along)]}` : 'every size'} by<div class="row">${numField('scale-factor', s.factor, '×')}</div></div>`;
-  if (s.mode === 'one' && !editing) return `${head('Scale', 'Make the body the right size for your scale. Measure › distance can also set the scale from a known length.')}
-    ${modeSeg}${body}`;
+  if (s.mode === 'one' && !editing) {
+    const plan = oneWayPlan(),
+      d = s.oneDim,
+      name = SCALE_DIMS[d];
+    const after = plan ? `New size: ${fmtLen(size[0] + plan.grow[0], u)} long, ${fmtLen(size[1] + plan.grow[1], u)} wide, ${fmtLen(size[2] + plan.grow[2], u)} high${d === 3 ? `, wheelbase ${fmtLen(s.oneTo, u)}` : ''}` : '';
+    return `${head('Scale', 'Make the body the right size for your scale.')}
+    ${modeSeg}${S('one', 'One way only', s.oneTo > 0 ? `${name} to ${fmtLen(s.oneTo, u)}` : name, body)}
+    ${plan ? `<div class="note">${after}</div>` : ''}
+    <div class="row"><button class="btn primary sm" data-act="scale-one-apply"${plan ? '' : ' disabled'}>Set the ${name}</button></div>
+    ${about('<div class="hint">Measure › distance can also set the scale from a known length.</div>')}`;
+  }
   const ok = Number.isFinite(f) && f > 0;
   const preview = editing
     ? ''
     : `<div class="note">${ok ? `New size: ${fmtLen(size[0] * f, u)} long, ${fmtLen(size[1] * f, u)} wide, ${fmtLen(size[2] * f, u)} high · ×${round(f, 4)}` : 'Enter the numbers above.'}</div>`;
-  return `${head(editing ? 'Change scale step' : 'Scale', 'Make the body the right size for your scale. Measure › distance can also set the scale from a known length.')}
+  const title = { from: 'From a scale', length: 'To a size', factor: 'By a factor' }[s.mode];
+  const sum = s.mode === 'from' ? `1:${s.from} → 1:${s.to}` : ok ? `×${round(f, 4)}` : '';
+  return `${head(editing ? 'Change scale step' : 'Scale', 'Make the body the right size for your scale.')}
     ${editing ? '' : modeSeg}
-    ${body}${preview}
-    <div class="row"><button class="btn primary sm" data-act="scale-apply"${ok ? '' : ' disabled'}>${editing ? 'Update step' : 'Scale'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    ${S(s.mode, title, sum, body)}${preview}
+    <div class="row"><button class="btn primary sm" data-act="scale-apply"${ok ? '' : ' disabled'}>${editing ? 'Update step' : 'Scale'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${editing ? '' : about('<div class="hint">Measure › distance can also set the scale from a known length.</div>')}`;
 }
 
 const KEEP_NAMES = {
@@ -848,13 +886,17 @@ function panelCutoff(editing) {
   if (!editing) s.editingId = null;
   const placing = ui.pointer === 'cutplace';
   const splitting = !!s.split;
-  const intro = `${head(editing ? 'Change cut off step' : 'Cut off', splitting ? 'Split off a part such as a wing or a mirror to print on its own, with locating pins so it glues back in the same place. Put a small cutting plane across where it joins the body.' : 'Take off a part such as a mirror or a spoiler. Put a small cutting plane across where it joins the body: only what the plane cuts free goes, the rest stays.')}
+  const intro = `${head(editing ? 'Change cut off step' : 'Cut off', splitting ? 'Split off a part such as a wing or a mirror to print on its own.' : 'Take off a part such as a mirror or a spoiler.')}
     <span class="seg"><button data-act="cut-action" data-v="cut" class="${splitting ? '' : 'on'}">Cut off</button><button data-act="cut-action" data-v="split" class="${splitting ? 'on' : ''}">Split off</button></span>`;
+  const how = about(
+    `<div class="hint">${splitting ? 'Put a small cutting plane across where the part joins the body. It comes off as its own piece, with locating pins so it glues back in the same place.' : 'Put a small cutting plane across where the part joins the body: only what the plane cuts free goes, the rest stays.'}</div>`,
+    '<div class="hint">Works best before Hollow: on a hollow body the cut is closed with a ring.</div>',
+  );
   const placeBtn = (label) =>
     placing
       ? `<div class="note">Click on the model where the part joins the body. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
       : `<button class="btn sm${s.cuts.length ? '' : ' primary'}" data-act="cut-place">${icon('cutoff')}${label}</button>`;
-  if (!s.cuts.length) return `${intro}<div class="row">${placeBtn('Place a cutting plane')}</div><div class="muted" style="font-size:12px">Works best before Hollow: on a hollow body the cut is closed with a ring.</div>`;
+  if (!s.cuts.length) return `${intro}<div class="row">${placeBtn('Place a cutting plane')}</div>${how}`;
   s.active = Math.min(s.active, s.cuts.length - 1);
   const c = s.cuts[s.active];
   const pv = editing ? null : cutoffPreviewNow();
@@ -865,28 +907,34 @@ function panelCutoff(editing) {
       : pv
         ? `<div class="note">The part shown in red goes: ${pv.share < 0.001 ? 'under 0.1' : round(pv.share * 100, 1)}% of the model.</div>`
         : '';
-  return `${intro}
-    ${s.cuts.length > 1 || !placing ? `<div class="f">Cutting planes<div class="row"><span class="seg">${s.cuts.map((_, i) => `<button data-act="cut-pick" data-v="${i}" class="${i === s.active ? 'on' : ''}">${i + 1}</button>`).join('')}</span>${placeBtn('Add one')}${s.cuts.length > 1 ? `<button class="btn sm ghost icon" data-act="cut-remove" title="Remove plane ${s.active + 1}">${icon('x')}</button>` : ''}</div></div>` : placeBtn('')}
+  const planes = `${s.cuts.length > 1 || !placing ? `<div class="f">Cutting planes<div class="row"><span class="seg">${s.cuts.map((_, i) => `<button data-act="cut-pick" data-v="${i}" class="${i === s.active ? 'on' : ''}">${i + 1}</button>`).join('')}</span>${placeBtn('Add one')}${s.cuts.length > 1 ? `<button class="btn sm ghost icon" data-act="cut-remove" title="Remove plane ${s.active + 1}">${icon('x')}</button>` : ''}</div></div>` : placeBtn('')}
     <div class="f">Drag in the view to<span class="seg">${[['translate', 'Move'], ['rotate', 'Turn'], ['scale', 'Size']].map(([m, n]) => `<button data-act="cut-mode" data-v="${m}" class="${s.mode === m ? 'on' : ''}">${n}</button>`).join('')}</span></div>
-    <div class="f">Size<div class="row">${numField('cut-w', round(toUnits(c.w, u), 2), u)}<span class="muted">×</span>${numField('cut-h', round(toUnits(c.h, u), 2), u)}</div></div>
-    <div class="f">Push along the arrow<div class="row"><button class="btn sm icon" data-act="cut-push" data-v="-0.2" title="Move 0.2 mm back">−</button><span class="muted">0.2 mm</span><button class="btn sm icon" data-act="cut-push" data-v="0.2" title="Move 0.2 mm on">+</button><button class="btn sm" data-act="cut-flip">Flip side</button></div><div class="muted" style="font-weight:400;font-size:12px">The arrow points to the part that goes.</div></div>
     <label class="chk"><input type="checkbox" data-field="cut-mirror" ${s.mirror ? 'checked' : ''}>Cut the other side too (mirrors)</label>
-    ${splitting ? splitOptions(s.split) : `<label class="chk"><input type="checkbox" data-field="cut-open" ${s.open ? 'checked' : ''}>Leave the cut open</label>`}
+    ${splitting ? '' : `<label class="chk"><input type="checkbox" data-field="cut-open" ${s.open ? 'checked' : ''}>Leave the cut open</label>`}`;
+  const plane = `<div class="f">Size<div class="row">${numField('cut-w', round(toUnits(c.w, u), 2), u)}<span class="muted">×</span>${numField('cut-h', round(toUnits(c.h, u), 2), u)}</div></div>
+    <div class="f">Push along the arrow<div class="row"><button class="btn sm icon" data-act="cut-push" data-v="-0.2" title="Move 0.2 mm back">−</button><span class="muted">0.2 mm</span><button class="btn sm icon" data-act="cut-push" data-v="0.2" title="Move 0.2 mm on">+</button><button class="btn sm" data-act="cut-flip">Flip side</button></div><div class="hint">The arrow points to the part that goes.</div></div>`;
+  const n = s.cuts.length;
+  return `${intro}
+    ${S('planes', 'Planes', `${n} plane${n === 1 ? '' : 's'}${s.mirror ? ' · mirrored' : ''}${!splitting && s.open ? ' · open' : ''}`, planes)}
+    ${S('plane', `Plane ${s.active + 1}`, `${fmtLen(c.w, u, 1)} × ${fmtLen(c.h, u, 1)}`, plane, { open: true })}
+    ${splitting ? splitOptions(s.split) : ''}
     ${status.replace('goes:', splitting ? 'is split off:' : 'goes:')}
     ${editing ? stepWarnings(editing) : ''}
-    <div class="row"><button class="btn primary sm" data-act="cut-apply"${!editing && pv?.error ? ' disabled' : ''}>${editing ? 'Update step' : splitting ? 'Split off' : 'Cut off'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    <div class="row"><button class="btn primary sm" data-act="cut-apply"${!editing && pv?.error ? ' disabled' : ''}>${editing ? 'Update step' : splitting ? 'Split off' : 'Cut off'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${how}`;
 }
 
-// Pins and the gap for Split off.
+// Pins and the gap for Split off, and its glue tabs: two sections.
 function splitOptions(o) {
   const u = project.units;
   const f = (key, label) => `<span class="fx">${label}${numField(`cut-pin-${key}`, round(toUnits(o[key], u), 2), u)}</span>`;
-  return `<div class="f">Locating pins<span class="seg">${[[0, 'None'], [1, 'One'], [2, 'Two']].map(([n, l]) => `<button data-act="cut-pins" data-v="${n}" class="${o.count === n ? 'on' : ''}">${l}</button>`).join('')}</span></div>
+  const pins = `<div class="f">Locating pins<span class="seg">${[[0, 'None'], [1, 'One'], [2, 'Two']].map(([n, l]) => `<button data-act="cut-pins" data-v="${n}" class="${o.count === n ? 'on' : ''}">${l}</button>`).join('')}</span></div>
     ${o.count ? `<div class="g2">${f('diameter', 'Pin diameter')}${f('length', 'Pin length')}${f('clearance', 'Room round the pin')}</div>
     <div class="f">Pins on<span class="seg">${[['auto', 'Auto'], ['body', 'The body'], ['part', 'The part']].map(([k, l]) => `<button data-act="cut-pin-on" data-v="${k}" class="${o.on === k ? 'on' : ''}">${l}</button>`).join('')}</span>
-      <span class="muted" style="font-weight:400;font-size:12px">The hole goes in the other side. Auto puts the hole where there is most room behind it.</span></div>` : ''}
-    <div class="f">Move the part away by<div class="row">${numField('cut-pin-gap', round(toUnits(o.gap, u), 2), u)}</div></div>
-    ${glueSection('cut', [['body', 'The body'], ['part', 'The part']], ui.cutoff.editingId ? null : glueNow('cut'))}`;
+      <span class="hint">The hole goes in the other side. Auto puts the hole where there is most room behind it.</span></div>` : ''}
+    <div class="f">Move the part away by<div class="row">${numField('cut-pin-gap', round(toUnits(o.gap, u), 2), u)}</div></div>`;
+  return `${S('pins', 'Pins', o.count ? `${o.count} pin${o.count === 1 ? '' : 's'}` : 'none', pins, { open: true })}
+    ${S('glue', 'Glue tabs', glueSum('cut'), glueSection('cut', [['body', 'The body'], ['part', 'The part']], ui.cutoff.editingId ? null : glueNow('cut')), { open: !!glueOf('cut') })}`;
 }
 
 // A step's warnings, as notes.
@@ -973,7 +1021,7 @@ function glueSection(owner, sides, preview) {
     u = project.units;
   const on = `<label class="chk"><input type="checkbox" data-field="glue-${owner}-on" ${g ? 'checked' : ''}>Glue tabs inside the cut</label>`;
   if (!g)
-    return `${on}<div class="muted" style="font-size:12px">Strips on the inside of the wall that stick out past the cut: the other piece slides over them, lines up, and has more to glue to.</div>`;
+    return `${on}<div class="hint">Strips on the inside of the wall that stick out past the cut: the other piece slides over them, lines up, and has more to glue to.</div>`;
   const cutLabel = (t) => (owner === 'cut' && ui.cutoff.cuts.length > 1 ? ` · plane ${(t.k ?? 0) + 1}` : '');
   const f = (key, label) => `<span class="fx">${label}${numField(`glue-${owner}-${key}`, round(toUnits(g[key], u), 2), u)}</span>`;
   return `${on}
@@ -983,10 +1031,15 @@ function glueSection(owner, sides, preview) {
       .map(
         (t, i) => `<div class="prow"><span><b>Tab ${i + 1}</b><small>along the cut${cutLabel(t)}</small></span><input type="range" data-field="glue-${owner}-pos-${i}" min="0" max="1000" step="1" value="${Math.round(t.s * 1000)}" style="width:110px"><button class="btn sm icon ghost" data-act="glue-remove" data-v="${owner}|${i}" title="Remove this tab">${icon('trash')}</button></div>`,
       )
-      .join('')}</div>` : '<div class="muted" style="font-size:12px">No tabs yet: spread some evenly, or add one.</div>'}
+      .join('')}</div>` : '<div class="hint">No tabs yet: spread some evenly, or add one.</div>'}
     <div class="g2">${f('width', 'Width')}${f('reach', 'Reach past the cut')}${f('thick', 'Thickness')}${f('clearance', 'Room for the other wall')}</div>
-    <div class="muted" style="font-size:12px">The tabs show in amber on the car. Slide a tab to move it along the cut.</div>
+    <div class="hint">The tabs show in amber on the car. Slide a tab to move it along the cut.</div>
     ${(preview?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}`;
+}
+// The Glue tabs section's folded line.
+function glueSum(owner) {
+  const g = glueOf(owner);
+  return g ? `${g.tabs.length} tab${g.tabs.length === 1 ? '' : 's'}` : 'off';
 }
 
 // The tabs about to be made, for the view (and their warnings for the panel).
@@ -1021,32 +1074,39 @@ function panelSlice(editing) {
   if (!s.lean || s.lean === s.axis) s.lean = SLICE_LEAN[s.axis];
   if (s.pivot == null) s.pivot = slicePivot(s.lean);
   const leans = ['x', 'y', 'z'].filter((a) => a !== s.axis);
-  return `${head(editing ? 'Change slice step' : 'Slice', 'Cut the model with a flat plane and keep one side, or both to print in two. The cut is closed, so a hollow shell\'s wall stays solid between its skins.')}
-    <div class="f">Direction<span class="seg">${['x', 'y', 'z'].map((a) => `<button data-act="slice-axis" data-v="${a}" class="${s.axis === a ? 'on' : ''}">${AXIS_NAMES[a]}</button>`).join('')}</span></div>
-    <div class="f">Cut at<div class="row"><input type="range" data-field="slice-range" min="${lo}" max="${hi}" step="${(hi - lo) / 500}" value="${s.at}">${numField('slice-at', round(toUnits(s.at, u)), u)}</div>${s.tilt ? `<div class="muted" style="font-weight:400;font-size:12px">Measured at the middle of the ${LEAN_NAMES[s.lean]}.</div>` : ''}</div>
+  const plane = `<div class="f">Direction<span class="seg">${['x', 'y', 'z'].map((a) => `<button data-act="slice-axis" data-v="${a}" class="${s.axis === a ? 'on' : ''}">${AXIS_NAMES[a]}</button>`).join('')}</span></div>
+    <div class="f">Cut at<div class="row"><input type="range" data-field="slice-range" min="${lo}" max="${hi}" step="${(hi - lo) / 500}" value="${s.at}">${numField('slice-at', round(toUnits(s.at, u)), u)}</div>${s.tilt ? `<div class="hint">Measured at the middle of the ${LEAN_NAMES[s.lean]}.</div>` : ''}</div>
     <div class="f">Tilt<div class="row"><button class="btn sm icon" data-act="slice-tilt" data-v="-1" title="Tilt 1° one way">−</button>${numField('slice-tilt', s.tilt, '°')}<button class="btn sm icon" data-act="slice-tilt" data-v="1" title="Tilt 1° the other way">+</button>${s.tilt ? '<button class="btn sm ghost" data-act="slice-tilt" data-v="0">Level</button>' : ''}</div></div>
-    ${s.tilt ? `<div class="f">Slopes along<span class="seg">${leans.map((a) => `<button data-act="slice-lean" data-v="${a}" class="${s.lean === a ? 'on' : ''}">${LEAN_NAMES[a][0].toUpperCase() + LEAN_NAMES[a].slice(1)}</button>`).join('')}</span><div class="muted" style="font-weight:400;font-size:12px">${tiltHint(s)} Check the red plane in the view.</div></div>` : ''}
-    <div class="f">Keep<span class="seg">${['below', 'above', 'both'].map((k) => `<button data-act="slice-keep" data-v="${k}" class="${s.keep === k ? 'on' : ''}">${k === 'both' ? 'Both' : KEEP_NAMES[s.axis][k]}</button>`).join('')}</span></div>
-    ${s.keep === 'both' ? `<div class="f">Move the two apart by<div class="row">${numField('slice-gap', round(toUnits(s.gap, u), 2), u)}</div></div>
-      ${glueSection('slice', [['below', KEEP_NAMES[s.axis].below], ['above', KEEP_NAMES[s.axis].above]], editing ? null : glueNow('slice'))}` : ''}
-    <label class="chk"><input type="checkbox" data-field="slice-cap" ${s.cap ? 'checked' : ''}>Close the cut (along the wall on a hollow shell)</label>
-    <div class="row"><button class="btn primary sm" data-act="slice-apply">${editing ? 'Update step' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    ${s.tilt ? `<div class="f">Slopes along<span class="seg">${leans.map((a) => `<button data-act="slice-lean" data-v="${a}" class="${s.lean === a ? 'on' : ''}">${LEAN_NAMES[a][0].toUpperCase() + LEAN_NAMES[a].slice(1)}</button>`).join('')}</span><div class="hint">${tiltHint(s)} Check the red plane in the view.</div></div>` : ''}`;
+  const keep = `<div class="f">Keep<span class="seg">${['below', 'above', 'both'].map((k) => `<button data-act="slice-keep" data-v="${k}" class="${s.keep === k ? 'on' : ''}">${k === 'both' ? 'Both' : KEEP_NAMES[s.axis][k]}</button>`).join('')}</span></div>
+    ${s.keep === 'both' ? `<div class="f">Move the two apart by<div class="row">${numField('slice-gap', round(toUnits(s.gap, u), 2), u)}</div></div>` : ''}
+    <label class="chk"><input type="checkbox" data-field="slice-cap" ${s.cap ? 'checked' : ''}>Close the cut (along the wall on a hollow shell)</label>`;
+  const keepName = s.keep === 'both' ? 'both' : KEEP_NAMES[s.axis][s.keep]?.toLowerCase();
+  return `${head(editing ? 'Change slice step' : 'Slice', 'Cut the model with a flat plane and keep one side, or both to print in two.')}
+    ${S('plane', 'Plane', `${AXIS_NAMES[s.axis].toLowerCase()}${s.tilt ? ` · ${s.tilt}°` : ''}`, plane)}
+    ${S('keep', 'Keep', keepName ?? '', keep, { open: true })}
+    ${s.keep === 'both' ? S('glue', 'Glue tabs', glueSum('slice'), glueSection('slice', [['below', KEEP_NAMES[s.axis].below], ['above', KEEP_NAMES[s.axis].above]], editing ? null : glueNow('slice')), { open: !!glueOf('slice') }) : ''}
+    <div class="row"><button class="btn primary sm" data-act="slice-apply">${editing ? 'Update step' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">The cut is closed, so a hollow shell\'s wall stays solid between its skins.</div>')}`;
 }
 
 function panelSelect() {
   const tools = [['brush', 'Brush'], ['lasso', 'Lasso'], ['connected', 'Connected']];
   const pointer = tools.some(([t]) => t === ui.pointer) ? ui.pointer : null;
-  return `${head('Select', 'Pick a selection tool, then work on the car with the left mouse button. Shift adds, Alt takes away.')}
-    <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
-    ${ui.pointer === 'brush' ? `<div class="f">Brush size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, project.units, 1)}</span></div></div>` : ''}
+  const tool = `${ui.pointer === 'brush' ? `<div class="f">Brush size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, project.units, 1)}</span></div></div>` : ''}
     ${ui.pointer === 'connected' ? '' : `<label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly[ui.pointer] ? 'checked' : ''}>Only surfaces facing me</label>`}
-    <div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="muted" style="font-size:12px">triangles selected${project.mirror ? ', mirrored across the centre line' : ''}</div></div>
+    <div class="hint">Shift adds, Alt takes away.</div>`;
+  const selection = `<div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="hint">triangles selected${project.mirror ? ', mirrored across the centre line' : ''}</div></div>
     <div class="row"><button class="btn sm" data-act="sel-clear">Clear</button><button class="btn sm" data-act="sel-invert">Invert</button></div>
+    <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>`;
+  return `${head('Select', 'Pick a selection tool, then work on the car with the left mouse button.')}
+    <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
+    ${S('tool', 'Tool', pointer ? tools.find(([t]) => t === pointer)[1].toLowerCase() : '', tool)}
+    ${S('selection', 'Selection', '', selection, { open: true })}
+    ${project.protect !== false ? '<div class="hint">Protect the outside is on: only the inside of the body can be selected.</div>' : ''}
     <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Delete, leave open</button>
       <button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount ? '' : ' disabled'}>Delete and patch</button></div>
-    <div class="muted" style="font-size:12px">Patching closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</div>
-    <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>
-    ${project.protect !== false ? '<div class="muted" style="font-size:12px">Protect the outside is on: only the inside of the body can be selected.</div>' : ''}`;
+    ${about('<div class="hint">Patching closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</div>')}`;
 }
 
 function panelMeasure() {
@@ -1058,13 +1118,12 @@ function panelMeasure() {
     const d = m.length === 2 ? m[0].point.distanceTo(m[1].point) : null;
     body = d == null
       ? `<div class="note">Click two points on the car.${m.length === 1 ? ' Now click the second point.' : ''}</div>`
-      : `<div><div class="big-num">${fmtLen(d, u)}</div><div class="muted" style="font-size:12px">straight line between the two points</div></div>
-         <div class="hr"></div>
-         <div class="f">Set the scale from this distance<div class="muted" style="font-weight:400;font-size:12px">If you know how long this should be, Anvil scales the whole body to match.</div>
-         <div class="row">It should be ${numField('measure-real', '', u)}<button class="btn sm" data-act="measure-scale">Scale</button></div></div>`;
+      : `<div><div class="big-num">${fmtLen(d, u)}</div><div class="hint">straight line between the two points</div></div>
+         ${S('scale', 'Set the scale from this distance', '', `<div class="hint">If you know how long this should be, Anvil scales the whole body to match.</div>
+         <div class="row">It should be ${numField('measure-real', '', u)}<button class="btn sm" data-act="measure-scale">Scale</button></div>`)}`;
   } else {
     body = m.wall
-      ? `<div><div class="big-num">${fmtLen(m.wall, u)}</div><div class="muted" style="font-size:12px">wall thickness at the point you clicked</div></div>`
+      ? `<div><div class="big-num">${fmtLen(m.wall, u)}</div><div class="hint">wall thickness at the point you clicked</div></div>`
       : m.wallMiss
         ? '<div class="note warn">No inner surface found there: the model is solid or open at that point.</div>'
         : '<div class="note">Click anywhere on the body to measure its wall.</div>';
@@ -1158,7 +1217,8 @@ function panelCheck() {
   if (c.smallHoles) rows.push(row(false, `${c.smallHoles} small holes`, '', 'Light fix closes them'));
   if (bigParts.length > 1) rows.push(row(false, `${bigParts.length} separate parts`, 'Choose which to keep under Parts', '<button class="btn sm ghost" data-act="tool" data-v="parts">Parts</button>'));
   if (openings) rows.push(row(true, `${openings} opening${openings > 1 ? 's' : ''}`, 'Such as the underside and the windows', '<button class="btn sm ghost" data-act="tool" data-v="openings">Show</button>'));
-  if (!rows.some((r) => r.includes('"ico wa"'))) rows.unshift(row(true, 'No faults', 'Every edge is shared by exactly two triangles', ''));
+  const faults = rows.filter((r) => r.includes('"ico wa"')).length;
+  if (!faults) rows.unshift(row(true, 'No faults', 'Every edge is shared by exactly two triangles', ''));
   const fixable = c.specks + broken + c.crowded + c.flipped + c.insideOutParts + c.smallHoles > 0;
   let expect;
   if (c.kind === 'skin')
@@ -1174,11 +1234,12 @@ function panelCheck() {
       : c.triangles > 1_000_000 && !project.steps.some((s) => s.type === 'reduce')
         ? '<div class="note warn">Over a million triangles: every step will be slow. A printer cannot show that much detail at slot car size, so <button class="btn sm ghost" data-act="final-go" data-v="reduce">Reduce</button> it first.</div>'
         : '';
-  return `${head('Check', `${c.triangles.toLocaleString()} triangles`)}
-    <div class="kinds">${KINDS.map(([k, n, d]) => `<div class="kind${c.kind === k ? ' on' : ''}"><b>${n}</b>${d}</div>`).join('')}</div>
+  const kind = `<div class="kinds">${KINDS.map(([k, n, d]) => `<div class="kind${c.kind === k ? ' on' : ''}"><b>${n}</b>${d}</div>`).join('')}</div>
     <div class="verdict">${VERDICT[c.kind]}</div>
-    ${c.kind === 'shell' && c.wall ? `<div class="muted" style="margin-top:-6px">Walls about ${fmtLen(c.wall, u)} thick. To slice it closed all the way across, <button class="btn sm ghost" data-act="final-go" data-v="solid">make it solid</button> first.</div>` : ''}
-    <div class="crows">${rows.join('')}</div>
+    ${c.kind === 'shell' && c.wall ? `<div class="hint">Walls about ${fmtLen(c.wall, u)} thick. To slice it closed all the way across, <button class="btn sm ghost" data-act="final-go" data-v="solid">make it solid</button> first.</div>` : ''}`;
+  return `${head('Check', `${c.triangles.toLocaleString()} triangles`)}
+    ${S('kind', 'Kind', KINDS.find(([k]) => k === c.kind)?.[1].toLowerCase() ?? '', kind)}
+    ${S('faults', 'Faults', faults ? `${faults} found` : 'none', `<div class="crows">${rows.join('')}</div>`, { open: true })}
     ${expect}${coarse}
     ${fixable ? '<div class="row"><button class="btn primary sm" data-act="fix-now">' + icon('wrench') + 'Light fix</button><button class="btn ghost sm" data-act="tool" data-v="fix">Choose what to fix</button></div>' : ''}`;
 }
@@ -1203,11 +1264,11 @@ function panelFix(editing) {
   const n = (k) => (c ? ` <span class="muted">(${c[k].toLocaleString()} found)</span>` : '');
   const opt = (key, label, count) => `<label class="chk"><input type="checkbox" data-field="fix-${key}" ${o[key] ? 'checked' : ''}>${label}${count ?? ''}</label>`;
   return `${head(editing ? 'Change light fix' : 'Light fix', 'Cleans up faults without moving the surface you see.')}
-    ${opt('specks', 'Remove specks', n('specks'))}
+    ${S('fix', 'What to fix', '', `${opt('specks', 'Remove specks', n('specks'))}
     ${opt('clean', 'Remove broken and doubled triangles', c ? ` <span class="muted">(${(c.collapsed + c.doubled).toLocaleString()} found)</span>` : '')}
     ${opt('untangle', 'Untangle surfaces that touch', n('crowded'))}
     ${opt('winding', 'Turn inside-out areas round', n('flipped'))}
-    ${opt('holes', 'Close small holes', n('smallHoles'))}
+    ${opt('holes', 'Close small holes', n('smallHoles'))}`)}
     <div class="row"><button class="btn primary sm" data-act="fix-apply">${editing ? 'Update step' : 'Fix'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
 }
 
@@ -1227,10 +1288,10 @@ function panelParts() {
         <span><b>${name}</b><small>${p.triangles.toLocaleString()} triangles · ${p.size.map((s) => fmtLen(s, u, 1)).join(' × ')}</small></span></label>`;
     })
     .join('');
-  const more = c.parts.length > 60 ? `<div class="muted" style="font-size:12px">And ${c.parts.length - 60} more small parts.</div>` : '';
+  const more = c.parts.length > 60 ? `<div class="hint">And ${c.parts.length - 60} more small parts.</div>` : '';
   return `${head('Parts', 'Tick the parts to keep. Point at a part to see it on the car.')}
-    <div class="plist">${rows}</div>${more}
-    <button class="btn primary sm" data-act="parts-apply"${ui.partsDrop.size ? '' : ' disabled'}>Remove ${ui.partsDrop.size} unticked part${ui.partsDrop.size === 1 ? '' : 's'}</button>`;
+    ${S('parts', 'Parts', `${c.parts.length - ui.partsDrop.size} of ${c.parts.length} kept`, `<div class="plist">${rows}</div>${more}`)}
+    <div class="row"><button class="btn primary sm" data-act="parts-apply"${ui.partsDrop.size ? '' : ' disabled'}>Remove ${ui.partsDrop.size} unticked part${ui.partsDrop.size === 1 ? '' : 's'}</button></div>`;
 }
 
 function panelOpenings(editing) {
@@ -1254,11 +1315,11 @@ function panelOpenings(editing) {
     .join('');
   const small = list.filter((o) => o.small).length;
   return `${head('Close openings', 'Tick the openings to close. They show in amber on the car; point at one to find it.')}
-    <div class="muted" style="font-size:12px">The underside and the windows of a body are openings too: leave those open.</div>
+    ${S('list', 'Openings', `${ui.closeLoops.size} of ${list.length} ticked`, `<div class="hint">The underside and the windows of a body are openings too: leave those open.</div>
     ${small ? `<button class="btn sm ghost" data-act="loops-small">Tick the ${small} small hole${small > 1 ? 's' : ''}</button>` : ''}
-    <div class="plist">${rows}</div>
-    <div class="f">Patch<span class="seg"><button data-act="fill-mode" data-v="smooth" class="${ui.fillMode === 'smooth' ? 'on' : ''}">Smooth</button><button data-act="fill-mode" data-v="flat" class="${ui.fillMode === 'flat' ? 'on' : ''}">Flat</button></span></div>
-    <button class="btn primary sm" data-act="fill-apply"${ui.closeLoops.size ? '' : ' disabled'}>Close ${ui.closeLoops.size || ''} opening${ui.closeLoops.size === 1 ? '' : 's'}</button>`;
+    <div class="plist">${rows}</div>`)}
+    ${S('patch', 'Patch', ui.fillMode, `<div class="f">Patch<span class="seg"><button data-act="fill-mode" data-v="smooth" class="${ui.fillMode === 'smooth' ? 'on' : ''}">Smooth</button><button data-act="fill-mode" data-v="flat" class="${ui.fillMode === 'flat' ? 'on' : ''}">Flat</button></span></div>`, { open: true })}
+    <div class="row"><button class="btn primary sm" data-act="fill-apply"${ui.closeLoops.size ? '' : ' disabled'}>Close ${ui.closeLoops.size || ''} opening${ui.closeLoops.size === 1 ? '' : 's'}</button></div>`;
 }
 
 // Make solid's flat bottom: 10% of the height above the lowest point, to start with.
@@ -1281,12 +1342,15 @@ function panelRebuild(editing) {
   const cell = rebuildCell(b ?? result.stats.bounds, ui.rebuild.detail);
   const info = editing && result.results.find((r) => r.id === editing.id)?.info;
   const names = { coarse: 'Coarse', normal: 'Normal', fine: 'Fine' };
-  return `${head(editing ? 'Change rebuild' : 'Rebuild', 'Makes the model again as one clean, closed piece: holes, overlapping parts, doubled and tangled triangles are gone. Overlapping parts merge into one. A hollow shell stays a shell.')}
-    <div class="f">Detail<span class="seg">${Object.keys(REBUILD_DETAIL).map((k) => `<button data-act="rebuild-detail" data-v="${k}" class="${ui.rebuild.detail === k ? 'on' : ''}">${names[k]}</button>`).join('')}</span>
-      <span class="muted" style="font-weight:400;font-size:12px">A ${fmtLen(cell, u, 2)} grid: detail finer than that softens, and walls need to be at least ${fmtLen(cell * 2.5, u, 1)} thick to come through. Finer takes longer: from a few seconds to half a minute.</span></div>
+  return `${head(editing ? 'Change rebuild' : 'Rebuild', 'Makes the model again as one clean, closed piece.')}
+    ${S('detail', 'Detail', `${names[ui.rebuild.detail].toLowerCase()} · ${fmtLen(cell, u, 2)} grid`, `<div class="f">Detail<span class="seg">${Object.keys(REBUILD_DETAIL).map((k) => `<button data-act="rebuild-detail" data-v="${k}" class="${ui.rebuild.detail === k ? 'on' : ''}">${names[k]}</button>`).join('')}</span>
+      <span class="hint">A ${fmtLen(cell, u, 2)} grid: detail finer than that softens, and walls need to be at least ${fmtLen(cell * 2.5, u, 1)} thick to come through. Finer takes longer: from a few seconds to half a minute.</span></div>`)}
     ${info ? `<div class="note">${info.triangles.toLocaleString()} triangles, on a ${fmtLen(info.cell, u, 2)} grid${info.specks ? `; ${info.specks} speck${info.specks === 1 ? '' : 's'} left out` : ''}.</div>` : ''}
-    ${editing ? '' : '<div class="note">It goes in right after Orient, Scale and the repair steps, so everything after works on the rebuilt model. The original stays under Look › Original.</div>'}
-    <div class="row"><button class="btn primary sm" data-act="rebuild-apply">${icon('rebuild')}${editing ? 'Update step' : 'Rebuild'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    <div class="row"><button class="btn primary sm" data-act="rebuild-apply">${icon('rebuild')}${editing ? 'Update step' : 'Rebuild'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about(
+      '<div class="hint">Holes, overlapping parts, doubled and tangled triangles are gone. Overlapping parts merge into one. A hollow shell stays a shell.</div>',
+      editing ? '' : '<div class="note">It goes in right after Orient, Scale and the repair steps, so everything after works on the rebuilt model. The original stays under Look › Original.</div>',
+    )}`;
 }
 
 function symOptions(editing) {
@@ -1315,13 +1379,14 @@ function panelSymmetry(editing) {
         ${off && Math.abs(o.at - r.best) > 0.005 ? `<button class="btn sm ghost" data-act="sym-best">Use the model's middle as the line</button>` : ''}`;
     }
   }
-  return `${head(editing ? 'Change symmetrize' : 'Symmetrize', 'Keep one side of the car and mirror it over the other, so both sides match exactly. Handy when one side is damaged or a little lopsided. The side that goes shows in red.')}
+  return `${head(editing ? 'Change symmetrize' : 'Symmetrize', 'Keep one side of the car and mirror it over the other, so both sides match exactly.')}
+    ${S('keep', 'Keep', `${o.keep} side`, `<div class="f">Keep<span class="seg"><button data-act="sym-keep" data-v="left" class="${o.keep === 'left' ? 'on' : ''}">Left side</button><button data-act="sym-keep" data-v="right" class="${o.keep === 'right' ? 'on' : ''}">Right side</button></span>
+      <span class="hint">Left and right as seen from the driver's seat. The side that goes shows in red.</span></div>`)}
+    ${S('line', 'Centre line', '', `<div class="f">Centre line<div class="row">${numField('sym-at', round(toUnits(o.at, u), 3), u)}</div></div>`, { open: true })}
     ${report}
-    <div class="f">Keep<span class="seg"><button data-act="sym-keep" data-v="left" class="${o.keep === 'left' ? 'on' : ''}">Left side</button><button data-act="sym-keep" data-v="right" class="${o.keep === 'right' ? 'on' : ''}">Right side</button></span>
-      <span class="muted" style="font-weight:400;font-size:12px">Left and right as seen from the driver's seat.</span></div>
-    <div class="f">Centre line<div class="row">${numField('sym-at', round(toUnits(o.at, u), 3), u)}</div></div>
-    ${!editing && result.stats.faultyEdges ? '<div class="muted" style="font-size:12px">Faults on the kept side are copied to the other side too: run Light fix or Rebuild first.</div>' : ''}
-    <div class="row"><button class="btn primary sm" data-act="sym-apply">${icon('mirror')}${editing ? 'Update step' : 'Symmetrize'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    ${!editing && result.stats.faultyEdges ? '<div class="hint">Faults on the kept side are copied to the other side too: run Light fix or Rebuild first.</div>' : ''}
+    <div class="row"><button class="btn primary sm" data-act="sym-apply">${icon('mirror')}${editing ? 'Update step' : 'Symmetrize'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">Handy when one side is damaged or a little lopsided.</div>')}`;
 }
 
 // The faces on the side that goes, for the red preview.
@@ -1350,26 +1415,32 @@ function panelSolid(editing) {
   }
   if (!editing) ui.solidFor = null;
   const u = project.units;
-  const intro = head(editing ? 'Change make solid' : 'Make solid', 'Turns a hollow shell into a solid: the inner skin goes and the windows and underside are closed. To make it a body again later, set a Floor line and Hollow it.');
-  const open = `<label class="chk"><input type="checkbox" data-field="solid-flat" ${ui.solid.flat ? 'checked' : ''}>Cut the underside off flat</label>
+  const intro = head(editing ? 'Change make solid' : 'Make solid', 'Turns a hollow shell into a solid.');
+  const how = about(
+    '<div class="hint">The inner skin goes and the windows and underside are closed. To make it a body again later, set a Floor line and Hollow it.</div>',
+    '<div class="hint">Cut the underside off flat here rather than with a slice afterwards: a slice through a closed-up underside cannot always close it again.</div>',
+  );
+  const open = S('bottom', 'Underside', ui.solid.flat ? 'flat' : 'walls down', `<label class="chk"><input type="checkbox" data-field="solid-flat" ${ui.solid.flat ? 'checked' : ''}>Cut the underside off flat</label>
     ${ui.solid.flat ? `<div class="f">Flat bottom at<div class="row">${numField('solid-bottom', round(toUnits(ui.solid.bottom, u), 3), u)}</div>
-      <div class="muted" style="font-weight:400;font-size:12px">Everything below this height goes, and the body is closed flat there, wheel arches included. Do this here rather than with a slice afterwards: a slice through a closed-up underside cannot always close it again.</div></div>`
-    : '<div class="muted" style="font-size:12px">The underside is closed with walls straight down from its edge to its lowest point.</div>'}`;
+      <div class="hint">Everything below this height goes, and the body is closed flat there, wheel arches included.</div></div>`
+    : '<div class="hint">The underside is closed with walls straight down from its edge to its lowest point.</div>'}`);
   if (editing) {
     const info = result.results.find((r) => r.id === editing.id)?.info;
     return `${intro}
-      ${info ? `<div class="note">${info.removed.toLocaleString()} triangles of inner skin removed${info.inside ? `, ${info.inside} loose piece${info.inside === 1 ? '' : 's'} inside` : ''}${info.closed ? `, ${info.closed} opening${info.closed === 1 ? '' : 's'} closed` : ''}.</div>` : ''}
       ${open}
-      <div class="row"><button class="btn primary sm" data-act="solid-apply">Update step</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
+      ${info ? `<div class="note">${info.removed.toLocaleString()} triangles of inner skin removed${info.inside ? `, ${info.inside} loose piece${info.inside === 1 ? '' : 's'} inside` : ''}${info.closed ? `, ${info.closed} opening${info.closed === 1 ? '' : 's'} closed` : ''}.</div>` : ''}
+      <div class="row"><button class="btn primary sm" data-act="solid-apply">Update step</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>
+      ${how}`;
   }
   const pv = lookup('solid');
   if (!pv) return `${intro}<div class="note">Finding the inner skin…</div>`;
   if (pv.error) return `${intro}<div class="note warn">${esc(pv.error)}</div>`;
   return `${intro}
+    ${open}
     <div class="note">The inner skin shown in red goes: ${pv.gone.toLocaleString()} triangles, ${Math.round(pv.share * 100)}% of the model. The wall was about ${fmtLen(pv.wall, project.units)} thick. Loose pieces left inside the body, such as seats, go too.</div>
     ${pv.share > 0.6 ? '<div class="note warn">That is more than half of the model. Check the red part is really the inside before going on.</div>' : ''}
-    ${open}
-    <div class="row"><button class="btn primary sm" data-act="solid-apply">${icon('solid')}Make solid</button></div>`;
+    <div class="row"><button class="btn primary sm" data-act="solid-apply">${icon('solid')}Make solid</button></div>
+    ${how}`;
 }
 
 let hoverLoop = null;
@@ -1400,15 +1471,15 @@ function panelScanSmooth(editing) {
   const o = scanOptions(editing),
     u = project.units;
   const done = editing && result.results.find((r) => r.id === editing.id)?.info;
-  return `${head(editing ? 'Change smooth scan' : 'Smooth scan', 'Takes the grain out of a scanned surface and straightens ragged rims around openings and cut edges. Creases and panel lines stay sharp, and the body does not shrink.')}
-    <div class="f">Strength<div class="row"><input type="range" data-field="scan-strength" min="1" max="10" step="1" value="${o.strength}"><span class="mono" id="scan-strength-val">${o.strength}</span></div></div>
+  return `${head(editing ? 'Change smooth scan' : 'Smooth scan', 'Takes the grain out of a scanned surface and straightens ragged rims.')}
+    ${S('surface', 'Surface', `strength ${o.strength} · at most ${fmtLen(o.tolerance, u)}`, `<div class="f">Strength<div class="row"><input type="range" data-field="scan-strength" min="1" max="10" step="1" value="${o.strength}"><span class="mono" id="scan-strength-val">${o.strength}</span></div></div>
     <div class="f">The surface may move at most<div class="row">${numField('scan-tol', round(toUnits(o.tolerance, u), 4), u)}</div>
-      <div class="muted" style="font-weight:400;font-size:12px">No point moves further than this, so the shape stays as it was. Raise it for coarser grain.</div></div>
-    <label class="chk"><input type="checkbox" data-field="scan-edges" ${o.edges ? 'checked' : ''}>Straighten ragged rims and edges</label>
-    ${o.edges ? `<div class="f">Rims and edges may move at most<div class="row">${numField('scan-rim', round(toUnits(o.rim, u), 4), u)}</div><div class="muted" style="font-weight:400;font-size:12px">A ragged rim waves further than the grain on a panel. The surface beside it follows, fading out.</div></div>` : ''}
+      <div class="hint">No point moves further than this, so the shape stays as it was. Raise it for coarser grain.</div></div>`)}
+    ${S('edges', 'Rims and edges', o.edges ? `at most ${fmtLen(o.rim, u)}` : 'off', `<label class="chk"><input type="checkbox" data-field="scan-edges" ${o.edges ? 'checked' : ''}>Straighten ragged rims and edges</label>
+    ${o.edges ? `<div class="f">Rims and edges may move at most<div class="row">${numField('scan-rim', round(toUnits(o.rim, u), 4), u)}</div><div class="hint">A ragged rim waves further than the grain on a panel. The surface beside it follows, fading out.</div></div>` : ''}`, { open: true })}
     ${done ? `<div class="note">${done.moved.toLocaleString()} points moved, on average ${fmtLen(done.mean, u, 3)}, at most ${fmtLen(done.most, u, 3)}${done.creasePoints ? `; ${done.creasePoints.toLocaleString()} points along rims and creases straightened` : ''}.</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="scan-apply">${icon('smooth')}${editing ? 'Update step' : 'Smooth scan'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    <div class="muted" style="font-size:12px">The step goes before Hollow and the fitted details, so walls and windows are made on the cleaned body. Compare with Original under Look.</div>`;
+    ${about('<div class="hint">Takes the grain out of a scanned surface and straightens ragged rims around openings and cut edges. Creases and panel lines stay sharp, and the body does not shrink.</div>', '<div class="hint">The step goes before Hollow and the fitted details, so walls and windows are made on the cleaned body. Compare with Original under Look.</div>')}`;
 }
 
 function panelReduce(editing) {
@@ -1421,12 +1492,13 @@ function panelReduce(editing) {
   const done = editing && result.results.find((r) => r.id === editing.id)?.info;
   const n = done ? done.before : result.stats.triangles,
     u = project.units;
-  return `${head(editing ? 'Change reduce step' : 'Reduce', 'Fewer triangles where the surface is flat, so heavy files stay quick. Openings keep their outline.')}
-    <div class="note">${done ? `Before this step: ${n.toLocaleString()} triangles. After: ${done.after.toLocaleString()}.` : `Now ${n.toLocaleString()} triangles.`}</div>
-    <div class="f">Keep<input type="range" data-field="reduce-keep-range" min="5" max="95" step="5" value="${ui.reduce.keep}"><span class="mono" id="reduce-keep-val" style="font-size:12px;font-weight:400">${ui.reduce.keep}% · about ${Math.round((n * ui.reduce.keep) / 100).toLocaleString()} triangles</span></div>
+  return `${head(editing ? 'Change reduce step' : 'Reduce', 'Fewer triangles where the surface is flat, so heavy files stay quick.')}
+    ${S('keep', 'Triangles', `keep ${ui.reduce.keep}% · at most ${fmtLen(reduceTolerance(), u)}`, `<div class="f">Keep<input type="range" data-field="reduce-keep-range" min="5" max="95" step="5" value="${ui.reduce.keep}"><span class="mono" id="reduce-keep-val" style="font-size:12px;font-weight:400">${ui.reduce.keep}% · about ${Math.round((n * ui.reduce.keep) / 100).toLocaleString()} triangles</span></div>
     <div class="f">The shape may move at most<div class="row">${numField('reduce-tol', round(toUnits(reduceTolerance(), u), 4), u)}</div>
-      <div class="muted" style="font-weight:400;font-size:12px">Anvil stops early rather than move the surface further than this.</div></div>
-    <div class="row"><button class="btn primary sm" data-act="reduce-apply">${editing ? 'Update step' : 'Reduce'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+      <div class="hint">Anvil stops early rather than move the surface further than this.</div></div>`)}
+    <div class="note">${done ? `Before this step: ${n.toLocaleString()} triangles. After: ${done.after.toLocaleString()}.` : `Now ${n.toLocaleString()} triangles.`}</div>
+    <div class="row"><button class="btn primary sm" data-act="reduce-apply">${editing ? 'Update step' : 'Reduce'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">Openings keep their outline.</div>')}`;
 }
 
 
@@ -1459,14 +1531,15 @@ function panelFloor(editing) {
   if (ui.floor.at == null || (!editing && (ui.floor.at < lo || ui.floor.at > hi))) ui.floor.at = round(lo + b.size[2] * 0.06, 2);
   const f = ui.floor;
   const pressed = f.mode === 'squish' && f.at > lo ? Math.round((1 - (f.blend) / (f.at + f.blend - lo)) * 100) : 0;
-  return `${head(editing ? 'Change floor line' : 'Floor line', 'Where the underside of the body ends. Below the line is opened up, so the body can sit over a chassis.')}
+  return `${head(editing ? 'Change floor line' : 'Floor line', 'Where the underside of the body ends.')}
     <span class="seg"><button data-act="floor-mode" data-v="cut" class="${f.mode === 'cut' ? 'on' : ''}">Cut</button><button data-act="floor-mode" data-v="squish" class="${f.mode === 'squish' ? 'on' : ''}">Squish</button></span>
-    <div class="muted" style="font-size:12px">${f.mode === 'cut' ? 'Removes everything below the line.' : 'Presses the lower body up onto the line, so sills and valances keep their shape. Only heights change; length and width stay exact.'}</div>
+    ${S('line', 'Floor line', `${fmtLen(f.at - lo, u)} up`, `<div class="hint">${f.mode === 'cut' ? 'Removes everything below the line.' : 'Presses the lower body up onto the line, so sills and valances keep their shape. Only heights change; length and width stay exact.'}</div>
     <div class="f">Floor line at<input type="range" data-field="floor-range" min="${lo}" max="${hi}" step="${(hi - lo) / 400}" value="${f.at}">
-      <div class="row">${numField('floor-at', round(toUnits(f.at, u)), u)}<span class="muted">above the lowest point: ${fmtLen(f.at - lo, u)}</span></div></div>
-    ${f.mode === 'squish' ? `<div class="f">Squish reaches up<div class="row">${numField('floor-blend', round(toUnits(f.blend, u)), u)}</div>
-      <div class="muted" style="font-weight:400;font-size:12px">The zone above the line that is pressed together: ${pressed}% shorter.${pressed > 40 ? ' That is a lot: details there will look squashed.' : ''}</div></div>` : ''}
-    <div class="row"><button class="btn primary sm" data-act="floor-apply">${editing ? 'Update step' : f.mode === 'cut' ? 'Cut' : 'Squish'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+      <div class="row">${numField('floor-at', round(toUnits(f.at, u)), u)}<span class="muted">above the lowest point: ${fmtLen(f.at - lo, u)}</span></div></div>`)}
+    ${f.mode === 'squish' ? S('squish', 'Squish', `${fmtLen(f.blend, u)} · ${pressed}% shorter`, `<div class="f">Squish reaches up<div class="row">${numField('floor-blend', round(toUnits(f.blend, u)), u)}</div>
+      <div class="hint">The zone above the line that is pressed together: ${pressed}% shorter.${pressed > 40 ? ' That is a lot: details there will look squashed.' : ''}</div></div>`, { open: true }) : ''}
+    <div class="row"><button class="btn primary sm" data-act="floor-apply">${editing ? 'Update step' : f.mode === 'cut' ? 'Cut' : 'Squish'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">Below the line is opened up, so the body can sit over a chassis.</div>')}`;
 }
 
 const hollowStep = () => [...project.steps].reverse().find((s) => s.type === 'hollow' && s.enabled);
@@ -1497,17 +1570,16 @@ function panelHollow(editing) {
     u = project.units;
   const min = PRINT_WALLS[printOf().process].min;
   const check = lookups.check.token === buildToken ? lookups.check.value : null;
+  const p = printOf();
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'Builds an even wall inwards from the outside. The outside does not move.')}
-    ${printSettings()}
-    <div class="f">Wall<div class="row">${numField('hollow-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
+    ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
+    ${S('wall', 'Wall', `${fmtLen(o.wall, u)}${o.clean ? ' · cleaned out' : ''}`, `<div class="f">Wall<div class="row">${numField('hollow-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
-    <label class="chk"><input type="checkbox" data-act="clean-toggle" ${o.clean ? 'checked' : ''}>Clean out the inside</label>
-    <div class="muted" style="font-weight:400;font-size:12px;margin-top:-4px">Everything that is not the outside goes: seats, a dashboard, an old inner wall, closed wheel arches, a floor. The car is shrunk by the wall and all inside it, and straight below it, is cut away, so you get an empty shell, open underneath.</div>
-    <label class="chk"><input type="checkbox" data-act="top-toggle" ${o.lighten ? 'checked' : ''}>Lighten the top</label>
-    ${o.lighten ? `<div class="f">Wall at the roof<div class="row">${numField('hollow-top', round(toUnits(o.top, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.top)}</span></div>
-      <div class="muted" style="font-weight:400;font-size:12px">The wall thins evenly from the sills (${fmtLen(o.wall, u)}) up to the roof. Less weight up high.</div></div>` : ''}
-    ${check?.kind === 'shell' || !check ? '<div class="muted" style="font-size:12px">If the model is already hollow, its old inside wall is replaced by the new one.</div>' : ''}
-    <div class="row"><button class="btn primary sm" data-act="hollow-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    <label class="chk"><input type="checkbox" data-act="clean-toggle" ${o.clean ? 'checked' : ''}>Clean out the inside</label>`, { open: true })}
+    ${S('top', 'Lighten the top', o.lighten ? `${fmtLen(o.top, u)} at the roof` : 'off', o.lighten ? `<div class="f">Wall at the roof<div class="row">${numField('hollow-top', round(toUnits(o.top, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.top)}</span></div>
+      <div class="hint">The wall thins evenly from the sills (${fmtLen(o.wall, u)}) up to the roof. Less weight up high.</div></div>` : '', { sw: { on: o.lighten, act: 'top-toggle' } })}
+    <div class="row"><button class="btn primary sm" data-act="hollow-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint"><b>Clean out the inside.</b> Everything that is not the outside goes: seats, a dashboard, an old inner wall, closed wheel arches, a floor. The car is shrunk by the wall and all inside it, and straight below it, is cut away, so you get an empty shell, open underneath.</div>', check?.kind === 'shell' || !check ? '<div class="hint">If the model is already hollow, its old inside wall is replaced by the new one.</div>' : '')}`;
 }
 
 function paintRadius() {
@@ -1525,12 +1597,13 @@ function panelPaint() {
   const d = PRINT_WALLS[printOf().process];
   if (ui.paint.wall == null) ui.paint.wall = snapWall(ui.paint.dir === 'thinner' ? d.min : step.params.wall * 1.5);
   const n = step.params.strokes?.length ?? 0;
-  return `${head('Paint thickness', 'Paint on the car with the left mouse button. Only the inside moves. Each stroke rebuilds the wall.')}
+  return `${head('Paint thickness', 'Paint on the car with the left mouse button.')}
     <span class="seg"><button data-act="paint-dir" data-v="thinner" class="${ui.paint.dir === 'thinner' ? 'on' : ''}">Thinner</button><button data-act="paint-dir" data-v="thicker" class="${ui.paint.dir === 'thicker' ? 'on' : ''}">Thicker</button></span>
-    <div class="f">Paint the wall to<div class="row">${numField('paint-wall', round(toUnits(ui.paint.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(ui.paint.wall)}</span></div></div>
-    <div class="f">Brush size<div class="row"><input type="range" data-field="paint-radius" min="1" max="${round(Math.hypot(...result.stats.bounds.size) * 0.2, 0)}" step="0.5" value="${paintRadius()}"><span class="mono" id="paint-radius-val">${fmtLen(paintRadius(), u, 1)}</span></div></div>
-    <div class="row"><span class="muted" style="font-size:12px">${n} painted spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="paint-clear">Clear painting</button>' : ''}</div>
-    ${ui.pointer === 'paint' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="paint">' + icon('brush') + 'Start painting</button>'}`;
+    ${S('brush', 'Brush', `${fmtLen(ui.paint.wall, u)} wall · ${fmtLen(paintRadius(), u, 1)} brush`, `<div class="f">Paint the wall to<div class="row">${numField('paint-wall', round(toUnits(ui.paint.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(ui.paint.wall)}</span></div></div>
+    <div class="f">Brush size<div class="row"><input type="range" data-field="paint-radius" min="1" max="${round(Math.hypot(...result.stats.bounds.size) * 0.2, 0)}" step="0.5" value="${paintRadius()}"><span class="mono" id="paint-radius-val">${fmtLen(paintRadius(), u, 1)}</span></div></div>`)}
+    <div class="row"><span class="hint">${n} painted spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="paint-clear">Clear painting</button>' : ''}</div>
+    ${ui.pointer === 'paint' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="paint">' + icon('brush') + 'Start painting</button>'}
+    ${about('<div class="hint">Only the inside moves. Each stroke rebuilds the wall.</div>')}`;
 }
 
 function paintAt(e, hit = viewport.pick(e)) {
@@ -1631,9 +1704,10 @@ function panelHammer(editing) {
     dollies = steps.reduce((n, s) => n + (s.params.dollies?.length ?? 0), 0);
   const diag = Math.hypot(...result.stats.bounds.size);
   const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
-  return `${head('Hammer', 'Tap or drag on the body with the left mouse button. Each blow moves the panel a little, most under the middle of the head.')}
+  const sum = [o.mode === 'hammer' ? (o.side === 'out' ? 'out' : 'in') : '', `${fmtLen(o.radius, u, 1)} head`, o.mode !== 'dolly' ? fmtLen(o.force, u, 2) : ''].filter(Boolean).join(' · ');
+  return `${head('Hammer', 'Tap or drag on the body with the left mouse button.')}
     <span class="seg"><button data-act="hammer-mode" data-v="hammer" class="${o.mode === 'hammer' ? 'on' : ''}">Hammer</button><button data-act="hammer-mode" data-v="dolly" class="${o.mode === 'dolly' ? 'on' : ''}">Dolly</button><button data-act="hammer-mode" data-v="planish" class="${o.mode === 'planish' ? 'on' : ''}">Planish</button></span>
-    <div class="muted" style="font-size:12px">${
+    ${S('head', 'Head', sum, `<div class="hint">${
       o.mode === 'hammer'
         ? 'Moves the panel out or in.'
         : o.mode === 'dolly'
@@ -1642,10 +1716,10 @@ function panelHammer(editing) {
     }</div>
     ${o.mode === 'hammer' ? `<div class="f">Hit<span class="seg"><button data-act="hammer-side" data-v="out" class="${o.side === 'out' ? 'on' : ''}">From behind: out</button><button data-act="hammer-side" data-v="in" class="${o.side === 'in' ? 'on' : ''}">From outside: in</button></span></div>` : ''}
     <div class="f">Head size<div class="row"><input type="range" data-field="hammer-radius" min="${round(diag * 0.01, 1)}" max="${round(diag * 0.2, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="hammer-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
-    ${o.mode !== 'dolly' ? `<div class="f">${o.mode === 'planish' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}
-    <div class="row"><span class="muted" style="font-size:12px">${blows} blow${blows === 1 ? '' : 's'}${dollies ? `, ${dollies} dolly spot${dollies === 1 ? '' : 's'}` : ''}${project.mirror ? ' · mirrored' : ''}</span>${dollies ? '<button class="btn sm ghost" data-act="dolly-clear">Clear dolly</button>' : ''}</div>
-    ${hollow ? '<div class="muted" style="font-size:12px">The hammer works on the outside before Hollow, so the wall is rebuilt evenly behind it. Each stroke rebuilds the body.</div>' : ''}
-    ${ui.pointer === 'hammer' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="hammer">' + icon('hammer') + 'Pick up the hammer</button>'}`;
+    ${o.mode !== 'dolly' ? `<div class="f">${o.mode === 'planish' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}`)}
+    <div class="row"><span class="hint">${blows} blow${blows === 1 ? '' : 's'}${dollies ? `, ${dollies} dolly spot${dollies === 1 ? '' : 's'}` : ''}${project.mirror ? ' · mirrored' : ''}</span>${dollies ? '<button class="btn sm ghost" data-act="dolly-clear">Clear dolly</button>' : ''}</div>
+    ${ui.pointer === 'hammer' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="hammer">' + icon('hammer') + 'Pick up the hammer</button>'}
+    ${about('<div class="hint">Each blow moves the panel a little, most under the middle of the head.</div>', hollow ? '<div class="hint">The hammer works on the outside before Hollow, so the wall is rebuilt evenly behind it. Each stroke rebuilds the body.</div>' : '')}`;
 }
 
 function hammerAt(e, hit = viewport.pick(e)) {
@@ -1943,18 +2017,20 @@ const chField = (path, value, unit = project.units) =>
 function panelChassis() {
   const c = project.chassis,
     u = project.units;
+  const libSum = () => (lib.list ? `${lib.list.length} saved` : '');
   if (!c) {
     const a = lookup('arches');
     return `${head('Chassis', 'The chassis the body goes on, shown as a blue ghost inside it. It is never exported.')}
       ${a ? `<div class="note">Anvil found ${a.arches.length === 2 ? `both wheel arches, ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart` : a.arches.length === 1 ? 'one wheel arch' : 'no wheel arches'}.</div>` : '<div class="muted">Looking for the wheel arches…</div>'}
       <button class="btn primary sm" data-act="chassis-new"${a ? '' : ' disabled'}>${icon('plus')}New chassis that fits</button>
-      <div class="muted" style="font-size:12px">Then type in your chassis's own numbers, or load its STL to see it inside the body.</div>
-      <div class="hr"></div>
-      ${libraryBox()}`;
+      <div class="hint">Then type in your chassis's own numbers, or load its STL to see it inside the body.</div>
+      ${S('library', 'Library', libSum(), libraryBox(), { open: true })}`;
   }
   const front = c.frontX - result.stats.bounds.min[0];
+  const hasStl = !!(c.stl && project.chassisMesh);
+  const parts = c.parts ?? [];
   return `${head('Chassis', 'Numbers of your chassis. The ghost and the fit check follow as you type.')}
-    <div class="f">Name<span class="num" style="width:100%"><input data-field="ch-name" type="text" value="${esc(c.name)}" style="font-family:var(--font-ui)"></span></div>
+    ${S('numbers', 'Chassis', `${esc(c.name)} · ${fmtLen(c.wheelbase, u, 1)}`, `<div class="f">Name<span class="num" style="width:100%"><input data-field="ch-name" type="text" value="${esc(c.name)}" style="font-family:var(--font-ui)"></span></div>
     <div class="g2">
       <span class="fx">Wheelbase${chField('rearAlong', c.wheelbase)}</span>
       <span class="fx">Front axle behind the nose${chField('frontFromNose', front)}</span>
@@ -1964,20 +2040,19 @@ function panelChassis() {
       <span class="fx">Deck height${chField('deck', c.deck)}</span>
       <span class="fx">Guide ahead of front axle${chField('guideAhead', c.guideAhead)}</span>
     </div>
-    <div class="row"><button class="btn sm ghost" data-act="tool" data-v="tyres">${icon('tyre')}Tyres</button><button class="btn sm ghost danger" data-act="chassis-remove">Remove chassis</button></div>
-    <div class="hr"></div>
-    <div class="f">Chassis STL${
-      c.stl && project.chassisMesh
-        ? `<div class="muted" style="font-weight:400;font-size:12px">${esc(c.stl.fileName)} · shown in the ghost. Put it where it sits on your car.</div>
+    <div class="row"><button class="btn sm ghost" data-act="tool" data-v="tyres">${icon('tyre')}Tyres</button><button class="btn sm ghost danger" data-act="chassis-remove">Remove chassis</button></div>`)}
+    ${S('stl', 'Chassis STL', hasStl ? esc(c.stl.fileName) : 'none', `${
+      hasStl
+        ? `<div class="hint">${esc(c.stl.fileName)} · shown in the ghost. Put it where it sits on your car.</div>
       <div class="g2"><span class="fx">Move along${chField('stl.along', c.stl.along ?? 0)}</span><span class="fx">Height above the track${chField('stl.height', c.stl.height ?? 0.5)}</span></div>
-      <div class="row"><button class="btn sm ghost" data-act="stl-flip">Turn it around</button><button class="btn sm ghost danger" data-act="stl-remove">Remove STL</button></div>
-      ${chassisPartsBox()}`
-        : `<div class="muted" style="font-weight:400;font-size:12px">Load your chassis's own STL to see the real chassis inside the body. The tyre numbers above stay in charge of the fit.</div>
+      <div class="row"><button class="btn sm ghost" data-act="stl-flip">Turn it around</button><button class="btn sm ghost danger" data-act="stl-remove">Remove STL</button></div>`
+        : `<div class="hint">Load your chassis's own STL to see the real chassis inside the body. The tyre numbers above stay in charge of the fit.</div>
       <div class="row"><button class="btn sm ghost" data-act="stl-load">${icon('open')}Load chassis STL</button></div>`
-    }</div>
-    <div class="hr"></div>
+    }`, { open: true })}
+    ${hasStl ? S('parts', 'Parts on the chassis', parts.length ? `${parts.filter((p) => p.on !== false).length} of ${parts.length} on` : 'none', chassisPartsBox(), { open: true }) : ''}
+    ${S('library', 'Library', libSum(), libraryBox())}
     <div class="row"><button class="btn sm primary" data-act="lib-save">${icon('save')}${c.libId ? 'Update in library' : 'Save to library'}</button>${c.libId ? '<button class="btn sm ghost" data-act="lib-save-new">Save as new</button>' : ''}<button class="btn sm ghost" data-act="chassis-share">${icon('export')}Share as a file</button></div>
-    ${libraryBox()}`;
+    ${about(hasStl && '<div class="hint"><b>Parts on the chassis.</b> Body posts, a motor bracket: parts that screw to this chassis. Anvil fits each one by its screw holes. Ticked parts are shown on the chassis and printed with it.</div>')}`;
 }
 
 // Parts screwed to the chassis (body posts, a motor bracket), kept with it.
@@ -1996,8 +2071,7 @@ function chassisPartsBox() {
     })
     .join('');
   const on = parts.filter((p) => p.on !== false).length;
-  return `<div class="hr"></div><div class="f">Parts on the chassis<div class="muted" style="font-weight:400;font-size:12px">Body posts, a motor bracket: parts that screw to this chassis. Anvil fits each one by its screw holes. Ticked parts are shown on the chassis and printed with it.</div></div>
-    ${rows}
+  return `${rows}
     <div class="row"><button class="btn sm ghost" data-act="cpart-add">${icon('plus')}Add parts</button><button class="btn sm" data-act="chassis-export">${icon('export')}Export chassis${on ? ` + ${on} part${on === 1 ? '' : 's'}` : ''}</button></div>`;
 }
 
@@ -2016,7 +2090,7 @@ function panelTyres() {
   if (!c) return panelChassis();
   const a = lookups.arches.token === buildToken ? lookups.arches.value : null;
   const r = a ? fitReport(c, a) : null;
-  const card = (key, label) => {
+  const card = (key) => {
     const t = c[key];
     const along = key === 'front' ? 0 : c.wheelbase;
     const note = r
@@ -2024,16 +2098,17 @@ function panelTyres() {
         ? `<span style="color:var(--warn)">Outer width ${fmtLen(r[key].outer * 2, u)} · ${fmtLen(r[key].stickOut, u)} outside the body</span>`
         : `Outer width ${fmtLen(r[key].outer * 2, u)} · ${fmtLen(-r[key].stickOut, u)} inside the body`
       : '';
-    return `<div class="pair"><div class="ph">${icon('tyre')}<b>${label}</b><span class="lock">mirrored</span></div>
-      <div class="g3"><span class="fx">Along (X)${key === 'front' ? `<span class="num" style="color:var(--muted)">0<small>start</small></span>` : chField('rearAlong', along)}</span>
+    return `<div class="g3"><span class="fx">Along (X)${key === 'front' ? `<span class="num" style="color:var(--muted)">0<small>start</small></span>` : chField('rearAlong', along)}</span>
         <span class="fx">In/out (Y)${chField(`${key}.inOut`, t.inOut)}</span>
         <span class="fx">Height (Z)<span class="num" style="color:var(--muted)">auto</span></span></div>
       <div class="g2"><span class="fx">Diameter${chField(`${key}.diameter`, t.diameter)}</span><span class="fx">Width${chField(`${key}.width`, t.width)}</span></div>
-      <span class="muted" style="font-size:11.5px">${note}</span></div>`;
+      <span class="muted" style="font-size:11.5px">${note}</span>`;
   };
-  return `${head('Tyres', 'Each pair moves together and stays mirrored. Along is measured from the front axle, so the rear pair\'s value is the wheelbase.')}
-    ${card('front', 'Front pair')}${card('rear', 'Rear pair')}
-    <div class="muted" style="font-size:12px">Wheelbase from the two pairs: <b style="color:var(--ink)">${fmtLen(c.wheelbase, u)}</b></div>`;
+  const sum = (key) => `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${r && r[key].stickOut > 0.05 ? ' · sticks out' : ''}`;
+  return `${head('Tyres', 'Each pair moves together and stays mirrored.')}
+    ${S('front', 'Front pair', sum('front'), card('front'))}${S('rear', 'Rear pair', sum('rear'), card('rear'), { open: true })}
+    <div class="muted" style="font-size:12px">Wheelbase from the two pairs: <b style="color:var(--ink)">${fmtLen(c.wheelbase, u)}</b></div>
+    ${about('<div class="hint">Along is measured from the front axle, so the rear pair\'s value is the wheelbase.</div>')}`;
 }
 
 // One plain sentence on the car about what does not fit, with the ways out.
@@ -2171,11 +2246,12 @@ function panelClearance(editing) {
     .join('');
   const g = guideZone(c, groundZ());
   return `${head('Clearance', `Shows in red where the body comes closer than the gap to the ${mesh ? 'chassis file' : 'deck'}, the tyres or the guide.`)}
-    ${r.error ? `<div class="note bad">${esc(r.error)}</div>` : r.parts.length ? rows : `<div class="note ok"><b>The body clears the chassis.</b><br>Tyres, guide and ${mesh ? 'chassis' : 'deck'} stay ${fmtLen(clearGap(), u)} or more away.</div>`}
-    <div class="g2"><span class="fx">Gap to keep${chField('gap', clearGap())}</span>
+    ${S('room', 'Room', `${fmtLen(clearGap(), u)} gap · guide ${fmtLen(g.r, u, 1)}`, `<div class="g2"><span class="fx">Gap to keep${chField('gap', clearGap())}</span>
       <span class="fx">Guide room round${chField('guideRadius', g.r)}</span>
-      <span class="fx">Guide room height${chField('guideHeight', g.top - groundZ())}</span></div>
-    <div class="muted" style="font-size:12px">${mesh ? 'Checked against your chassis STL.' : 'No chassis STL: checked against the deck from your numbers. Load the STL under Chassis to check the motor, gears and magnet too.'} Where the posts meet the chassis is left out.</div>`;
+      <span class="fx">Guide room height${chField('guideHeight', g.top - groundZ())}</span></div>`)}
+    ${r.error ? `<div class="note bad">${esc(r.error)}</div>` : r.parts.length ? rows : `<div class="note ok"><b>The body clears the chassis.</b><br>Tyres, guide and ${mesh ? 'chassis' : 'deck'} stay ${fmtLen(clearGap(), u)} or more away.</div>`}
+    <div class="hint">${mesh ? 'Checked against your chassis STL.' : 'No chassis STL: checked against the deck from your numbers. Load the STL under Chassis to check the motor, gears and magnet too.'}</div>
+    ${about('<div class="hint">Where the posts meet the chassis is left out.</div>')}`;
 }
 
 // ------------------------------------------------------------ stretch and arches
@@ -2220,16 +2296,15 @@ function panelStretch(editing) {
   const hasChassis = !!project.chassis;
   const showX = !editing || editing.params.axis === 'x',
     showY = !editing || editing.params.axis === 'y';
-  return `${head(editing ? 'Change stretch' : 'Stretch', 'Lengthen or shorten the body between the wheel arches, or make it wider. The arches keep their shape: they only move.')}
-    ${showX ? `<div class="f">Between the arches${a?.arches.length === 2 ? `<span class="muted" style="font-weight:400;font-size:12px">The arches are ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart.</span>` : '<span class="note warn" style="font-weight:400">Anvil needs to find both wheel arches to stretch between them.</span>'}
+  const by = (v) => (v ? `${v > 0 ? '+' : '−'}${fmtLen(Math.abs(v), u)}` : 'as it is');
+  return `${head(editing ? 'Change stretch' : 'Stretch', 'Lengthen or shorten the body between the wheel arches, or make it wider.')}
+    ${showX ? S('length', 'Between the arches', by(o.length), `<div class="f">Between the arches${a?.arches.length === 2 ? `<div class="hint">The arches are ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart.</div>` : '<div class="note warn" style="font-weight:400">Anvil needs to find both wheel arches to stretch between them.</div>'}
       <div class="row">Make it ${numField('st-length', round(toUnits(o.length, u), 3), u)} longer${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="x">Match the chassis</button>' : ''}</div>
-      <div class="muted" style="font-weight:400;font-size:12px">Use a minus number to shorten. Doors and windows in between get a little longer or shorter.</div>
-      <button class="btn primary sm" data-act="stretch-apply" data-v="x"${a?.arches.length === 2 ? '' : ' disabled'}>${editing ? 'Update step' : 'Stretch'}</button></div>` : ''}
-    ${showX && showY ? '<div class="hr"></div>' : ''}
-    ${showY ? `<div class="f">Across the car<span class="muted" style="font-weight:400;font-size:12px">The body is ${fmtLen(b.size[1], u)} wide.</span>
-      <div class="row">Make it ${numField('st-width', round(toUnits(o.width, u), 3), u)} wider${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="y">Fit the tyres</button>' : ''}</div>
-      <button class="btn primary sm" data-act="stretch-apply" data-v="y">${editing ? 'Update step' : 'Widen'}</button></div>` : ''}
-    ${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}`;
+      <div class="hint">Use a minus number to shorten. Doors and windows in between get a little longer or shorter.</div></div>`) : ''}
+    ${showY ? S('width', 'Across the car', by(o.width), `<div class="f">Across the car<div class="hint">The body is ${fmtLen(b.size[1], u)} wide.</div>
+      <div class="row">Make it ${numField('st-width', round(toUnits(o.width, u), 3), u)} wider${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="y">Fit the tyres</button>' : ''}</div></div>`, { open: true }) : ''}
+    <div class="row">${showX ? `<button class="btn primary sm" data-act="stretch-apply" data-v="x"${a?.arches.length === 2 ? '' : ' disabled'}>${editing ? 'Update step' : 'Stretch'}</button>` : ''}${showY ? `<button class="btn ${showX ? '' : 'primary '}sm" data-act="stretch-apply" data-v="y">${editing ? 'Update step' : 'Widen'}</button>` : ''}${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">The arches keep their shape: they only move.</div>')}`;
 }
 
 function archOptions() {
@@ -2257,14 +2332,13 @@ function panelArches(editing) {
       <div class="note">To cut differently, remove this step and cut again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
   const pick = (k, n) => `<label class="chk"><input type="checkbox" data-act="arch-pick" data-v="${k}" ${o[k] ? 'checked' : ''}>${n}</label>`;
   return `${head('Wheel arches', 'Cut the arches round your tyres, or flare them out with the hammer.')}
-    <div class="row">${pick('front', 'Front')}${pick('rear', 'Rear')}</div>
-    <div class="f">Cut round the tyres<div class="row">Gap round the tyre ${numField('ar-gap', round(toUnits(o.gap, u), 3), u)}</div>
-      <div class="muted" style="font-weight:400;font-size:12px">Removes the body inside a circle round each tyre, on both sides. Only makes the arches bigger, never smaller.</div>
-      <button class="btn primary sm" data-act="arch-cut">${icon('arch')}Cut arches</button></div>
-    <div class="hr"></div>
-    <div class="f">Flare out<div class="g2"><span class="fx">How far out${numField('ar-flare', round(toUnits(o.flare, u), 3), u)}</span><span class="fx">Hammer head${numField('ar-head', round(toUnits(o.head, u), 2), u)}</span></div>
-      <div class="muted" style="font-weight:400;font-size:12px">Hammers evenly along the arch edge from behind, on both sides. The blows go into the Hammer step, so you can take them back there.</div>
-      <button class="btn sm" data-act="arch-flare">${icon('hammer')}Flare arches</button></div>`;
+    ${S('which', 'Arches', ['front', 'rear'].filter((k) => o[k]).join(' and ') || 'none', `<div class="row">${pick('front', 'Front')}${pick('rear', 'Rear')}</div>`)}
+    ${S('cut', 'Cut round the tyres', `${fmtLen(o.gap, u)} gap`, `<div class="f">Cut round the tyres<div class="row">Gap round the tyre ${numField('ar-gap', round(toUnits(o.gap, u), 3), u)}</div>
+      <div class="hint">Removes the body inside a circle round each tyre, on both sides.</div></div>`, { open: true })}
+    ${S('flare', 'Flare out', `${fmtLen(o.flare, u)} out`, `<div class="f">Flare out<div class="g2"><span class="fx">How far out${numField('ar-flare', round(toUnits(o.flare, u), 3), u)}</span><span class="fx">Hammer head${numField('ar-head', round(toUnits(o.head, u), 2), u)}</span></div>
+      <div class="hint">Hammers evenly along the arch edge from behind, on both sides.</div></div>`, { open: true })}
+    <div class="row"><button class="btn primary sm" data-act="arch-cut">${icon('arch')}Cut arches</button><button class="btn sm" data-act="arch-flare">${icon('hammer')}Flare arches</button></div>
+    ${about('<div class="hint"><b>Cut arches.</b> Only makes the arches bigger, never smaller.</div>', '<div class="hint"><b>Flare arches.</b> The blows go into the Hammer step, so you can take them back there.</div>')}`;
 }
 
 // ------------------------------------------------------------ posts
@@ -2377,32 +2451,33 @@ function panelPosts(editing) {
   const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
   const placing = ui.pointer === 'post';
   const spots = chassisSpots();
-  return `${head('Posts', 'Posts hang from the inside of the body down to the chassis. Click on the body to place one; with Mirror on, the other side gets one too.')}
-    ${hollow ? '' : '<div class="muted" style="font-size:12px">Posts hang from the inside of the wall. If the body is still solid or its walls are too thick, run Shell › Hollow first.</div>'}
-    <div class="f">Post type<div class="row"><select data-field="post-type">${postTypes()
+  return `${head('Posts', 'Posts hang from the inside of the body down to the chassis.')}
+    ${hollow ? '' : '<div class="hint">Posts hang from the inside of the wall. If the body is still solid or its walls are too thick, run Shell › Hollow first.</div>'}
+    ${S('type', 'Post type', esc(t.name), `<div class="row"><select data-field="post-type">${postTypes()
       .map((x) => `<option value="${esc(x.id)}"${x.id === t.id ? ' selected' : ''}>${esc(x.name)}</option>`)
       .join('')}</select><button class="btn sm ghost" data-act="tool" data-v="posteditor">Edit</button></div>
-      <span class="muted" style="font-weight:400;font-size:12px">${fmtLen(t.outer, u, 1)} round, ${t.kind === 'socket' ? 'socket' : 'hole'} ${fmtLen(t.hole, u, 1)}${t.kind === 'screw' ? `, ${fmtLen(t.depth, u, 1)} deep` : ''}</span></div>
-    <div class="f">Length<span class="seg"><button data-act="post-fixed" data-v="0" class="${o.fixed ? '' : 'on'}">Automatic</button><button data-act="post-fixed" data-v="1" class="${o.fixed ? 'on' : ''}">Fixed length</button></span>
-      ${o.fixed ? `<div class="row">${numField('post-length', round(toUnits(o.length, u), 2), u)}</div><span class="muted" style="font-weight:400;font-size:12px">Longer than needed. A groove marks where to cut it at the chassis.</span>` : '<span class="muted" style="font-weight:400;font-size:12px">Each post reaches exactly from the chassis to the body.</span>'}</div>
-    ${c ? `<div class="f">Gap above the chassis deck<div class="row">${numField('post-float', round(toUnits(o.float, u), 2), u)}</div></div>` : `<div class="f">Bottom of the posts (height)<div class="row">${numField('post-base', round(toUnits(postBase(), u), 2), u)}</div><span class="muted" style="font-weight:400;font-size:12px">Set up a chassis and the posts stand on its deck.</span></div>`}
-    ${step && Math.abs(step.params.base - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="post">${icon('post')}Place posts</button>`}
-      ${spots.length ? `<button class="btn sm ghost" data-act="post-spots">Use the chassis's ${spots.length} spot${spots.length === 1 ? '' : 's'}</button>` : ''}</div>
-    ${placing ? '<div class="muted" style="font-size:12px">Click on the body. The Under and Top views make it easy to place them.</div>' : ''}
+      <div class="hint">${fmtLen(t.outer, u, 1)} round, ${t.kind === 'socket' ? 'socket' : 'hole'} ${fmtLen(t.hole, u, 1)}${t.kind === 'screw' ? `, ${fmtLen(t.depth, u, 1)} deep` : ''}</div>`)}
+    ${S('length', 'Length', o.fixed ? `fixed ${fmtLen(o.length, u, 1)}` : 'automatic', `<span class="seg"><button data-act="post-fixed" data-v="0" class="${o.fixed ? '' : 'on'}">Automatic</button><button data-act="post-fixed" data-v="1" class="${o.fixed ? 'on' : ''}">Fixed length</button></span>
+      ${o.fixed ? `<div class="row">${numField('post-length', round(toUnits(o.length, u), 2), u)}</div><div class="hint">Longer than needed. A groove marks where to cut it at the chassis.</div>` : '<div class="hint">Each post reaches exactly from the chassis to the body.</div>'}
+      ${c ? `<div class="f">Gap above the chassis deck<div class="row">${numField('post-float', round(toUnits(o.float, u), 2), u)}</div></div>` : `<div class="f">Bottom of the posts (height)<div class="row">${numField('post-base', round(toUnits(postBase(), u), 2), u)}</div><span class="hint">Set up a chassis and the posts stand on its deck.</span></div>`}`, { open: true })}
     ${
       posts.length
-        ? `<div class="f">${posts.length} post${posts.length === 1 ? '' : 's'}<div class="plist">${posts
+        ? S('list', 'Placed', `${posts.length} post${posts.length === 1 ? '' : 's'}`, `<div class="plist">${posts
             .map(
               (p, i) =>
                 `<div class="prow"><span><b>Post ${i + 1}</b><small>${fmtLen(p.x - (c ? c.frontX : result.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}</small></span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></div>`,
             )
-            .join('')}</div></div>
-      <div class="row"><button class="btn sm ghost danger" data-act="post-clear">Remove all</button>${c ? '<button class="btn sm ghost" data-act="post-save-spots">Keep these spots with the chassis</button>' : ''}</div>`
+            .join('')}</div>
+      <div class="row"><button class="btn sm ghost danger" data-act="post-clear">Remove all</button>${c ? '<button class="btn sm ghost" data-act="post-save-spots">Keep these spots with the chassis</button>' : ''}</div>`, { open: true })
         : ''
     }
+    ${step && Math.abs(step.params.base - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
-    ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}`;
+    ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
+    ${placing ? '<div class="hint">Click on the body. The Under and Top views make it easy to place them.</div>' : ''}
+    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="post">${icon('post')}Place posts</button>`}
+      ${spots.length ? `<button class="btn sm ghost" data-act="post-spots">Use the chassis's ${spots.length} spot${spots.length === 1 ? '' : 's'}</button>` : ''}</div>
+    ${about('<div class="hint">Click on the body to place one; with Mirror on, the other side gets one too.</div>')}`;
 }
 
 function postDraft() {
@@ -2420,18 +2495,18 @@ function panelPostEditor() {
   const wall = (d.outer - d.hole) / 2;
   const f = (k, label) => `<span class="fx">${label}${numField(`pe-${k}`, round(toUnits(d[k], u), 2), u)}</span>`;
   return `${head('Post editor', 'Make your own post type and keep it in your library: sized for your screws, brass tube or inserts.')}
-    <div class="f">Start from<select data-field="pe-from"><option value="">…</option>${postTypes()
+    ${S('type', 'Post type', `${esc(d.name)} · ${d.kind === 'socket' ? 'socket' : 'screw hole'}`, `<div class="f">Start from<select data-field="pe-from"><option value="">…</option>${postTypes()
       .map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`)
       .join('')}</select></div>
     <div class="f">Name<span class="num" style="width:100%"><input data-field="pe-name" type="text" value="${esc(d.name)}" style="font-family:var(--font-ui)"></span></div>
-    <span class="seg"><button data-act="pe-kind" data-v="screw" class="${d.kind === 'screw' ? 'on' : ''}">Screw hole</button><button data-act="pe-kind" data-v="socket" class="${d.kind === 'socket' ? 'on' : ''}">Socket (tube, insert)</button></span>
-    <div class="g2">${f('outer', 'Post diameter')}${f('hole', d.kind === 'socket' ? 'Socket diameter' : 'Hole diameter')}${d.kind === 'screw' ? f('depth', 'Hole depth') : ''}${f('fillet', 'Flare at the top')}</div>
+    <span class="seg"><button data-act="pe-kind" data-v="screw" class="${d.kind === 'screw' ? 'on' : ''}">Screw hole</button><button data-act="pe-kind" data-v="socket" class="${d.kind === 'socket' ? 'on' : ''}">Socket (tube, insert)</button></span>`)}
+    ${S('size', 'Size', `${fmtLen(d.outer, u, 1)} round · ${d.kind === 'socket' ? 'socket' : 'hole'} ${fmtLen(d.hole, u, 1)}`, `<div class="g2">${f('outer', 'Post diameter')}${f('hole', d.kind === 'socket' ? 'Socket diameter' : 'Hole diameter')}${d.kind === 'screw' ? f('depth', 'Hole depth') : ''}${f('fillet', 'Flare at the top')}</div>`, { open: true })}
+    ${S('test', 'Print a test first', '', `<div class="hint">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube.</div>
+      <div class="g2"><span class="fx">Wall${numField('pt-wall', round(toUnits(ui.postTest.wall, u), 2), u)}</span><span class="fx">Post length${numField('pt-length', round(toUnits(ui.postTest.length, u), 2), u)}</span></div>
+      <div class="row"><button class="btn sm" data-act="pe-fit">${icon('export')}Fit test piece</button><button class="btn sm ghost" data-act="pe-loose">${icon('export')}Loose post</button></div>`)}
     <div class="note${wall < 0.8 ? ' warn' : ''}">Post wall round the hole: ${fmtLen(wall, u)}${wall < 0.8 ? '. Thin: it may split when the screw goes in.' : ''}</div>
     <div class="row"><button class="btn sm primary" data-act="pe-save">${icon('save')}${d.id ? 'Update in library' : 'Save to library'}</button>${d.id ? '<button class="btn sm ghost" data-act="pe-save-new">Save as new</button><button class="btn sm ghost danger" data-act="pe-delete">Delete</button>' : ''}</div>
-    <div class="hr"></div>
-    <div class="f">Print a test first<span class="muted" style="font-weight:400;font-size:12px">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube. Each test piece is exported on its own, never with the body.</span>
-      <div class="g2"><span class="fx">Wall${numField('pt-wall', round(toUnits(ui.postTest.wall, u), 2), u)}</span><span class="fx">Post length${numField('pt-length', round(toUnits(ui.postTest.length, u), 2), u)}</span></div>
-      <div class="row"><button class="btn sm" data-act="pe-fit">${icon('export')}Fit test piece</button><button class="btn sm ghost" data-act="pe-loose">${icon('export')}Loose post</button></div></div>`;
+    ${about('<div class="hint">Each test piece is exported on its own, never with the body.</div>')}`;
 }
 
 // ------------------------------------------------------------ fine detail
@@ -2472,15 +2547,16 @@ function panelLines(editing) {
     u = project.units;
   const g = editing ? null : groovesNow();
   const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
-  return `${head(editing ? 'Change panel lines' : 'Panel lines', 'Shallow panel lines vanish when printed small. Anvil finds the narrow grooves on the outside and makes them deeper. The grooves it found show in red.')}
-    ${editing ? '' : g ? `<div class="note">${g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>` : '<div class="note">Looking for grooves…</div>'}
-    <div class="g2"><span class="fx">Make them deep${numField('pl-depth', round(toUnits(o.depth, u), 2), u)}</span>
-      <span class="fx">Lines up to wide${numField('pl-width', round(toUnits(o.radius * 2, u), 2), u)}</span>
+  return `${head(editing ? 'Change panel lines' : 'Panel lines', 'Anvil finds the narrow grooves on the outside and makes them deeper.')}
+    ${hollow ? '<div class="hint">The body is hollow already: deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</div>' : ''}
+    ${S('depth', 'Depth', `${fmtLen(o.depth, u, 2)} deep`, `<div class="g2"><span class="fx">Make them deep${numField('pl-depth', round(toUnits(o.depth, u), 2), u)}</span></div>`)}
+    ${S('find', 'Which grooves', `up to ${fmtLen(o.radius * 2, u, 2)} wide${o.onlySel ? ' · selection' : ''}`, `<div class="g2"><span class="fx">Lines up to wide${numField('pl-width', round(toUnits(o.radius * 2, u), 2), u)}</span>
       <span class="fx">Grooves from deep${numField('pl-min', round(toUnits(o.min, u), 3), u)}</span></div>
-    <div class="muted" style="font-size:12px">Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
-    <label class="chk"><input type="checkbox" data-field="pl-sel" ${o.onlySel ? 'checked' : ''}${selectedCount || editing ? '' : ' disabled'}>Only in the selection${selectedCount ? ` (${selectedCount.toLocaleString()} triangles)` : ''}</label>
-    ${hollow ? '<div class="muted" style="font-size:12px">The body is hollow already: deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</div>' : ''}
-    <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    <div class="hint">Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
+    <label class="chk"><input type="checkbox" data-field="pl-sel" ${o.onlySel ? 'checked' : ''}${selectedCount || editing ? '' : ' disabled'}>Only in the selection${selectedCount ? ` (${selectedCount.toLocaleString()} triangles)` : ''}</label>`, { open: true })}
+    ${editing ? '' : g ? `<div class="note">${g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>` : '<div class="note">Looking for grooves…</div>'}
+    <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">Shallow panel lines vanish when printed small. Anvil finds the narrow grooves on the outside and makes them deeper. The grooves it found show in red.</div>')}`;
 }
 
 // Text: what to put on next, and the texts on the body.
@@ -2529,20 +2605,21 @@ function panelText(editing) {
     u = project.units;
   const texts = (editing ?? textStep())?.params.texts ?? [];
   const placing = ui.pointer === 'textplace';
-  return `${head('Text', 'Race numbers, names and letters, raised out of the body or cut into it, following its curve. Type the text, then click on the body where it goes.')}
-    <div class="f">Text<span class="num" style="width:100%"><input data-field="tx-value" type="text" value="${esc(o.value)}" style="font-family:var(--font-ui)"></span></div>
-    <div class="f">Font<select data-field="tx-font">${TEXT_FONTS.map((f) => `<option${f === o.font ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></div>
-    <span class="seg"><button data-act="tx-mode" data-v="raise" class="${o.mode === 'raise' ? 'on' : ''}">Raised</button><button data-act="tx-mode" data-v="cut" class="${o.mode === 'cut' ? 'on' : ''}">Cut in</button></span>
+  return `${head('Text', 'Race numbers, names and letters, raised out of the body or cut into it.')}
+    ${S('text', 'Text', `${esc(o.value)} · ${esc(o.font)}`, `<div class="f">Text<span class="num" style="width:100%"><input data-field="tx-value" type="text" value="${esc(o.value)}" style="font-family:var(--font-ui)"></span></div>
+    <div class="f">Font<select data-field="tx-font">${TEXT_FONTS.map((f) => `<option${f === o.font ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></div>`)}
+    ${S('letters', 'Letters', `${fmtLen(o.height, u, 1)} high · ${o.mode === 'cut' ? 'cut in' : 'raised'} ${fmtLen(o.depth, u, 2)}`, `<span class="seg"><button data-act="tx-mode" data-v="raise" class="${o.mode === 'raise' ? 'on' : ''}">Raised</button><button data-act="tx-mode" data-v="cut" class="${o.mode === 'cut' ? 'on' : ''}">Cut in</button></span>
     <div class="g2"><span class="fx">Height of the letters${numField('tx-height', round(toUnits(o.height, u), 2), u)}</span>
       <span class="fx">${o.mode === 'cut' ? 'Cut in by' : 'Stands out by'}${numField('tx-depth', round(toUnits(o.depth, u), 2), u)}</span>
       <span class="fx">Turned${numField('tx-angle', o.angle, '°')}</span></div>
-    <div class="muted" style="font-size:12px">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Cancel</button>' : `<button class="btn primary sm" data-act="pointer" data-v="textplace">${icon('text')}Place on the body</button>`}</div>
-    ${placing ? '<div class="note">Click on the body where the middle of the text goes.</div>' : ''}
-    ${texts.length ? `<div class="f">${texts.length} text${texts.length === 1 ? '' : 's'}<div class="plist">${texts
+    <div class="hint">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>`, { open: true })}
+    ${texts.length ? S('list', 'On the body', `${texts.length} text${texts.length === 1 ? '' : 's'}`, `<div class="plist">${texts
       .map((t, i) => `<div class="prow"><span><b>${esc(t.label)}</b><small>${esc(t.font)} · ${fmtLen(t.height, u, 1)} · ${t.mode === 'cut' ? 'cut in' : 'raised'} ${fmtLen(t.depth, u, 2)}${t.flip ? ' · other side' : ''}</small></span><button class="btn sm icon ghost" data-act="tx-remove" data-v="${i}" title="Remove this text">${icon('trash')}</button></div>`)
-      .join('')}</div></div>` : ''}
-    ${editing ? stepWarnings(editing) : ''}`;
+      .join('')}</div>`, { open: true }) : ''}
+    ${editing ? stepWarnings(editing) : ''}
+    ${placing ? '<div class="note">Click on the body where the middle of the text goes.</div>' : ''}
+    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Cancel</button>' : `<button class="btn primary sm" data-act="pointer" data-v="textplace">${icon('text')}Place on the body</button>`}</div>
+    ${about('<div class="hint">The text follows the curve of the body. Type the text, then click on the body where it goes.</div>')}`;
 }
 
 // ------------------------------------------------------------ variants
@@ -2553,18 +2630,20 @@ function panelVariants() {
   const states = new Map((result?.results ?? []).map((r) => [r.id, r]));
   const card = (v, i) => {
     const f = variantFactor(v);
-    return `<div class="pair"><div class="ph"><span class="num" style="width:100%"><input data-field="var-${i}-name" type="text" value="${esc(v.name)}" style="font-family:var(--font-ui)"></span><button class="btn sm icon ghost" data-act="var-remove" data-v="${i}" title="Remove this variant">${icon('trash')}</button></div>
-      <div class="row">Scale 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-from" type="number" min="1" step="any" value="${v.from ?? ''}"></span>`} → 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-to" type="number" min="1" step="any" value="${v.to ?? ''}"></span>`}<span class="muted" style="font-size:12px">${f === 1 ? 'same size' : `× ${round(f, 3)}`}</span></div>
-      ${optional.length ? `<div class="muted" style="font-size:12px">Leave out:</div>${optional
+    const left = optional.filter((s) => v.off?.includes(s.id)).length;
+    return S(`v${i}`, esc(v.name || `Variant ${i + 1}`), `1:${v.from ?? '–'} → 1:${v.to ?? '–'}${left ? ` · ${left} left out` : ''}`, `<div class="row"><span class="num" style="width:100%"><input data-field="var-${i}-name" type="text" value="${esc(v.name)}" style="font-family:var(--font-ui)"></span><button class="btn sm icon ghost" data-act="var-remove" data-v="${i}" title="Remove this variant">${icon('trash')}</button></div>
+      <div class="row">Scale 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-from" type="number" min="1" step="any" value="${v.from ?? ''}"></span>`} → 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-to" type="number" min="1" step="any" value="${v.to ?? ''}"></span>`}<span class="hint">${f === 1 ? 'same size' : `× ${round(f, 3)}`}</span></div>
+      ${optional.length ? `<div class="hint">Leave out:</div>${optional
         .map((s) => `<label class="chk"><input type="checkbox" data-field="var-${i}-off-${s.id}" ${v.off?.includes(s.id) ? 'checked' : ''}>${STEP_NAMES[s.type]}<span class="muted" style="font-size:11.5px">&nbsp;· ${stepDetail(s, states.get(s.id)?.info)}</span></label>`)
-        .join('')}` : ''}</div>`;
+        .join('')}` : ''}`, { open: true });
   };
   const scaled = vs.some((v) => variantFactor(v) !== 1);
-  return `${head('Variants', 'Other versions of this body, exported in one go: at another scale (1:32 → 1:24) and with or without parts such as the wing or the interior. Each comes out as its own STL file.')}
+  return `${head('Variants', 'Other versions of this body, exported in one go.')}
     ${vs.map(card).join('')}
     <div class="row"><button class="btn sm" data-act="var-add">${icon('plus')}Add a variant</button></div>
-    ${scaled ? `<div class="muted" style="font-size:12px">At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LED sockets, panel line depth and text height stay their real size.${project.chassis ? ' Posts and tabs stay where they are on the body: check they suit your chassis at that scale.' : ''}</div>` : ''}
-    <div class="row"><button class="btn primary sm" data-act="var-export"${vs.length && !ui.varBusy ? '' : ' disabled'}>${icon('export')}${ui.varBusy ? 'Exporting…' : `Export ${vs.length} variant${vs.length === 1 ? '' : 's'}`}</button></div>`;
+    ${scaled ? `<div class="hint">At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LED sockets, panel line depth and text height stay their real size.${project.chassis ? ' Posts and tabs stay where they are on the body: check they suit your chassis at that scale.' : ''}</div>` : ''}
+    <div class="row"><button class="btn primary sm" data-act="var-export"${vs.length && !ui.varBusy ? '' : ' disabled'}>${icon('export')}${ui.varBusy ? 'Exporting…' : `Export ${vs.length} variant${vs.length === 1 ? '' : 's'}`}</button></div>
+    ${about('<div class="hint">A variant can be at another scale (1:32 → 1:24) and with or without parts such as the wing or the interior. Each comes out as its own STL file.</div>')}`;
 }
 
 async function exportVariants() {
@@ -2623,19 +2702,22 @@ function panelLights(editing) {
   const lights = (editing ?? lightsStep())?.params.lights ?? [];
   const placing = ui.pointer === 'lightplace';
   const f = (key, label) => `<span class="fx">${label}${numField(`lt-${key}`, round(toUnits(o[key], u), 2), u)}</span>`;
-  return `${head('LED lights', 'Pockets for LEDs behind the headlights and taillights: a bore through the wall where the light shines out, and a socket inside that holds the LED straight. Click on a light to place one.')}
-    <div class="f">LED<span class="seg">${Object.entries(LED_SIZES).map(([k, s]) => `<button data-act="lt-size" data-v="${k}" class="${o.size === k ? 'on' : ''}">${s.name}</button>`).join('')}<button data-act="lt-size" data-v="own" class="${o.size === 'own' ? 'on' : ''}">Other</button></span></div>
-    <div class="g2">${f('d', 'LED diameter')}${f('length', 'LED length')}${f('clearance', 'Room round it')}${f('tube', 'Socket wall')}</div>
-    <div class="f">The light comes through<span class="seg"><button data-act="lt-mode" data-v="open" class="${o.mode === 'open' ? 'on' : ''}">An open hole</button><button data-act="lt-mode" data-v="window" class="${o.mode === 'window' ? 'on' : ''}">A thin window</button></span>
-      <span class="muted" style="font-weight:400;font-size:12px">${o.mode === 'open' ? 'Fill the hole with clear glue or a lens.' : 'A thin skin stays on the outside: print in clear or light resin so the light shows through.'}</span></div>
-    ${o.mode === 'window' ? `<div class="g2">${f('skin', 'Skin left on the outside')}</div>` : ''}
-    <div class="muted" style="font-size:12px">Place lights after Hollow: the socket goes on the inside of the finished wall. On a solid body the pocket is a blind hole as deep as the LED.${project.mirror ? ' Mirror is on: the other side gets one too.' : ''}</div>
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="lightplace">${icon('bulb')}Place lights</button>`}</div>
-    ${placing ? '<div class="note">Click on the middle of a headlight or taillight.</div>' : ''}
-    ${lights.length ? `<div class="f">${lights.length} light${lights.length === 1 ? '' : 's'}<div class="plist">${lights
+  return `${head('LED lights', 'Pockets for LEDs behind the headlights and taillights.')}
+    ${S('led', 'LED', `${o.size === 'own' ? 'Other' : LED_SIZES[o.size]?.name ?? ''} · ${fmtLen(o.d, u, 1)}`, `<span class="seg">${Object.entries(LED_SIZES).map(([k, s]) => `<button data-act="lt-size" data-v="${k}" class="${o.size === k ? 'on' : ''}">${s.name}</button>`).join('')}<button data-act="lt-size" data-v="own" class="${o.size === 'own' ? 'on' : ''}">Other</button></span>
+    <div class="g2">${f('d', 'LED diameter')}${f('length', 'LED length')}${f('clearance', 'Room round it')}${f('tube', 'Socket wall')}</div>`)}
+    ${S('light', 'The light comes through', o.mode === 'window' ? 'a thin window' : 'an open hole', `<span class="seg"><button data-act="lt-mode" data-v="open" class="${o.mode === 'open' ? 'on' : ''}">An open hole</button><button data-act="lt-mode" data-v="window" class="${o.mode === 'window' ? 'on' : ''}">A thin window</button></span>
+      <div class="hint">${o.mode === 'open' ? 'Fill the hole with clear glue or a lens.' : 'A thin skin stays on the outside: print in clear or light resin so the light shows through.'}</div>
+    ${o.mode === 'window' ? `<div class="g2">${f('skin', 'Skin left on the outside')}</div>` : ''}`, { open: true })}
+    ${lights.length ? S('list', 'Placed', `${lights.length} light${lights.length === 1 ? '' : 's'}`, `<div class="plist">${lights
       .map((l, i) => `<div class="prow"><span><b>Light ${i + 1}</b><small>${fmtLen(l.d, u, 1)} LED · ${l.mode === 'window' ? 'thin window' : 'open'} · ${l.at[0] < (result.stats.bounds.min[0] + result.stats.bounds.max[0]) / 2 ? 'front' : 'rear'}, ${l.at[1] > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="lt-remove" data-v="${i}" title="Remove this light">${icon('trash')}</button></div>`)
-      .join('')}</div></div>` : ''}
-    ${editing ? stepWarnings(editing) : lightsStep() ? stepWarnings(lightsStep()) : ''}`;
+      .join('')}</div>`, { open: true }) : ''}
+    ${editing ? stepWarnings(editing) : lightsStep() ? stepWarnings(lightsStep()) : ''}
+    ${placing ? '<div class="note">Click on the middle of a headlight or taillight.</div>' : ''}
+    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="lightplace">${icon('bulb')}Place lights</button>`}</div>
+    ${about(
+      '<div class="hint">Each pocket is a bore through the wall where the light shines out, and a socket inside that holds the LED straight. Click on a light to place one.</div>',
+      `<div class="hint">Place lights after Hollow: the socket goes on the inside of the finished wall. On a solid body the pocket is a blind hole as deep as the LED.${project.mirror ? ' Mirror is on: the other side gets one too.' : ''}</div>`,
+    )}`;
 }
 
 // ------------------------------------------------------------ interior
@@ -2690,20 +2772,22 @@ function panelInterior(editing) {
   const nose = result.stats.bounds.min[0];
   const f = (key, label, v = o[key], unit = u) => `<span class="fx">${label}${numField(`in-${key}`, unit === '%' ? Math.round(v * 100) : round(toUnits(v, u), 2), unit)}</span>`;
   const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled) || lookup('check')?.kind === 'shell';
-  return `${head(editing ? 'Change interior' : 'Interior', 'A flat tray in the cockpit, shaped to the inside of the side walls, with a driver and steering wheel if you like. It shows in amber before you add it.')}
+  const sideName = { left: 'left', centre: 'middle', right: 'right' }[o.side] ?? '';
+  return `${head(editing ? 'Change interior' : 'Interior', 'A flat tray in the cockpit, with a driver and steering wheel if you like.')}
     ${hollow ? '' : '<div class="note warn">The tray fits between the inside walls: run Shell › Hollow first.</div>'}
-    <div class="g2">${f('x0', 'Starts behind the nose', o.x0 - nose)}${f('x1', 'Ends behind the nose', o.x1 - nose)}${f('z', 'Height of the tray')}${f('thick', 'Thickness')}</div>
-    <div class="f">Fitting<span class="seg"><button data-act="in-mount" data-v="ledges" class="${o.mount === 'ledges' ? 'on' : ''}">Clip-in, its own print</button><button data-act="in-mount" data-v="joined" class="${o.mount === 'joined' ? 'on' : ''}">Joined to the body</button></span>
-      <span class="muted" style="font-weight:400;font-size:12px">${o.mount === 'ledges' ? 'Small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own.' : 'The tray reaches into the side walls and prints with the body.'}</span></div>
-    ${o.mount === 'ledges' ? `<div class="g2">${f('gap', 'Gap to the walls')}</div>` : ''}
-    <label class="chk"><input type="checkbox" data-field="in-driver" ${o.driver ? 'checked' : ''}>A driver</label>
+    ${S('tray', 'Tray', `${fmtLen(o.x1 - o.x0, u, 1)} long · ${fmtLen(o.thick, u, 1)} thick`, `<div class="g2">${f('x0', 'Starts behind the nose', o.x0 - nose)}${f('x1', 'Ends behind the nose', o.x1 - nose)}${f('z', 'Height of the tray')}${f('thick', 'Thickness')}</div>`)}
+    ${S('fit', 'Fitting', o.mount === 'ledges' ? 'clip-in' : 'joined', `<span class="seg"><button data-act="in-mount" data-v="ledges" class="${o.mount === 'ledges' ? 'on' : ''}">Clip-in, its own print</button><button data-act="in-mount" data-v="joined" class="${o.mount === 'joined' ? 'on' : ''}">Joined to the body</button></span>
+      <div class="hint">${o.mount === 'ledges' ? 'Small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own.' : 'The tray reaches into the side walls and prints with the body.'}</div>
+    ${o.mount === 'ledges' ? `<div class="g2">${f('gap', 'Gap to the walls')}</div>` : ''}`, { open: true })}
+    ${S('driver', 'Driver', o.driver ? `sits ${sideName}${o.wheel ? ' · wheel' : ''}` : 'none', `<label class="chk"><input type="checkbox" data-field="in-driver" ${o.driver ? 'checked' : ''}>A driver</label>
     ${o.driver ? `<div class="f">Sits<span class="seg">${[['left', 'Left'], ['centre', 'Middle'], ['right', 'Right']].map(([k, n]) => `<button data-act="in-side" data-v="${k}" class="${o.side === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>
       <div class="g2">${f('seat', 'Along the tray', o.seat, '%')}${f('helmet', 'Helmet size')}</div>
-      <label class="chk"><input type="checkbox" data-field="in-wheel" ${o.wheel ? 'checked' : ''}>Steering wheel</label>` : ''}
+      <label class="chk"><input type="checkbox" data-field="in-wheel" ${o.wheel ? 'checked' : ''}>Steering wheel</label>` : ''}`, { open: true })}
     ${pv?.error ? `<div class="note bad">${esc(pv.error)}</div>` : ''}
     ${(pv?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${editing ? stepWarnings(editing) : ''}
-    <div class="row"><button class="btn primary sm" data-act="in-apply"${pv?.error ? ' disabled' : ''}>${icon('seat')}${editing ? 'Update step' : 'Add the interior'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
+    <div class="row"><button class="btn primary sm" data-act="in-apply"${pv?.error ? ' disabled' : ''}>${icon('seat')}${editing ? 'Update step' : 'Add the interior'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">The tray is shaped to the inside of the side walls. It shows in amber before you add it.</div>')}`;
 }
 
 // ------------------------------------------------------------ tabs
@@ -2779,29 +2863,30 @@ function panelTabs(editing) {
   const k = o[o.kind];
   const f = (key, label) => `<span class="fx">${label}${numField(`tb-${o.kind}-${key}`, round(toUnits(k[key], u), 2), u)}</span>`;
   const c = project.chassis;
-  return `${head('Tabs', 'Tabs on the inside of the side walls that hold the body on the chassis. Click on the body where a tab goes; with Mirror on, the other side gets one too.')}
-    ${hollow ? '' : '<div class="muted" style="font-size:12px">Tabs hold on to the inside of the side wall. Run Shell › Hollow first.</div>'}
+  return `${head('Tabs', 'Tabs on the inside of the side walls that hold the body on the chassis.')}
+    ${hollow ? '' : '<div class="hint">Tabs hold on to the inside of the side wall. Run Shell › Hollow first.</div>'}
     <span class="seg"><button data-act="tab-kind" data-v="screw" class="${o.kind === 'screw' ? 'on' : ''}">Screw tab</button><button data-act="tab-kind" data-v="clip" class="${o.kind === 'clip' ? 'on' : ''}">Clip tab</button></span>
-    <div class="muted" style="font-size:12px">${o.kind === 'screw' ? `A flat tab sticking in from the wall at the height of the posts' bottom${c ? ' (on the chassis deck)' : ''}, with a hole for a screw from below.` : 'A tab down the wall with a hook at the bottom that snaps under the edge of the chassis. Flex the body sides to take it off.'}</div>
-    <div class="g2">${o.kind === 'screw' ? `${f('width', 'Width')}${f('reach', 'Reach in from the wall')}${f('thick', 'Thickness')}${f('hole', 'Hole')}${f('rib', 'Ribs above, high')}` : `${f('width', 'Width')}${f('height', 'Height above the hook')}${f('hook', 'Hook depth')}${f('hookHeight', 'Hook height')}${f('gap', 'Gap to the chassis edge')}`}</div>
-    ${o.kind === 'clip' ? `<div class="g2"><span class="fx">Chassis edge from the centre${numField('tb-edge', round(toUnits(o.edge ?? d.edge, u), 2), u)}</span><span class="fx">Underside of the chassis edge${numField('tb-catch', round(toUnits(o.catchZ ?? d.catchZ, u), 2), u)}</span></div>
-      <div class="muted" style="font-size:12px">${c ? 'Taken from your chassis to start with: measure yours and type over them.' : 'Set up a chassis and these follow its numbers.'}</div>` : ''}
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tab">${icon('tab')}Place ${o.kind === 'screw' ? 'screw tabs' : 'clips'}</button>`}
-      ${tabs.length ? '<button class="btn sm ghost" data-act="tab-follow">Rebuild with these sizes</button>' : ''}</div>
-    ${placing ? '<div class="muted" style="font-size:12px">Click on the side of the body where the tab goes. The Side and Under views make it easy.</div>' : ''}
+    ${S('size', o.kind === 'screw' ? 'Screw tab' : 'Clip tab', `${fmtLen(k.width, u, 1)} wide`, `<div class="hint">${o.kind === 'screw' ? `A flat tab sticking in from the wall at the height of the posts' bottom${c ? ' (on the chassis deck)' : ''}, with a hole for a screw from below.` : 'A tab down the wall with a hook at the bottom that snaps under the edge of the chassis. Flex the body sides to take it off.'}</div>
+    <div class="g2">${o.kind === 'screw' ? `${f('width', 'Width')}${f('reach', 'Reach in from the wall')}${f('thick', 'Thickness')}${f('hole', 'Hole')}${f('rib', 'Ribs above, high')}` : `${f('width', 'Width')}${f('height', 'Height above the hook')}${f('hook', 'Hook depth')}${f('hookHeight', 'Hook height')}${f('gap', 'Gap to the chassis edge')}`}</div>`)}
+    ${o.kind === 'clip' ? S('edge', 'Chassis edge', `${fmtLen(o.edge ?? d.edge, u, 1)} from the centre`, `<div class="g2"><span class="fx">Chassis edge from the centre${numField('tb-edge', round(toUnits(o.edge ?? d.edge, u), 2), u)}</span><span class="fx">Underside of the chassis edge${numField('tb-catch', round(toUnits(o.catchZ ?? d.catchZ, u), 2), u)}</span></div>
+      <div class="hint">${c ? 'Taken from your chassis to start with: measure yours and type over them.' : 'Set up a chassis and these follow its numbers.'}</div>`, { open: true }) : ''}
     ${
       tabs.length
-        ? `<div class="f">${tabs.length} tab${tabs.length === 1 ? '' : 's'}<div class="plist">${tabs
+        ? S('list', 'Placed', `${tabs.length} tab${tabs.length === 1 ? '' : 's'}`, `<div class="plist">${tabs
             .map(
               (t, i) =>
                 `<div class="prow"><span><b>${t.kind === 'screw' ? 'Screw tab' : 'Clip'} ${i + 1}</b><small>${fmtLen(t.x - (c ? c.frontX : result.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
             )
-            .join('')}</div></div>
-      <div class="row"><button class="btn sm ghost danger" data-act="tab-clear">Remove all</button></div>`
+            .join('')}</div>
+      <div class="row"><button class="btn sm ghost danger" data-act="tab-clear">Remove all</button></div>`, { open: true })
         : ''
     }
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
-    ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}`;
+    ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
+    ${placing ? '<div class="hint">Click on the side of the body where the tab goes. The Side and Under views make it easy.</div>' : ''}
+    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tab">${icon('tab')}Place ${o.kind === 'screw' ? 'screw tabs' : 'clips'}</button>`}
+      ${tabs.length ? '<button class="btn sm ghost" data-act="tab-follow">Rebuild with these sizes</button>' : ''}</div>
+    ${about('<div class="hint">Click on the body where a tab goes; with Mirror on, the other side gets one too.</div>')}`;
 }
 
 // ------------------------------------------------------------ windows
@@ -2927,18 +3012,20 @@ function panelWindows(editing) {
   const pillars = pillarWarnings(wins);
   const d = ui.win.draft;
   const drawing = ui.pointer === 'line';
+  // Drawing, changing or finding windows: the tool at work shows above the settings; else the buttons
+  // to start one go at the end.
   let tool = '';
   if (d)
     tool = `<div class="note">Click points round the window on the body; the line runs smoothly through them. Click the green first point (or Enter) to close it.<br><span class="muted">Ctrl-click a point for a sharp corner · drag a point to move it · Backspace takes the last one back · Esc stops.</span></div>
-      <div class="row"><button class="btn primary sm" data-act="win-finish"${d.points.length >= 3 ? '' : ' disabled'}>Close the outline</button><button class="btn sm ghost" data-act="win-cancel">Cancel</button><span class="muted" style="font-size:12px">${d.points.length} point${d.points.length === 1 ? '' : 's'}</span></div>`;
+      <div class="row"><button class="btn primary sm" data-act="win-finish"${d.points.length >= 3 ? '' : ' disabled'}>Close the outline</button><button class="btn sm ghost" data-act="win-cancel">Cancel</button><span class="hint">${d.points.length} point${d.points.length === 1 ? '' : 's'}</span></div>`;
   else if (ui.win.editing && activeWindow())
     tool = `<div class="note">Changing <b>${esc(activeWindow().name)}</b>: drag a point to move it, Shift-click on the body to add one, Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow().id] ?? []).length ? ' <b>Yellow spots</b>: the outline bends in sharply there, which a window seldom does: check them.' : ''}</div>
       ${ui.win.smooth ? `<div class="note">Click the first and the last point of the stretch to smooth: the points between go, and the line runs smoothly from one to the other.${ui.win.smooth.length ? ' Now the last one.' : ''}</div>` : ''}
       <div class="row"><button class="btn sm" data-act="win-done">Done</button><button class="btn sm ghost${ui.win.smooth ? ' on' : ''}" data-act="win-smooth">Smooth a stretch</button></div>`;
   else if (ui.trace) tool = traceTool();
-  else
-    tool = `<div class="row"><button class="btn primary sm" data-act="win-new">${icon('line')}Draw a window</button><button class="btn sm" data-act="win-trace">${icon('window')}Find windows</button></div>
-      <div class="muted" style="font-size:12px">Draw on the outside of the body. The side and front views make it easy; with Mirror on, side windows get their twin on the other side. Find windows traces the openings, glass parts and framed panes the model has; change the outlines after.</div>`;
+  const start = tool
+    ? ''
+    : `<div class="row"><button class="btn primary sm" data-act="win-new">${icon('line')}Draw a window</button><button class="btn sm" data-act="win-trace">${icon('window')}Find windows</button></div>`;
   const rows = wins
     .map(
       (w) => `<div class="prow${ui.win.editing === w.id ? ' cur' : ''}"><span><b>${esc(w.name)}</b><small>${w.points.length} points${w.mirror ? ' · both sides' : ''}${w.lens && windowState(w) === 'open' ? ' · lens' : ''}</small></span>
@@ -2956,22 +3043,40 @@ function panelWindows(editing) {
   const rebate = wins.some((w) => windowState(w) === 'open' && ['flush', 'setin'].includes(glassOf(w)));
   const glassFields = outside
     ? `<div class="f">Glass<div class="g2"><span class="fx">Thickness${numField('win-glass-thick', round(toUnits(gs.glassThick, u), 2), u)}</span><span class="fx">Overlap${numField('win-overlap', round(toUnits(gs.overlap, u), 2), u)}</span>${rebate ? `<span class="fx">Thinnest wall behind${numField('win-min-wall', round(toUnits(gs.minWall, u), 2), u)}</span>` : ''}</div>
-      <span class="muted" style="font-weight:400;font-size:12px">Glass on the outside overlaps the body round the opening by the overlap, so the opening is that much smaller than the outline.${rebate ? ' A rebate is as deep as the glass plus its set-back; where the wall behind would get thinner than shown, it is thickened on the inside.' : ''} Set the thickness to the clear sheet or the printed glass you use.</span></div>`
+      <span class="hint">Set the thickness to the clear sheet or the printed glass you use.</span></div>`
     : '';
   const sizes = [
     states.has('fill') ? `<span class="fx">Closed window's pane${numField('win-pane', round(toUnits(step.params.pane ?? hollowWall() ?? 1, u), 2), u)}</span>` : '',
     states.has('recess') ? `<span class="fx">Recessed windows sink${numField('win-recess', round(toUnits(step.params.recess ?? 0.3, u), 2), u)}</span>` : '',
   ].join('');
-  return `${head('Windows', 'Each window is an outline on the body. Open: cut through the wall. Solid: only marked (for the buck). Close: a pane fills an opening the model came with (draw round the opening on its frame). Recessed: the glass sinks a little, so a painted window gets a crisp edge. Headlights and taillights: draw them here too, Open, with Lens on.')}
-    ${sizes ? `<div class="g2">${sizes}</div>` : ''}
-    ${glassFields}
-    ${info?.info?.rebates ? `<div class="note">${info.info.rebates} rebate${info.info.rebates === 1 ? '' : 's'} for the glass${info.info.thickened ? `; the wall behind thickened at ${info.info.thickened.toLocaleString()} points` : ''}.</div>` : ''}
-    ${hollow ? '' : '<div class="muted" style="font-size:12px">Open windows cut through a shell wall. If the body is still solid, run Shell › Hollow first.</div>'}
+  const depth = step ? step.params.depth ?? cutDepth() : 0;
+  const counts = ['open', 'solid', 'fill', 'recess'].map((k) => [k, wins.filter((w) => windowState(w) === k).length]).filter(([, n]) => n);
+  const stateName = { open: 'open', solid: 'solid', fill: 'closed', recess: 'recessed' };
+  return `${head('Windows', 'Outlines on the body that cut, mark or fill its windows and lights.')}
+    ${hollow ? '' : '<div class="hint">Open windows cut through a shell wall. If the body is still solid, run Shell › Hollow first.</div>'}
     ${tool}
-    ${wins.length ? `<div class="f">${wins.length} window${wins.length === 1 ? '' : 's'}<div class="plist">${rows}</div></div>` : ''}
-    ${step ? `<div class="f">Cut reaches behind the outline<div class="row">${numField('win-depth', round(toUnits(step.params.depth ?? cutDepth(), u), 2), u)}</div><span class="muted" style="font-weight:400;font-size:12px">More than the wall, not as far as the other side of the car.</span></div>` : ''}
+    ${S('list', 'Windows', wins.length ? `${wins.length} · ${counts.map(([k, n]) => `${n} ${stateName[k]}`).join(', ')}` : 'none', wins.length ? `<div class="f">${wins.length} window${wins.length === 1 ? '' : 's'}<div class="plist">${rows}</div></div>` : '<div class="hint">No windows yet: draw one on the body, or let Find windows trace them.</div>')}
+    ${outside ? S('glass', 'Glass', `${fmtLen(gs.glassThick, u, 2)} · overlap ${fmtLen(gs.overlap, u, 2)}`, glassFields, { open: true }) : ''}
+    ${
+      step || sizes
+        ? S(
+            'cut',
+            'Cut and panes',
+            step ? `${fmtLen(depth, u, 2)} deep` : '',
+            `${step ? `<div class="f">Cut reaches behind the outline<div class="row">${numField('win-depth', round(toUnits(depth, u), 2), u)}</div><span class="hint">More than the wall, not as far as the other side of the car.</span></div>` : ''}
+    ${sizes ? `<div class="g2">${sizes}</div>` : ''}`,
+          )
+        : ''
+    }
+    ${info?.info?.rebates ? `<div class="note">${info.info.rebates} rebate${info.info.rebates === 1 ? '' : 's'} for the glass${info.info.thickened ? `; the wall behind thickened at ${info.info.thickened.toLocaleString()} points` : ''}.</div>` : ''}
     ${pillars.map((p) => `<div class="note warn">${esc(p.text)}: the pillar will be very thin.</div>`).join('')}
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
+    ${start}
+    ${about(
+      '<div class="hint">Each window is an outline on the body. Open: cut through the wall. Solid: only marked (for the buck). Close: a pane fills an opening the model came with (draw round the opening on its frame). Recessed: the glass sinks a little, so a painted window gets a crisp edge. Headlights and taillights: draw them here too, Open, with Lens on.</div>',
+      '<div class="hint">Draw on the outside of the body. The side and front views make it easy; with Mirror on, side windows get their twin on the other side. Find windows traces the openings, glass parts and framed panes the model has; change the outlines after.</div>',
+      outside && `<div class="hint">Glass on the outside overlaps the body round the opening by the overlap, so the opening is that much smaller than the outline.${rebate ? ' A rebate is as deep as the glass plus its set-back; where the wall behind would get thinner than shown, it is thickened on the inside.' : ''}</div>`,
+    )}
     ${drawing || d ? '' : ''}`;
 }
 
@@ -2987,9 +3092,9 @@ function traceTool() {
       (w, i) => `<label class="chk"><input type="checkbox" data-field="tr-pick" data-i="${i}" ${t.chosen.has(i) ? 'checked' : ''}><span>${esc(traceName(w, i))}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · ${kind[w.kind]}${w.kind === 'recess' && w.step > 0.02 ? `, ${fmtLen(w.step, u, 2)} below its frame` : ''} · ${w.points.length} points${w.doubt.length ? ` · ${w.doubt.length} spot${w.doubt.length === 1 ? '' : 's'} to check` : ''}</span></span></label>`,
     )
     .join('');
-  return `<div class="f">Found ${t.found.length} window${t.found.length === 1 ? '' : 's'}<span class="muted" style="font-weight:400;font-size:12px">Green on the car are the ones ticked. The ones low on the body may be lights, a grille or a number plate.</span>${rows || '<div class="muted">No openings, glass parts or framed panes found: draw the windows instead.</div>'}</div>
+  return `<div class="f">Found ${t.found.length} window${t.found.length === 1 ? '' : 's'}<span class="hint">Green on the car are the ones ticked. The ones low on the body may be lights, a grille or a number plate.</span>${rows || '<div class="muted">No openings, glass parts or framed panes found: draw the windows instead.</div>'}</div>
     ${t.found.length ? `<div class="f">Glass for these<select data-field="tr-glass">${GLASS_NAMES.map(([k, n, ti]) => `<option value="${k}" title="${ti}"${k === t.glass ? ' selected' : ''}>${n}</option>`).join('')}</select>
-      <span class="muted" style="font-weight:400;font-size:12px">Glass on the outside over an opening the model has gets an outline the overlap (${fmtLen(glassSettings().overlap, u, 2)}) larger, so it rests on the body round it.</span></div>` : ''}
+      <span class="hint">Glass on the outside over an opening the model has gets an outline the overlap (${fmtLen(glassSettings().overlap, u, 2)}) larger, so it rests on the body round it.</span></div>` : ''}
     <div class="row">${t.found.length ? `<button class="btn primary sm" data-act="win-trace-add"${t.chosen.size ? '' : ' disabled'}>Add ${t.chosen.size} window${t.chosen.size === 1 ? '' : 's'}</button>` : ''}<button class="btn sm ghost" data-act="win-trace-cancel">Cancel</button></div>`;
 }
 function traceName(w, i) {
@@ -3245,26 +3350,50 @@ function panelBuck() {
   const each = s.mode === 'each';
   const own = wins.filter((w) => windowState(w) === 'open' && (glassOf(w) !== 'inside' || (each && !w.lens)));
   const gname = (w) => GLASS_NAMES.find((g) => g[0] === glassOf(w))[1].toLowerCase();
+  const marks = [['line', 'Line', 'A fine raised line along each outline'], ['raised', 'Raised', 'Each window stands proud, with a sharp edge: the formed sheet has a step to trim along'], ['groove', 'Groove', 'A V-groove along each outline, for the knife']];
   const cabinFields = each
     ? ''
-    : `<div class="f">Windows on the buck<span class="seg">${[['line', 'Line', 'A fine raised line along each outline'], ['raised', 'Raised', 'Each window stands proud, with a sharp edge: the formed sheet has a step to trim along'], ['groove', 'Groove', 'A V-groove along each outline, for the knife']].map(([k, n, t]) => `<button data-act="buck-marks" data-v="${k}" class="${s.marks === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
-      ${s.marks === 'raised' ? `<div class="g2">${f('raise', 'Raised by')}</div><span class="muted" style="font-weight:400;font-size:12px">Up to the body wall: the more, the further the glass reaches into the opening, towards flush.</span>` : ''}
+    : `<div class="f">Windows on the buck<span class="seg">${marks.map(([k, n, t]) => `<button data-act="buck-marks" data-v="${k}" class="${s.marks === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
+      ${s.marks === 'raised' ? `<div class="g2">${f('raise', 'Raised by')}</div><span class="hint">Up to the body wall: the more, the further the glass reaches into the opening, towards flush.</span>` : ''}
       ${s.marks === 'groove' ? `<div class="g2">${f('grooveWidth', 'Groove width')}${f('grooveDepth', 'Groove depth')}</div>` : ''}</div>`;
-  return `${head('Glazing buck', 'Plugs to vac-form clear sheet over. One insert: a single plug for the whole cabin, the formed sheet glued in from the inside. A buck per window: each window its own plug, shaped for where its glass sits (set under Windows). Made from the body before its windows are cut.')}
-    ${wins.length ? '' : '<div class="muted" style="font-size:12px">Draw the windows first (Windows menu): their outlines go on the buck, and the trim line follows them.</div>'}
+  const markName = (marks.find(([k]) => k === s.marks)?.[1] ?? s.marks ?? '').toLowerCase();
+  return `${head('Glazing buck', 'Plugs to vac-form clear sheet over, for the windows.')}
+    ${wins.length ? '' : '<div class="hint">Draw the windows first (Windows menu): their outlines go on the buck, and the trim line follows them.</div>'}
     <div class="f">Make<span class="seg">${[['cabin', 'One insert', 'One plug for the whole cabin, glued in from inside'], ['each', 'A buck per window', 'Each window its own plug and pane']].map(([k, n, t]) => `<button data-act="buck-mode" data-v="${k}" class="${(s.mode ?? 'cabin') === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
-      ${own.length ? `<span class="muted" style="font-weight:400;font-size:12px">Own bucks: ${own.map((w) => `${esc(w.name)}${w.mirror ? ' (both sides)' : ''} (glass ${gname(w)})`).join(', ')}.${each ? '' : ' Glass on the outside cannot go in the one insert.'}</span>` : ''}</div>
-    ${cabinFields}
-    ${each ? '' : `<label class="chk"><input type="checkbox" data-act="buck-span" ${s.span !== false ? 'checked' : ''}>Span the model's openings</label>
-      <div class="muted" style="font-weight:400;font-size:12px;margin-top:-4px">Window openings the model came with get a smooth skin across on the buck. Turn it off for an open car, so its cockpit gets no roof.</div>`}
-    ${each ? '' : `<div class="f">Trim line (green on the car)<div class="g2">${f('trimFront', 'Height at the front')}${f('trimRear', 'Height at the back')}</div>
-      <span class="muted" style="font-weight:400;font-size:12px">The formed sheet is cut off here. It should run at least the glue margin below every window.</span></div>
+      ${own.length ? `<span class="hint">Own bucks: ${own.map((w) => `${esc(w.name)}${w.mirror ? ' (both sides)' : ''} (glass ${gname(w)})`).join(', ')}.${each ? '' : ' Glass on the outside cannot go in the one insert.'}</span>` : ''}</div>
+    ${
+      each
+        ? ''
+        : S(
+            'marks',
+            'Windows',
+            `${markName}${s.span !== false ? ' · openings spanned' : ''}`,
+            `${cabinFields}
+      <label class="chk"><input type="checkbox" data-act="buck-span" ${s.span !== false ? 'checked' : ''}>Span the model's openings</label>
+      <div class="hint" style="margin-top:-4px">Window openings the model came with get a smooth skin across on the buck. Turn it off for an open car, so its cockpit gets no roof.</div>`,
+          )
+    }
+    ${
+      each
+        ? ''
+        : S(
+            'trim',
+            'Trim line and cabin',
+            `${fmtLen(s.trimFront, u, 1)} → ${fmtLen(s.trimRear, u, 1)}`,
+            `<div class="f">Trim line (green on the car)<div class="g2">${f('trimFront', 'Height at the front')}${f('trimRear', 'Height at the back')}</div>
+      <span class="hint">The formed sheet is cut off here. It should run at least the glue margin below every window.</span></div>
     <div class="f">Cabin, measured from the nose<div class="g2">${f('cabinFrom', 'From', 1)}${f('cabinTo', 'To', 1)}</div>
-      <span class="muted" style="font-weight:400;font-size:12px">Keeps the bonnet and boot off the buck when they stand above the trim line.</span></div>`}
-    <div class="g2">${f('margin', 'Glue margin', 1)}${f('wall', 'Body wall')}${f('sheet', 'Sheet thickness')}${f('allowance', 'Fit allowance')}${f('skirt', 'Skirt below the trim', 1)}${f('plinth', 'Plinth', 1)}
-      <span class="fx">Draft${numField('bk-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div>
-    <div class="row"><button class="btn primary sm" data-act="buck-make"${buck.busy ? ' disabled' : ''}>${icon('buck')}${buck.busy ? 'Making the buck…' : r ? 'Make it again' : 'Make the buck'}</button>
-      ${r && !stale && r.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export insert buck</button>` : ''}${r && !stale && r.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}</div>
+      <span class="hint">Keeps the bonnet and boot off the buck when they stand above the trim line.</span></div>`,
+            { open: true },
+          )
+    }
+    ${S(
+      'sizes',
+      'Sheet and sizes',
+      `${fmtLen(s.sheet, u, 2)} sheet · ${fmtLen(s.margin, u, 1)} margin`,
+      `<div class="g2">${f('margin', 'Glue margin', 1)}${f('wall', 'Body wall')}${f('sheet', 'Sheet thickness')}${f('allowance', 'Fit allowance')}${f('skirt', 'Skirt below the trim', 1)}${f('plinth', 'Plinth', 1)}
+      <span class="fx">Draft${numField('bk-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div>`,
+    )}
     ${buck.error ? `<div class="note bad">${esc(buck.error)}</div>` : ''}
     ${stale ? '<div class="note warn">The body or the settings changed since this buck was made. Make it again before exporting.</div>' : ''}
     ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line.</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
@@ -3273,10 +3402,15 @@ function panelBuck() {
         ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)} · ${r.info.triangles.toLocaleString()} triangles · ${r.info.guides} guide line${r.info.guides === 1 ? '' : 's'}<br>
             <span class="muted">Surface ${fmtLen(r.info.offset, u)} inside the body (wall + sheet + allowance).</span></div>
           ${r.info.changedCount ? `<div class="note warn">The sheet could not come off as the body is shaped in ${r.info.changed.length} place${r.info.changed.length === 1 ? '' : 's'} (red on the car): the buck is filled there, by up to ${fmtLen(r.info.changedMost, u)}. Expect a small gap between the insert and the wall there; usually the shoulder below the windows or a lip round the glass.</div>` : '<div class="note">The sheet comes off everywhere without changing the shape.</div>'}
-          ${r.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
-          <div class="muted" style="font-size:12px">Print the buck solid, in fine layers, and smooth it: layer lines show through the formed sheet.</div>`
+          ${r.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}`
         : ''
-    }`;
+    }
+    <div class="row"><button class="btn primary sm" data-act="buck-make"${buck.busy ? ' disabled' : ''}>${icon('buck')}${buck.busy ? 'Making the buck…' : r ? 'Make it again' : 'Make the buck'}</button>
+      ${r && !stale && r.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export insert buck</button>` : ''}${r && !stale && r.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}</div>
+    ${about(
+      '<div class="hint">One insert: a single plug for the whole cabin, the formed sheet glued in from the inside. A buck per window: each window its own plug, shaped for where its glass sits (set under Windows). Made from the body before its windows are cut.</div>',
+      '<div class="hint">Print the buck solid, in fine layers, and smooth it: layer lines show through the formed sheet.</div>',
+    )}`;
 }
 
 // ------------------------------------------------------------ clear parts
@@ -3334,30 +3468,46 @@ function panelLenses() {
       (w) => `<label class="chk"><input type="checkbox" data-field="cp-include" data-win="${w.id}" ${skip.has(w.id) ? '' : 'checked'}>${esc(w.name)}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · glass ${name(glassOf(w))}${w.depth > 0 ? `, set back ${fmtLen(w.depth, u, 2)}` : ''}</span></label>`,
     )
     .join('');
-  return `${head('Clear parts', 'Printed glass for every window and light, made from the same outline that cuts the opening and shaped for where its glass sits (set under Windows): inside fills the opening with a lip behind the wall, flush sits in the rebate level with the body, on top lies on the body over the opening, set in fills the rebate and the opening. The face and the back follow the body exactly. Print them in clear resin or clear filament.')}
-    ${wins.length ? `<div class="f">Make parts for<div>${list}</div></div>` : '<div class="muted" style="font-size:12px">Draw a window or a light first: in Windows, draw its outline on the body and set it Open.</div>'}
-    <div class="f">Printed parts<div class="g2">${f('clearance', 'Fit clearance')}${kinds.has('inside') ? `${f('lipWidth', 'Lip width')}${f('lip', 'Lip thickness')}` : ''}${f('wall', 'Body wall')}</div>
-      <span class="muted" style="font-weight:400;font-size:12px">${kinds.has('inside') ? 'Glass inside: the part fills the opening, the fit clearance smaller, with a lip behind the wall so it cannot be pushed through. ' : ''}${kinds.size && [...kinds].some((k) => k !== 'inside') ? `Glass on the outside is ${fmtLen(gs.glassThick, u, 2)} thick (or the window's own thickness), as set under Windows.` : ''}</span></div>
+  const done = r && !stale;
+  const bucks = done && r.print.plugs.indices.length;
+  return `${head('Clear parts', 'Printed glass for every window and light.')}
+    ${wins.length ? '' : '<div class="hint">Draw a window or a light first: in Windows, draw its outline on the body and set it Open.</div>'}
+    ${wins.length ? S('for', 'Make parts for', `${chosen.length} of ${wins.length}`, `<div class="f">Make parts for<div>${list}</div></div>`) : ''}
+    ${S(
+      'parts',
+      'Printed parts',
+      `${fmtLen(s.clearance, u, 2)} clearance`,
+      `<div class="f">Printed parts<div class="g2">${f('clearance', 'Fit clearance')}${kinds.has('inside') ? `${f('lipWidth', 'Lip width')}${f('lip', 'Lip thickness')}` : ''}${f('wall', 'Body wall')}</div>
+      <span class="hint">${kinds.has('inside') ? 'Glass inside: the part fills the opening, the fit clearance smaller, with a lip behind the wall so it cannot be pushed through. ' : ''}${kinds.size && [...kinds].some((k) => k !== 'inside') ? `Glass on the outside is ${fmtLen(gs.glassThick, u, 2)} thick (or the window's own thickness), as set under Windows.` : ''}</span></div>`,
+      { open: true },
+    )}
     ${
       kinds.has('inside')
-        ? `<div class="f">Lens buck, for glass inside<span class="muted" style="font-weight:400;font-size:12px">Vac-form clear sheet over it and glue the lens in from the inside. Glass on the outside gets its buck under Glazing buck.</span>
+        ? S(
+            'buck',
+            'Lens buck',
+            `${fmtLen(s.sheet, u, 2)} sheet`,
+            `<div class="f">Lens buck, for glass inside<span class="hint">Vac-form clear sheet over it and glue the lens in from the inside. Glass on the outside gets its buck under Glazing buck.</span>
       <div class="g2">${f('sheet', 'Sheet thickness')}${f('allowance', 'Fit allowance')}${f('margin', 'Glue margin', 1)}${f('skirt', 'Skirt', 1)}${f('plinth', 'Plinth', 1)}
-      <span class="fx">Draft${numField('ln-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div></div>`
+      <span class="fx">Draft${numField('ln-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div></div>`,
+          )
         : ''
     }
-    <div class="row"><button class="btn primary sm" data-act="lens-make"${lensJob.busy || !chosen.length ? ' disabled' : ''}>${icon('bulb')}${lensJob.busy ? 'Making the clear parts…' : r ? 'Make them again' : 'Make the clear parts'}</button></div>
     ${lensJob.error ? `<div class="note bad">${esc(lensJob.error)}</div>` : ''}
     ${stale ? '<div class="note warn">The body or the settings changed since these were made. Make them again before exporting.</div>' : ''}
     ${
-      r && !stale
+      done
         ? `${r.car.plugs.indices.length ? `<div class="f">Show on the car<span class="seg">${[['lens', 'Printed parts'], ['buck', 'Lens bucks']].map(([k, n]) => `<button data-act="lens-show" data-v="${k}" class="${lensJob.show === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>` : ''}
           <div class="note">${r.info.lights.map((l) => `${esc(l.name)}: ${fmtLen(l.size[0], u, 1)} × ${fmtLen(l.size[1], u, 1)}, glass ${name(l.kind ?? 'inside')}`).join('<br>')}</div>
           ${r.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
-          ${(r.info.notes ?? []).map((w) => `<div class="note">${esc(w)}</div>`).join('')}
-          <div class="row"><button class="btn sm" data-act="lens-export" data-v="lens">${icon('export')}Export clear parts</button>${r.print.plugs.indices.length ? `<button class="btn sm" data-act="lens-export" data-v="buck">${icon('export')}Export lens bucks</button>` : ''}</div>
-          <div class="muted" style="font-size:12px">Print the parts outside up, in fine layers; polish or clear-coat them for the clearest glass. Clear filament comes out see-through but a little milky; sanding and a clear coat help.${r.print.plugs.indices.length ? ' Print the bucks solid in fine layers and smooth them: layer lines show through the formed sheet.' : ''}</div>`
+          ${(r.info.notes ?? []).map((w) => `<div class="note">${esc(w)}</div>`).join('')}`
         : ''
-    }`;
+    }
+    <div class="row"><button class="btn primary sm" data-act="lens-make"${lensJob.busy || !chosen.length ? ' disabled' : ''}>${icon('bulb')}${lensJob.busy ? 'Making the clear parts…' : r ? 'Make them again' : 'Make the clear parts'}</button>${done ? `<button class="btn sm" data-act="lens-export" data-v="lens">${icon('export')}Export clear parts</button>${bucks ? `<button class="btn sm" data-act="lens-export" data-v="buck">${icon('export')}Export lens bucks</button>` : ''}` : ''}</div>
+    ${about(
+      '<div class="hint">Each part is made from the same outline that cuts the opening, and shaped for where its glass sits (set under Windows): inside fills the opening with a lip behind the wall, flush sits in the rebate level with the body, on top lies on the body over the opening, set in fills the rebate and the opening. The face and the back follow the body exactly. Print them in clear resin or clear filament.</div>',
+      `<div class="hint">Print the parts outside up, in fine layers; polish or clear-coat them for the clearest glass. Clear filament comes out see-through but a little milky; sanding and a clear coat help.${bucks ? ' Print the bucks solid in fine layers and smooth them: layer lines show through the formed sheet.' : ''}</div>`,
+    )}`;
 }
 
 // ------------------------------------------------------------ smooth
@@ -3452,13 +3602,22 @@ function panelTape(editing) {
   // Steps that cut or smooth but come before the tape: they do not keep it.
   const before = at < 0 ? [] : project.steps.slice(0, at).filter((s) => s.enabled && TAPE_AWARE.includes(s.type));
   const diag = Math.hypot(...result.stats.bounds.size);
-  return `${head('Masking tape', 'Tape over parts the tools must leave alone, such as a mirror by a window, a spoiler or a fin. Window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.')}
-    <span class="seg"><button data-act="tape-mode" data-v="tape" class="${o.mode === 'tape' ? 'on' : ''}">Tape</button><button data-act="tape-mode" data-v="peel" class="${o.mode === 'peel' ? 'on' : ''}" title="Or hold Alt while taping">Peel off</button></span>
-    <div class="f">Tape width<div class="row"><input type="range" data-field="tape-radius" min="0.5" max="${round(diag * 0.1, 0)}" step="0.5" value="${o.radius}"><span class="mono" id="tape-radius-val">${fmtLen(o.radius * 2, u, 1)}</span></div></div>
-    <div class="muted" style="font-size:12px">Paint over the part with the left mouse button. A part already cut away comes back when you tape where it was: the steps are done again with the tape on.${project.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>
-    <div class="row"><span class="muted" style="font-size:12px">${n} taped spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="tape-clear">Peel it all off</button>' : ''}</div>
+  return `${head('Masking tape', 'Tape over parts the tools must leave alone, such as a mirror by a window, a spoiler or a fin.')}
     ${before.length ? `<div class="note warn">${before.map((s) => esc(stepName(s))).join(', ')} ${before.length === 1 ? 'comes' : 'come'} before the tape, so ${before.length === 1 ? 'it does' : 'they do'} not keep it.<button class="btn sm" data-act="tape-first">Put the tape first</button></div>` : ''}
-    ${ui.pointer === 'tape' ? '<button class="btn sm" data-act="pointer" data-v="look">Done taping</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tape">${icon('tape')}Start taping</button>`}`;
+    <span class="seg"><button data-act="tape-mode" data-v="tape" class="${o.mode === 'tape' ? 'on' : ''}">Tape</button><button data-act="tape-mode" data-v="peel" class="${o.mode === 'peel' ? 'on' : ''}" title="Or hold Alt while taping">Peel off</button></span>
+    ${S(
+      'brush',
+      'Tape width',
+      fmtLen(o.radius * 2, u, 1),
+      `<div class="f">Tape width<div class="row"><input type="range" data-field="tape-radius" min="0.5" max="${round(diag * 0.1, 0)}" step="0.5" value="${o.radius}"><span class="mono" id="tape-radius-val">${fmtLen(o.radius * 2, u, 1)}</span></div></div>
+    <div class="hint">Paint over the part with the left mouse button.${project.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>`,
+    )}
+    <div class="row"><span class="hint">${n} taped spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="tape-clear">Peel it all off</button>' : ''}</div>
+    ${ui.pointer === 'tape' ? '<button class="btn sm" data-act="pointer" data-v="look">Done taping</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tape">${icon('tape')}Start taping</button>`}
+    ${about(
+      '<div class="hint">Window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</div>',
+      '<div class="hint">A part already cut away comes back when you tape where it was: the steps are done again with the tape on.</div>',
+    )}`;
 }
 
 function panelSmooth(editing) {
@@ -3469,14 +3628,19 @@ function panelSmooth(editing) {
   if (editing)
     return `${head('Smooth', `This step smooths ${editing.params.faces ? `${runCount(editing.params.faces).toLocaleString()} selected triangles` : `${editing.params.strokes.length} brush spots`}, strength ${editing.params.strength}${editing.params.keepEdges ? ', sharp edges kept' : ''}${editing.params.protect ? ', outside protected' : ''}.`)}
       <div class="note">To smooth differently, switch it off or remove it and smooth again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
-  return `${head('Smooth', 'Brush over the body to smooth it, or smooth what you selected. Sharp edges stay unless you untick that.')}
-    <div class="f">Brush size<div class="row"><input type="range" data-field="smooth-radius" min="${round(diag * 0.005, 1)}" max="${round(diag * 0.15, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="smooth-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
+  return `${head('Smooth', 'Brush over the body to smooth it, or smooth what you selected.')}
+    ${S(
+      'brush',
+      'Brush',
+      `${fmtLen(o.radius, u, 1)} · strength ${o.strength}${o.keepEdges ? ' · edges kept' : ''}`,
+      `<div class="f">Brush size<div class="row"><input type="range" data-field="smooth-radius" min="${round(diag * 0.005, 1)}" max="${round(diag * 0.15, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="smooth-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
     <div class="f">Strength<div class="row"><input type="range" data-field="smooth-strength" min="1" max="10" step="1" value="${o.strength}"><span class="mono" id="smooth-strength-val">${o.strength}</span></div></div>
     <label class="chk"><input type="checkbox" data-field="smooth-edges" ${o.keepEdges ? 'checked' : ''}>Keep sharp edges (creases and panel lines)</label>
-    ${protectActive() ? '<div class="muted" style="font-size:12px">Protect the outside is on: only the inside of the wall is smoothed.</div>' : ''}
+    ${protectActive() ? '<div class="hint">Protect the outside is on: only the inside of the wall is smoothed.</div>' : ''}`,
+    )}
     <div class="row">${brushing ? '<button class="btn sm" data-act="pointer" data-v="look">Put the brush down</button>' : `<button class="btn primary sm" data-act="pointer" data-v="smooth">${icon('smooth')}Pick up the brush</button>`}
       <button class="btn sm" data-act="smooth-sel"${selectedCount ? '' : ' disabled'}>Smooth the selection (${selectedCount.toLocaleString()})</button></div>
-    <div class="muted" style="font-size:12px">Each stroke rebuilds the body. Smoothing comes after everything else, so it works on the body as you see it.</div>`;
+    ${about('<div class="hint">Sharp edges stay unless you untick that. Each stroke rebuilds the body. Smoothing comes after everything else, so it works on the body as you see it.</div>')}`;
 }
 
 // ------------------------------------------------------------ add a part
@@ -3548,12 +3712,16 @@ function panelAddPart(editing) {
   const lib = partLibrary();
   const field = (s, k, label, unit = u, value = s.params.place[k] ?? 0) =>
     `<span class="fx">${label}<span class="num"><input data-field="ap-${s.id}-${k}" type="number" step="any" value="${round(unit === u ? toUnits(value, u) : value, 3)}"><small>${unit}</small></span></span>`;
+  // Each part its own section, open: its place, size and how it prints.
   const cards = steps
     .map((s) => {
       const p = s.params.place;
       const info = result.results.find((r) => r.id === s.id);
-      return `<div class="pair"><div class="ph">${icon('plus')}<b>${esc(s.params.name)}</b>${s.enabled ? '' : '<span class="lock">off</span>'}</div>
-        <span class="seg"><button data-act="ap-join" data-v="${s.id}|1" class="${s.params.join ? 'on' : ''}">Joined to the body</button><button data-act="ap-join" data-v="${s.id}|0" class="${s.params.join ? '' : 'on'}">Its own print</button></span>
+      return S(
+        `part-${s.id}`,
+        esc(s.params.name),
+        `${s.params.join ? 'joined' : 'own print'}${p.pair ? ' · pair' : ''}${s.enabled ? '' : ' · off'}`,
+        `<span class="seg"><button data-act="ap-join" data-v="${s.id}|1" class="${s.params.join ? 'on' : ''}">Joined to the body</button><button data-act="ap-join" data-v="${s.id}|0" class="${s.params.join ? '' : 'on'}">Its own print</button></span>
         <div class="g3">${field(s, 'x', 'Along (from the nose)', u, p.x - nose)}${field(s, 'y', 'Across')}${field(s, 'z', 'Height')}</div>
         <div class="g3">${field(s, 'rz', 'Turn (top view)', '°')}${field(s, 'ry', 'Tilt (side view)', '°')}${field(s, 'rx', 'Roll (front view)', '°')}</div>
         <div class="g3">${field(s, 'scale', 'Size ×', '×', p.scale ?? 1)}</div>
@@ -3561,15 +3729,30 @@ function panelAddPart(editing) {
         ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
         <div class="row">${s.params.join ? '' : `<button class="btn sm" data-act="ap-export" data-v="${s.id}">${icon('export')}Export this part</button>`}
           <button class="btn sm ghost" data-act="ap-save" data-v="${s.id}">${icon('save')}Keep in library</button>
-          <button class="btn sm icon ghost" data-act="remove-step" data-v="${s.id}" title="Remove this part">${icon('trash')}</button></div></div>`;
+          <button class="btn sm icon ghost" data-act="remove-step" data-v="${s.id}" title="Remove this part">${icon('trash')}</button></div>`,
+        { open: true },
+      );
     })
     .join('');
-  return `${head('Add a part', 'Load a wing, scoop, mirror or driver from an STL, put it in place, then join it to the body or keep it as its own print.')}
-    <div class="row"><button class="btn primary sm" data-act="ap-load">${icon('open')}Load a part (STL)</button></div>
+  return `${head('Add a part', 'Load a wing, scoop, mirror or driver from an STL and put it on the body.')}
     ${cards}
-    ${steps.length ? '<div class="muted" style="font-size:12px">A joined part overlaps the body as its own piece; the slicer joins them when it prints. A part of its own shows see-through and is exported on its own.</div>' : ''}
-    ${lib.length || ui.libEdit ? `<div class="f">Your parts<div class="plist">${libraryTree('parts', lib, (r, depth) => treeRow('parts', r, depth, `<span><b>${esc(r.name)}</b><small>${esc(r.stlName)}</small></span>`, `<button class="btn sm" data-act="ap-lib-use" data-v="${r.id}">Use</button>`, `<button class="btn sm icon ghost" data-act="ap-lib-delete" data-v="${r.id}" title="Remove from the library">${icon('trash')}</button>`))}</div></div>
-      <div class="row"><button class="btn sm ghost" data-act="lib-folder-new" data-v="parts||">${icon('plus')}New folder</button></div>` : ''}`;
+    ${
+      lib.length || ui.libEdit
+        ? S(
+            'lib',
+            'Your parts',
+            `${lib.length} in the library`,
+            `<div class="f">Your parts<div class="plist">${libraryTree('parts', lib, (r, depth) => treeRow('parts', r, depth, `<span><b>${esc(r.name)}</b><small>${esc(r.stlName)}</small></span>`, `<button class="btn sm" data-act="ap-lib-use" data-v="${r.id}">Use</button>`, `<button class="btn sm icon ghost" data-act="ap-lib-delete" data-v="${r.id}" title="Remove from the library">${icon('trash')}</button>`))}</div></div>
+      <div class="row"><button class="btn sm ghost" data-act="lib-folder-new" data-v="parts||">${icon('plus')}New folder</button></div>`,
+            { open: !steps.length },
+          )
+        : ''
+    }
+    <div class="row"><button class="btn primary sm" data-act="ap-load">${icon('open')}Load a part (STL)</button></div>
+    ${about(
+      '<div class="hint">Put the part in place with the numbers, then join it to the body or keep it as its own print.</div>',
+      steps.length && '<div class="hint">A joined part overlaps the body as its own piece; the slicer joins them when it prints. A part of its own shows see-through and is exported on its own.</div>',
+    )}`;
 }
 
 // ------------------------------------------------------------ final check
@@ -3593,8 +3776,8 @@ function panelFinal() {
     s = result.stats,
     pr = printOf();
   const rows = [];
-  const row = (state, title, text, tool, label = 'Fix') => rows.push({ state, title, text, tool, label });
-  // Printable
+  let grp = 'Printable';
+  const row = (state, title, text, tool, label = 'Fix') => rows.push({ grp, state, title, text, tool, label });
   const postInfo = postsStep() && result.results.find((r) => r.id === postsStep().id)?.info;
   const joinedPieces = partSteps().reduce((n, x) => n + (x.enabled && x.params.join ? (x.params.place.pair ? 2 : 1) : 0), 0);
   const loose = s.parts - (postInfo?.made ?? 0) - joinedPieces;
@@ -3611,7 +3794,7 @@ function panelFinal() {
     row('wait', 'Wall', 'Measuring the wall…');
   } else if (w.thin < min) row('warn', 'Wall', `The thinnest 2% is ${fmtLen(w.thin, u)}, under the ${fmtLen(min, u)} that ${pr.process === 'fdm' ? 'FDM' : 'resin'} prints well. Thickness shows where.`, 'paint', 'Show me');
   else row('ok', 'Wall', `${fmtLen(w.median, u)}, thinnest ${fmtLen(w.thin, u)}.`);
-  // Fit
+  grp = 'Fit';
   const c = project.chassis;
   if (!c) row('warn', 'Chassis fit', 'No chassis set, so the fit is not checked.', 'chassis', 'Set up');
   else {
@@ -3631,7 +3814,7 @@ function panelFinal() {
   if (!ps) row(c ? 'warn' : 'info', 'Posts', 'No body posts yet.', 'posts', 'Add posts');
   else if (postInfo?.warnings?.length) row('warn', 'Posts', postInfo.warnings.join('; '), 'posts', 'Look');
   else row('ok', 'Posts', `${ps.params.posts.length} × ${esc(ps.params.type?.name ?? 'post')}.`);
-  // Glazing
+  grp = 'Glazing';
   const win = windowsStep();
   const winInfo = win && result.results.find((r) => r.id === win.id)?.info;
   if (win) {
@@ -3651,7 +3834,7 @@ function panelFinal() {
       else row('ok', 'Clear parts', `${lr.info.lights.length} clear part${lr.info.lights.length === 1 ? '' : 's'} ready.`);
     } else if (lensJob.result && lensJob.key !== lensKey()) row('warn', 'Clear parts', 'Made before the last change: make them again.', 'lenses', 'Make them');
   } else row('info', 'Windows', 'No windows drawn: a solid body to paint.', 'windows', 'Draw');
-  // Weight and balance
+  grp = 'Weight';
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[pr.material].density;
     const cg = centreOfMass();
@@ -3663,12 +3846,18 @@ function panelFinal() {
     row('info', 'Weight', `${g.toFixed(1)} g in ${MATERIALS[pr.material].name}.${where}`);
   } else row('warn', 'Weight', 'Needs a closed body to work out.', 'openings', 'Close');
   const bad = rows.filter((r) => r.state === 'bad').length, warn = rows.filter((r) => r.state === 'warn').length;
+  const rowHtml = (r) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${r.title}</b><small>${r.text}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
+  // The checks in their groups: a group with something to look at starts open, one where all is well folded.
+  const groups = [...new Set(rows.map((r) => r.grp))]
+    .map((g) => {
+      const rs = rows.filter((r) => r.grp === g);
+      const nb = rs.filter((r) => r.state === 'bad').length, nw = rs.filter((r) => r.state === 'warn').length;
+      const sum = nb ? `${nb} to fix${nw ? `, ${nw} to look at` : ''}` : nw ? `${nw} to look at` : rs.some((r) => r.state === 'wait') ? 'checking…' : rs.every((r) => r.state === 'ok') ? 'all good' : '';
+      return S(g.toLowerCase(), g, sum, `<div class="plist">${rs.map(rowHtml).join('')}</div>`, { open: rs.some((r) => r.state !== 'ok') });
+    })
+    .join('');
   return `${head('Final check', bad ? `${bad} thing${bad === 1 ? '' : 's'} to fix before printing${warn ? `, ${warn} to look at` : ''}.` : warn ? `Printable. ${warn} thing${warn === 1 ? '' : 's'} worth a look.` : 'Everything checks out. Ready to export.')}
-    <div class="plist">${rows
-      .map(
-        (r) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${r.title}</b><small>${r.text}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`,
-      )
-      .join('')}</div>
+    ${groups}
     <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export STL</button>${buck.result?.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export buck</button>` : ''}${buck.result?.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
 }
 
@@ -4093,6 +4282,13 @@ function brushAt(e, hit = viewport.pick(e)) {
 // ------------------------------------------------------------ actions
 
 const actions = {
+  // Open or fold a section of the panel, without drawing the panel again.
+  sec(key) {
+    const box = [...document.querySelectorAll('#panel [data-act="sec"]')].find((b) => b.dataset.v === key)?.closest('.sec');
+    if (!box) return;
+    secOpen[key] = !box.classList.contains('open');
+    box.classList.toggle('open', secOpen[key]);
+  },
   async new() {
     if (project && !confirm('Start a new body? The current one is only kept if you saved it as a project file.')) return;
     project = result = selection = null;
