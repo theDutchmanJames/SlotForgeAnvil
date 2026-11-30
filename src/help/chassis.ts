@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Chassis menu.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'chassis',
@@ -131,4 +131,4 @@ export default [
 <p>Each change becomes a <b>Stretch</b> step, placed before Hollow so the wall is built on the stretched body. Click it in the Steps list to change the amount.</p>
 <p class="help-tip"><b>Tip:</b> to change the wheelbase while you scale, <b>Scale › One way only › Wheelbase</b> makes the same Stretch step.</p>`,
   },
-];
+] satisfies HelpArticle[];

@@ -1,17 +1,21 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Closing an opening. Flat: triangulate the outline as it is. Smooth: also
 // add points inside and relax them, so the patch bends with its rim instead
 // of being a set of large flat triangles.
 
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a) => Math.hypot(a[0], a[1], a[2]);
+/** How an opening is closed: its outline triangulated as it is, or with points added inside and relaxed. */
+export type FillMode = 'flat' | 'smooth';
+/** A patch triangle: three vertex ids. */
+export type Face = [number, number, number];
+
+const sub = (a: number[], b: number[]): number[] => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: number[], b: number[]): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: number[], b: number[]): number[] => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = (a: number[]): number => Math.hypot(a[0], a[1], a[2]);
 
 // pos: plain array of coordinates (grows when points are added).
 // loop: vertex ids in the order the patch must run. Returns patch triangles.
-export function fillLoop(pos, loop, mode = 'flat') {
-  const P = (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+export function fillLoop(pos: number[], loop: number[], mode: FillMode = 'flat'): Face[] {
+  const P = (v: number): number[] => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
   const pts = loop.map(P);
   // Newell normal of the outline: the patch's facing.
   let n = [0, 0, 0];
@@ -22,7 +26,7 @@ export function fillLoop(pos, loop, mode = 'flat') {
     n[2] += (a[0] - b[0]) * (a[1] + b[1]);
   }
   const nl = len(n);
-  let tris = null;
+  let tris: Face[] | null = null;
   if (nl > 1e-12) {
     n = n.map((x) => x / nl);
     const u0 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
@@ -30,21 +34,21 @@ export function fillLoop(pos, loop, mode = 'flat') {
     const U = u.map((x) => x / ul), V = cross(n, U);
     tris = earClip(pts.map((p) => [dot(p, U), dot(p, V)]));
   }
-  let faces;
-  if (tris) faces = tris.map(([a, b, c]) => [loop[a], loop[b], loop[c]]);
+  let faces: Face[];
+  if (tris) faces = tris.map(([a, b, c]): Face => [loop[a], loop[b], loop[c]]);
   else {
     // Outline folds over itself seen from any side: fan from its middle.
     const c = pts.reduce((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / pts.length);
     const id = pos.length / 3;
     pos.push(...c);
-    faces = loop.map((v, i) => [id, v, loop[(i + 1) % loop.length]]);
+    faces = loop.map((v, i): Face => [id, v, loop[(i + 1) % loop.length]]);
   }
   if (mode === 'smooth') faces = refine(pos, loop, faces);
   return faces;
 }
 
 // Ear clipping of a simple polygon given counter-clockwise or clockwise.
-function earClip(poly) {
+function earClip(poly: number[][]): Face[] | null {
   const n = poly.length;
   if (n < 3) return null;
   let area = 0;
@@ -54,9 +58,9 @@ function earClip(poly) {
   }
   const ccw = area > 0;
   const idx = [...Array(n).keys()];
-  const out = [];
-  const cr = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-  const inTri = (p, a, b, c) => {
+  const out: Face[] = [];
+  const cr = (a: number[], b: number[], c: number[]): number => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const inTri = (p: number[], a: number[], b: number[], c: number[]): boolean => {
     const d1 = cr(a, b, p), d2 = cr(b, c, p), d3 = cr(c, a, p);
     return ccw ? d1 > 0 && d2 > 0 && d3 > 0 : d1 < 0 && d2 < 0 && d3 < 0;
   };
@@ -90,18 +94,18 @@ function earClip(poly) {
 
 // Split large patch triangles, even out their shapes by flipping edges, and
 // relax the new points towards the average of their neighbours.
-function refine(pos, loop, faces) {
-  const P = (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+function refine(pos: number[], loop: number[], faces: Face[]): Face[] {
+  const P = (v: number): number[] => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
   let edgeSum = 0;
   for (let i = 0; i < loop.length; i++) edgeSum += len(sub(P(loop[i]), P(loop[(i + 1) % loop.length])));
   const target = edgeSum / loop.length;
   const maxArea = 0.433 * target * target * 2;
   const rim = new Set(loop);
-  const fresh = new Set();
-  const area = ([a, b, c]) => len(cross(sub(P(b), P(a)), sub(P(c), P(a)))) / 2;
+  const fresh = new Set<number>();
+  const area = ([a, b, c]: Face): number => len(cross(sub(P(b), P(a)), sub(P(c), P(a)))) / 2;
   for (let round = 0; round < 10; round++) {
     let split = false;
-    const nextFaces = [];
+    const nextFaces: Face[] = [];
     for (const f of faces) {
       if (area(f) <= maxArea) {
         nextFaces.push(f);
@@ -120,12 +124,12 @@ function refine(pos, loop, faces) {
     if (!split) break;
   }
   // Relax: each new point moves to the middle of its neighbours.
-  const nb = new Map();
+  const nb = new Map<number, Set<number>>();
   for (const f of faces)
     for (let i = 0; i < 3; i++) {
       const v = f[i];
       if (!fresh.has(v)) continue;
-      const s = nb.get(v) ?? new Set();
+      const s = nb.get(v) ?? new Set<number>();
       s.add(f[(i + 1) % 3]);
       s.add(f[(i + 2) % 3]);
       nb.set(v, s);
@@ -140,23 +144,23 @@ function refine(pos, loop, faces) {
 }
 
 // Flip inner edges where the two opposite angles add up to more than 180°.
-function flipEdges(pos, faces, rim) {
-  const P = (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
-  const angle = (o, a, b) => {
+function flipEdges(pos: number[], faces: Face[], rim: Set<number>): void {
+  const P = (v: number): number[] => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  const angle = (o: number, a: number, b: number): number => {
     const u = sub(P(a), P(o)), w = sub(P(b), P(o));
     return Math.acos(Math.max(-1, Math.min(1, dot(u, w) / (len(u) * len(w) || 1))));
   };
   for (let pass = 0; pass < 4; pass++) {
-    const edges = new Map();
+    const edges = new Map<string, [number, number][]>();
     faces.forEach((f, i) => {
       for (let k = 0; k < 3; k++) {
         const a = f[k], b = f[(k + 1) % 3];
         const key = a < b ? `${a},${b}` : `${b},${a}`;
-        (edges.get(key) ?? edges.set(key, []).get(key)).push([i, k]);
+        (edges.get(key) ?? edges.set(key, []).get(key))!.push([i, k]);
       }
     });
     let flipped = 0;
-    const dirty = new Set(); // triangles already changed in this pass
+    const dirty = new Set<number>(); // triangles already changed in this pass
     for (const list of edges.values()) {
       if (list.length !== 2) continue;
       const [[i, ki], [j, kj]] = list;

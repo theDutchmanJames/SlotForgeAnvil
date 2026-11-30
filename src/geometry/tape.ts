@@ -1,21 +1,31 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Masking tape: spots on the body (a point and a radius) that the tools after
 // the Tape step leave alone. A tool that cuts keeps whatever lies inside a
 // taped spot; a tool that moves the surface holds the taped corners still.
 // The spots are kept in space, not as triangles, so they stay where they
 // were put however earlier steps change the mesh.
+import type { Mesh, Vec3 } from './types.ts';
+
+/** One taped spot: a point on the body and a radius in mm. */
+export interface TapeSpot {
+  at: Vec3;
+  r: number;
+}
+/** The tape a step sees: every spot of the Tape steps before it (null or empty without tape). */
+export type Tape = readonly TapeSpot[] | null | undefined;
+/** A signed distance field over space: f(p) for a point [x, y, z]. */
+export type Field = (p: ArrayLike<number>) => number;
 
 // The signed distance to the tape: below 0 inside a taped spot. Null without tape.
-export function tapeField(tape) {
+export function tapeField(tape: Tape): Field | null {
   if (!tape?.length) return null;
   const big = Math.max(...tape.map((s) => s.r));
   const cell = Math.max(big, 1e-3);
-  const grid = new Map();
-  const at = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  const grid = new Map<string, TapeSpot[]>();
+  const at = (x: number, y: number, z: number) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
   for (const s of tape) {
     const k = at(...s.at);
     if (!grid.has(k)) grid.set(k, []);
-    grid.get(k).push(s);
+    grid.get(k)!.push(s);
   }
   return (p) => {
     const i = Math.floor(p[0] / cell), j = Math.floor(p[1] / cell), k = Math.floor(p[2] / cell);
@@ -35,17 +45,17 @@ export function tapeField(tape) {
 }
 
 // A cut's field (keep where f <= 0, as clip takes it) with the tape kept too.
-export function keepTaped(f, tape) {
+export function keepTaped(f: Field, tape: Tape): Field {
   const t = tapeField(tape);
   return t ? (p) => Math.min(f(p), t(p)) : f;
 }
 
 // Which corners of a mesh lie under the tape: a Uint8Array, one per corner.
-export function tapedCorners(positions, tape) {
+export function tapedCorners(positions: ArrayLike<number>, tape: Tape): Uint8Array {
   const t = tapeField(tape);
   const out = new Uint8Array(positions.length / 3);
   if (!t) return out;
-  const p = [0, 0, 0];
+  const p: Vec3 = [0, 0, 0];
   for (let v = 0; v < out.length; v++) {
     p[0] = positions[v * 3];
     p[1] = positions[v * 3 + 1];
@@ -57,11 +67,11 @@ export function tapedCorners(positions, tape) {
 
 // A step that only moved corners (the same mesh, moved): the taped ones go
 // back where they were. Returns the mesh and how many corners were held.
-export function holdTaped(before, after, tape) {
+export function holdTaped<M extends Mesh>(before: Mesh, after: M, tape: Tape): { mesh: M; held: number } {
   if (!tape?.length || after.positions.length !== before.positions.length || after.indices.length !== before.indices.length) return { mesh: after, held: 0 };
   const under = tapedCorners(before.positions, tape);
   let held = 0;
-  let pos = null;
+  let pos: Float32Array | null = null;
   for (let v = 0; v < under.length; v++) {
     if (!under[v]) continue;
     const o = v * 3;
@@ -76,9 +86,9 @@ export function holdTaped(before, after, tape) {
 }
 
 // Faces wholly under the tape, as a Set of face numbers.
-export function tapedFaces({ positions, indices }, tape) {
+export function tapedFaces({ positions, indices }: { positions: ArrayLike<number>; indices: ArrayLike<number> }, tape: Tape): Set<number> {
   const under = tapedCorners(positions, tape);
-  const out = new Set();
+  const out = new Set<number>();
   for (let f = 0; f < indices.length / 3; f++) if (under[indices[f * 3]] && under[indices[f * 3 + 1]] && under[indices[f * 3 + 2]]) out.add(f);
   return out;
 }

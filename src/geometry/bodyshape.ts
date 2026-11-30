@@ -1,10 +1,25 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Body shaping: taper or widen a stretch of the car, and raise or lower it
 // above a chosen height. In the car's frame (X along, Y across, Z up), the
 // points move but the triangles stay the same, so the mesh keeps its
 // connectivity. Both ends of the region fade smoothly to no change.
+import type { Mesh } from './types.ts';
 
-export function checkBodyShape(p) {
+/** Where to shape ({ from, to, blend, base } in mm) and by how much ({ front, rear, height } in percent). */
+export interface BodyShapeParams {
+  from: number;
+  to: number;
+  blend: number;
+  base: number;
+  front: number;
+  rear: number;
+  height: number;
+}
+export interface BodyShapeResult extends Mesh {
+  info: { moved: number };
+}
+
+// untrusted: the fields come from the form or a saved project.
+export function checkBodyShape(p: any): BodyShapeParams {
   for (const k of ['from', 'to', 'blend', 'base', 'front', 'rear', 'height'])
     if (!Number.isFinite(p?.[k])) throw Error('Enter a number in every body shaping field.');
   if (p.to - p.from < 0.1) throw Error('The shaping region must be at least 0.1 mm long, and end after it starts.');
@@ -13,13 +28,13 @@ export function checkBodyShape(p) {
   return p;
 }
 
-const smooth = (t) => {
+const smooth = (t: number) => {
   t = Math.max(0, Math.min(1, t));
   return t * t * (3 - 2 * t);
 };
 
 // params: { from, to, blend, base } in mm; { front, rear, height } in percent.
-export function applyBodyShape(mesh, params) {
+export function applyBodyShape(mesh: Mesh, params: unknown): BodyShapeResult {
   const p = checkBodyShape(params),
     out = mesh.positions.slice();
   let moved = 0;

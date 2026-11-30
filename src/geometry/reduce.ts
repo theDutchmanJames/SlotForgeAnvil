@@ -1,18 +1,38 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Fewer triangles, same shape: quadric edge collapse (Garland & Heckbert).
 // Each collapse merges two corners into one point that keeps the nearby
 // surfaces as flat as they were. Open edges (openings, the underside) are
 // held in place, and a collapse that would fold a triangle over is skipped.
 
-class Heap {
+import type { Mesh } from './types.ts';
+
+/** applyReduce's settings. target: fraction of triangles to keep (0..1); tolerance: largest allowed move, in mm. */
+export interface ReduceOptions {
+  target?: number;
+  tolerance?: number;
+}
+/** What a reduce did: triangles before and after, and the largest estimated move in mm. */
+export interface ReduceInfo {
+  before: number;
+  after: number;
+  moved: number;
+}
+export interface ReduceResult extends Mesh {
+  info: ReduceInfo;
+}
+/** A queued collapse: the two corners, and their stamps when it was queued. */
+type EdgeItem = [number, number, number, number];
+
+class Heap<T> {
+  declare cost: number[];
+  declare item: T[];
   constructor() {
     this.cost = [];
     this.item = [];
   }
-  get size() {
+  get size(): number {
     return this.cost.length;
   }
-  push(cost, item) {
+  push(cost: number, item: T): void {
     const c = this.cost, it = this.item;
     let i = c.length;
     c.push(cost);
@@ -27,10 +47,10 @@ class Heap {
     c[i] = cost;
     it[i] = item;
   }
-  pop() {
+  pop(): [number, T] {
     const c = this.cost, it = this.item;
     const top = it[0], topCost = c[0];
-    const lastC = c.pop(), lastI = it.pop();
+    const lastC = c.pop()!, lastI = it.pop()!;
     if (c.length) {
       let i = 0;
       const n = c.length;
@@ -52,7 +72,7 @@ class Heap {
 
 // target: fraction of triangles to keep (0..1). tolerance: largest allowed
 // distance from the original surface, in mm (estimated from the quadrics).
-export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
+export function applyReduce(mesh: Mesh, { target = 0.5, tolerance = 0.05 }: ReduceOptions): ReduceResult {
   if (!(target > 0 && target <= 1)) throw Error('Choose how many triangles to keep.');
   if (!(tolerance > 0)) throw Error('Enter how far the shape may move.');
   const V = mesh.positions.length / 3,
@@ -61,16 +81,16 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
   const tri = Int32Array.from(mesh.indices);
   const alive = new Uint8Array(F).fill(1);
   const Q = new Float64Array(V * 10);
-  const vf = Array.from({ length: V }, () => []);
+  const vf = Array.from({ length: V }, (): number[] => []);
   for (let f = 0; f < F; f++) for (let k = 0; k < 3; k++) vf[tri[f * 3 + k]].push(f);
 
-  const addPlane = (v, a, b, c, d, w) => {
+  const addPlane = (v: number, a: number, b: number, c: number, d: number, w: number): void => {
     const q = v * 10;
     Q[q] += w * a * a; Q[q + 1] += w * a * b; Q[q + 2] += w * a * c; Q[q + 3] += w * a * d;
     Q[q + 4] += w * b * b; Q[q + 5] += w * b * c; Q[q + 6] += w * b * d;
     Q[q + 7] += w * c * c; Q[q + 8] += w * c * d; Q[q + 9] += w * d * d;
   };
-  const normalOf = (f, out) => {
+  const normalOf = (f: number, out: number[]): number[] => {
     const a = tri[f * 3] * 3, b = tri[f * 3 + 1] * 3, c = tri[f * 3 + 2] * 3;
     const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
     const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
@@ -90,8 +110,8 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
     for (let k = 0; k < 3; k++) addPlane(tri[f * 3 + k], a, b, c, d, 1);
   }
   // Open edges: a steep plane along each one keeps the outline where it is.
-  const edgeFaces = new Map();
-  const ekey = (a, b) => (a < b ? a * V + b : b * V + a);
+  const edgeFaces = new Map<number, number>();
+  const ekey = (a: number, b: number): number => (a < b ? a * V + b : b * V + a);
   for (let f = 0; f < F; f++)
     for (let k = 0; k < 3; k++) {
       const key = ekey(tri[f * 3 + k], tri[f * 3 + ((k + 1) % 3)]);
@@ -116,11 +136,11 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
 
   const qs = new Float64Array(10);
   // Best point for merging a and b, and its cost.
-  function plan(a, b) {
+  function plan(a: number, b: number): { p: number[]; cost: number } {
     for (let i = 0; i < 10; i++) qs[i] = Q[a * 10 + i] + Q[b * 10 + i];
     const [q0, q1, q2, q3, q4, q5, q6, q7, q8] = qs;
     const det = q0 * (q4 * q7 - q5 * q5) - q1 * (q1 * q7 - q5 * q2) + q2 * (q1 * q5 - q4 * q2);
-    const candidates = [];
+    const candidates: number[][] = [];
     if (Math.abs(det) > 1e-12) {
       const x = -(q3 * (q4 * q7 - q5 * q5) - q1 * (q6 * q7 - q5 * q8) + q2 * (q6 * q5 - q4 * q8)) / det;
       const y = -(q0 * (q6 * q7 - q8 * q5) - q3 * (q1 * q7 - q5 * q2) + q2 * (q1 * q8 - q6 * q2)) / det;
@@ -129,7 +149,7 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
     }
     const A = [pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2]], B = [pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]];
     candidates.push(A, B, [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2]);
-    let best = null, bestCost = Infinity;
+    let best: number[] | null = null, bestCost = Infinity;
     for (const p of candidates) {
       // Errors use the summed quadric, held in qs.
       const c =
@@ -140,12 +160,12 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
     }
     // A long thin collapse is never worth it if the points are far apart.
     const d = Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2]);
-    return { p: best, cost: Math.max(0, bestCost) + 1e-9 * d };
+    return { p: best!, cost: Math.max(0, bestCost) + 1e-9 * d };
   }
 
   const stamp = new Uint32Array(V);
-  const heap = new Heap();
-  const pushEdge = (a, b) => {
+  const heap = new Heap<EdgeItem>();
+  const pushEdge = (a: number, b: number): void => {
     const { cost } = plan(a, b);
     heap.push(cost, [a, b, stamp[a], stamp[b]]);
   };
@@ -157,8 +177,8 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
   const goal = Math.max(4, Math.floor(F * target));
   const limit = tolerance * tolerance;
   let faces = F;
-  const ring = (v) => {
-    const s = new Set();
+  const ring = (v: number): Set<number> => {
+    const s = new Set<number>();
     for (const f of vf[v]) if (alive[f]) for (let k = 0; k < 3; k++) s.add(tri[f * 3 + k]);
     s.delete(v);
     return s;
@@ -185,7 +205,7 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
       for (const f of vf[v]) {
         if (!alive[f] || shared.includes(f)) continue;
         normalOf(f, before);
-        const saved = [];
+        const saved: [number, number, number, number][] = [];
         for (let k = 0; k < 3; k++) {
           const w = tri[f * 3 + k];
           if (w === a || w === b) {
@@ -231,7 +251,7 @@ export function applyReduce(mesh, { target = 0.5, tolerance = 0.05 }) {
     for (const v of ring(a)) pushEdge(a, v);
   }
 
-  const out = [];
+  const out: number[] = [];
   for (let f = 0; f < F; f++) if (alive[f]) out.push(tri[f * 3], tri[f * 3 + 1], tri[f * 3 + 2]);
   const map = new Int32Array(V).fill(-1);
   let m = 0;

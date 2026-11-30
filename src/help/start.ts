@@ -1,5 +1,14 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: getting started, and what is the same everywhere in Anvil.
+// One help article: what the Help window lists, searches and shows.
+export interface HelpArticle {
+  id: string;
+  title: string;
+  note: string; // one line in plain words
+  words: string; // extra search words
+  related?: string[]; // ids of the articles it leads to
+  tool?: string; // the menu tool this article explains
+  body: string; // HTML
+}
 export default [
   {
     id: 'first-body',
@@ -140,4 +149,4 @@ export default [
     </ul>
     <p class="help-tip"><b>Tip:</b> an exported STL has only the shape. Keep the project with <b>Save project</b> if you want to change the body later.</p>`,
   },
-];
+] satisfies HelpArticle[];

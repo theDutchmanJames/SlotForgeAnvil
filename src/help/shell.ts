@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Shell menu.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'floor',
@@ -111,4 +111,4 @@ export default [
 <p><b>Add the interior</b> makes it an <b>Interior</b> step. Click it in the Steps list to change it.</p>
 <p class="help-tip"><b>Tip:</b> watch the warnings above the button. If the helmet touches the roof, make it smaller or lower the tray.</p>`,
   },
-];
+] satisfies HelpArticle[];

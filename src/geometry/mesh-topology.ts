@@ -1,5 +1,76 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
-export function meshFromSolid(solid) {
+import type { Mesh, Vec2 } from './types.ts';
+
+// The solid-modelling library (manifold-3d's wasm module) is handed in by the
+// caller; it is not a dependency of the app, so only the members used here
+// are described.
+/** The mesh a solid gives back: numProp floats per vertex, the first three its position. */
+export interface SolidMeshData {
+  numVert: number;
+  numProp: number;
+  vertProperties: Float32Array;
+  triVerts: Uint32Array;
+}
+/** A closed solid in the library. */
+export interface Solid {
+  getMesh(): SolidMeshData;
+  status(): string;
+  isEmpty(): boolean;
+  volume(): number;
+  delete(): void;
+}
+/** A mesh handed to the library before it becomes a solid. */
+export interface SolidMesh {
+  merge(): unknown;
+}
+export interface SolidMeshOptions {
+  numProp: number;
+  vertProperties: Float32Array;
+  triVerts: Uint32Array;
+}
+/** The library's module: what solidFromMesh and capBoundaries use. */
+export interface SolidLibrary {
+  Mesh: new (options: SolidMeshOptions) => SolidMesh;
+  Manifold: new (mesh: SolidMesh) => Solid;
+  /** Triangles of the polygons (outline first, then holes), as corner numbers over all their points. */
+  triangulate(polygons: Vec2[][], epsilon: number, allowConvex: boolean): [number, number, number][];
+}
+/** Edge twins: for each corner e, the corner across its edge; -1 open, -2 shared by more than two triangles. */
+export interface MeshEdges {
+  twins: Int32Array;
+  nonManifold: number;
+}
+/** A closed boundary: its vertices in cap order, and the triangle along each edge. */
+export interface BoundaryLoop {
+  vertices: number[];
+  faces: number[];
+}
+export interface BoundaryLoops {
+  loops: BoundaryLoop[];
+  openChains: number;
+}
+/** One connected shell. */
+export interface MeshComponent {
+  id: number;
+  triangles: number;
+  flipped: number;
+  closed: boolean;
+  volume: number;
+}
+export interface MeshAnalysis extends MeshEdges, BoundaryLoops {
+  component: Int32Array;
+  orient: Uint8Array;
+  components: MeshComponent[];
+  conflicts: number;
+}
+interface BoundaryPlane {
+  normal: number[];
+  axis: number;
+  area: number;
+  vertices: number[];
+  origin: number[];
+}
+
+export function meshFromSolid(solid: Solid): Mesh {
   const raw = solid.getMesh();
   const positions = new Float32Array(raw.numVert * 3);
   for (let i = 0; i < raw.numVert; i++)
@@ -10,7 +81,7 @@ export function meshFromSolid(solid) {
   return { positions, indices: new Uint32Array(raw.triVerts) };
 }
 
-export function solidFromMesh(wasm, { positions, indices }) {
+export function solidFromMesh(wasm: SolidLibrary, { positions, indices }: Mesh): Solid {
   if (!indices.length) throw Error('The edit would remove all geometry.');
   const mesh = new wasm.Mesh({
     numProp: 3,
@@ -18,7 +89,7 @@ export function solidFromMesh(wasm, { positions, indices }) {
     triVerts: indices,
   });
   mesh.merge();
-  let solid;
+  let solid: Solid | undefined;
   try {
     solid = new wasm.Manifold(mesh);
     if (
@@ -36,13 +107,13 @@ export function solidFromMesh(wasm, { positions, indices }) {
   }
 }
 
-export const nextCorner = (e) => (e % 3 === 2 ? e - 2 : e + 1);
-export const faceOf = (e) => Math.floor(e / 3);
+export const nextCorner = (e: number): number => (e % 3 === 2 ? e - 2 : e + 1);
+export const faceOf = (e: number): number => Math.floor(e / 3);
 
 // Build adjacency using edges, so shells sharing only one vertex stay independent.
-export function meshEdges(indices, vertexCount) {
+export function meshEdges(indices: Uint32Array, vertexCount: number): MeshEdges {
   const twins = new Int32Array(indices.length).fill(-1);
-  const edges = new Map();
+  const edges = new Map<number, number>();
   let nonManifold = 0;
   for (let e = 0; e < indices.length; e++) {
     const a = indices[e],
@@ -66,14 +137,14 @@ export function meshEdges(indices, vertexCount) {
 
 // Return undirected boundary cycles even when some incident triangles are
 // flipped. orient[] tells which way the repaired triangle will point.
-export function boundaryLoops(indices, twins, orient) {
-  const links = new Map();
-  function link(a, e) {
+export function boundaryLoops(indices: Uint32Array, twins: Int32Array, orient?: Uint8Array): BoundaryLoops {
+  const links = new Map<number, number[]>();
+  function link(a: number, e: number) {
     const old = links.get(a);
     if (old) old.push(e);
     else links.set(a, [e]);
   }
-  const brokenVertices = new Set();
+  const brokenVertices = new Set<number>();
   for (let e = 0; e < indices.length; e++) {
     if (twins[e] === -2) {
       brokenVertices.add(indices[e]);
@@ -83,8 +154,8 @@ export function boundaryLoops(indices, twins, orient) {
     link(indices[e], e);
     link(indices[nextCorner(e)], e);
   }
-  const visited = new Set(),
-    loops = [];
+  const visited = new Set<number>(),
+    loops: BoundaryLoop[] = [];
   let openChains = 0;
   for (const [vertex, incident] of links) {
     for (const first of incident) {
@@ -92,17 +163,17 @@ export function boundaryLoops(indices, twins, orient) {
       let a = vertex,
         edge = first,
         simple = true;
-      const verts = [],
-        faces = [];
+      const verts: number[] = [],
+        faces: number[] = [];
       while (!visited.has(edge)) {
         visited.add(edge);
-        if (brokenVertices.has(a) || links.get(a).length !== 2) simple = false;
+        if (brokenVertices.has(a) || links.get(a)!.length !== 2) simple = false;
         verts.push(a);
         faces.push(faceOf(edge));
         const next =
           indices[edge] === a ? indices[nextCorner(edge)] : indices[edge];
         a = next;
-        const candidates = links.get(a);
+        const candidates = links.get(a)!;
         const nextEdge = candidates.find((e) => !visited.has(e));
         if (nextEdge === undefined) break;
         edge = nextEdge;
@@ -120,12 +191,12 @@ export function boundaryLoops(indices, twins, orient) {
   return { loops, openChains };
 }
 
-export function analyseMesh({ indices, positions }) {
+export function analyseMesh({ indices, positions }: Mesh): MeshAnalysis {
   const { twins, nonManifold } = meshEdges(indices, positions.length / 3);
   const faceCount = indices.length / 3,
     component = new Int32Array(faceCount).fill(-1);
   const orient = new Uint8Array(faceCount),
-    components = [],
+    components: MeshComponent[] = [],
     queue = new Uint32Array(faceCount);
   let conflicts = 0;
   for (let root = 0; root < faceCount; root++) {
@@ -203,7 +274,7 @@ export function analyseMesh({ indices, positions }) {
   };
 }
 
-function boundaryPlane(positions, vertices) {
+function boundaryPlane(positions: Float32Array, vertices: number[]): BoundaryPlane {
   const origin = vertices[0] * 3;
   const points = vertices.map((i) =>
     [0, 1, 2].map((k) => positions[i * 3 + k] - positions[origin + k]),
@@ -231,9 +302,9 @@ function boundaryPlane(positions, vertices) {
   };
 }
 
-function inPolygon(polygon, [x, y]) {
+function inPolygon(polygon: Vec2[], [x, y]: Vec2): boolean {
   let inside = false,
-    prev = polygon.at(-1);
+    prev = polygon.at(-1)!;
   for (const next of polygon) {
     if (
       prev[1] > y !== next[1] > y &&
@@ -247,17 +318,17 @@ function inPolygon(polygon, [x, y]) {
 
 // Two coplanar, nested boundary loops can form one annular patch (a broken
 // pipe rim). Triangulate the inner bore as a hole in the cap.
-export function capBoundaries(wasm, positions, boundaries) {
+export function capBoundaries(wasm: SolidLibrary, positions: Float32Array, boundaries: number[][]): number[] {
   const planes = boundaries
     .map((loop) => boundaryPlane(positions, loop))
     .sort((a, b) => b.area - a.area);
-  const parents = new Map(),
-    children = new Map();
-  const project = (loop, plane) => {
+  const parents = new Map<BoundaryPlane, BoundaryPlane>(),
+    children = new Map<BoundaryPlane, BoundaryPlane[]>();
+  const project = (loop: BoundaryPlane, plane: BoundaryPlane): Vec2[] => {
     const u = (plane.axis + 1) % 3,
       v = (plane.axis + 2) % 3,
       sign = Math.sign(plane.normal[plane.axis]);
-    return loop.vertices.map((i) => [
+    return loop.vertices.map((i): Vec2 => [
       positions[i * 3 + u] - plane.origin[u],
       sign * (positions[i * 3 + v] - plane.origin[v]),
     ]);
@@ -291,11 +362,11 @@ export function capBoundaries(wasm, positions, boundaries) {
         );
       parents.set(child, parent);
       if (!children.has(parent)) children.set(parent, []);
-      children.get(parent).push(child);
+      children.get(parent)!.push(child);
       break;
     }
   }
-  const caps = [];
+  const caps: number[] = [];
   for (const outer of planes) {
     let ancestor = parents.get(outer),
       depth = 0;
@@ -318,7 +389,7 @@ export function capBoundaries(wasm, positions, boundaries) {
   return caps;
 }
 
-export function meshSignature(mesh) {
+export function meshSignature(mesh: Mesh): string {
   let h = 2166136261;
   const floats = new Uint32Array(
     mesh.positions.buffer,
@@ -337,10 +408,10 @@ export function meshSignature(mesh) {
 
 // A render mesh can duplicate coordinates at property seams. Preserve the face
 // order for saved brush selections and weld just the vertex indices.
-export function weldedMesh(mesh) {
-  const ids = new Map(),
+export function weldedMesh(mesh: Mesh): Mesh {
+  const ids = new Map<string, number>(),
     map = new Uint32Array(mesh.positions.length / 3),
-    coords = [];
+    coords: number[] = [];
   for (let i = 0; i < map.length; i++) {
     const x = mesh.positions[i * 3],
       y = mesh.positions[i * 3 + 1],

@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // App theme, the same as the other SlotForge apps (Circuit's App theme, as in Foundry):
 // eight presets and your own colours. Saved under Circuit's key, so apps
 // opened as files on this computer share it; a link from another app can
@@ -14,7 +13,7 @@ export const THEMES = Object.freeze([
   ['carbon', 'Carbon and yellow'],
   ['ocean', 'Ocean (light)'],
   ['custom', 'Custom (your own colours)'],
-]);
+] as const);
 export const COLORS = Object.freeze([
   ['bg', 'Background', 'The page and the 3D view'],
   ['panel', 'Panels', 'The header, cards and dialogs'],
@@ -22,7 +21,22 @@ export const COLORS = Object.freeze([
   ['muted', 'Quiet text', 'Labels, hints and inactive tabs'],
   ['line', 'Lines', 'Borders and dividers'],
   ['accent', 'Accent', 'Main buttons, selections and active tabs'],
-]);
+] as const);
+/** A theme's name: one of the presets, or 'custom'. */
+export type ThemeKey = (typeof THEMES)[number][0];
+/** One of the six colours a theme sets. */
+export type ColorKey = (typeof COLORS)[number][0];
+/** A theme's six colours, as #rrggbb. */
+export type Palette = Record<ColorKey, string>;
+/** The saved theme: a preset by name, or 'custom' with your own colours. */
+export interface ThemeState {
+  theme: ThemeKey;
+  customColors: Palette | null;
+}
+/** What a link from another app brings along (?sfTheme=…&sfColors=…). */
+export type IncomingTheme = { theme: ThemeKey; customColors?: Palette };
+// untrusted: a saved or brought-along theme before read() checks it.
+type SavedTheme = { theme?: unknown; customColors?: unknown };
 // Each preset's six colours, as in Circuit's slotforge-reference.css.
 export const PALETTES = Object.freeze({
   dark: { bg: '#171b21', panel: '#222831', ink: '#e8e6e1', muted: '#98a0ab', line: '#343b47', accent: '#e5484d' },
@@ -39,19 +53,22 @@ export const STORAGE_KEY = 'slotforge.appearance.v1';
 // The light/dark choice on its own, as Foundry keeps it ('light' or 'dark').
 const LEGACY_KEY = 'anvil.theme';
 
-export const validTheme = (value) => THEMES.some(([key]) => key === value);
+export const validTheme = (value: unknown): value is ThemeKey => THEMES.some(([key]) => key === value);
 
-export function hex(value) {
+export function hex(value: unknown): string {
   if (typeof value !== 'string') return '';
   const match = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(value.trim());
   if (!match) return '';
   const digits = match[1].toLowerCase();
   return '#' + (digits.length === 3 ? [...digits].map((c) => c + c).join('') : digits);
 }
-export function colors(value) {
-  return Object.fromEntries(COLORS.map(([key]) => [key, hex(value?.[key]) || DEFAULT[key]]));
+export function colors(value: unknown): Palette {
+  return Object.fromEntries(
+    COLORS.map(([key]) => [key, hex((value as Partial<Record<ColorKey, unknown>> | null | undefined)?.[key]) || DEFAULT[key]])
+  ) as Palette;
 }
-export function read(value) {
+// value: untrusted, what was saved or brought along (a theme name, JSON text or an object).
+export function read(value: unknown): ThemeState {
   if (typeof value === 'string') {
     if (validTheme(value)) return { theme: value, customColors: null };
     try {
@@ -63,30 +80,30 @@ export function read(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     return { theme: 'dark', customColors: null };
   return {
-    theme: validTheme(value.theme) ? value.theme : 'dark',
+    theme: validTheme((value as SavedTheme).theme) ? (value as SavedTheme).theme as ThemeKey : 'dark',
     customColors:
-      value.customColors && typeof value.customColors === 'object' && !Array.isArray(value.customColors)
-        ? colors(value.customColors)
+      (value as SavedTheme).customColors && typeof (value as SavedTheme).customColors === 'object' && !Array.isArray((value as SavedTheme).customColors)
+        ? colors((value as SavedTheme).customColors)
         : null,
   };
 }
-const luminance = (value) => {
+const luminance = (value: string) => {
   const [r, g, b] = [1, 3, 5]
     .map((i) => parseInt(value.slice(i, i + 2), 16) / 255)
     .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
-const ratio = (a, b) => {
+const ratio = (a: string, b: string) => {
   const x = luminance(a),
     y = luminance(b);
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
-export const isLight = (value) => luminance(hex(value) || DEFAULT.panel) > 0.35;
-export const onAccent = (value) =>
+export const isLight = (value: unknown) => luminance(hex(value) || DEFAULT.panel) > 0.35;
+export const onAccent = (value: unknown) =>
   ratio(hex(value) || DEFAULT.accent, '#ffffff') >= 3.7 ? '#ffffff' : '#000000';
-export function problems(value) {
+export function problems(value: unknown): string[] {
   const c = colors(value),
-    out = [];
+    out: string[] = [];
   if (Math.min(ratio(c.ink, c.bg), ratio(c.ink, c.panel)) < 3)
     out.push('Text is too close to the background or panels. Choose more contrasting colours.');
   if (Math.min(ratio(c.muted, c.bg), ratio(c.muted, c.panel)) < 2)
@@ -95,7 +112,7 @@ export function problems(value) {
     out.push('The accent is close to the background, so selected items may be hard to see.');
   return out;
 }
-export function fromURL(url) {
+export function fromURL(url: URL): IncomingTheme | null {
   const theme = url.searchParams.get('sfTheme');
   if (!validTheme(theme)) return null;
   const raw = url.searchParams.get('sfColors');
@@ -103,18 +120,18 @@ export function fromURL(url) {
   const parts = raw.split(',');
   if (parts.length !== COLORS.length || parts.some((part) => !hex('#' + part)))
     return theme === 'custom' ? null : { theme };
-  return { theme, customColors: Object.fromEntries(COLORS.map(([key], i) => [key, hex('#' + parts[i])])) };
+  return { theme, customColors: Object.fromEntries(COLORS.map(([key], i) => [key, hex('#' + parts[i])])) as Palette };
 }
-export const themeName = (theme) => THEMES.find(([key]) => key === theme)?.[1] ?? 'Dark';
+export const themeName = (theme: string) => THEMES.find(([key]) => key === theme)?.[1] ?? 'Dark';
 // The colours a tile or "start from" uses: a preset's, or your own.
-export const paletteOf = (state, theme = state.theme) =>
+export const paletteOf = (state: ThemeState, theme: ThemeKey = state.theme): Palette =>
   theme === 'custom' ? colors(state.customColors) : PALETTES[theme] ?? DEFAULT;
-export const toneOf = (state) =>
-  (state.theme === 'custom' ? isLight(colors(state.customColors).panel) : ['light', 'ocean'].includes(state.theme))
+export const toneOf = (state: ThemeState): 'light' | 'dark' =>
+  (state.theme === 'custom' ? isLight(colors(state.customColors).panel) : (['light', 'ocean'] as string[]).includes(state.theme))
     ? 'light'
     : 'dark';
 
-export function loadTheme(location = globalThis.location) {
+export function loadTheme(location: Location | undefined = globalThis.location): ThemeState {
   let state = read(null);
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
@@ -130,7 +147,7 @@ export function loadTheme(location = globalThis.location) {
   }
   return state;
 }
-export function saveTheme(state) {
+export function saveTheme(state: ThemeState): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     localStorage.setItem(LEGACY_KEY, toneOf(state));
@@ -140,7 +157,7 @@ export function saveTheme(state) {
   }
 }
 // Sets the theme on <html>: a preset by name, your own colours inline.
-export function applyThemeState(state, root = document.documentElement) {
+export function applyThemeState(state: ThemeState, root: HTMLElement = document.documentElement): void {
   root.dataset.theme = state.theme;
   const custom = state.theme === 'custom',
     c = colors(state.customColors);

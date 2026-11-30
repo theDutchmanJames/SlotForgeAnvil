@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Scale menu.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'orient',
@@ -75,4 +75,4 @@ export default [
 </ul>
 <p class="help-tip"><b>Tip:</b> to change only the distance between the wheels, use <b>One way only › Wheelbase</b>, not <b>Length</b>. Length makes the arches longer too.</p>`,
   },
-];
+] satisfies HelpArticle[];

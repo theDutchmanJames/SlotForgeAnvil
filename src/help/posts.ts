@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Posts menu.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'posts',
@@ -81,4 +81,4 @@ export default [
     <p class="help-tip"><b>Tip:</b> watch the line <b>Post wall round the hole</b>. When it says Thin, the post may split when the screw goes in.</p>
     <details class="help-more"><summary>What happens to posts when I delete a type?</summary><p>Posts already on a body keep their sizes.</p></details>`,
   },
-];
+] satisfies HelpArticle[];

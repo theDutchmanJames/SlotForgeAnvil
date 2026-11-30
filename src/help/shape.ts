@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Shape menu, and Measure from the tools at the left of the view.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'bodyshape',
@@ -231,4 +231,4 @@ export default [
 </ul>
 <p class="help-tip"><b>Tip:</b> if Wall thickness finds no inner surface, the model is solid or open at that point. Hollow it first.</p>`,
   },
-];
+] satisfies HelpArticle[];

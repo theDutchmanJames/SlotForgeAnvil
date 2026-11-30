@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Windows menu.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'windows',
@@ -97,4 +97,4 @@ export default [
     <p class="help-tip"><b>Tip:</b> the settings are used for the next light you place. Lights already placed keep their size, so set the LED first, then place.</p>
     <details class="help-more"><summary>LED lights or a light in Windows?</summary><p>LED lights makes the pocket and socket for a real LED. A window marked as a light (the bulb button in <b>Windows</b>) is an opening that gets a clear printed lens from <b>Glass › Clear parts</b>.</p></details>`,
   },
-];
+] satisfies HelpArticle[];

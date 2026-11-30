@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Repair menu.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'check',
@@ -165,4 +165,4 @@ export default [
 <p>The step goes before Hollow and the fitted details, so walls and windows are made on the cleaned body. You can change it or switch it off in the Steps list.</p>
 <p class="help-tip"><b>Tip:</b> compare with <b>Original</b> under <b>Look</b> to see what changed. To smooth just one spot by hand, use <b>Shape › Smooth</b> instead.</p>`,
   },
-];
+] satisfies HelpArticle[];

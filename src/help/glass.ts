@@ -1,5 +1,5 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Help: the Glass menu, and Variants.
+import type { HelpArticle } from './start.ts';
 export default [
   {
     id: 'buck',
@@ -64,4 +64,4 @@ export default [
     <p>At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LED sockets, panel line depth and text height stay their real size.</p>
     <p class="help-tip"><b>Tip:</b> posts and tabs stay where they are on the body. A real chassis at the other scale will differ, so check they suit it.</p>`,
   },
-];
+] satisfies HelpArticle[];

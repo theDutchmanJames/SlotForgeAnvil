@@ -1,18 +1,19 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
+import type { Mesh } from './types.ts';
+
 // Three million triangles reads in a few seconds and fits easily in memory;
 // Check suggests Reduce for anything over a million.
 export const LIMIT = 3_000_000;
-function byteView(input) {
+function byteView(input: ArrayBuffer | ArrayBufferView): Uint8Array {
   if (input instanceof ArrayBuffer) return new Uint8Array(input);
   if (ArrayBuffer.isView(input))
     return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   throw new Error('Expected STL file bytes.');
 }
 function indexedTriangles() {
-  const verts = [],
-    tris = [],
-    ids = new Map();
-  function point(x, y, z) {
+  const verts: number[] = [],
+    tris: number[] = [],
+    ids = new Map<string, number>();
+  function point(x: number, y: number, z: number) {
     x = Math.fround(x);
     y = Math.fround(y);
     z = Math.fround(z);
@@ -30,7 +31,7 @@ function indexedTriangles() {
   return { point, verts, tris };
 }
 
-export function readSTLMesh(input) {
+export function readSTLMesh(input: ArrayBuffer | ArrayBufferView): Mesh {
   const bytes = byteView(input);
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const count = bytes.length >= 84 ? data.getUint32(80, true) : 0;
@@ -81,7 +82,7 @@ export function readSTLMesh(input) {
 }
 
 // Binary STL in millimetres, with a normal for each triangle.
-export function encodeSTL({ positions, indices }, header = 'SlotForge Anvil') {
+export function encodeSTL({ positions, indices }: { positions: ArrayLike<number>; indices: ArrayLike<number> }, header = 'SlotForge Anvil'): Uint8Array {
   const count = indices.length / 3;
   const out = new ArrayBuffer(84 + count * 50);
   const view = new DataView(out);
