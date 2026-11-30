@@ -41,7 +41,7 @@ function smokeTest(win) {
           .executeJavaScript(
             `(async () => ({ href: location.href, brand: document.querySelector('.brand')?.getAttribute('aria-label'),
                 wordmark: [...document.querySelectorAll('.brand img, .sf-footer-brand img')].filter(i => i.complete && i.naturalWidth > 0).length, menus: document.querySelectorAll('#tools [data-act=menu]').length,
-                empty: !!document.querySelector('#empty'), canvas: !!document.querySelector('#view canvas'),
+                home: !!document.querySelector('#home .home-new'), canvas: !!document.querySelector('#view canvas'),
                 desktop: window.slotforgeDesktop?.desktop === true, updates: !!window.UpdateUI && typeof window.slotforgeDesktop?.updateCheck === 'function',
                 library: await (async () => {
                   document.querySelector('[data-act=settings]')?.click();

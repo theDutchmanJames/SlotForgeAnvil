@@ -212,23 +212,78 @@ export function decodeProjectFile(text) {
 }
 
 // ------------------------------------------------------------ autosave (this device)
+// Every body you work on is kept here under its own id: the whole project in
+// "bodies", and a light record (name, picture, facts) in "list" for Home.
+// They have a database of their own. The library shares "slotforge-anvil"
+// (store "projects", key "library"), which before Home also held the one last
+// body under "current": that body moves over once, and that store and the
+// library's key are never touched here.
 
-const DB = 'slotforge-anvil',
-  STORE = 'projects',
-  KEY = 'current';
+const DB = 'slotforge-anvil-bodies',
+  BODIES = 'bodies',
+  LIST = 'list';
+export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+const record = (p) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], parts: p.parts ?? {}, source: p.source, steps: p.steps });
+const sizeOf = (p) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
+// The light record Home shows.
+export function listing(id, p, extra = {}) {
+  return {
+    id,
+    name: p.name || 'Body',
+    fileName: p.source?.fileName ?? '',
+    steps: p.steps.length,
+    chassis: p.chassis?.name ?? null,
+    size: sizeOf(p),
+    saved: Date.now(),
+    ...extra,
+  };
+}
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore(BODIES);
+      req.result.createObjectStore(LIST);
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
-async function run(mode, fn) {
+// The last body from before Home, read from the shared database the way the
+// library opens it (same version, same store), then its key alone removed.
+function oldStore(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('slotforge-anvil', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('projects');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('projects', mode);
+      const r = fn(tx.objectStore('projects'));
+      tx.oncomplete = () => (db.close(), resolve(r?.result));
+      tx.onerror = tx.onabort = () => (db.close(), reject(tx.error));
+    };
+  });
+}
+let moved = null;
+function moveOld() {
+  moved ??= (async () => {
+    const old = await oldStore('readonly', (s) => s.get('current'));
+    if (!old?.source?.bytes || !Array.isArray(old.steps)) return;
+    const id = bodyId();
+    await run([BODIES, LIST], 'readwrite', (tx) => {
+      tx.objectStore(BODIES).put(record(old), id);
+      tx.objectStore(LIST).put({ ...listing(id, old), saved: old.saved ?? Date.now(), opened: old.saved ?? Date.now() }, id);
+    });
+    await oldStore('readwrite', (s) => s.delete('current'));
+  })().catch(() => {});
+  return moved;
+}
+async function run(stores, mode, fn) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, mode);
-    const req = fn(tx.objectStore(STORE));
+    const tx = db.transaction(stores, mode);
+    const req = fn(tx);
     tx.oncomplete = () => {
       db.close();
       resolve(req?.result);
@@ -239,12 +294,33 @@ async function run(mode, fn) {
     };
   });
 }
-export const saveLocal = (p) =>
-  run('readwrite', (s) =>
-    s.put(
-      { name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], parts: p.parts ?? {}, source: p.source, steps: p.steps, saved: Date.now() },
-      KEY,
-    ),
-  );
-export const loadLocal = () => run('readonly', (s) => s.get(KEY));
-export const clearLocal = () => run('readwrite', (s) => s.delete(KEY));
+// Keep a body (p.id must be set). extra: { thumb } and the like, kept in its
+// listing; unchanged: true keeps the time it was last changed.
+export async function saveLocal(p, { unchanged = false, ...extra } = {}) {
+  const old = (await run([LIST], 'readonly', (tx) => tx.objectStore(LIST).get(p.id))) ?? {};
+  const saved = unchanged && old.saved ? old.saved : Date.now();
+  return run([BODIES, LIST], 'readwrite', (tx) => {
+    tx.objectStore(BODIES).put(record(p), p.id);
+    tx.objectStore(LIST).put({ ...old, ...listing(p.id, p), saved, opened: old.opened ?? Date.now(), ...extra }, p.id);
+  });
+}
+// Every kept body, last changed first (light records, no model files).
+export async function listLocal() {
+  await moveOld();
+  const l = await run([LIST], 'readonly', (tx) => tx.objectStore(LIST).getAll());
+  return (l ?? []).sort((a, b) => b.saved - a.saved);
+}
+export async function loadLocal(id) {
+  const p = await run([BODIES], 'readonly', (tx) => tx.objectStore(BODIES).get(id));
+  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id } : null;
+}
+export const touchLocal = (id) =>
+  run([LIST], 'readwrite', (tx) => {
+    const s = tx.objectStore(LIST), g = s.get(id);
+    g.onsuccess = () => g.result && s.put({ ...g.result, opened: Date.now() }, id);
+  });
+export const removeLocal = (id) =>
+  run([BODIES, LIST], 'readwrite', (tx) => {
+    tx.objectStore(BODIES).delete(id);
+    tx.objectStore(LIST).delete(id);
+  });

@@ -1,6 +1,6 @@
 'use strict';
 // Starts the desktop app on a throwaway data folder, twice, and checks what
-// the page shows: Anvil's top bar and menus, the empty "drop a model" card,
+// the page shows: Anvil's top bar and menus, Home with its "start a new body" tiles,
 // the 3D view, the desktop bridge, no console errors, and the data folder used.
 // Run after npm run build: npm run test:desktop
 const assert = require('node:assert/strict');
@@ -56,7 +56,7 @@ function launch() {
       assert.equal(r.page?.brand, 'SlotForge Anvil', round + ': the top bar did not appear: ' + JSON.stringify(r.page));
       assert.equal(r.page.wordmark, 5, round + ': the app icon, wordmarks and collection marks are drawn');
       assert.equal(r.page.menus, 8, round + ': the eight tool menus are there');
-      assert.ok(r.page.empty, round + ': the "drop a car model" card is there');
+      assert.ok(r.page.home, round + ': Home is there, with its "start a new body" tiles');
       assert.ok(r.page.desktop, round + ': the desktop bridge is there');
       assert.ok(r.page.updates, round + ': the update check is there');
       assert.match(r.page.href, /^file:/, round);

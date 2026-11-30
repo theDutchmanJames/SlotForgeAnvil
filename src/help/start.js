@@ -30,7 +30,7 @@ export default [
       <li>Files of up to 3 million triangles open. Over a million, Check suggests <b>Reduce</b> first, so every step stays quick.</li>
       <li><b>New</b> closes the body and starts again.</li>
     </ul>
-    <p class="help-tip"><b>Tip:</b> Anvil keeps your last body on this computer and opens it again next time, with all its steps.</p>`,
+    <p class="help-tip"><b>Tip:</b> Anvil keeps every body you work on, with all its steps. They wait for you on Home.</p>`,
   },
   {
     id: 'view',
@@ -85,15 +85,16 @@ export default [
   {
     id: 'saving',
     title: 'Projects and saving',
-    note: 'Anvil keeps your last body by itself. Save project writes a file with the original model and every step, to keep or move to another computer.',
-    words: 'save project anvil file autosave backup data folder move computer',
+    note: 'Anvil keeps every body you work on by itself, on Home. Save project writes a file with the original model and every step, to keep or move to another computer.',
+    words: 'save project anvil file autosave backup data folder move computer home recent continue copy remove',
     related: ['steps', 'opening', 'library'],
     body: `<ul class="help-list">
-      <li>Your last body is kept on this computer as you work, and opens again next time you start Anvil.</li>
+      <li>Every body you work on is kept on this computer as you work. Anvil opens on <b>Home</b>: choose <b>Continue</b> to carry on where you left off, or <b>Open</b> on any of <b>Your bodies</b>.</li>
+      <li><b>Home</b> in the top bar goes back there; the body you had open stays kept. On Home you can also save a body as a file, make a copy to try something else, or remove it from this computer.</li>
       <li><b>Save project</b> (Ctrl+S) writes an <b>.anvil</b> file. It holds the original model and every step with its settings, so it builds the same anywhere.</li>
       <li>Open an .anvil file with <b>Open</b>, or drop it on the window.</li>
       <li>A project made with a newer Anvil asks you to update, rather than opening it wrong.</li>
-      <li>In the desktop app, <b>Help › Show data folder</b> in the window's menu opens where Anvil keeps your last project, the library and its settings.</li>
+      <li>In the desktop app, <b>Help › Show data folder</b> in the window's menu opens where Anvil keeps your bodies, the library and its settings.</li>
     </ul>`,
   },
   {

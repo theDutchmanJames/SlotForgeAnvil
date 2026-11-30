@@ -68,20 +68,25 @@ import {
   MATERIALS,
   PRINT_WALLS,
   STEP_NAMES,
-  clearLocal,
+  bodyId,
   createHistory,
   decodeProjectFile,
   encodeProjectFile,
   fmtLen,
   fromUnits,
+  listLocal,
   loadLocal,
   newId,
   newProject,
+  removeLocal,
   restore,
   saveLocal,
   snapshot,
   toUnits,
+  touchLocal,
 } from './project.js';
+import { renderHome } from './home.js';
+import './home.css';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -143,7 +148,7 @@ $('#app').innerHTML = `
   <div class="who"><input class="name" id="name" spellcheck="false" placeholder="Body name" disabled><span class="note" id="note">No model open</span></div>
   <div class="end">
     <span class="state" id="state"></span>
-    <button class="btn ghost sm" data-act="new">${icon('plus')}New</button>
+    <button class="btn ghost sm" data-act="home" title="Back to Home: your bodies, and a new one. This body stays kept on this device">${icon('home')}Home</button>
     <button class="btn ghost sm" data-act="open" title="Open an STL or an Anvil project (Ctrl+O)">${icon('open')}Open</button>
     <button class="btn ghost sm" data-act="save" title="Save the project as a file (Ctrl+S)">${icon('save')}Save project</button>
     <span class="vline"></span>
@@ -168,18 +173,13 @@ $('#app').innerHTML = `
     <div class="float busy-pill" id="busy" hidden>Working…</div>
     <div class="float legend" id="legend" hidden></div>
     <div class="float fitbar" id="fitbar" hidden></div>
-    <div class="empty" id="empty"><div class="card">
-      <div class="big">Drop a car model here</div>
-      <div class="muted">An STL file, or an Anvil project (.anvil).</div>
-      <button class="btn primary" data-act="open">${icon('open')}Open a file</button>
-      <div class="muted" style="font-size:12px">Anvil keeps your last body on this device and opens it here next time.</div>
-    </div></div>
   </div>
   <aside class="side">
     <div class="panel" id="panel"></div>
     <div class="stepsbox"><div class="top"><span class="eyebrow">Steps</span><span>click one to change it</span></div><input class="editor-search" data-editor="search" type="search" aria-label="Search steps" placeholder="Search steps and notes"><div class="steps" id="steps"></div></div>
   </aside>
 </div>
+<main id="home" hidden></main>
 <footer class="status" id="status"></footer>`;
 
 const viewport = new Viewport($('#view'));
@@ -314,7 +314,12 @@ async function openFile(file) {
 
 async function startProject(p, alreadyLoaded = false, panel = 'home') {
   editor.reset();
+  if (saveTimer) saveNow(); // the body open until now keeps its last change
+  if (!p.id) p.id = bodyId();
   project = p;
+  thumbAt = 0;
+  leaveHome();
+  touchLocal(p.id).catch(() => {});
   history.clear();
   ui.editStep = null;
   ui.panel = panel;
@@ -346,29 +351,127 @@ async function startProject(p, alreadyLoaded = false, panel = 'home') {
   setPointer('look');
   viewport.clear();
   if (!alreadyLoaded) loaded = false;
+  changed = false;
   await rebuild();
-  scheduleSave();
+  scheduleSave(false);
 }
 
-let saveTimer = null;
-function scheduleSave() {
+let saveTimer = null,
+  thumbAt = 0,
+  changed = false; // whether the open body changed since it was kept
+// Keep the body on this device. Its picture for Home is taken now and then
+// (at most every 20 s, and always when you go back to Home).
+async function saveNow(picture = false) {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   if (!project) return;
+  const p = project;
+  const extra = { unchanged: !changed };
+  changed = false;
+  if (result) extra.length = result.stats.bounds.size[0];
+  if (result && (picture || Date.now() - thumbAt > 20000)) {
+    try {
+      extra.thumb = viewport.thumbnail();
+      thumbAt = Date.now();
+    } catch {
+      // No picture this time (no 3D on this machine); the body is still kept.
+    }
+  }
+  try {
+    await saveLocal(p, extra);
+    if (p === project) ui.saved = 'saved';
+  } catch {
+    if (p === project) ui.saved = 'failed';
+  }
+  renderState();
+}
+function scheduleSave(change = true) {
+  if (!project) return;
+  if (change) changed = true;
   ui.saved = 'saving';
   renderState();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try {
-      await saveLocal(project);
-      ui.saved = 'saved';
-    } catch {
-      ui.saved = 'failed';
-    }
-    renderState();
-  }, 600);
+  saveTimer = setTimeout(() => saveNow(), 600);
 }
 
-function fileName(ext) {
-  return `${(project.name || 'body').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'body'}.${ext}`;
+// ------------------------------------------------------------ Home
+
+const home = { query: '', bodies: [], error: '' };
+async function showHome() {
+  document.body.classList.add('at-home');
+  $('#home').hidden = false;
+  help.closeDrawer();
+  try {
+    home.bodies = await listLocal();
+    home.error = '';
+  } catch (e) {
+    home.bodies = [];
+    home.error = `The bodies kept on this device could not be read: ${e.message}`;
+  }
+  home.storage = await navigator.storage?.estimate?.().catch(() => null);
+  drawHome();
+}
+function drawHome() {
+  const box = $('#home');
+  const focus = document.activeElement?.matches?.('[data-home-search]');
+  box.innerHTML = renderHome(home);
+  if (focus) {
+    const f = box.querySelector('[data-home-search]');
+    f?.focus();
+    f?.setSelectionRange(f.value.length, f.value.length);
+  }
+}
+function leaveHome() {
+  document.body.classList.remove('at-home');
+  $('#home').hidden = true;
+}
+const bodyById = (id) => home.bodies.find((b) => b.id === id);
+const homeActions = {
+  stl: () => $('#file').click(),
+  anvil: () => $('#file').click(),
+  guide: () => help.open('first-body'),
+  async open({ id }) {
+    const p = await loadLocal(id);
+    if (!p) return toast('That body could not be read. Remove it from Home, or open its project file.', 'bad');
+    await startProject(p);
+  },
+  async file({ id }) {
+    const p = await loadLocal(id);
+    if (!p) return toast('That body could not be read.', 'bad');
+    download(fileName('anvil', p), encodeProjectFile(p), 'application/json');
+    toast('Saved as a project file. It holds the original model and all its steps.');
+  },
+  async copy({ id }) {
+    const p = await loadLocal(id);
+    if (!p) return toast('That body could not be read.', 'bad');
+    const b = bodyById(id);
+    await saveLocal({ ...p, id: bodyId(), name: `${p.name} (copy)` }, { thumb: b?.thumb, length: b?.length });
+    await showHome();
+  },
+  async remove({ id }) {
+    const b = bodyById(id);
+    if (!b || !confirm(`Remove "${b.name}" from this device? This cannot be undone. Save it as a project file first if you may want it again.`)) return;
+    await removeLocal(id);
+    await showHome();
+  },
+};
+$('#home').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-home]');
+  if (!b) return;
+  try {
+    await homeActions[b.dataset.home]?.(b.dataset);
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
+});
+$('#home').addEventListener('input', (e) => {
+  if (!e.target.matches('[data-home-search]')) return;
+  home.query = e.target.value;
+  drawHome();
+});
+
+function fileName(ext, p = project) {
+  return `${(p.name || 'body').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'body'}.${ext}`;
 }
 function download(name, data, type) {
   const url = URL.createObjectURL(new Blob([data], { type }));
@@ -515,7 +618,6 @@ function renderSub() {
 
 function renderViewChrome() {
   const has = !!result;
-  $('#empty').hidden = !!project;
   const views = [['top', 'Top'], ['side', 'Side'], ['front', 'Front'], ['rear', 'Rear'], ['under', 'Under'], ['3d', '3D']];
   $('#views').innerHTML = has
     ? `<span class="seg">${views.map(([v, n]) => `<button data-act="view" data-v="${v}" class="${ui.lastView === v ? 'on' : ''}">${n}</button>`).join('')}</span>
@@ -4354,15 +4456,17 @@ const actions = {
     secOpen[key] = !box.classList.contains('open');
     box.classList.toggle('open', secOpen[key]);
   },
-  async new() {
-    if (project && !confirm('Start a new body? The current one is only kept if you saved it as a project file.')) return;
+  // Back to Home. The body is kept on this device, with its picture.
+  async home() {
+    if (ui.busy) return toast('Wait until Anvil has finished working.', 'bad');
+    if (project) await saveNow(true);
     project = result = selection = null;
     selectedCount = 0;
     history.clear();
     viewport.clear();
     clearMeasure();
-    await clearLocal().catch(() => {});
     renderAll();
+    await showHome();
   },
   open: () => $('#file').click(),
   save() {
@@ -6052,13 +6156,15 @@ const view = $('#view');
 window.addEventListener('dragover', (e) => {
   e.preventDefault();
   view.classList.add('drag');
+  $('#home').classList.add('drag');
 });
 window.addEventListener('dragleave', (e) => {
-  if (!e.relatedTarget) view.classList.remove('drag');
+  if (!e.relatedTarget) view.classList.remove('drag'), $('#home').classList.remove('drag');
 });
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   view.classList.remove('drag');
+  $('#home').classList.remove('drag');
   const file = e.dataTransfer?.files?.[0];
   if (file) openFile(file);
 });
@@ -6202,25 +6308,4 @@ if (devOpen) {
     .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(Error(`Could not fetch ${devOpen}`))))
     .then((b) => openFile(new File([b], decodeURIComponent(devOpen.split('/').pop()))))
     .catch((e) => toast(e.message, 'bad'));
-} else {
-  loadLocal()
-    .then((saved) => {
-      if (saved?.source?.bytes && Array.isArray(saved.steps))
-        return startProject({
-          name: saved.name,
-          units: saved.units,
-          mirror: saved.mirror,
-          print: saved.print,
-          chassis: saved.chassis ?? null,
-          chassisMesh: saved.chassisMesh ?? null,
-          buck: saved.buck ?? null,
-          lenses: saved.lenses ?? null,
-          variants: saved.variants ?? [],
-          parts: saved.parts ?? {},
-          protect: saved.protect !== false,
-          source: saved.source,
-          steps: saved.steps,
-        });
-    })
-    .catch(() => {});
-}
+} else showHome();

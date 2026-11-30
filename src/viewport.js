@@ -255,6 +255,72 @@ export class Viewport {
     this.render();
   }
 
+  // A small picture of the body for Home: from the front corner, on a clear
+  // background, without the ground, guides or anything else in the view.
+  // Drawn off screen, so the view itself does not change. Returns a data URL.
+  thumbnail(w = 360, h = 220) {
+    if (!this.body || !this.box) return null;
+    const center = this.box.getCenter(new THREE.Vector3());
+    const size = this.box.getSize(new THREE.Vector3());
+    const cam = new THREE.PerspectiveCamera(24, w / h, 0.5, 20000);
+    cam.up.set(0, 0, 1);
+    const eye = new THREE.Vector3(-1.1, -1.35, 0.62).normalize();
+    const radius = size.length() / 2;
+    const dist = (radius / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2))) * 0.82;
+    cam.position.copy(center).addScaledVector(eye, dist);
+    cam.lookAt(center);
+    const target = new THREE.WebGLRenderTarget(w * 2, h * 2, { samples: 4, type: THREE.FloatType });
+    const hidden = this.scene.children.filter((o) => o.visible && o !== this.body && o !== this.inside && !o.isLight);
+    for (const o of hidden) o.visible = false;
+    const background = this.scene.background;
+    const keyAt = this.key.position.clone();
+    const colors = this.geometry.attributes.color;
+    const painted = colors.array.slice();
+    colors.array.fill(1);
+    colors.needsUpdate = true;
+    this.scene.background = null;
+    this.key.position.copy(cam.position).add(new THREE.Vector3(0, 0, this.size));
+    const clear = this.renderer.getClearAlpha();
+    this.renderer.setClearAlpha(0);
+    this.renderer.setRenderTarget(target);
+    this.renderer.clear();
+    this.renderer.render(this.scene, cam);
+    const lin = new Float32Array(w * 2 * h * 2 * 4);
+    this.renderer.readRenderTargetPixels(target, 0, 0, w * 2, h * 2, lin);
+    // A render target holds linear light: back to screen colours, and not premultiplied.
+    const px = new Uint8ClampedArray(lin.length);
+    const srgb = (l) => 255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055);
+    for (let i = 0; i < lin.length; i += 4) {
+      const a = Math.min(1, lin[i + 3]);
+      if (a <= 0) continue;
+      for (let k = 0; k < 3; k++) px[i + k] = srgb(Math.max(0, lin[i + k] / a));
+      px[i + 3] = a * 255;
+    }
+    this.renderer.setRenderTarget(null);
+    this.renderer.setClearAlpha(clear);
+    target.dispose();
+    this.scene.background = background;
+    this.key.position.copy(keyAt);
+    colors.array.set(painted);
+    colors.needsUpdate = true;
+    for (const o of hidden) o.visible = true;
+    this.render();
+    // Upside down from WebGL; halve it for smooth edges.
+    const big = document.createElement('canvas');
+    big.width = w * 2;
+    big.height = h * 2;
+    const img = new ImageData(px, w * 2, h * 2);
+    big.getContext('2d').putImageData(img, 0, 0);
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const g = out.getContext('2d');
+    g.translate(0, h);
+    g.scale(1, -1);
+    g.drawImage(big, 0, 0, w, h);
+    return out.toDataURL('image/webp', 0.85);
+  }
+
   disposeModel() {
     for (const m of [this.body, this.inside]) if (m) this.scene.remove(m);
     this.geometry?.disposeBoundsTree();
