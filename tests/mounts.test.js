@@ -54,3 +54,26 @@ test('clip tabs hook under the chassis edge; too narrow or no wall is a warning'
   const off = applyMounts(s, { tabs: [{ kind: 'screw', x: 200, side: 1 }], base: 5 });
   assert.match(off.info.warnings[0], /No side wall/);
 });
+
+test('AFX mounts: a block on the side wall with a slot for the chassis tab, closed at both ends', () => {
+  const s = shell();
+  // The chassis tab's tip 16 from the centre, its underside at 4; the wall inside at 19.
+  const p = { edge: 16, catchZ: 4, ground: 0 };
+  const out = applyMounts(s, { tabs: [{ kind: 'afx', x: 30, side: 1 }, { kind: 'afx', x: 30, side: -1 }], ...p });
+  assert.equal(out.info.warnings.length, 0);
+  assert.equal(out.info.made, 6); // per side: the block and the slot's two ends
+  const m = added(s, out);
+  assert.equal(meshStats(m).openEdges, 0);
+  assert.ok(volume(m) > 0);
+  const b = bounds(m.positions);
+  // In to the tab's tip less how far it goes in (1); from below the slot (lip 1.2) to above it (1.5).
+  assert.ok(Math.abs(b.min[1] + 19.5) < 0.05 && Math.abs(b.max[1] - 19.5) < 0.05, `y ${b.min[1]} … ${b.max[1]}`);
+  const right = bounds(added(s, applyMounts(s, { tabs: [{ kind: 'afx', x: 30, side: 1 }], ...p })).positions);
+  assert.ok(Math.abs(right.min[1] - 15) < 1e-3, `inner ${right.min[1]}`);
+  assert.ok(Math.abs(right.min[2] - (4 - 0.075 - 1.2)) < 1e-3 && Math.abs(right.max[2] - (4 + 2.5 + 0.075 + 1.5)) < 1e-3, `z ${right.min[2]} … ${right.max[2]}`);
+  // Along the car: the tab (3) with play, and a 1 mm end either side.
+  assert.ok(Math.abs(right.max[0] - right.min[0] - (3 + 0.3 + 2)) < 1e-3);
+  const tight = applyMounts(s, { tabs: [{ kind: 'afx', x: 30, side: 1 }], ...p, edge: 18.6 });
+  assert.equal(tight.info.made, 0);
+  assert.match(tight.info.warnings[0], /too close to the chassis tab/);
+});

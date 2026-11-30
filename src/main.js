@@ -816,7 +816,7 @@ function panelScale(editing) {
   let body = '';
   if (s.mode === 'from')
     body = `<div class="f">The file is at<div class="row">1 : ${numField('scale-from', s.from, '')}<span class="muted">${s.from === guessScale(size[0]) ? 'guessed from its length' : '1 = real car size'}</span></div></div>
-      <div class="f">Make it<div class="row">1 : ${numField('scale-to', s.to, '')}<span class="seg">${[24, 32, 43].map((n) => `<button data-act="scale-to" data-v="${n}" class="${s.to === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>`;
+      <div class="f">Make it<div class="row">1 : ${numField('scale-to', s.to, '')}<span class="seg">${[24, 32, 43, 64].map((n) => `<button data-act="scale-to" data-v="${n}" class="${s.to === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>`;
   else if (s.mode === 'length') {
     const d = s.dim ?? 0,
       name = SCALE_DIMS[d],
@@ -833,7 +833,7 @@ function panelScale(editing) {
     else {
       const t = realTarget(d);
       body += `<div class="f">The real car's ${name}<div class="row">${numField('scale-real-size', s.real[d] ? round(toUnits(s.real[d], u)) : '', u)}<span class="muted">from its spec sheet</span></div></div>
-      <div class="f">At<div class="row">1 : ${numField('scale-real-at', s.realAt, '')}<span class="seg">${[24, 32, 43].map((n) => `<button data-act="scale-real-at" data-v="${n}" class="${s.realAt === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>
+      <div class="f">At<div class="row">1 : ${numField('scale-real-at', s.realAt, '')}<span class="seg">${[24, 32, 43, 64].map((n) => `<button data-act="scale-real-at" data-v="${n}" class="${s.realAt === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>
       <div class="f">Makes the ${name}<div class="row mono">${t > 0 ? fmtLen(t, u) : '–'}</div></div>`;
       // The other sizes, set beside the real car's when those are known: a model
       // that is not true to the car shows here, and is not stretched to fit.
@@ -2812,17 +2812,19 @@ function tabDefaults() {
     return { edge: round(inner - 1.5, 2), catchZ: round(groundZ() + c.deck - Math.max(c.deck * 0.15, 0.5) / 2, 2) };
   }
   const b = result.stats.bounds;
-  return { edge: round(b.size[1] * 0.3, 2), catchZ: round(postBase() - 1, 2) };
+  // No chassis: an AFX chassis tab reaches out nearly to the body's sides.
+  const afx = ui.tabs?.kind === 'afx' || currentTabs().some((t) => t.kind === 'afx');
+  return { edge: round(b.size[1] * (afx ? 0.35 : 0.3), 2), catchZ: round(postBase() - 1, 2) };
 }
 
 function tabOptions() {
-  ui.tabs ??= { kind: 'screw', screw: { ...TAB_DEFAULTS.screw }, clip: { ...TAB_DEFAULTS.clip }, edge: null, catchZ: null };
+  ui.tabs ??= { kind: 'screw', screw: { ...TAB_DEFAULTS.screw }, clip: { ...TAB_DEFAULTS.clip }, afx: { ...TAB_DEFAULTS.afx }, edge: null, catchZ: null };
   const s = anyTabsStep();
   // Follow the step's sizes when they change from outside the panel (undo, redo).
-  const key = s && JSON.stringify([s.id, s.params.screw, s.params.clip, s.params.edge, s.params.catchZ]);
+  const key = s && JSON.stringify([s.id, s.params.screw, s.params.clip, s.params.afx, s.params.edge, s.params.catchZ]);
   if (s && ui.tabsFor !== key) {
     ui.tabsFor = key;
-    Object.assign(ui.tabs, { screw: { ...TAB_DEFAULTS.screw, ...s.params.screw }, clip: { ...TAB_DEFAULTS.clip, ...s.params.clip }, edge: s.params.edge, catchZ: s.params.catchZ });
+    Object.assign(ui.tabs, { screw: { ...TAB_DEFAULTS.screw, ...s.params.screw }, clip: { ...TAB_DEFAULTS.clip, ...s.params.clip }, afx: { ...TAB_DEFAULTS.afx, ...s.params.afx }, edge: s.params.edge, catchZ: s.params.catchZ });
   }
   return ui.tabs;
 }
@@ -2830,7 +2832,7 @@ function tabOptions() {
 function tabParams(tabs) {
   const o = tabOptions(),
     d = tabDefaults();
-  return { tabs, screw: { ...o.screw }, clip: { ...o.clip }, base: postBase(), edge: o.edge ?? d.edge, catchZ: o.catchZ ?? d.catchZ, ground: project.chassis ? round(groundZ(), 3) : -1e9 };
+  return { tabs, screw: { ...o.screw }, clip: { ...o.clip }, ...(tabs.some((t) => t.kind === 'afx') ? { afx: { ...o.afx } } : {}), base: postBase(), edge: o.edge ?? d.edge, catchZ: o.catchZ ?? d.catchZ, ground: project.chassis ? round(groundZ(), 3) : -1e9 };
 }
 
 function setTabs(tabs) {
@@ -2849,12 +2851,13 @@ function placeTab(hit) {
     side = hit.point.y >= 0 ? 1 : -1;
   const add = [{ kind: o.kind, x, side }];
   if (project.mirror) add.push({ kind: o.kind, x, side: -side });
-  const width = o[o.kind].width;
+  const width = o.kind === 'afx' ? o.afx.width + 2 * (o.afx.gap + o.afx.cheek) : o[o.kind].width;
   const tabs = currentTabs();
   if (add.some((p) => tabs.some((q) => q.side === p.side && Math.abs(q.x - p.x) < width))) return toast('There is already a tab there.', 'bad');
   setTabs([...tabs, ...add]);
 }
 
+const TAB_NAMES = { screw: 'Screw tab', clip: 'Clip tab', afx: 'AFX mount' };
 function panelTabs(editing) {
   const o = tabOptions(),
     u = project.units,
@@ -2869,17 +2872,29 @@ function panelTabs(editing) {
   const c = project.chassis;
   return `${head('Tabs', 'Tabs on the inside of the side walls that hold the body on the chassis.')}
     ${hollow ? '' : '<div class="hint">Tabs hold on to the inside of the side wall. Run Shell › Hollow first.</div>'}
-    <span class="seg"><button data-act="tab-kind" data-v="screw" class="${o.kind === 'screw' ? 'on' : ''}">Screw tab</button><button data-act="tab-kind" data-v="clip" class="${o.kind === 'clip' ? 'on' : ''}">Clip tab</button></span>
-    ${S('size', o.kind === 'screw' ? 'Screw tab' : 'Clip tab', `${fmtLen(k.width, u, 1)} wide`, `<div class="hint">${o.kind === 'screw' ? `A flat tab sticking in from the wall at the height of the posts' bottom${c ? ' (on the chassis deck)' : ''}, with a hole for a screw from below.` : 'A tab down the wall with a hook at the bottom that snaps under the edge of the chassis. Flex the body sides to take it off.'}</div>
-    <div class="g2">${o.kind === 'screw' ? `${f('width', 'Width')}${f('reach', 'Reach in from the wall')}${f('thick', 'Thickness')}${f('hole', 'Hole')}${f('rib', 'Ribs above, high')}` : `${f('width', 'Width')}${f('height', 'Height above the hook')}${f('hook', 'Hook depth')}${f('hookHeight', 'Hook height')}${f('gap', 'Gap to the chassis edge')}`}</div>`)}
-    ${o.kind === 'clip' ? S('edge', 'Chassis edge', `${fmtLen(o.edge ?? d.edge, u, 1)} from the centre`, `<div class="g2"><span class="fx">Chassis edge from the centre${numField('tb-edge', round(toUnits(o.edge ?? d.edge, u), 2), u)}</span><span class="fx">Underside of the chassis edge${numField('tb-catch', round(toUnits(o.catchZ ?? d.catchZ, u), 2), u)}</span></div>
-      <div class="hint">${c ? 'Taken from your chassis to start with: measure yours and type over them.' : 'Set up a chassis and these follow its numbers.'}</div>`, { open: true }) : ''}
+    <span class="seg"><button data-act="tab-kind" data-v="screw" class="${o.kind === 'screw' ? 'on' : ''}">Screw tab</button><button data-act="tab-kind" data-v="clip" class="${o.kind === 'clip' ? 'on' : ''}">Clip tab</button><button data-act="tab-kind" data-v="afx" class="${o.kind === 'afx' ? 'on' : ''}" title="For 1:64 (HO) AFX-style chassis, with a tab on each side">AFX mount</button></span>
+    ${S('size', TAB_NAMES[o.kind], `${fmtLen(k.width, u, 1)} wide`, `<div class="hint">${
+      o.kind === 'screw'
+        ? `A flat tab sticking in from the wall at the height of the posts' bottom${c ? ' (on the chassis deck)' : ''}, with a hole for a screw from below.`
+        : o.kind === 'clip'
+          ? 'A tab down the wall with a hook at the bottom that snaps under the edge of the chassis. Flex the body sides to take it off.'
+          : 'For 1:64 (HO) AFX-style chassis, which have a tab sticking out on each side. A block on the inside of the wall with a slot the chassis tab snaps into; closed at the front and back, so the body sits in one place. Set the sizes to your chassis tab.'
+    }</div>
+    <div class="g2">${
+      o.kind === 'screw'
+        ? `${f('width', 'Width')}${f('reach', 'Reach in from the wall')}${f('thick', 'Thickness')}${f('hole', 'Hole')}${f('rib', 'Ribs above, high')}`
+        : o.kind === 'clip'
+          ? `${f('width', 'Width')}${f('height', 'Height above the hook')}${f('hook', 'Hook depth')}${f('hookHeight', 'Hook height')}${f('gap', 'Gap to the chassis edge')}`
+          : `${f('width', 'Chassis tab, along the car')}${f('thick', 'Chassis tab, thickness')}${f('engage', 'Tab goes in by')}${f('gap', 'Play round the tab')}${f('lip', 'Lip below the slot')}${f('top', 'Above the slot')}${f('cheek', 'Ends of the slot')}`
+    }</div>`)}
+    ${o.kind !== 'screw' ? S('edge', o.kind === 'afx' ? 'Chassis tabs' : 'Chassis edge', `${fmtLen(o.edge ?? d.edge, u, 1)} from the centre`, `<div class="g2"><span class="fx">${o.kind === 'afx' ? 'Tip of the chassis tab from the centre' : 'Chassis edge from the centre'}${numField('tb-edge', round(toUnits(o.edge ?? d.edge, u), 2), u)}</span><span class="fx">${o.kind === 'afx' ? 'Underside of the chassis tab' : 'Underside of the chassis edge'}${numField('tb-catch', round(toUnits(o.catchZ ?? d.catchZ, u), 2), u)}</span></div>
+      <div class="hint">${o.kind === 'afx' ? 'Measure across your chassis from tab tip to tab tip and halve it; the underside is its height above the track, less the ground clearance, from where the body sits. ' : ''}${c ? 'Taken from your chassis to start with: measure yours and type over them.' : 'Set up a chassis and these follow its numbers.'}</div>`, { open: true }) : ''}
     ${
       tabs.length
         ? S('list', 'Placed', `${tabs.length} tab${tabs.length === 1 ? '' : 's'}`, `<div class="plist">${tabs
             .map(
               (t, i) =>
-                `<div class="prow"><span><b>${t.kind === 'screw' ? 'Screw tab' : 'Clip'} ${i + 1}</b><small>${fmtLen(t.x - (c ? c.frontX : result.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
+                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${fmtLen(t.x - (c ? c.frontX : result.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
             )
             .join('')}</div>
       <div class="row"><button class="btn sm ghost danger" data-act="tab-clear">Remove all</button></div>`, { open: true })
@@ -2888,7 +2903,7 @@ function panelTabs(editing) {
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
     ${placing ? '<div class="hint">Click on the side of the body where the tab goes. The Side and Under views make it easy.</div>' : ''}
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tab">${icon('tab')}Place ${o.kind === 'screw' ? 'screw tabs' : 'clips'}</button>`}
+    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tab">${icon('tab')}Place ${{ screw: 'screw tabs', clip: 'clips', afx: 'AFX mounts' }[o.kind]}</button>`}
       ${tabs.length ? '<button class="btn sm ghost" data-act="tab-follow">Rebuild with these sizes</button>' : ''}</div>
     ${about('<div class="hint">Click on the body where a tab goes; with Mirror on, the other side gets one too.</div>')}`;
 }
@@ -3916,7 +3931,7 @@ function stepLine(step, info) {
   if (step.type === 'arches') return `${(p.which ?? []).join(' and ')} cut round the tyres${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'mounts') {
     const n = (k) => p.tabs.filter((t) => t.kind === k).length;
-    return [[n('screw'), 'screw tab'], [n('clip'), 'clip']].filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(', ') + (info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '');
+    return [[n('screw'), 'screw tab'], [n('clip'), 'clip'], [n('afx'), 'AFX mount']].filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(', ') + (info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '');
   }
   if (step.type === 'guidecut') return `${fmtLen(p.r, u, 1)} round, ${fmtLen(p.top - groundZ(), u, 1)} high${info && !info.removed ? ' · nothing in the way' : ''}${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'smooth')

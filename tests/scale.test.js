@@ -21,3 +21,9 @@ test('a project that scales one way only is saved as version 8', () => {
   assert.equal(fileVersion(step({ factor: 1.2, along: 'x' })), 8);
   assert.ok(fileVersion(step({ factor: 1.2 })) < 8);
 });
+
+test('a project with AFX mounts is saved as version 9', () => {
+  const tabs = (kind) => ({ steps: [{ type: 'mounts', enabled: true, params: { tabs: [{ kind, x: 0, side: 1 }] } }] });
+  assert.equal(fileVersion(tabs('afx')), 9);
+  assert.ok(fileVersion(tabs('clip')) < 9);
+});

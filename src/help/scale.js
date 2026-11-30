@@ -35,14 +35,14 @@ export default [
     tool: 'scale',
     title: 'Scale',
     note: 'Makes the body the right size for your scale: from the scale the file is at, from the real car, by a factor, or one size at a time.',
-    words: 'size resize 1/32 1:32 1/24 1:24 1/43 1:43 wheelbase length width height factor real car spec sheet one way',
+    words: 'size resize 1/32 1:32 1/24 1:24 1/43 1:43 1/64 1:64 ho wheelbase length width height factor real car spec sheet one way',
     related: ['orient', 'chassis', 'stretch', 'hollow'],
     body: `<p>Scale the car after <b>Orient</b> and before <b>Hollow</b>. The steps run in order, so a Scale step added after Hollow scales the wall along with the body.</p>
 <p>Pick how you want to set the size at the top of the panel. Each way shows the new length, width and height before you press <b>Scale</b>.</p>
 <h4>From a scale</h4>
 <ul class="help-list">
   <li><b>The file is at</b> the scale the model is at now. Anvil guesses it from the car's length; type over it if you know better. 1 means real car size.</li>
-  <li><b>Make it</b> the scale you want, such as <b>1:24</b>, <b>1:32</b> or <b>1:43</b>, or type any other.</li>
+  <li><b>Make it</b> the scale you want, such as <b>1:24</b>, <b>1:32</b>, <b>1:43</b> or <b>1:64</b>, or type any other.</li>
 </ul>
 <h4>To a size</h4>
 <ul class="help-list">

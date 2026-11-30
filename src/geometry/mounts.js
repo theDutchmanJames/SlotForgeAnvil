@@ -6,6 +6,11 @@
 //   Clip tab:  a tab down the inside of the side wall with a hook at the
 //              bottom: its flat top catches under the chassis edge, its
 //              sloped bottom lets it snap on.
+//   AFX mount: for 1:64 (HO) AFX-style chassis, which have a tab sticking out
+//              on each side. A block on the inside of the side wall with a
+//              slot the chassis tab snaps into, closed at the front and back
+//              so the body cannot slide; the lip below the slot is sloped so
+//              it rides over the tab as the body is pushed down.
 import { ShapeUtils, Vector2 } from 'three';
 import { keepAllPoints } from './finish.js';
 import { rayCaster } from './rays.js';
@@ -13,6 +18,8 @@ import { rayCaster } from './rays.js';
 export const TAB_DEFAULTS = {
   screw: { width: 6, reach: 6, thick: 1.6, hole: 1.6, rib: 3 },
   clip: { width: 5, height: 6, hook: 0.8, hookHeight: 1.2, gap: 0.15, thick: 1.2 },
+  // width and thick: the chassis tab's own size; engage: how far it goes into the mount.
+  afx: { width: 3, thick: 2.5, engage: 1, cheek: 1, lip: 1.2, top: 1.5, gap: 0.15 },
 };
 
 // How far into the wall a tab reaches, so it holds on to it.
@@ -75,13 +82,27 @@ function wallAt(cast, x, z, side) {
   return Number.isFinite(d) ? d : null;
 }
 
-// params: { tabs: [{ kind, x, side }], screw, clip, base, edge, catchZ, ground }
+// The outer side of a tab, from zt down to zb: the inside of the wall where it is nearest
+// across x0..x1, pushed into the wall so it holds on. Null where there is no wall.
+function wallSide(cast, x0, x1, zt, zb, side, steps = 6) {
+  const out = [];
+  for (let i = 0; i <= steps; i++) {
+    const z = zt - ((zt - zb) * i) / steps;
+    const w = [x0, (x0 + x1) / 2, x1].map((x) => wallAt(cast, x, z, side));
+    if (w.some((v) => v == null)) return null;
+    out.push([Math.min(...w) + OVERLAP, z]);
+  }
+  return out;
+}
+
+// params: { tabs: [{ kind, x, side }], screw, clip, afx, base, edge, catchZ, ground }
 //   base:   height of the bottom of a screw tab (on the chassis mount)
-//   edge:   the chassis edge, measured from the centre line (for clips)
-//   catchZ: height of the underside of the chassis edge (for clips)
+//   edge:   the chassis edge, measured from the centre line (for clips);
+//           for AFX mounts, the tip of the chassis tab
+//   catchZ: height of the underside of the chassis edge (for clips), or of the chassis tab
 //   ground: the track (a clip must not reach it)
-export function applyMounts(mesh, { tabs = [], screw = {}, clip = {}, base, edge, catchZ, ground = -Infinity }) {
-  const s = { ...TAB_DEFAULTS.screw, ...screw }, k = { ...TAB_DEFAULTS.clip, ...clip };
+export function applyMounts(mesh, { tabs = [], screw = {}, clip = {}, afx = {}, base, edge, catchZ, ground = -Infinity }) {
+  const s = { ...TAB_DEFAULTS.screw, ...screw }, k = { ...TAB_DEFAULTS.clip, ...clip }, m = { ...TAB_DEFAULTS.afx, ...afx };
   // The lowest point before the tabs: a clip below the body must not move the chassis.
   let bodyBottom = Infinity;
   for (let i = 2; i < mesh.positions.length; i += 3) bodyBottom = Math.min(bodyBottom, mesh.positions[i]);
@@ -160,6 +181,34 @@ export function applyMounts(mesh, { tabs = [], screw = {}, clip = {}, base, edge
       // Up the inner face, then down the wall, round to the hook.
       const outline = [[face, zb], [face - k.hook, catchZ], [face, catchZ], [face, zt], ...outer];
       add(prism(outline, [], t.x - k.width / 2, t.x + k.width / 2, (u, v, a) => [a, side * u, v]));
+    } else if (t.kind === 'afx') {
+      if (!Number.isFinite(edge) || !Number.isFinite(catchZ)) throw Error('Set where the chassis tabs are for the AFX mounts.');
+      // The slot: as high as the chassis tab and as wide, with a little play; the tab's tip
+      // goes engage deep into the mount, the slot's back leaves room past the tip.
+      const face = edge - m.engage,
+        back = edge + m.gap,
+        zl = catchZ - m.gap / 2,
+        zh = catchZ + m.thick + m.gap / 2,
+        zb = zl - m.lip,
+        zt = zh + m.top;
+      const half = m.width / 2 + m.gap + m.cheek;
+      if (zb < ground + 0.3) warnings.push(`This AFX mount reaches the track (${where(t)})`);
+      const outer = wallSide(cast, t.x - half, t.x + half, zt, zb, side);
+      if (!outer) {
+        warnings.push(`No side wall next to this AFX mount all the way down (${where(t)})`);
+        continue;
+      }
+      if (Math.min(...outer.map(([y]) => y - OVERLAP)) < back + 0.5) {
+        warnings.push(`The body is too close to the chassis tab here for an AFX mount (${where(t)})`);
+        continue;
+      }
+      // Across the car: the block with the slot cut in, its bottom sloped so it rides over the tab.
+      const slope = Math.min(m.lip * 0.8, m.engage);
+      const outline = [[face + slope, zb], [face, zb + slope], [face, zl], [back, zl], [back, zh], [face, zh], [face, zt], ...outer];
+      add(prism(outline, [], t.x - half, t.x + half, (u, v, a) => [a, side * u, v]));
+      // The slot's ends, so the body cannot slide along the tab.
+      for (const [x0, x1] of [[t.x - half, t.x - half + m.cheek], [t.x + half - m.cheek, t.x + half]])
+        add(prism([[face, zl - 0.01], [back + 0.01, zl - 0.01], [back + 0.01, zh + 0.01], [face, zh + 0.01]], [], x0, x1, (u, v, a) => [a, side * u, v]));
     } else throw Error('A tab of an unknown kind. Remove it and place it again.');
   }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx), info: { made, warnings, bodyBottom } };

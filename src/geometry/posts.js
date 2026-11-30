@@ -8,6 +8,9 @@ import { rayCaster } from './rays.js';
 export const POST_TYPES = {
   screw: { name: 'M2 screw post', kind: 'screw', outer: 4.0, hole: 1.6, depth: 6, fillet: 1.2 },
   socket: { name: 'Brass tube / insert socket', kind: 'socket', outer: 4.6, hole: 3.1, depth: 0, fillet: 1.2 },
+  // 1:64 (HO) T-Jet chassis: two posts on the centre line, front and rear, for the small
+  // thread-forming body screws (1-72 or 2-56) that go up through the chassis.
+  tjet: { name: 'T-Jet post (1-72 / 2-56 screw)', kind: 'screw', outer: 3.2, hole: 1.5, depth: 4.5, fillet: 0.8 },
 };
 
 export function checkPostType(t) {
