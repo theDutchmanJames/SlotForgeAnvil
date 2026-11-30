@@ -1,0 +1,63 @@
+// Help: the Posts menu.
+export default [
+  {
+    id: 'posts',
+    tool: 'posts',
+    title: 'Posts',
+    note: 'Body posts hang from the inside of the body down to the chassis, so you can screw the body on or push it onto brass tube.',
+    words: 'post body post mount screw m2 socket brass tube insert fix attach hold down',
+    related: ['tabs', 'posteditor', 'chassis', 'hollow'],
+    body: `<p>Add posts after <b>Shell › Hollow</b>: they hang from the inside of the wall. If the body is still solid or its walls are too thick, hollow it first. Set up your chassis under <b>Chassis › Chassis</b> before, and the posts stand on its deck. All your posts go into one <b>Posts</b> step in the <b>Steps</b> list.</p>
+    <ul class="help-list">
+      <li><b>Post type</b>: <b>M2 screw post</b>, <b>Brass tube / insert socket</b>, or one of your own. <b>Edit</b> opens the Post editor.</li>
+      <li><b>Automatic</b>: each post reaches exactly from the chassis to the body.</li>
+      <li><b>Fixed length</b>: longer than needed, with a groove that marks where to cut it at the chassis.</li>
+      <li><b>Gap above the chassis deck</b> (with a chassis) leaves room between the posts and the deck. Without a chassis you set <b>Bottom of the posts (height)</b> instead.</li>
+      <li><b>Place posts</b>, then click on the body. The Under and Top views make it easy. With Mirror on, the other side gets one too; a post close to the centre line goes on it. <b>Done placing</b> stops.</li>
+      <li><b>Use the chassis's spots</b> puts posts where your chassis has them, if its spots are saved.</li>
+      <li><b>Placed</b> lists each post, measured behind the front axle (or the nose). The bin removes one, <b>Remove all</b> removes them all.</li>
+      <li><b>Keep these spots with the chassis</b> stores where the posts are with the chassis. Save the chassis to the library to use them on your next body.</li>
+    </ul>
+    <p>Changing the type or a length rebuilds the posts already placed.</p>
+    <p class="help-tip"><b>Tip:</b> if you change the chassis after placing posts, Anvil says so. Choose <b>Follow the chassis</b> to make the posts again for the new chassis.</p>`,
+  },
+  {
+    id: 'tabs',
+    tool: 'tabs',
+    title: 'Tabs',
+    note: 'Tabs on the inside of the side walls hold the body on the chassis, with a screw from below or a hook that snaps under the chassis edge.',
+    words: 'tab clip hook screw tab snap mount side wall fix attach hold down',
+    related: ['posts', 'chassis', 'hollow'],
+    body: `<p>Tabs hold on to the inside of the side wall, so run <b>Shell › Hollow</b> first. You can use them as well as posts or instead of them. All your tabs go into one <b>Tabs</b> step in the <b>Steps</b> list.</p>
+    <ul class="help-list">
+      <li><b>Screw tab</b>: a flat tab sticking in from the wall at the height of the posts' bottom (on the chassis deck, with a chassis), with a hole for a screw from below. Set its <b>Width</b>, <b>Reach in from the wall</b>, <b>Thickness</b>, <b>Hole</b> and <b>Ribs above, high</b>.</li>
+      <li><b>Clip tab</b>: a tab down the wall with a hook at the bottom that snaps under the edge of the chassis. Flex the body sides to take it off. Set its <b>Width</b>, <b>Height above the hook</b>, <b>Hook depth</b>, <b>Hook height</b> and <b>Gap to the chassis edge</b>.</li>
+      <li><b>Chassis edge from the centre</b> and <b>Underside of the chassis edge</b> (clips) say where the hook catches. With a chassis they are taken from it to start with: measure yours and type over them.</li>
+      <li><b>Place screw tabs</b> or <b>Place clips</b>, then click on the side of the body where the tab goes. The Side and Under views make it easy. With Mirror on, the other side gets one too.</li>
+      <li><b>Placed</b> lists each tab. The bin removes one, <b>Remove all</b> removes them all.</li>
+      <li><b>Rebuild with these sizes</b> makes the placed tabs again, for example after the chassis changed.</li>
+    </ul>
+    <p>Tabs already placed follow a size you change.</p>
+    <p class="help-tip"><b>Tip:</b> Anvil will not put two tabs on top of each other: click a little further along the wall for the next one.</p>`,
+  },
+  {
+    id: 'posteditor',
+    tool: 'posteditor',
+    title: 'Post editor',
+    note: 'Make your own post type, sized for your screws, brass tube or inserts, and keep it in your library. Print a test piece first to check the fit.',
+    words: 'post type custom own size diameter hole screw socket insert tube fit test library',
+    related: ['posts', 'library', 'tabs'],
+    body: `<ul class="help-list">
+      <li><b>Start from</b> copies the sizes of a post type you have, built in or your own.</li>
+      <li><b>Name</b> is how it shows under <b>Post type</b> in Posts.</li>
+      <li><b>Screw hole</b> or <b>Socket (tube, insert)</b>: a hole for a screw to cut into, or a socket for brass tube or an insert.</li>
+      <li><b>Post diameter</b>, <b>Hole diameter</b> (or <b>Socket diameter</b>), <b>Hole depth</b> (screw holes) and <b>Flare at the top</b>.</li>
+      <li><b>Fit test piece</b> exports one post under a small square of wall. Print it upside down and try your screw or tube. Set its <b>Wall</b> and <b>Post length</b> first.</li>
+      <li><b>Loose post</b> exports a post on its own.</li>
+      <li><b>Save to library</b> keeps it. For one of your own: <b>Update in library</b>, <b>Save as new</b> or <b>Delete</b>.</li>
+    </ul>
+    <p>Each test piece is exported on its own, never with the body.</p>
+    <p class="help-tip"><b>Tip:</b> watch the line <b>Post wall round the hole</b>. When it says Thin, the post may split when the screw goes in.</p>
+    <details class="help-more"><summary>What happens to posts when I delete a type?</summary><p>Posts already on a body keep their sizes.</p></details>`,
+  },
+];

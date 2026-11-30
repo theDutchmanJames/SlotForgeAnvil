@@ -1,0 +1,167 @@
+// Help: the Repair menu.
+export default [
+  {
+    id: 'check',
+    tool: 'check',
+    title: 'Check',
+    note: 'Tells you what kind of model you opened and what is wrong with it, so you know what to fix before you start.',
+    words: 'faults errors broken mesh diagnose inspect import kind solid shell skin',
+    related: ['fix', 'parts', 'openings', 'first-body'],
+    body: `<p>The Check opens by itself when you open a model. It looks at the model as it is now, so after a fix or a step it looks again.</p>
+<h4>Kind</h4>
+<ul class="help-list">
+  <li><b>Solid</b> filled all the way through. Most car models are like this; you hollow it later under <b>Shell › Hollow</b>.</li>
+  <li><b>Hollow shell</b> already hollow. The Check says how thick the walls are. To slice it closed all the way across, <b>make it solid</b> first.</li>
+  <li><b>Single skin</b> a surface with no thickness. It cannot be printed as it is.</li>
+  <li><b>Many parts</b> several pieces. Side by side they are fine as a set to print, such as clear parts or bucks. If they overlap, keep the body under <b>Parts</b>, or merge everything into one clean piece with <b>Rebuild</b>.</li>
+</ul>
+<h4>Faults</h4>
+<ul class="help-list">
+  <li><b>Specks</b> tiny loose bits. <b>Light fix</b> removes them.</li>
+  <li><b>Broken triangles</b> collapsed to a line, or there twice. <b>Light fix</b> removes them.</li>
+  <li><b>Edge faults</b> places where surfaces touch along an edge. <b>Light fix</b> untangles them.</li>
+  <li><b>Inside-out areas</b> triangles, or whole parts, that face the wrong way. <b>Light fix</b> turns them round.</li>
+  <li><b>Small holes</b> <b>Light fix</b> closes them.</li>
+  <li><b>Separate parts</b> choose which to keep under <b>Parts</b>.</li>
+  <li><b>Openings</b> such as the underside and the windows. These are not faults: a body needs them. <b>Show</b> lists them under <b>Close openings</b>.</li>
+</ul>
+<p>If anything can be fixed, <b>Light fix</b> fixes it all in one go, and <b>Choose what to fix</b> lets you pick.</p>
+<p class="help-tip"><b>Tip:</b> over a million triangles, every step will be slow, and a printer cannot show that much detail at slot car size. The Check suggests <b>Reduce</b> first. With very few triangles it warns that curved panels may print with flat facets.</p>`,
+  },
+  {
+    id: 'fix',
+    tool: 'fix',
+    title: 'Light fix',
+    note: 'Cleans up the faults the Check found, without moving the surface you see.',
+    words: 'repair heal clean faults specks holes flipped normals inside out',
+    related: ['check', 'rebuild', 'openings', 'steps'],
+    body: `<p>Use it straight after the Check, before you scale or hollow the car. It only removes and untangles faults: the outer surface stays exactly as it is. The Check shows how many of each it found.</p>
+<ul class="help-list">
+  <li><b>Remove specks</b> tiny loose bits floating near the car.</li>
+  <li><b>Remove broken and doubled triangles</b> triangles collapsed to a line, or there twice.</li>
+  <li><b>Untangle surfaces that touch</b> places where surfaces meet along an edge.</li>
+  <li><b>Turn inside-out areas round</b> triangles that face the wrong way.</li>
+  <li><b>Close small holes</b> only the small ones. Larger openings, such as the windows and the underside, stay open.</li>
+  <li><b>Fix</b> adds the light fix as a step in the Steps list. Open the step to change what it fixes, then <b>Update step</b>, or switch it off.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> the <b>Light fix</b> button on the Check fixes everything at once. Come here only when you want to leave something out.</p>
+<details class="help-more"><summary>What if the model is badly broken?</summary><p>If faults are still there after a light fix, or parts overlap, use <b>Rebuild</b>: it makes the model again as one clean, closed piece.</p></details>`,
+  },
+  {
+    id: 'parts',
+    tool: 'parts',
+    title: 'Parts',
+    note: 'Lists the separate pieces of the model so you can keep the body and drop the rest.',
+    words: 'pieces loose separate delete remove keep wheels specks bits',
+    related: ['check', 'fix', 'rebuild'],
+    body: `<p>Many car models come with wheels, glass or a chassis as separate pieces. Keep the body and remove what you will not print.</p>
+<ul class="help-list">
+  <li><b>Body</b> the part with the most triangles, first in the list. The others are numbered, and tiny bits are called <b>Speck</b>.</li>
+  <li><b>Tick the parts to keep</b> each one shows its triangles and its size. Specks start unticked.</li>
+  <li><b>Point at a part</b> in the list to see it on the car.</li>
+  <li><b>Remove unticked parts</b> deletes them. It becomes a step in the Steps list.</li>
+</ul>
+<p>If the model is one piece, Parts says so and there is nothing to do.</p>
+<p class="help-tip"><b>Tip:</b> to change what was removed, switch the step off or remove it, then tick again.</p>`,
+  },
+  {
+    id: 'openings',
+    tool: 'openings',
+    title: 'Close openings',
+    note: 'Patches chosen holes in the surface, flat or smooth, while the openings a body needs stay open.',
+    words: 'holes fill patch close gaps cap',
+    related: ['check', 'fix', 'solid', 'windows'],
+    body: `<p>Every opening in the surface is listed, largest first, with how far it is around. They show in amber on the car.</p>
+<ul class="help-list">
+  <li><b>Tick the openings to close</b> point at one in the list to find it on the car.</li>
+  <li><b>Tick the small holes</b> ticks all the small holes in one go.</li>
+  <li><b>Patch</b> <b>Smooth</b> follows the curve of the surface round it; <b>Flat</b> closes it flat.</li>
+  <li><b>Close openings</b> adds a step to the Steps list that closes the ticked ones.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> the underside and the windows of a body are openings too: leave those open. To close different openings later, remove the step and choose again.</p>`,
+  },
+  {
+    id: 'rebuild',
+    tool: 'rebuild',
+    title: 'Rebuild',
+    note: 'For a badly broken model: Anvil makes it again as one clean, closed piece.',
+    words: 'remesh voxel merge overlapping broken watertight manifold',
+    related: ['fix', 'check', 'parts', 'reduce'],
+    body: `<p>Try <b>Light fix</b> first. When that is not enough, because of holes, overlapping parts, or doubled and tangled triangles, Rebuild gets rid of them all. Overlapping parts merge into one. A hollow shell stays a shell.</p>
+<ul class="help-list">
+  <li><b>Detail</b> <b>Coarse</b>, <b>Normal</b> or <b>Fine</b>. The panel shows the grid size each one uses for your car.</li>
+  <li>Detail finer than the grid softens, and walls need to be at least two and a half grid squares thick to come through.</li>
+  <li>Finer takes longer: from a few seconds to half a minute.</li>
+  <li><b>Rebuild</b> adds the step. After it runs, the panel says how many triangles it made, and how many specks it left out.</li>
+</ul>
+<p>The step goes in right after Orient, Scale and the repair steps, so everything after works on the rebuilt model. You can change its detail, or switch it off, in the Steps list.</p>
+<p class="help-tip"><b>Tip:</b> the original stays under <b>Look › Original</b>, so you can compare the two and see what softened.</p>`,
+  },
+  {
+    id: 'symmetry',
+    tool: 'symmetry',
+    title: 'Symmetrize',
+    note: 'Keeps one side of the car and mirrors it over the other, so both sides match exactly.',
+    words: 'mirror symmetry symmetric lopsided even both sides damaged',
+    related: ['orient', 'fix', 'rebuild'],
+    body: `<p>Handy when one side is damaged or a little lopsided. Anvil compares the two sides and says how much they differ.</p>
+<ul class="help-list">
+  <li><b>Keep</b> <b>Left side</b> or <b>Right side</b>, as seen from the driver's seat. The side that goes shows in red.</li>
+  <li><b>Centre line</b> where the mirror sits, across the car.</li>
+  <li><b>Use the model's middle as the line</b> shows when the model's middle is off the centre line. It moves the line there.</li>
+  <li><b>Symmetrize</b> adds the step to the Steps list. You can change the side or the line later, or switch it off.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> faults on the kept side are copied to the other side too, so run <b>Light fix</b> or <b>Rebuild</b> first. Stand the car straight under <b>Scale › Orient</b> before you mirror it.</p>`,
+  },
+  {
+    id: 'solid',
+    tool: 'solid',
+    title: 'Make solid',
+    note: 'Turns a hollow shell into a solid, so you can rework it and hollow it again your own way.',
+    words: 'fill solidify close shell inner skin underside flat bottom',
+    related: ['check', 'floor', 'hollow', 'openings'],
+    body: `<p>For a model that is already a hollow shell. The inner skin goes and the windows and underside are closed. Before you go on, the inner skin shows in red, with how much of the model it is and how thick the wall was. Loose pieces left inside the body, such as seats, go too.</p>
+<ul class="help-list">
+  <li><b>Cut the underside off flat</b> everything below the height you set goes, and the body is closed flat there, wheel arches included.</li>
+  <li><b>Flat bottom at</b> the height of that cut. It starts a little above the lowest point.</li>
+  <li>With the box unticked, the underside is closed with walls straight down from its edge to its lowest point.</li>
+  <li><b>Make solid</b> adds the step to the Steps list, where you can change the underside or switch it off.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> if the red part is more than half of the model, Anvil warns you. Check it really is the inside before going on.</p>
+<h4>Good to know</h4>
+<p>Cut the underside off flat here rather than with a slice afterwards: a slice through a closed-up underside cannot always close it again. To make it a body again later, set a <b>Floor line</b> and <b>Hollow</b> it.</p>`,
+  },
+  {
+    id: 'reduce',
+    tool: 'reduce',
+    title: 'Reduce',
+    note: 'Takes out triangles where the surface is flat, so a heavy file stays quick to work on.',
+    words: 'decimate simplify triangles polygons heavy slow file size lighter',
+    related: ['check', 'rebuild', 'scansmooth'],
+    body: `<p>Use it first on a heavy model. Over a million triangles every step is slow, and a printer cannot show that much detail at slot car size anyway. The Check tells you when it is worth it.</p>
+<ul class="help-list">
+  <li><b>Keep</b> the share of triangles to keep, from 5% to 95%. The panel shows about how many that is.</li>
+  <li><b>The shape may move at most</b> Anvil stops early rather than move the surface further than this.</li>
+  <li><b>Reduce</b> adds the step. The panel then shows the triangles before and after.</li>
+</ul>
+<p>It becomes a step in the Steps list, where you can change it or switch it off. Openings keep their outline.</p>`,
+  },
+  {
+    id: 'scansmooth',
+    tool: 'scansmooth',
+    title: 'Smooth scan',
+    note: 'For a scanned body: takes the grain out of the surface and straightens ragged rims, while the shape stays as it was.',
+    words: 'scan scanned 3d scanner grain noise rough bumpy ragged edges denoise',
+    related: ['smooth', 'reduce', 'hollow'],
+    body: `<p>A laser-scanned body has grain on its panels and ragged rims round its openings and cut edges. Smooth scan cleans both. Creases and panel lines stay sharp, and the body does not shrink.</p>
+<ul class="help-list">
+  <li><b>Strength</b> from 1 to 10.</li>
+  <li><b>The surface may move at most</b> no point moves further than this, so the shape stays as it was. Raise it for coarser grain.</li>
+  <li><b>Straighten ragged rims and edges</b> straightens the rims round openings and cut edges as well.</li>
+  <li><b>Rims and edges may move at most</b> a ragged rim waves further than the grain on a panel, so it gets its own limit. The surface beside it follows, fading out.</li>
+  <li><b>Smooth scan</b> adds the step. The panel then says how many points moved, and how far.</li>
+</ul>
+<p>The step goes before Hollow and the fitted details, so walls and windows are made on the cleaned body. You can change it or switch it off in the Steps list.</p>
+<p class="help-tip"><b>Tip:</b> compare with <b>Original</b> under <b>Look</b> to see what changed. To smooth just one spot by hand, use <b>Shape › Smooth</b> instead.</p>`,
+  },
+];

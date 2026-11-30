@@ -1,0 +1,141 @@
+// Help: getting started, and what is the same everywhere in Anvil.
+export default [
+  {
+    id: 'first-body',
+    title: 'Your first body',
+    note: 'Open a car model, size it, make it a light shell, fit it over your chassis, check it and export it to print.',
+    words: 'start begin tutorial guide quick steps how',
+    related: ['opening', 'scale', 'hollow', 'final'],
+    body: `<ol class="help-howto">
+      <li>Choose <b>Open</b> and pick an STL of a car. <b>Repair › Check</b> opens and says what kind of model it is.</li>
+      <li>If the check lists faults, choose <b>Light fix</b>.</li>
+      <li>Under <b>Scale › Scale</b>, make it <b>1:32</b> or <b>1:24</b> and choose <b>Scale</b>.</li>
+      <li>Under <b>Shell › Hollow</b>, choose resin or FDM and a wall, then <b>Hollow</b>. Switch on <b>Thickness</b> to see the wall.</li>
+      <li>Under <b>Chassis › Chassis</b>, choose <b>New chassis that fits</b> and type over the numbers to match your chassis.</li>
+      <li>Choose <b>Final check</b>, fix what it points out, then <b>Export STL</b>.</li>
+    </ol>
+    <p>That makes a basic body. Wheel arches, posts, windows and the other tools can wait until you need them.</p>
+    <p class="help-tip"><b>Tip:</b> every tool you use becomes a step in the <b>Steps</b> list. Change one later and everything after it is made again, so you never have to start over.</p>`,
+  },
+  {
+    id: 'opening',
+    title: 'Opening a model',
+    note: 'Drop a car STL on Anvil, or use Open. Anvil stands it on its wheels and checks it for you.',
+    words: 'open import stl file drop load anvil project obj',
+    related: ['check', 'orient', 'saving'],
+    body: `<ul class="help-list">
+      <li><b>Open</b> (Ctrl+O) takes an STL of a car, or an Anvil project (<b>.anvil</b>). You can also drop the file on the window.</li>
+      <li>Anvil finds which way is the front and which way is up, and squares up a car that lies at an angle in the file. If it guessed wrong, fix it under <b>Scale › Orient</b>.</li>
+      <li><b>Repair › Check</b> opens straight away: what kind of model it is (solid, hollow shell, single skin or many parts), how thick its walls are and what is wrong with it.</li>
+      <li>Files of up to 3 million triangles open. Over a million, Check suggests <b>Reduce</b> first, so every step stays quick.</li>
+      <li><b>New</b> closes the body and starts again.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> Anvil keeps your last body on this computer and opens it again next time, with all its steps.</p>`,
+  },
+  {
+    id: 'view',
+    title: 'Moving round the car',
+    note: 'Turn, move and zoom the view with the mouse, and jump to a straight view from the top, side, front, rear or underneath.',
+    words: 'mouse orbit rotate pan zoom camera views top side front rear under 3d perspective flat select brush lasso',
+    related: ['look', 'steps', 'measure'],
+    body: `<ul class="help-list">
+      <li><b>Left mouse button</b> turns the view, the <b>middle button</b> moves it and the <b>wheel</b> zooms.</li>
+      <li>While a tool is active, such as a brush or placing a post, the left button belongs to the tool and the <b>right mouse button</b> turns the view.</li>
+      <li><b>Top</b>, <b>Side</b>, <b>Front</b>, <b>Rear</b>, <b>Under</b> and <b>3D</b> jump to that view. <b>F</b> brings you back to it.</li>
+      <li><b>Flat</b> shows the car without perspective, for judging lines and sizes. <b>Perspective</b> shows it as your eye sees it.</li>
+      <li>The tools on the left of the view: <b>Turn and look</b>, <b>Brush select</b>, <b>Lasso select</b>, <b>Select a connected part</b>, <b>Measure a distance</b>, <b>Measure wall thickness</b>, <b>Hammer</b>, <b>Paint wall thickness</b> and the <b>Line tool</b> for drawing windows.</li>
+      <li><b>Esc</b> clears a measurement or the selection, then goes back to Turn and look.</li>
+    </ul>`,
+  },
+  {
+    id: 'look',
+    title: 'Look, Protect outside and Mirror',
+    note: 'The buttons in the bar under the menus change what you see, and how the tools work on the body.',
+    words: 'thickness section chassis original compare colour wall protect outside mirror units mm inches',
+    related: ['view', 'hollow', 'chassis'],
+    body: `<h4>Look</h4>
+    <ul class="help-list">
+      <li><b>Thickness</b> colours the body by its wall thickness, so thin spots stand out.</li>
+      <li><b>Section</b> cuts through the body, so you can see the wall from the inside. Slide the cut along, or <b>Flip</b> it.</li>
+      <li><b>Chassis</b> shows your chassis and wheels as a blue ghost inside the body.</li>
+      <li><b>Original</b> shows the model as you opened it, to compare with.</li>
+    </ul>
+    <h4>How the tools work</h4>
+    <ul class="help-list">
+      <li><b>Protect outside</b>: once the body is hollowed, selecting and smoothing touch only the inside of the wall.</li>
+      <li><b>Mirror</b>: what you place or paint on one side goes on the other side too, such as posts, tabs, lights and text.</li>
+      <li><b>mm</b> or <b>in</b>: every size in Anvil in millimetres or inches.</li>
+    </ul>`,
+  },
+  {
+    id: 'steps',
+    title: 'Steps, undo and changing things later',
+    note: 'Every tool you use adds a step to the list. Change, switch off or remove any step, and Anvil makes the body again from there.',
+    words: 'steps list history recipe undo redo edit change switch off remove name notes search',
+    related: ['saving', 'first-body'],
+    body: `<ul class="help-list">
+      <li>The <b>Steps</b> list under the panel is the recipe for your body, from <b>Import</b> at the top to the last thing you did.</li>
+      <li><b>Click a step</b> to change it: its panel opens with its settings, and <b>Update step</b> makes the body again with the new ones.</li>
+      <li>The eye button switches a step <b>off</b> or on, to see the body without it. The cross <b>removes</b> it.</li>
+      <li>While you change a step, you can give it your own <b>name</b> and <b>notes</b>. Search the list to find a step.</li>
+      <li><b>Undo</b> (Ctrl+Z) and <b>Redo</b> (Ctrl+Y) go back and forward through your changes.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> steps keep their order. Some always go in a set place, such as Rebuild right after the repair steps or Body shaping before Hollow, so the walls are made on the finished shape.</p>`,
+  },
+  {
+    id: 'saving',
+    title: 'Projects and saving',
+    note: 'Anvil keeps your last body by itself. Save project writes a file with the original model and every step, to keep or move to another computer.',
+    words: 'save project anvil file autosave backup data folder move computer',
+    related: ['steps', 'opening', 'library'],
+    body: `<ul class="help-list">
+      <li>Your last body is kept on this computer as you work, and opens again next time you start Anvil.</li>
+      <li><b>Save project</b> (Ctrl+S) writes an <b>.anvil</b> file. It holds the original model and every step with its settings, so it builds the same anywhere.</li>
+      <li>Open an .anvil file with <b>Open</b>, or drop it on the window.</li>
+      <li>A project made with a newer Anvil asks you to update, rather than opening it wrong.</li>
+      <li>In the desktop app, <b>Help › Show data folder</b> in the window's menu opens where Anvil keeps your last project, the library and its settings.</li>
+    </ul>`,
+  },
+  {
+    id: 'library',
+    title: 'The library',
+    note: 'Your chassis and parts, kept to pick again for the next body, or to share.',
+    words: 'library chassis parts folder share anvilchassis dropbox onedrive club settings',
+    related: ['chassis', 'addpart', 'saving'],
+    body: `<ul class="help-list">
+      <li>Save a chassis under <b>Chassis › Chassis</b> and pick it again for the next body. Sort chassis and parts into folders and sub-folders.</li>
+      <li><b>Share</b> a chassis as an <b>.anvilchassis</b> file. It takes the chassis's STL and its parts with it.</li>
+      <li>In the desktop app, <b>Settings › Library</b> keeps the library in a folder of your choice: each chassis is an .anvilchassis file and each part an STL. Back it up, sync it with Dropbox or OneDrive, or put files in by hand.</li>
+      <li>Add extra folders there, such as a club's shared folder, to see their chassis and parts too.</li>
+    </ul>`,
+  },
+  {
+    id: 'final',
+    tool: 'final',
+    title: 'Final check',
+    note: 'One list of everything that matters before you print, each with a button to the tool that fixes it.',
+    words: 'final check print ready weight centre of gravity closed solid build sheet variants',
+    related: ['export', 'clearance', 'hollow'],
+    body: `<ul class="help-list">
+      <li>Open it with <b>Final check</b> in the top bar.</li>
+      <li>The checks are grouped in <b>Printable</b>, <b>Fit</b>, <b>Glazing</b> and <b>Weight</b>. A group with something to fix or look at opens by itself.</li>
+      <li>It covers a closed solid, loose pieces, wall thickness, chassis fit, ground clearance, posts, windows, weight and the centre of weight.</li>
+      <li>Each row that needs work has a button to the tool that fixes it.</li>
+      <li><b>Build sheet</b> makes a page to keep with the print: sizes, material, estimated weight, chassis, and every step with its settings, notes and warnings.</li>
+      <li><b>Variants…</b> exports other versions of the body in one go, such as at another scale or without the wing.</li>
+    </ul>`,
+  },
+  {
+    id: 'export',
+    title: 'Export STL',
+    note: 'Saves the body as an STL file for your slicer.',
+    words: 'export stl download print slicer save file buck parts',
+    related: ['final', 'buck', 'lenses'],
+    body: `<ul class="help-list">
+      <li><b>Export STL</b> in the top bar saves the body, with every step that is switched on.</li>
+      <li>Parts that print on their own, such as a split-off wing, an interior tray or a glazing buck, export as their own files from their tools or from <b>Final check</b>.</li>
+      <li>Have a look at <b>Final check</b> first, so nothing is missed.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> an exported STL has only the shape. Keep the project with <b>Save project</b> if you want to change the body later.</p>`,
+  },
+];

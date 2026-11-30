@@ -8,6 +8,7 @@ import './update-window.css';
 import './update-ui.js';
 import './editor-tools.css';
 import { createEditorTools } from './editor-panel.js';
+import { createHelp, topicOfTool } from './help.js';
 import { matchesStep, stepName } from './editor-operations.js';
 import { applyThemeState, loadTheme, read as readTheme, saveTheme, STORAGE_KEY as THEME_STORAGE_KEY } from './app-theme.js';
 import EngineWorker from './geometry/engine.worker.js?worker&inline';
@@ -151,6 +152,7 @@ $('#app').innerHTML = `
     <button class="btn ghost sm" data-act="final" title="Everything checked before you print">${icon('final')}Final check</button>
     <span class="vline"></span>
     <div class="tone-switch" role="group" aria-label="Theme"><button type="button" data-act="theme-light" aria-pressed="false" title="Light theme">☼<span>Light</span></button><button type="button" data-act="theme-dark" aria-pressed="true" title="Dark theme">☾<span>Dark</span></button></div>
+    <button class="btn ghost sm help-btn" data-act="help" title="Help &amp; Guides"><span class="help-q">?</span>Help</button>
     <button class="btn icon ghost" data-act="settings" title="Settings"${desktopUpdates ? '' : ' hidden'}>${icon('settings')}</button>
     <button class="btn primary" data-act="export" title="Export the body as an STL">${icon('export')}Export STL</button>
   </div>
@@ -577,7 +579,8 @@ function applySection() {
 // The panel's heading: the menu it is in, its name, and a line on what it does.
 let panelMenu = '';
 function head(title, text) {
-  return `<div class="head">${panelMenu && panelMenu.toLowerCase() !== String(title).toLowerCase() ? `<span class="eyebrow">${panelMenu}</span>` : ''}<div class="cond">${title}</div>${text ? `<div class="muted">${text}</div>` : ''}</div>`;
+  const pill = result && topicOfTool(secPanel) ? '<button type="button" class="help-pill" data-act="help-here" title="Help for this tool (F1)"><span class="q">?</span>Help<kbd>F1</kbd></button>' : '';
+  return `<div class="head">${pill}${panelMenu && panelMenu.toLowerCase() !== String(title).toLowerCase() ? `<span class="eyebrow">${panelMenu}</span>` : ''}<div class="cond">${title}</div>${text ? `<div class="muted">${text}</div>` : ''}</div>`;
 }
 // A part of a panel that folds: its number and name, and when folded its values in a short line. Open or
 // folded stays as you left it while the app runs; o.open is how it starts. o.sw: an on/off switch in its
@@ -620,6 +623,7 @@ function renderPanel() {
   const panel = editing ? STEP_PANEL[editing.type] : ui.panel;
   secN = 0;
   secPanel = panel;
+  help.follow(topicOfTool(panel));
   panelMenu = MENUS.find((m) => m.tools.some(([id]) => id === panel))?.name ?? '';
   el.innerHTML = {
     bodyshape: editor.shapePanel,
@@ -4281,7 +4285,26 @@ function brushAt(e, hit = viewport.pick(e)) {
 
 // ------------------------------------------------------------ actions
 
+// Help & Guides (src/help.js): the window, and the drawer with the article for the tool in use.
+const help = createHelp({
+  openTool: (tool) => (tool === 'final' ? actions.final() : actions['final-go'](tool)),
+  toolName: (tool) => MENUS.flatMap((m) => m.tools).find(([id]) => id === tool)?.[2] ?? (tool === 'final' ? 'Final check' : tool),
+  top: () => $('.pb')?.getBoundingClientRect().bottom ?? 0,
+  done: () => {
+    if (!project) return null;
+    const has = (...types) => project.steps.some((st) => st.enabled !== false && types.includes(st.type));
+    return [true, has('scale'), has('hollow', 'solid'), !!project.chassis, false];
+  },
+});
+const helpHere = () => (result ? topicOfTool(secPanel) : '') || 'first-body';
+
 const actions = {
+  help() {
+    help.open(help.drawerOpen ? '' : 'home', result ? topicOfTool(secPanel) : '');
+  },
+  'help-here'() {
+    help.openDrawer(helpHere());
+  },
   // Open or fold a section of the panel, without drawing the panel again.
   sec(key) {
     const box = [...document.querySelectorAll('#panel [data-act="sec"]')].find((b) => b.dataset.v === key)?.closest('.sec');
@@ -5995,6 +6018,8 @@ document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+  if (e.key === 'F1') return e.preventDefault(), help.windowOpen || help.toggleDrawer(helpHere());
+  if (e.key === 'Escape' && help.drawerOpen && !document.querySelector('dialog[open]')) return help.closeDrawer();
   if (ctrl && key === 'z' && !e.shiftKey && !typing) return e.preventDefault(), actions.undo();
   if (ctrl && (key === 'y' || (key === 'z' && e.shiftKey)) && !typing) return e.preventDefault(), actions.redo();
   if (ctrl && key === 's') return e.preventDefault(), actions.save();

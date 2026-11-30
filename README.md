@@ -123,6 +123,7 @@ Anvil works along eight menus, roughly in the order you build a body: **Repair, 
 - **Export STL:** the body, and the buck and separate parts as their own files.
 - **Build sheet:** from Final check, a page to keep with the print: sizes, material, estimated weight, chassis, and every step with its settings, notes and warnings.
 - **Step names and notes:** give any step your own name and notes, and search the step list.
+- **Help & Guides:** an article for every tool, with search and a first-body guide. **F1**, or **Help** beside a panel's name, opens the Help drawer at the right with the article for the tool in use; **Help** in the top bar opens the whole guide.
 - **Projects:** your last body is kept on this computer and opens again next time. **Save project** writes an `.anvil` file with the original model and every step.
 
 ### Make Anvil look the way you want
