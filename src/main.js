@@ -3317,6 +3317,7 @@ async function makeBuckNow() {
     opts.trim = { front: s.trimFront, rear: s.trimRear };
     opts.cabin = { from: nose + s.cabinFrom, to: nose + s.cabinTo };
     Object.assign(opts, { span: s.span, mode: s.mode, marks: s.marks, raise: s.raise, grooveWidth: s.grooveWidth, grooveDepth: s.grooveDepth, clearance: lensSettings().clearance });
+    if (s.plate) opts.plate = { thick: s.plateThick, border: s.plateBorder, gap: s.plateGap, hole: s.plateHole, formerW: s.formerW, formerL: s.formerL };
     const out = await call('buck', { opts });
     buck.result = out;
     buck.key = buckKey();
@@ -3406,6 +3407,19 @@ function panelBuck() {
             { open: true },
           )
     }
+    ${
+      own.length
+        ? S(
+            'plate',
+            'On one plate',
+            s.plate ? '' : 'off',
+            `<div class="hint">All the window bucks on one base plate for the vacuum former, packed in rows with a window and its mirrored twin side by side, and holes through the plate beside each buck for the vacuum.</div>
+      <div class="g2">${f('plateThick', 'Plate thickness')}${f('plateBorder', 'Border round the bucks', 1)}${f('plateGap', 'Space between bucks', 1)}${f('plateHole', 'Vacuum holes, across')}</div>
+      <div class="f">Your vacuum former's plate<div class="g2">${f('formerW', 'Width', 0)}${f('formerL', 'Length', 0)}</div><span class="hint">Anvil checks the plate fits, and makes the rows as long as it allows. 0: not checked.</span></div>`,
+            { sw: { on: !!s.plate, act: 'buck-plate' } },
+          )
+        : ''
+    }
     ${S(
       'sizes',
       'Sheet and sizes',
@@ -3415,7 +3429,7 @@ function panelBuck() {
     )}
     ${buck.error ? `<div class="note bad">${esc(buck.error)}</div>` : ''}
     ${stale ? '<div class="note warn">The body or the settings changed since this buck was made. Make it again before exporting.</div>' : ''}
-    ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line.</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
+    ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line.${r.windows.info.plate ? `<br><span class="muted">On one plate: ${fmtLen(r.windows.info.plate.size[0], u, 1)} × ${fmtLen(r.windows.info.plate.size[1], u, 1)}, ${r.windows.info.plate.holes} vacuum hole${r.windows.info.plate.holes === 1 ? '' : 's'}${r.windows.info.plate.fits ? ', fits your former' : ''}.</span>` : ''}</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
     ${
       r?.info
         ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)} · ${r.info.triangles.toLocaleString()} triangles · ${r.info.guides} guide line${r.info.guides === 1 ? '' : 's'}<br>
@@ -3425,7 +3439,7 @@ function panelBuck() {
         : ''
     }
     <div class="row"><button class="btn primary sm" data-act="buck-make"${buck.busy ? ' disabled' : ''}>${icon('buck')}${buck.busy ? 'Making the buck…' : r ? 'Make it again' : 'Make the buck'}</button>
-      ${r && !stale && r.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export insert buck</button>` : ''}${r && !stale && r.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}</div>
+      ${r && !stale && r.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export insert buck</button>` : ''}${r && !stale && r.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window ${r.windows.info.plate ? 'buck plate' : 'bucks'}</button>` : ''}</div>
     ${about(
       '<div class="hint">One insert: a single plug for the whole cabin, the formed sheet glued in from the inside. A buck per window: each window its own plug, shaped for where its glass sits (set under Windows). Made from the body before its windows are cut.</div>',
       '<div class="hint">Print the buck solid, in fine layers, and smooth it: layer lines show through the formed sheet.</div>',
@@ -5298,8 +5312,9 @@ const actions = {
     const r = buck.result;
     if (!r) return;
     if (v === 'each' && r.windows) {
-      download(fileName('stl').replace(/\.stl$/, ' window bucks.stl'), encodeSTL(r.windows.print, `SlotForge Anvil · window bucks · ${project.name}`), 'model/stl');
-      return toast('Window bucks exported. Print them solid and smooth them before forming.');
+      const what = r.windows.info.plate ? 'window buck plate' : 'window bucks';
+      download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(r.windows.print, `SlotForge Anvil · ${what} · ${project.name}`), 'model/stl');
+      return toast(r.windows.info.plate ? 'Window buck plate exported. Print it solid, keep the holes open, and smooth the bucks before forming.' : 'Window bucks exported. Print them solid and smooth them before forming.');
     }
     if (!r.info) return;
     download(fileName('stl').replace(/\.stl$/, ' buck.stl'), encodeSTL({ positions: r.positions, indices: r.indices }, `SlotForge Anvil · buck · ${project.name}`), 'model/stl');
@@ -5313,6 +5328,9 @@ const actions = {
   },
   'buck-span'() {
     setBuckSetting('span', buckSettings().span === false);
+  },
+  'buck-plate'() {
+    setBuckSetting('plate', !buckSettings().plate);
   },
   'post-fixed'(v) {
     postOptions().fixed = v === '1';

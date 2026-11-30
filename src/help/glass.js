@@ -5,12 +5,13 @@ export default [
     tool: 'buck',
     title: 'Glazing buck',
     note: 'A buck is a plug you vac-form clear sheet over, to make the windows. Anvil makes it from the body, with the window outlines on it.',
-    words: 'buck plug vacform vac-form vacuum form clear sheet glazing windows insert trim line pane',
+    words: 'buck plug vacform vac-form vacuum form former plate holes clear sheet glazing windows insert trim line pane',
     related: ['windows', 'windows-glass', 'lenses', 'export'],
     body: `<p>Draw the windows first in <b>Windows</b>: their outlines go on the buck, and the trim line follows them. The buck is made from the body before its windows are cut. It is not a step: you make it when you need it, with <b>Make the buck</b>.</p>
     <ul class="help-list">
       <li><b>One insert</b>: one plug for the whole cabin, the formed sheet glued in from the inside. Glass on the outside cannot go in the one insert: those windows get their own buck.</li>
       <li><b>A buck per window</b>: each window its own plug and pane, shaped for where its glass sits (set under Windows).</li>
+      <li><b>On one plate</b> (switch it on in its header): all the window bucks on one base plate for the vacuum former, packed in rows with a window and its mirrored twin side by side, and holes through the plate beside each buck so the vacuum pulls the sheet down round it. Set the <b>Plate thickness</b>, <b>Border round the bucks</b>, <b>Space between bucks</b> and <b>Vacuum holes, across</b>. Type in the size of <b>Your vacuum former's plate</b> and Anvil checks the plate fits, and makes the rows as long as it allows. <b>Export window buck plate</b> saves it as one STL.</li>
       <li><b>Windows on the buck</b> (one insert): <b>Line</b> is a fine raised line along each outline. <b>Raised</b> stands each window proud with a sharp edge to trim along. <b>Groove</b> is a V-groove for the knife.</li>
       <li><b>Span the model's openings</b>: window openings the model came with get a smooth skin across on the buck. Turn it off for an open car, so its cockpit gets no roof.</li>
       <li><b>Trim line</b> (green on the car): where the formed sheet is cut off. It should run at least the glue margin below every window. Set its <b>Height at the front</b> and <b>Height at the back</b>.</li>

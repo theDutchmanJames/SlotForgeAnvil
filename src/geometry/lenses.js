@@ -22,6 +22,7 @@
 // Each is made in the light's own frame (see cutter): x, y across the
 // opening, h out of the car (along -d). Car frame: X along, Y across, Z up.
 import { tube } from './buck.js';
+import { onePlate } from './buckplate.js';
 import { fillLoop } from './fill.js';
 import { rayCaster } from './rays.js';
 import { refine } from './detail.js';
@@ -544,7 +545,8 @@ function windowBuck(f, o, g) {
 }
 
 // A buck per window: outlines as for makeLenses (with glass); opts as for
-// makeLenses plus runoff. Returns the bucks on the car and laid out.
+// makeLenses plus runoff, and plate (see PLATE_DEFAULTS) to put them all on one
+// plate for the vacuum former. Returns the bucks on the car and laid out.
 export function makeWindowBucks(mesh, outlines, opts) {
   const o = { ...LENS_DEFAULTS, runoff: 2, ...opts };
   if (!(o.wall > 0)) throw Error('Enter the wall thickness of the body.');
@@ -564,7 +566,18 @@ export function makeWindowBucks(mesh, outlines, opts) {
     windows.push({ name: ol.name, kind: g.kind });
   }
   const join = (l) => (l.length ? joinMeshes(l) : EMPTY());
-  return { car: join(car), print: layOut(print, o.gap) ?? EMPTY(), info: { windows, warnings } };
+  const plate = o.plate && print.length ? onePlate(print.map(standing), o.plate) : null;
+  if (plate) warnings.push(...plate.info.warnings);
+  return { car: join(car), print: plate?.mesh ?? layOut(print, o.gap) ?? EMPTY(), info: { windows, warnings, plate: plate?.info ?? null } };
+}
+
+// A piece moved to stand on z = 0, its middle on x = y = 0.
+function standing(m) {
+  const P = Float32Array.from(m.positions);
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let v = 0; v < P.length; v++) (lo[v % 3] = Math.min(lo[v % 3], P[v])), (hi[v % 3] = Math.max(hi[v % 3], P[v]));
+  for (let v = 0; v < P.length; v += 3) (P[v] -= (lo[0] + hi[0]) / 2), (P[v + 1] -= (lo[1] + hi[1]) / 2), (P[v + 2] -= lo[2]);
+  return { positions: P, indices: m.indices };
 }
 
 // A mesh in a light's frame, put on the car.
