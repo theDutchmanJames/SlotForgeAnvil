@@ -1,0 +1,134 @@
+// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
+// Help: the Chassis menu.
+export default [
+  {
+    id: 'chassis',
+    tool: 'chassis',
+    title: 'Chassis',
+    note: 'The chassis your body goes on, shown as a blue ghost inside it, so you can see the fit before you print. It is never exported with the body.',
+    words: 'wheelbase axle ghost ride height deck guide library anvilchassis stl fit chassis parts motor bracket',
+    related: ['tyres', 'clearance', 'arches', 'scale'],
+    body: `<p>Set up the chassis once the body is the right size. Anvil finds the wheel arches and suggests a chassis that fits; then you type in your own chassis's numbers. The chassis isn't a step in the list: it stays with the project, and undo works on it as usual.</p>
+<h4>Starting</h4>
+<ul class="help-list">
+  <li><b>New chassis that fits</b> a chassis and tyres that suit the arches Anvil found. It waits until Anvil has looked for them.</li>
+  <li><b>Use</b> picks a chassis you saved before from <b>Your library</b>.</li>
+  <li><b>Load chassis file</b> opens a chassis someone shared as an .anvilchassis file.</li>
+</ul>
+<h4>Chassis</h4>
+<ul class="help-list">
+  <li><b>Wheelbase</b> from the front axle to the rear axle.</li>
+  <li><b>Front axle behind the nose</b> where the front axle sits along the body.</li>
+  <li><b>Adjustable from</b> and <b>to</b> the range, if your chassis can change its wheelbase.</li>
+  <li><b>Body above the track</b> the gap under the lowest point of the body.</li>
+  <li><b>Deck height</b> how high the chassis deck sits.</li>
+  <li><b>Guide ahead of front axle</b> where the guide sits, for the guide room under <b>Clearance</b>.</li>
+  <li><b>Tyres</b> opens the tyre sizes. <b>Remove chassis</b> takes it out of the project.</li>
+</ul>
+<h4>Chassis STL</h4>
+<ul class="help-list">
+  <li><b>Load chassis STL</b> shows your printed chassis's own model in the ghost. The tyre numbers stay in charge of the fit.</li>
+  <li><b>Move along</b> and <b>Height above the track</b> put it where it sits on your car. <b>Turn it around</b> if it faces the wrong way.</li>
+  <li><b>Parts on the chassis</b> with an STL loaded, <b>Add parts</b> such as body posts or a motor bracket from their own STL files. Anvil fits each by its screw holes; <b>Other fit</b> tries the next place that matches.</li>
+  <li><b>Chassis part</b> or <b>Body mount</b> the body must clear a chassis part; a body mount is meant to touch the body, so the clearance check leaves it out.</li>
+  <li><b>Export chassis</b> saves the chassis with the ticked parts beside it, ready to print.</li>
+</ul>
+<h4>Library</h4>
+<ul class="help-list">
+  <li><b>Save to library</b> keeps this chassis for your next body. Once saved, <b>Update in library</b> or <b>Save as new</b>.</li>
+  <li><b>Share as a file</b> saves it as an .anvilchassis file, parts and all.</li>
+  <li><b>New folder</b> sorts your chassis into folders. Where the library lives is under <b>Settings › Library</b>.</li>
+</ul>
+<h4>The fit line</h4>
+<p>On Chassis, Tyres, Wheel arches and Stretch a line on the car says what doesn't fit, with a button for each way out:</p>
+<ul class="help-list">
+  <li><b>Wheelbase</b> the arches are further apart, or closer, than the axles. <b>Set chassis to …</b> changes the chassis; <b>Lengthen the body</b> or <b>Shorten the body</b> adds a Stretch step instead.</li>
+  <li><b>Front axle</b> not under the middle of the front arch. <b>Line it up</b> moves it.</li>
+  <li><b>Tyres stick out</b> <b>Move tyres in</b>, or <b>Widen the body</b>.</li>
+  <li><b>Tyres reach into the top of the arch</b> <b>Fit the tyres under the arch</b>, or <b>Cut the arch round the tyre</b>.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> the suggested chassis only fits the body. Type over every number with your real chassis's sizes, or the fit check is checking the wrong car.</p>`,
+  },
+  {
+    id: 'tyres',
+    tool: 'tyres',
+    title: 'Tyres',
+    note: 'The size and place of your front and rear tyres, so Anvil can check they fit in the arches and stay inside the body.',
+    words: 'wheels tyre tire diameter width track in out stick out',
+    related: ['chassis', 'arches', 'clearance', 'stretch'],
+    body: `<p>Set up a chassis first under <b>Chassis › Chassis</b>. Each pair moves together and stays mirrored, left and right.</p>
+<ul class="help-list">
+  <li><b>Front pair</b> and <b>Rear pair</b> each has its own card.</li>
+  <li><b>Along (X)</b> measured from the front axle, so the front is always 0 and the rear's value is the wheelbase. Changing it changes the wheelbase.</li>
+  <li><b>In/out (Y)</b> how far the tyres sit from the middle of the car.</li>
+  <li><b>Height (Z)</b> set for you.</li>
+  <li><b>Diameter</b> and <b>Width</b> the size of the tyre.</li>
+</ul>
+<p>Under each pair Anvil shows the outer width across both tyres, and how far inside the body they are, or how far they stick out.</p>
+<p class="help-tip"><b>Tip:</b> if the tyres stick out or reach into the top of the arch, the line on the car offers a fix with one click: move them in, widen the body, fit them under the arch or cut the arch.</p>`,
+  },
+  {
+    id: 'clearance',
+    tool: 'clearance',
+    title: 'Clearance',
+    note: 'Shows in red where the body comes too close to the tyres, the guide or the chassis, with a fix for each spot.',
+    words: 'touch hit rub collide gap guide room swing motor gears magnet thin wall',
+    related: ['chassis', 'arches', 'paint', 'final'],
+    body: `<p>Set up a chassis first. Check clearance once the body is hollowed and the chassis numbers are your own; <b>Final check</b> lists anything that still touches.</p>
+<h4>Room</h4>
+<ul class="help-list">
+  <li><b>Gap to keep</b> how close the body may come to anything. It starts at 0.5 mm.</li>
+  <li><b>Guide room round</b> and <b>Guide room height</b> the room the guide swings in under the nose.</li>
+</ul>
+<p>Without a chassis STL, Anvil checks against the deck from your numbers. Load the STL under <b>Chassis</b> to check the motor, gears and magnet too.</p>
+<h4>Each spot and its fix</h4>
+<ul class="help-list">
+  <li><b>In the way of the tyre</b> <b>Cut the front arches round the tyres</b> (or rear) adds a Wheel arches step.</li>
+  <li><b>In the room the guide swings in</b> <b>Cut room for the guide</b> adds a Guide room step. There is only ever one: cutting again updates it.</li>
+  <li><b>Touching the chassis</b> <b>Thin the wall here</b> thins the wall from the inside at that spot. It needs a Hollow step, and the spot is kept in it like a painted spot.</li>
+</ul>
+<p>Where the posts and tabs meet the chassis is left out: they are meant to touch.</p>
+<p class="help-tip"><b>Tip:</b> if Anvil says a spot is too deep to thin away, or it is already thinned, the outside of the body itself is in the way. Raise the body on the chassis, or move the chassis.</p>`,
+  },
+  {
+    id: 'arches',
+    tool: 'arches',
+    title: 'Wheel arches',
+    note: 'Cuts the arches round your tyres, or flares them out with the hammer, so the wheels have room.',
+    words: 'wheel arch cut flare open tyre room fender wheelwell',
+    related: ['tyres', 'clearance', 'hammer', 'stretch'],
+    body: `<p>Set up a chassis first: the arches are cut round its tyres. Get the tyres right under <b>Tyres</b> before you cut.</p>
+<ul class="help-list">
+  <li><b>Front</b> and <b>Rear</b> tick which arches to work on.</li>
+  <li><b>Gap round the tyre</b> how much room to leave round each tyre.</li>
+  <li><b>Cut arches</b> removes the body inside a circle round each tyre, on both sides. It only makes the arches bigger, never smaller.</li>
+  <li><b>How far out</b> and <b>Hammer head</b> the size of the flare.</li>
+  <li><b>Flare arches</b> hammers evenly along the arch edge from behind, on both sides.</li>
+</ul>
+<p>A cut becomes a <b>Wheel arches</b> step, placed before Hollow. To cut differently, remove that step and cut again. Flaring adds blows to the <b>Hammer</b> step, so you can take them back there.</p>
+<p class="help-tip"><b>Tip:</b> on a body that is already a hollow shell, the wall is closed along the cut, so it prints solid between its skins.</p>`,
+  },
+  {
+    id: 'stretch',
+    tool: 'stretch',
+    title: 'Stretch',
+    note: 'Lengthens or shortens the body between the wheel arches, or makes it wider, so it fits your chassis.',
+    words: 'lengthen shorten widen wheelbase wider longer track width',
+    related: ['chassis', 'tyres', 'scale', 'arches'],
+    body: `<p>Use it when the body is the right scale but its wheelbase or width doesn't suit your chassis. The arches keep their shape: they only move.</p>
+<h4>Between the arches</h4>
+<ul class="help-list">
+  <li><b>Make it … longer</b> how much to add between the arches. Use a minus number to shorten. Doors and windows in between get a little longer or shorter.</li>
+  <li><b>Match the chassis</b> fills in the amount that makes the arches line up with your chassis's axles.</li>
+  <li><b>Stretch</b> makes the change. Anvil needs to find both wheel arches.</li>
+</ul>
+<h4>Across the car</h4>
+<ul class="help-list">
+  <li><b>Make it … wider</b> how much to add to the width.</li>
+  <li><b>Fit the tyres</b> fills in the width that brings the tyres inside the body.</li>
+  <li><b>Widen</b> makes the change.</li>
+</ul>
+<p>Each change becomes a <b>Stretch</b> step, placed before Hollow so the wall is built on the stretched body. Click it in the Steps list to change the amount.</p>
+<p class="help-tip"><b>Tip:</b> to change the wheelbase while you scale, <b>Scale › One way only › Wheelbase</b> makes the same Stretch step.</p>`,
+  },
+];

@@ -1,0 +1,13 @@
+// The page: src/**/*.ts, which Vite builds into dist/index.html. The geometry worker
+// has its own config (tsconfig.worker.json), with a worker's globals.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["vite/client"]
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/geometry/engine.worker.ts"]
+}

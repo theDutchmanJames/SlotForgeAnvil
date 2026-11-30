@@ -1,8 +1,8 @@
 ﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { replay, bounds } from '../src/geometry/engine.js';
-import { wallThickness } from '../src/geometry/shell.js';
-import { variantChassis, variantFactor, variantSteps } from '../src/variants.js';
+import { replay, bounds } from '../src/geometry/engine.ts';
+import { wallThickness } from '../src/geometry/shell.ts';
+import { variantChassis, variantFactor, variantSteps } from '../src/variants.ts';
 import { box } from './shapes.js';
 
 // A 60 × 30 × 20 block, as imported.

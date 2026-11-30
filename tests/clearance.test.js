@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkClearance, guideZone } from '../src/geometry/clearance.js';
-import { applyArchCut, applyGuideCut } from '../src/geometry/arches.js';
-import { meshStats } from '../src/geometry/engine.js';
-import { applyFloor } from '../src/geometry/shell.js';
+import { checkClearance, guideZone } from '../src/geometry/clearance.ts';
+import { applyArchCut, applyGuideCut } from '../src/geometry/arches.ts';
+import { meshStats } from '../src/geometry/engine.ts';
+import { applyFloor } from '../src/geometry/shell.ts';
 import { box, shell } from './shapes.js';
 
 // A 100 × 40 × 20 block standing 1 mm above the track, centred on Y = 0.

@@ -3,9 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { angleMatrix, applyOrient, bounds, guessOrient, matrixAngles, meshStats, squareAngles } from '../src/geometry/engine.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
-import { encodeProjectFile, newProject } from '../src/project.js';
+import { angleMatrix, applyOrient, bounds, guessOrient, matrixAngles, meshStats, squareAngles } from '../src/geometry/engine.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
+import { encodeProjectFile, newProject } from '../src/project.ts';
 import { model } from './models.js';
 
 function box(sx, sy, sz) {

@@ -1,10 +1,10 @@
 // Window bucks on one plate for the vacuum former.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { onePlate, packRows, plateHoles } from '../src/geometry/buckplate.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
-import { rayCaster } from '../src/geometry/rays.js';
+import { onePlate, packRows, plateHoles } from '../src/geometry/buckplate.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
+import { rayCaster } from '../src/geometry/rays.ts';
 import { box } from './shapes.js';
 
 // Five bucks as a windscreen and two mirrored pairs of side windows.

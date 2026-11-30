@@ -3,9 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { applyScanSmooth, checkScanSmooth } from '../src/geometry/denoise.js';
-import { meshStats } from '../src/geometry/engine.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { applyScanSmooth, checkScanSmooth } from '../src/geometry/denoise.ts';
+import { meshStats } from '../src/geometry/engine.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 // A closed cube of side s, each face an n × n grid of squares.
@@ -168,7 +168,7 @@ test('test car McLaren: smoothed, still closed, nothing folded or moved too far'
 });
 
 test('a project with Smooth scan needs the newer project format', async () => {
-  const { encodeProjectFile, newProject } = await import('../src/project.js');
+  const { encodeProjectFile, newProject } = await import('../src/project.ts');
   const p = newProject('body.stl', new ArrayBuffer(0), { front: '-x', up: '+z' });
   assert.equal(JSON.parse(encodeProjectFile(p)).version, 1);
   p.steps.push({ id: 'sm', type: 'scansmooth', enabled: true, params: { strength: 4, tolerance: 0.1, rim: 0.4, edges: true } });

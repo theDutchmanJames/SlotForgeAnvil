@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySolid, solidPreview } from '../src/geometry/solid.js';
-import { applySlice, meshStats } from '../src/geometry/engine.js';
-import { applyHollow, volume } from '../src/geometry/shell.js';
+import { applySolid, solidPreview } from '../src/geometry/solid.ts';
+import { applySlice, meshStats } from '../src/geometry/engine.ts';
+import { applyHollow, volume } from '../src/geometry/shell.ts';
 import { box, shell } from './shapes.js';
 
 test('make solid: a hollow shell loses its inner skin and is closed', () => {

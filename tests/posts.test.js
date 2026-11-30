@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.js';
-import { applyFloor, applyHollow, volume } from '../src/geometry/shell.js';
-import { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve } from '../src/geometry/posts.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
+import { applyFloor, applyHollow, volume } from '../src/geometry/shell.ts';
+import { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve } from '../src/geometry/posts.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 function box(sx, sy, sz, n = 8) {

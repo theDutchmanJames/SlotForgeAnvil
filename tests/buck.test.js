@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
-import { makeBuck } from '../src/geometry/buck.js';
-import { windowOutlines } from '../src/geometry/windows.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
+import { makeBuck } from '../src/geometry/buck.ts';
+import { windowOutlines } from '../src/geometry/windows.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { shell } from './shapes.js';
 import { model } from './models.js';
 

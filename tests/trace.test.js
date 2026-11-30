@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { simplify, traceWindows } from '../src/geometry/trace.js';
-import { applyWindows } from '../src/geometry/windows.js';
+import { simplify, traceWindows } from '../src/geometry/trace.ts';
+import { applyWindows } from '../src/geometry/windows.ts';
 import { box, shell } from './shapes.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
-import { guessOrient, replay } from '../src/geometry/engine.js';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
+import { guessOrient, replay } from '../src/geometry/engine.ts';
 import { model } from './models.js';
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0.
@@ -79,7 +79,7 @@ test('test car Datsun: its windscreen, both pairs of side windows and its rear w
 });
 
 test('two openings joined through a narrow gap (a scan\'s panel gap) are split apart', async () => {
-  const { splitPinches } = await import('../src/geometry/trace.js');
+  const { splitPinches } = await import('../src/geometry/trace.ts');
   // Two 20 × 10 rectangles side by side, run as one loop through a 0.5 mm neck.
   const loop = [];
   const line = (a, b) => {

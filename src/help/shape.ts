@@ -1,0 +1,234 @@
+// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
+// Help: the Shape menu, and Measure from the tools at the left of the view.
+export default [
+  {
+    id: 'bodyshape',
+    tool: 'bodyshape',
+    title: 'Body shaping',
+    note: 'Make a stretch of the body narrower or wider, and raise or lower it above a height you pick, with smooth blends at both ends.',
+    words: 'taper widen narrow chop roof lower raise reshape width height blend',
+    related: ['hollow', 'featurelayout', 'scale', 'steps'],
+    body: `<p>Use it to taper a nose, widen the rear over the wheels or chop the roof a little. Do it early: a new shaping step goes before <b>Hollow</b> and the fitted details, so the walls are made on the shaped body.</p>
+<h4>Region</h4>
+<ul class="help-list">
+<li><b>Starts at X</b> and <b>Ends at X</b> the stretch of the body that changes. X runs from the nose back.</li>
+<li><b>Blend at each end</b> how far the change fades out at each end, so there is no step in the surface. It can be no more than half the region.</li>
+</ul>
+<h4>Width and height</h4>
+<ul class="help-list">
+<li><b>Change at the front</b> and <b>Change at the rear</b> the width change, in %, at each end of the region. Plus makes it bigger, minus smaller. Both sides change the same.</li>
+<li><b>Base height (Z)</b> nothing below this height moves, so the sills and the floor stay put.</li>
+<li><b>Change above the base</b> raises (plus) or lowers (minus) everything above the base, in %.</li>
+<li><b>Preview</b> shows the shaped body without keeping it. <b>Cancel preview</b> goes back, <b>Apply shaping</b> keeps it.</li>
+</ul>
+<p>Each change is between −75% and +100%. The shaping becomes a step in the Steps list, so you can change it later or switch it off.</p>
+<p class="help-tip"><b>Tip:</b> windows, lights, posts and parts you placed already do not follow the new shape. Shape first, or check them afterwards.</p>
+<details class="help-more"><summary>Why are the blends a bit rough on my model?</summary><p>A coarse mesh has fewer points to bend, so its blends are coarser too. A project with body shaping needs this version of Anvil or newer to open; to share it with an older Anvil, export the STL.</p></details>`,
+  },
+  {
+    id: 'featurelayout',
+    tool: 'featurelayout',
+    title: 'Feature layout',
+    note: 'Move posts, lights, windows, text or an added part by an exact amount, or repeat them in a neat row.',
+    words: 'move offset nudge copy repeat array row spacing duplicate',
+    related: ['posts', 'lights', 'text', 'addpart'],
+    body: `<p>Place the features first with their own tools, then use this to shift them by a set distance or make copies, such as a row of louvres or a second pair of lights.</p>
+<ul class="help-list">
+<li><b>Placement step</b> the posts, lights, windows, text or added part to work on.</li>
+<li><b>Feature</b> all of them in that step, or just one.</li>
+<li><b>X (along)</b>, <b>Y (across)</b> and <b>Z (up)</b> the offset to move by, or the spacing between copies. Posts move in X and Y only: their height follows the body.</li>
+<li><b>Copies</b> how many to make when you repeat, from 1 to 20. Each copy sits one spacing further on.</li>
+<li><b>Move</b> moves what you picked by the offset.</li>
+<li><b>Repeat</b> adds the copies. Copies are separate features, not linked to the first.</li>
+</ul>
+<p>One click is one undo. With <b>Mirror</b> on, a light or text and its other side move together, mirrored across. An added part's copies each get a step of their own.</p>
+<p class="help-tip"><b>Tip:</b> lights, text and window outlines keep the direction they face and are not laid onto another panel. Check them where the body curves.</p>`,
+  },
+  {
+    id: 'slice',
+    tool: 'slice',
+    title: 'Slice',
+    note: 'Cut the whole model with a flat plane and keep one side, or keep both to print the body in two.',
+    words: 'cut plane trim split halves two pieces section chop',
+    related: ['cutoff', 'floor', 'hollow', 'steps'],
+    body: `<p>Use it to trim the body, take off the underside, or cut a big body in two so it fits your printer.</p>
+<h4>Plane</h4>
+<ul class="help-list">
+<li><b>Direction</b> cut <b>Along</b>, <b>Across</b> or by <b>Height</b>.</li>
+<li><b>Cut at</b> where the plane sits: drag the slider or type the place. The red plane shows it in the view.</li>
+<li><b>Tilt</b> leans the plane by degrees; <b>Level</b> puts it straight again.</li>
+<li><b>Slopes along</b> which way a tilted plane slopes. Check the red plane in the view.</li>
+</ul>
+<h4>Keep</h4>
+<ul class="help-list">
+<li><b>Keep</b> one side (such as <b>Front</b> or <b>Back</b>, <b>Below</b> or <b>Above</b>), or <b>Both</b>.</li>
+<li><b>Move the two apart by</b> with Both, the gap left between the pieces.</li>
+<li><b>Close the cut</b> closes the cut face, along the wall on a hollow shell, so the wall prints solid between its skins.</li>
+<li><b>Glue tabs</b> with Both, strips inside the wall that stick out past the cut, so the other piece slides over them and lines up. They show in amber.</li>
+<li><b>Cut</b> adds the slice as a step in the Steps list, which you can change or switch off.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> Slice cuts right across the model. To take off just a mirror or a spoiler, use <b>Shape › Cut off</b>.</p>`,
+  },
+  {
+    id: 'cutoff',
+    tool: 'cutoff',
+    title: 'Cut off',
+    note: 'Take off a part such as a mirror or a spoiler with a small cutting plane, or split it off to print on its own and glue back on.',
+    words: 'remove mirror spoiler wing add-on split off pins locating glue separate',
+    related: ['slice', 'select', 'tape', 'hollow'],
+    body: `<p>Only what the plane cuts free goes; the rest of the body stays. Choose <b>Cut off</b> to take the part away, or <b>Split off</b> to keep it as a piece of its own, such as a wing or mirrors to print separately.</p>
+<ol class="help-howto">
+<li>Click <b>Place a cutting plane</b>, then click on the model where the part joins the body.</li>
+<li>Drag in the view to <b>Move</b>, <b>Turn</b> or <b>Size</b> the plane until it sits across the join.</li>
+<li>Check the part shown in red: that is what goes. The panel says how much of the model it is.</li>
+<li>Click <b>Cut off</b> (or <b>Split off</b>).</li>
+</ol>
+<h4>Planes</h4>
+<ul class="help-list">
+<li><b>Add one</b> another cutting plane in the same step; the numbers pick which one you are changing.</li>
+<li><b>Cut the other side too (mirrors)</b> does the same on the other side, so both mirrors go in one step.</li>
+<li><b>Leave the cut open</b> for Cut off: leaves a hole instead of closing the cut.</li>
+<li><b>Size</b> the width and height of the plane.</li>
+<li><b>Push along the arrow</b> nudges the plane 0.2 mm at a time. The arrow points to the part that goes; <b>Flip side</b> turns it round.</li>
+</ul>
+<h4>Split off</h4>
+<ul class="help-list">
+<li><b>Locating pins</b> <b>None</b>, <b>One</b> or <b>Two</b>, so the part glues back in the same place, with <b>Pin diameter</b>, <b>Pin length</b> and <b>Room round the pin</b>.</li>
+<li><b>Pins on</b> <b>The body</b> or <b>The part</b>; the hole goes in the other side. <b>Auto</b> puts the hole where there is most room behind it.</li>
+<li><b>Move the part away by</b> how far the part is moved clear of the body.</li>
+<li><b>Glue tabs</b> strips inside the wall that stick out past the cut, to line the pieces up and give more to glue to.</li>
+</ul>
+<p>The cut becomes a step in the Steps list you can change or switch off.</p>
+<p class="help-tip"><b>Tip:</b> it works best before <b>Hollow</b>. On a hollow body the cut is closed with a ring.</p>`,
+  },
+  {
+    id: 'select',
+    tool: 'select',
+    title: 'Delete selection',
+    note: 'Select a lump, badge or loose bit with the brush or lasso and delete it, leaving the hole open or patching it over.',
+    words: 'select brush lasso connected remove delete patch erase badge lump',
+    related: ['smooth', 'tape', 'parts', 'cutoff'],
+    body: `<p>Pick a selection tool, then work on the car with the left mouse button. The same tools are at the left of the view. Hold <b>Shift</b> to add to the selection and <b>Alt</b> to take away.</p>
+<ul class="help-list">
+<li><b>Brush</b> paint over what you want, with a <b>Brush size</b> to suit.</li>
+<li><b>Lasso</b> draw round an area.</li>
+<li><b>Connected</b> click once to take a whole connected part.</li>
+<li><b>Only surfaces facing me</b> for the brush and lasso: leaves the side turned away from you alone.</li>
+<li><b>Clear</b> and <b>Invert</b> empty the selection or swap it for everything else.</li>
+<li><b>Delete, leave open</b> takes the selected triangles away and leaves the hole.</li>
+<li><b>Delete and patch</b> closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</li>
+<li><b>Smooth the selection…</b> takes the selection over to <b>Smooth</b> instead.</li>
+</ul>
+<p>Each delete is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, the selection works on both sides of the centre line.</p>
+<p class="help-tip"><b>Tip:</b> with <b>Protect outside</b> on, once the body is hollowed only its inside can be selected. Switch it off to select the outside.</p>`,
+  },
+  {
+    id: 'tape',
+    tool: 'tape',
+    title: 'Masking tape',
+    note: 'Tape over parts the other tools must leave alone, such as a mirror by a window, a spoiler or a fin.',
+    words: 'mask protect keep shield tape peel',
+    related: ['windows', 'arches', 'smooth', 'hammer'],
+    body: `<p>Window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</p>
+<ul class="help-list">
+<li><b>Tape</b> paint over the part with the left mouse button.</li>
+<li><b>Peel off</b> takes tape away where you brush (or hold Alt while taping).</li>
+<li><b>Tape width</b> how wide the tape brush is.</li>
+<li><b>Start taping</b> and <b>Done taping</b> pick the brush up and put it down.</li>
+<li><b>Peel it all off</b> removes all the tape.</li>
+</ul>
+<p>The tape is one step in the Steps list, put just before the first step that cuts or smooths. With <b>Mirror</b> on, the other side gets taped too.</p>
+<p class="help-tip"><b>Tip:</b> a step that comes before the tape does not keep it, and the panel warns you. Click <b>Put the tape first</b> to move it up.</p>
+<details class="help-more"><summary>Can tape bring back something already cut away?</summary><p>Yes. Tape where it was and the steps are done again with the tape on, so the part comes back.</p></details>`,
+  },
+  {
+    id: 'smooth',
+    tool: 'smooth',
+    title: 'Smooth',
+    note: 'Brush over the body to smooth out bumps and rough patches, or smooth what you selected.',
+    words: 'brush soften even out bumps rough sand blend',
+    related: ['scansmooth', 'select', 'tape', 'panellines'],
+    body: `<ul class="help-list">
+<li><b>Brush size</b> how big the brush is.</li>
+<li><b>Strength</b> how much each stroke smooths, from 1 to 10.</li>
+<li><b>Keep sharp edges (creases and panel lines)</b> leaves the edges crisp. It is on unless you untick it.</li>
+<li><b>Pick up the brush</b> then brush over the body; <b>Put the brush down</b> when you are done.</li>
+<li><b>Smooth the selection</b> smooths what you selected with the Select tools.</li>
+</ul>
+<p>Each stroke rebuilds the body. Smoothing is added as a step at the end of the list, so it works on the body as you see it. To smooth differently later, switch the step off or remove it and smooth again.</p>
+<p class="help-tip"><b>Tip:</b> with <b>Protect outside</b> on, a hollowed body is smoothed only on the inside of its wall. Taped parts are left as they are.</p>`,
+  },
+  {
+    id: 'panellines',
+    tool: 'panellines',
+    title: 'Panel lines',
+    note: 'Shallow panel lines vanish when printed small, so Anvil finds the narrow grooves on the outside and makes them deeper.',
+    words: 'grooves shut lines door lines deepen engrave scribe detail',
+    related: ['hollow', 'select', 'smooth', 'text'],
+    body: `<p>The grooves Anvil finds show in red before you deepen them.</p>
+<ul class="help-list">
+<li><b>Make them deep</b> how deep the lines end up.</li>
+<li><b>Lines up to wide</b> only grooves up to this width are found.</li>
+<li><b>Grooves from deep</b> only grooves at least this deep are found. Raise it if it finds too much, such as a crease or a seam.</li>
+<li><b>Only in the selection</b> deepens just the lines you selected with the Select tools.</li>
+<li><b>Deepen</b> adds the step.</li>
+</ul>
+<p>The step goes before <b>Hollow</b> in the Steps list, where you can change it or switch it off.</p>
+<p class="help-tip"><b>Tip:</b> on a body that is hollow already, deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</p>`,
+  },
+  {
+    id: 'text',
+    tool: 'text',
+    title: 'Text',
+    note: 'Put race numbers, names and letters on the body, raised out of it or cut into it, following its curve.',
+    words: 'number race number letters name lettering font emboss engrave decal',
+    related: ['featurelayout', 'panellines', 'hollow'],
+    body: `<ol class="help-howto">
+<li>Type the <b>Text</b> and pick a <b>Font</b>.</li>
+<li>Choose <b>Raised</b> or <b>Cut in</b>, and set the size.</li>
+<li>Click <b>Place on the body</b>, then click where the middle of the text goes.</li>
+</ol>
+<ul class="help-list">
+<li><b>Height of the letters</b> how tall they are.</li>
+<li><b>Stands out by</b> (or <b>Cut in by</b>) how far the letters stand out of the body or sink into it.</li>
+<li><b>Turned</b> turns the text by degrees.</li>
+<li><b>On the body</b> lists the texts placed; the bin removes one.</li>
+</ul>
+<p>All the texts are one step in the Steps list, put before <b>Hollow</b>. With <b>Mirror</b> on, the other side gets the same text, reading the right way round. The letters are kept in the project, so it builds the same anywhere.</p>
+<p class="help-tip"><b>Tip:</b> letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print. Use a bold font and letters at least 4 mm high.</p>`,
+  },
+  {
+    id: 'addpart',
+    tool: 'addpart',
+    title: 'Add part',
+    note: 'Load a wing, scoop, mirror or driver from an STL, put it in place, and join it to the body or print it on its own.',
+    words: 'wing spoiler scoop mirror driver figure import stl attach library',
+    related: ['featurelayout', 'cutoff', 'library', 'export'],
+    body: `<p>Click <b>Load a part (STL)</b>. The part arrives on top of the body, in the middle, at its own size. Put it in place with the numbers.</p>
+<ul class="help-list">
+<li><b>Joined to the body</b> the part overlaps the body as its own piece, and the slicer joins them when it prints.</li>
+<li><b>Its own print</b> the part shows see-through and is exported on its own; <b>Export this part</b> saves it as an STL.</li>
+<li><b>Along (from the nose)</b>, <b>Across</b> and <b>Height</b> where it sits.</li>
+<li><b>Turn (top view)</b>, <b>Tilt (side view)</b> and <b>Roll (front view)</b> turn it, in degrees.</li>
+<li><b>Size ×</b> scales the part.</li>
+<li><b>A pair, mirrored on the other side (mirrors, scoops)</b> adds the matching part on the other side.</li>
+<li><b>Keep in library</b> saves the part with its place, to use again from <b>Your parts</b> on another body.</li>
+</ul>
+<p>Each part is a step in the Steps list you can switch off; the bin removes it.</p>`,
+  },
+  {
+    id: 'measure',
+    tool: 'measure',
+    title: 'Measure',
+    note: 'Measure a straight distance or the wall thickness anywhere on the body, and scale the body from a length you know.',
+    words: 'ruler distance length wall thickness gauge calliper size',
+    related: ['scale', 'hollow', 'paint', 'view'],
+    body: `<p>Open it from the ruler and wall buttons in the tools at the left of the view.</p>
+<ul class="help-list">
+<li><b>Distance</b> click two points on the car to see the straight line between them.</li>
+<li><b>Wall thickness</b> click anywhere on the body to see how thick its wall is there.</li>
+<li><b>Set the scale from this distance</b> type how long the distance should be in <b>It should be</b> and click <b>Scale</b>: Anvil scales the whole body to match, as a Scale step.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> if Wall thickness finds no inner surface, the model is solid or open at that point. Hollow it first.</p>`,
+  },
+];

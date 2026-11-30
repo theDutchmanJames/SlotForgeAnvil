@@ -1,9 +1,9 @@
 // Scale: every way at once, or one way only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyScale } from '../src/geometry/engine.js';
-import { bounds } from '../src/geometry/bounds.js';
-import { fileVersion } from '../src/project.js';
+import { applyScale } from '../src/geometry/engine.ts';
+import { bounds } from '../src/geometry/bounds.ts';
+import { fileVersion } from '../src/project.ts';
 import { box } from './shapes.js';
 
 test('one way only: the length, width or height alone changes', () => {

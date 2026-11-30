@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyCutoff, cutoffPreview } from '../src/geometry/cutoff.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
+import { applyCutoff, cutoffPreview } from '../src/geometry/cutoff.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
 import { box } from './shapes.js';
 
 // A 40 × 40 × 20 block on the centre line with a spike (a "mirror") pulled

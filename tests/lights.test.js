@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyLights } from '../src/geometry/lights.js';
-import { meshStats } from '../src/geometry/engine.js';
-import { rayCaster } from '../src/geometry/rays.js';
+import { applyLights } from '../src/geometry/lights.ts';
+import { meshStats } from '../src/geometry/engine.ts';
+import { rayCaster } from '../src/geometry/rays.ts';
 import { box, shell } from './shapes.js';
 
 // The test shell: 100 × 40 × 30, 1 mm wall, open underneath. A light on its

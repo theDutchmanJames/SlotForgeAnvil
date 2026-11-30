@@ -1,17 +1,17 @@
 import test from 'node:test';
 import {existsSync, readFileSync} from 'node:fs';
 import {model} from './models.js';
-import {bounds} from '../src/geometry/engine.js';
-import {readSTLMesh} from '../src/geometry/stl-mesh.js';
+import {bounds} from '../src/geometry/engine.ts';
+import {readSTLMesh} from '../src/geometry/stl-mesh.ts';
 import assert from 'node:assert/strict';
 import {box} from './shapes.js';
-import {applyBodyShape} from '../src/geometry/bodyshape.js';
-import {arrangeFeatures, shapeSteps, matchesStep, stepMetadata} from '../src/editor-operations.js';
-import {replay, meshStats} from '../src/geometry/engine.js';
-import {variantSteps} from '../src/variants.js';
-import {encodeProjectFile, decodeProjectFile, newProject, snapshot, restore, createHistory} from '../src/project.js';
-import {encodeSTL} from '../src/geometry/stl-mesh.js';
-import {buildSheet} from '../src/build-sheet.js';
+import {applyBodyShape} from '../src/geometry/bodyshape.ts';
+import {arrangeFeatures, shapeSteps, matchesStep, stepMetadata} from '../src/editor-operations.ts';
+import {replay, meshStats} from '../src/geometry/engine.ts';
+import {variantSteps} from '../src/variants.ts';
+import {encodeProjectFile, decodeProjectFile, newProject, snapshot, restore, createHistory} from '../src/project.ts';
+import {encodeSTL} from '../src/geometry/stl-mesh.ts';
+import {buildSheet} from '../src/build-sheet.ts';
 const opts = {from:10,to:90,blend:10,base:10,front:20,rear:20,height:-25};
 const shape = () => { const m = box(100,40,30,20); for(let i=1;i<m.positions.length;i+=3)m.positions[i]-=20; return m; };
 const step = (id,type,params) => ({id,type,enabled:true,params});
@@ -110,7 +110,7 @@ test('new shaping goes before the floor, the arches and fine detail too; an edit
 });
 
 test('a layout typed in inches is stored in millimetres', async () => {
-  const { fromUnits } = await import('../src/project.js');
+  const { fromUnits } = await import('../src/project.ts');
   const r = arrangeFeatures([step('p', 'posts', { posts: [{ x: -20, y: 8 }] })], 'p', { mode: 'move', delta: [fromUnits(0.1, 'in'), 0, 0] });
   assert.ok(Math.abs(r[0].params.posts[0].x - (-20 + 2.54)) < 1e-9);
 });

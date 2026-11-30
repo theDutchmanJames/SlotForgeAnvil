@@ -2,9 +2,9 @@
 // top (the opening smaller by the overlap), set in (a stepped seat).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { meshStats } from '../src/geometry/engine.js';
-import { rayCaster } from '../src/geometry/rays.js';
-import { applyWindows, glassFor, insetOutline } from '../src/geometry/windows.js';
+import { meshStats } from '../src/geometry/engine.ts';
+import { rayCaster } from '../src/geometry/rays.ts';
+import { applyWindows, glassFor, insetOutline } from '../src/geometry/windows.ts';
 import { shell } from './shapes.js';
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0; a side
@@ -105,7 +105,7 @@ test('an outline made smaller keeps its plane and shrinks by the overlap all rou
 });
 
 test('a project with glass outside needs the newer project format', async () => {
-  const { encodeProjectFile, newProject } = await import('../src/project.js');
+  const { encodeProjectFile, newProject } = await import('../src/project.ts');
   const p = newProject('body.stl', new ArrayBuffer(0), { front: '-x', up: '+z' });
   p.steps.push({ id: 'w', type: 'windows', enabled: true, params: { windows: [side()] } });
   assert.equal(JSON.parse(encodeProjectFile(p)).version, 1);
@@ -114,9 +114,9 @@ test('a project with glass outside needs the newer project format', async () => 
 });
 
 test('clear parts follow where the glass sits: their face and back on the body, in the rebate or the seat', async () => {
-  const { makeLenses } = await import('../src/geometry/lenses.js');
-  const { windowOutlines } = await import('../src/geometry/windows.js');
-  const { bounds } = await import('../src/geometry/engine.js');
+  const { makeLenses } = await import('../src/geometry/lenses.ts');
+  const { windowOutlines } = await import('../src/geometry/windows.ts');
+  const { bounds } = await import('../src/geometry/engine.ts');
   const part = (kind, extra = {}) => {
     const g = { kind, thick: 1, depth: 0, overlap: 1.5, minWall: 0.6, ...extra };
     const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: g }));
@@ -167,7 +167,7 @@ const heightOf = (mesh) => {
 };
 
 test('the glazing buck spans an opening the model came with, instead of dropping into it', async () => {
-  const { makeBuck } = await import('../src/geometry/buck.js');
+  const { makeBuck } = await import('../src/geometry/buck.ts');
   // A model with its roof window already open: rays from above fall through.
   const opened = applyWindows(body, { windows: [roofWindow()], depth: 3, fine: true });
   const r = makeBuck(opened, buckOpts([]));
@@ -179,8 +179,8 @@ test('the glazing buck spans an opening the model came with, instead of dropping
 });
 
 test('window marks on the glazing buck: raised areas stand proud, a groove runs along the outline', async () => {
-  const { makeBuck } = await import('../src/geometry/buck.js');
-  const { windowOutlines } = await import('../src/geometry/windows.js');
+  const { makeBuck } = await import('../src/geometry/buck.ts');
+  const { windowOutlines } = await import('../src/geometry/windows.ts');
   const outlines = windowOutlines([roofWindow()]).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal }));
   const roof = 30 - 1.6;
   const line = heightOf(makeBuck(body, buckOpts(outlines, { guide: 0 })).mesh);
@@ -199,8 +199,8 @@ test('window marks on the glazing buck: raised areas stand proud, a groove runs 
 });
 
 test('a buck per window: its surface where the formed pane fits the glass', async () => {
-  const { makeWindowBucks } = await import('../src/geometry/lenses.js');
-  const { windowOutlines } = await import('../src/geometry/windows.js');
+  const { makeWindowBucks } = await import('../src/geometry/lenses.ts');
+  const { windowOutlines } = await import('../src/geometry/windows.ts');
   const surface = (kind, depth = 0) => {
     const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind, thick: 1, depth, overlap: 1.5 } }));
     const r = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1 });
@@ -216,8 +216,8 @@ test('a buck per window: its surface where the formed pane fits the glass', asyn
 });
 
 test('a window over an opening the model already has is left uncut, and its clear part spans the opening', async () => {
-  const { makeLenses } = await import('../src/geometry/lenses.js');
-  const { windowOutlines } = await import('../src/geometry/windows.js');
+  const { makeLenses } = await import('../src/geometry/lenses.ts');
+  const { windowOutlines } = await import('../src/geometry/windows.ts');
   // The shell with its side window already open, then the same window drawn on its rim.
   const opened = applyWindows(body, { windows: [side()], depth: 3, fine: true });
   const again = applyWindows(opened, { windows: [side()], depth: 3, fine: true, ...glass });
@@ -235,7 +235,7 @@ test('a window over an opening the model already has is left uncut, and its clea
 });
 
 test('an open car: with Span the model\'s openings off, the buck does not roof over its cockpit', async () => {
-  const { makeBuck } = await import('../src/geometry/buck.js');
+  const { makeBuck } = await import('../src/geometry/buck.ts');
   const opened = applyWindows(body, { windows: [roofWindow()], depth: 3, fine: true });
   const spanned = heightOf(makeBuck(opened, buckOpts([])).mesh);
   const open = makeBuck(opened, buckOpts([], { span: false }));
@@ -245,7 +245,7 @@ test('an open car: with Span the model\'s openings off, the buck does not roof o
 });
 
 test('cutting a window keeps small parts the model has elsewhere', async () => {
-  const { joinMeshes } = await import('../src/geometry/topology.js');
+  const { joinMeshes } = await import('../src/geometry/topology.ts');
   const { box } = await import('./shapes.js');
   // A 2 mm "antenna" block of its own on the roof, a long way from the window.
   const ant = box(2, 2, 2, 1);
@@ -256,7 +256,7 @@ test('cutting a window keeps small parts the model has elsewhere', async () => {
 });
 
 test('wall thickness at a window\'s rim reads the wall, not a corner cut short', async () => {
-  const { wallThickness } = await import('../src/geometry/shell.js');
+  const { wallThickness } = await import('../src/geometry/shell.ts');
   const out = applyWindows(body, { windows: [side()], depth: 3, fine: true });
   const t = wallThickness(out);
   const P = out.positions;
@@ -272,8 +272,8 @@ test('wall thickness at a window\'s rim reads the wall, not a corner cut short',
 });
 
 test('Check tells pieces laid out side by side from parts that overlap', async () => {
-  const { checkModel } = await import('../src/geometry/repair.js');
-  const { joinMeshes } = await import('../src/geometry/topology.js');
+  const { checkModel } = await import('../src/geometry/repair.ts');
+  const { joinMeshes } = await import('../src/geometry/topology.ts');
   const { box } = await import('./shapes.js');
   const at = (m, x) => ({ positions: Float32Array.from(m.positions, (v, i) => (i % 3 === 0 ? v + x : v)), indices: m.indices });
   const b = box(10, 10, 2, 4);
@@ -282,9 +282,9 @@ test('Check tells pieces laid out side by side from parts that overlap', async (
 });
 
 test('a clear part\'s lip is narrower where it would run into the body behind the wall', async () => {
-  const { makeLenses } = await import('../src/geometry/lenses.js');
-  const { windowOutlines } = await import('../src/geometry/windows.js');
-  const { joinMeshes } = await import('../src/geometry/topology.js');
+  const { makeLenses } = await import('../src/geometry/lenses.ts');
+  const { windowOutlines } = await import('../src/geometry/windows.ts');
+  const { joinMeshes } = await import('../src/geometry/topology.ts');
   const { box } = await import('./shapes.js');
   // A rib inside, against the wall just below the window, where the lip goes.
   const rib = box(30, 2, 3, 4);
@@ -298,8 +298,8 @@ test('a clear part\'s lip is narrower where it would run into the body behind th
 });
 
 test('a buck per window: a window facing up stands as on the car, with the surface round it sunk by a step', async () => {
-  const { makeWindowBucks, standsUpright } = await import('../src/geometry/lenses.js');
-  const { windowOutlines } = await import('../src/geometry/windows.js');
+  const { makeWindowBucks, standsUpright } = await import('../src/geometry/lenses.ts');
+  const { windowOutlines } = await import('../src/geometry/windows.ts');
   assert.equal(standsUpright([0, 0, 1]), true);
   assert.equal(standsUpright([0.7, 0, 0.7]), true, 'a raked windscreen');
   assert.equal(standsUpright([0, -0.8, 0.6]), false, 'a side window leaning in');
@@ -323,7 +323,7 @@ test('a buck per window: a window facing up stands as on the car, with the surfa
 });
 
 test('guide lines stay on the surface: broken where they would leave it or drop down a side', async () => {
-  const { surfaceRuns } = await import('../src/geometry/lenses.js');
+  const { surfaceRuns } = await import('../src/geometry/lenses.ts');
   const square = [[0, 0], [10, 0], [10, 10], [0, 10]];
   const whole = surfaceRuns(square, () => 5, () => true, 0.5);
   assert.equal(whole.length, 1);

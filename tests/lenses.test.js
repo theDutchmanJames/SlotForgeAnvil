@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { makeLenses, offsetOutline } from '../src/geometry/lenses.js';
-import { windowOutlines } from '../src/geometry/windows.js';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { makeLenses, offsetOutline } from '../src/geometry/lenses.ts';
+import { windowOutlines } from '../src/geometry/windows.ts';
 import { shell } from './shapes.js';
 
 // The shell is 100 × 40 × 30 with a 1 mm wall; its nose is the flat face at x = 0.

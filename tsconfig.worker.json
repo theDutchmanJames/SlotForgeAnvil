@@ -1,0 +1,11 @@
+// The geometry worker and the modules it loads: a worker has no document or window.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "webworker"],
+    "types": []
+  },
+  "include": ["src/geometry/engine.worker.ts", "src/env.d.ts"]
+}

@@ -10,7 +10,7 @@ import {
   readChassisStl,
   renameChassis,
   saveChassis,
-} from '../src/library-db.js';
+} from '../src/library-db.ts';
 
 const SQL = await initSqlJs();
 const chassis = {
@@ -71,7 +71,7 @@ test('a chassis shared as a file comes back the same', () => {
   assert.throws(() => decodeChassisFile(JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { wheelbase: 1 } })), /damaged/);
 });
 
-import { deletePostType, listPostTypes, savePostType } from '../src/library-db.js';
+import { deletePostType, listPostTypes, savePostType } from '../src/library-db.ts';
 test('own post types are kept in the library, and an old library gets the table', () => {
   const old = new SQL.Database();
   old.run('CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)');
@@ -87,7 +87,7 @@ test('own post types are kept in the library, and an old library gets the table'
   assert.equal(listPostTypes(again).length, 0);
 });
 
-import { deletePart, listParts, readPartStl, savePart } from '../src/library-db.js';
+import { deletePart, listParts, readPartStl, savePart } from '../src/library-db.ts';
 test('add-on parts are kept in the library with their file', () => {
   const db = openLibrary(SQL, null);
   const bytes = new Uint8Array([1, 2, 3, 4]).buffer;
@@ -99,7 +99,7 @@ test('add-on parts are kept in the library with their file', () => {
   assert.equal(listParts(again).length, 0);
 });
 
-import { addFolder, listFolders, moveToFolder, removeFolder, renameFolder, folderName } from '../src/library-db.js';
+import { addFolder, listFolders, moveToFolder, removeFolder, renameFolder, folderName } from '../src/library-db.ts';
 test('folders: made, things moved in, renamed and removed with what is in them moving up', () => {
   const db = openLibrary(SQL, null);
   const a = saveChassis(db, { ...chassis, name: 'Plafit' });

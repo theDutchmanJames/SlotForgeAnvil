@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySlice, meshStats } from '../src/geometry/engine.js';
-import { applyFloor, applyHollow } from '../src/geometry/shell.js';
-import { applyArchCut } from '../src/geometry/arches.js';
+import { applySlice, meshStats } from '../src/geometry/engine.ts';
+import { applyFloor, applyHollow } from '../src/geometry/shell.ts';
+import { applyArchCut } from '../src/geometry/arches.ts';
 import { box } from './shapes.js';
 
 // A closed hollow box: a 1 mm wall all round, both skins, no openings.
@@ -60,7 +60,7 @@ test('wheel arches cut through a shell close the wall round the cut', () => {
 });
 
 test('closing a cut whose outline crosses itself (skins through each other) still closes it', async () => {
-  const { capPlane } = await import('../src/geometry/finish.js');
+  const { capPlane } = await import('../src/geometry/finish.ts');
   // A tube, open at the top (z = 10), whose cross-section is a figure eight.
   const ring = [[0, 0], [10, 6], [10, 0], [0, 6]]; // crosses itself between the 2nd and 4th side
   const N = ring.length;
@@ -87,7 +87,7 @@ test('slice: a closed cut through a shell is a ring', () => {
 });
 
 test('closing a cut with a small outline inside that runs its own way round (not a hole)', async () => {
-  const { capPlane } = await import('../src/geometry/finish.js');
+  const { capPlane } = await import('../src/geometry/finish.ts');
   // Open-topped tubes ending at z = 10: an outer wall, a hole in it (turned
   // round, as a hollow's inner skin), and a small island running the outer's
   // way, as where a hollowed body's skins pass through each other.

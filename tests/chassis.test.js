@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { replay } from '../src/geometry/engine.js';
-import { findArches, fitReport, suggestChassis } from '../src/geometry/chassis.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { replay } from '../src/geometry/engine.ts';
+import { findArches, fitReport, suggestChassis } from '../src/geometry/chassis.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 // James's test cars: never part of Anvil, only used when present.

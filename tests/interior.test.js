@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyInterior, interiorPieces, trayOutline } from '../src/geometry/interior.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
+import { applyInterior, interiorPieces, trayOutline } from '../src/geometry/interior.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { shell } from './shapes.js';
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside at |y| = 19), open underneath.

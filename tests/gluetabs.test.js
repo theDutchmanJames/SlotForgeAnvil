@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySlice, meshStats, sliceTabs } from '../src/geometry/engine.js';
-import { applyCutoff } from '../src/geometry/cutoff.js';
-import { spreadTabs } from '../src/geometry/gluetabs.js';
+import { applySlice, meshStats, sliceTabs } from '../src/geometry/engine.ts';
+import { applyCutoff } from '../src/geometry/cutoff.ts';
+import { spreadTabs } from '../src/geometry/gluetabs.ts';
 import { box, shell } from './shapes.js';
 
 // The test shell: 100 × 40 × 30, 1 mm wall, open underneath. Cut across at x = 50.
@@ -42,7 +42,7 @@ test('glue tabs: added to the slice, as closed pieces moving with their half', (
 });
 
 test('glue tabs: the mirrored copy of a cut gets the same tabs, exactly mirrored', async () => {
-  const { splitTabPreview } = await import('../src/geometry/cutoff.js');
+  const { splitTabPreview } = await import('../src/geometry/cutoff.ts');
   // The back right corner cut off on a slant; the back left one as its mirror.
   const cut = { at: [93.1, 13.1, 15.2], normal: [Math.SQRT1_2, Math.SQRT1_2, 0], up: [0, 0, 1], w: 40, h: 24 };
   for (const s of [0.2, 0.8]) {

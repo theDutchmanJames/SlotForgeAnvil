@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPanelLines, applyText, grooves, refine } from '../src/geometry/detail.js';
-import { meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
+import { applyPanelLines, applyText, grooves, refine } from '../src/geometry/detail.ts';
+import { meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { box } from './shapes.js';
 
 // An "O": 6 × 8 outside, a 3 × 5 hole. Letter area 48 − 15 = 33 mm².

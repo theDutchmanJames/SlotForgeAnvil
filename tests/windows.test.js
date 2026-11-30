@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.js';
-import { applyFloor, applyHollow, volume } from '../src/geometry/shell.js';
-import { applyWindows, pillarWarnings, windowOutlines } from '../src/geometry/windows.js';
-import { sampleClosedCurve } from '../src/geometry/curve.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
+import { applyFloor, applyHollow, volume } from '../src/geometry/shell.ts';
+import { applyWindows, pillarWarnings, windowOutlines } from '../src/geometry/windows.ts';
+import { sampleClosedCurve } from '../src/geometry/curve.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { box, shell } from './shapes.js';
 import { model } from './models.js';
 
@@ -128,7 +128,7 @@ function sideAt(mesh, x, z) {
 // A headlight drawn on the Datsun's lamp, which sits in a bowl: the hollowed
 // skins fold there, and along the cut the wall is thicker than it reaches.
 test('test car Datsun: an open window on the headlight in its bowl closes', { skip: !existsSync(model('datsun.stl')) }, async () => {
-  const { guessOrient } = await import('../src/geometry/engine.js');
+  const { guessOrient } = await import('../src/geometry/engine.ts');
   const src = readSTLMesh(readFileSync(model('datsun.stl')));
   const g = guessOrient(src);
   const body = replay(src, [

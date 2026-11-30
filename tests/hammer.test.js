@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.js';
-import { applyHammer } from '../src/geometry/hammer.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
+import { applyHammer } from '../src/geometry/hammer.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 // A flat 40 × 40 mm sheet of 4 × 4 squares: coarse on purpose.

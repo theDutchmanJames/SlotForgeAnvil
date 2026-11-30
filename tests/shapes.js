@@ -1,5 +1,5 @@
 ﻿// Test shapes shared by several test files.
-import { applyFloor, applyHollow } from '../src/geometry/shell.js';
+import { applyFloor, applyHollow } from '../src/geometry/shell.ts';
 
 export function box(sx, sy, sz, n = 8) {
   const pos = [], idx = [], key = new Map();

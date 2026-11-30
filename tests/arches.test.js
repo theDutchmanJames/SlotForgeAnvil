@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.js';
-import { applyArchCut, applyStretch, flareBlows } from '../src/geometry/arches.js';
-import { findArches } from '../src/geometry/chassis.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
+import { applyArchCut, applyStretch, flareBlows } from '../src/geometry/arches.ts';
+import { findArches } from '../src/geometry/chassis.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 // A side panel with a round arch: points on a circle, for checking roundness.

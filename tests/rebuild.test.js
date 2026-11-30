@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyRebuild, insideVotes, rebuildGrid } from '../src/geometry/rebuild.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
+import { applyRebuild, insideVotes, rebuildGrid } from '../src/geometry/rebuild.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { box, shell } from './shapes.js';
 
 const moved = (m, dx, dy, dz) => ({ positions: m.positions.map((v, i) => v + [dx, dy, dz][i % 3]), indices: m.indices });

@@ -1,0 +1,18 @@
+// Shared by every config: TypeScript's full strict mode plus Livery's four extra checks.
+// Only erasable TypeScript, so Node can run the same files by stripping the types.
+// See docs/typescript-plan.md.
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "target": "es2023",
+    "skipLibCheck": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "forceConsistentCasingInFileNames": true,
+    "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  }
+}

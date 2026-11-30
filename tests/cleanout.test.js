@@ -3,13 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { rayCaster } from '../src/geometry/rays.js';
-import { applyHollow } from '../src/geometry/shell.js';
-import { cleanOut } from '../src/geometry/cleanout.js';
-import { joinMeshes } from '../src/geometry/topology.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
-import { guessOrient, replay } from '../src/geometry/engine.js';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { rayCaster } from '../src/geometry/rays.ts';
+import { applyHollow } from '../src/geometry/shell.ts';
+import { cleanOut } from '../src/geometry/cleanout.ts';
+import { joinMeshes } from '../src/geometry/topology.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
+import { guessOrient, replay } from '../src/geometry/engine.ts';
 import { box } from './shapes.js';
 import { model } from './models.js';
 

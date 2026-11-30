@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { applyFill, applyRepair, checkModel, listOpenings } from '../src/geometry/repair.js';
-import { applyReduce } from '../src/geometry/reduce.js';
-import { encodeSTL, readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { applyFill, applyRepair, checkModel, listOpenings } from '../src/geometry/repair.ts';
+import { applyReduce } from '../src/geometry/reduce.ts';
+import { encodeSTL, readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 function box(sx, sy, sz, ox = 0, oy = 0, oz = 0) {

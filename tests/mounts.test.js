@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyMounts, prism } from '../src/geometry/mounts.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
+import { applyMounts, prism } from '../src/geometry/mounts.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { shell } from './shapes.js';
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside of the side wall at |y| = 19), open underneath.

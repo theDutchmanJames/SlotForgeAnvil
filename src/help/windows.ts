@@ -1,0 +1,100 @@
+// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
+// Help: the Windows menu.
+export default [
+  {
+    id: 'windows',
+    tool: 'windows',
+    title: 'Windows',
+    note: 'Draw an outline round each window on the body, or let Anvil find them. Then choose whether each one is cut open, only marked, closed or recessed.',
+    words: 'window windscreen windshield glass opening cut outline line draw find trace pillar headlight taillight lens',
+    related: ['windows-glass', 'hollow', 'buck', 'lenses'],
+    body: `<p>Do Windows after <b>Shell › Hollow</b>: an open window is cut through the finished wall. All your windows go into one <b>Windows</b> step, which sits after Hollow and before the posts. You can change it or switch it off in the <b>Steps</b> list.</p>
+    <h4>Drawing a window</h4>
+    <ol class="help-howto">
+      <li>Choose <b>Draw a window</b>.</li>
+      <li>Click points round the window on the outside of the body. The line runs smoothly through them.</li>
+      <li>Click the green first point, press Enter or choose <b>Close the outline</b> to finish it.</li>
+    </ol>
+    <ul class="help-list">
+      <li><b>Ctrl-click</b> a point to make it a sharp corner.</li>
+      <li><b>Drag</b> a point to move it.</li>
+      <li><b>Backspace</b> takes the last point back, and <b>Esc</b> stops.</li>
+    </ul>
+    <p>The side and front views make drawing easy. With Mirror on, a side window drawn on one side gets its twin on the other. Anvil names each window by where it faces, such as Windscreen, Side window or Rear window.</p>
+    <h4>Find windows</h4>
+    <ul class="help-list">
+      <li><b>Find windows</b> traces the windows the model already has: openings it came with, glass that is a part of its own, and panes set into a frame. Left and right side windows become one window on both sides.</li>
+      <li>Anvil ticks the ones it takes for windows, and the ticked ones show green on the car. The ones low on the body may be lights, a grille or a number plate: tick or untick them as you like.</li>
+      <li><b>Glass for these</b> sets where the glass sits for every window you add from this list.</li>
+      <li><b>Add</b> puts the ticked ones in. Change any outline afterwards with its pencil.</li>
+    </ul>
+    <h4>Each window in the list</h4>
+    <ul class="help-list">
+      <li><b>Open</b> cuts it through the wall.</li>
+      <li><b>Solid</b> only marks the outline, for the glazing buck. Nothing is cut.</li>
+      <li><b>Close</b> fills an opening the model came with by a pane. Draw round the opening on its frame. Set its thickness under <b>Closed window's pane</b>.</li>
+      <li><b>Recessed</b> sinks the glass a little, so a painted window gets a crisp edge. Set how far under <b>Recessed windows sink</b>.</li>
+      <li><b>The bulb button</b> (open windows only) marks it as a light, a headlight or taillight. <b>Glass › Clear parts</b> makes a clear lens for it.</li>
+      <li><b>The mirror button</b> switches between both sides and this side only.</li>
+      <li><b>The pencil</b> changes the outline, and <b>the bin</b> removes the window.</li>
+    </ul>
+    <h4>Changing an outline</h4>
+    <ul class="help-list">
+      <li><b>Drag</b> a point to move it, <b>Shift-click</b> on the body to add one, <b>Ctrl-click</b> a point for a corner, <b>Alt-click</b> to remove one.</li>
+      <li>On a window Find windows traced, a dragged point snaps to the edge that was found. Hold Shift while dragging to place it freely.</li>
+      <li><b>Yellow spots</b> are where the outline bends in sharply, which a window seldom does. Check them.</li>
+      <li><b>Smooth a stretch</b>: click the first and the last point of a stretch, and the points between go.</li>
+      <li><b>Done</b> stops changing it.</li>
+    </ul>
+    <h4>Cut and panes</h4>
+    <ul class="help-list">
+      <li><b>Cut reaches behind the outline</b> is how deep the cut goes. More than the wall, not as far as the other side of the car.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> keep the windows apart. When two outlines come very close, Anvil warns that the pillar between them will be very thin.</p>
+    <details class="help-more"><summary>Does a window cut through masking tape?</summary><p>No. Window cuts keep what you taped with <b>Shape › Masking tape</b>, so a mirror next to a window can stay.</p></details>`,
+  },
+  {
+    id: 'windows-glass',
+    title: 'Where the glass sits',
+    note: 'For each open window you choose where its glass goes: behind the wall, flush in a rebate, on top, or set into a stepped seat.',
+    words: 'glass glazing rebate flush inside outside on top set in press fit set back thickness overlap pane clear sheet',
+    related: ['windows', 'lenses', 'buck'],
+    body: `<p>Each <b>Open</b> window in <b>Windows</b> has its own glass row under its name. What you choose here shapes the opening, the clear parts and the glazing buck.</p>
+    <ul class="help-list">
+      <li><b>Inside</b> puts the glass behind the wall, glued in from inside. The opening is the outline.</li>
+      <li><b>Outside, flush</b> puts the glass in a rebate on the outside, its face level with the body.</li>
+      <li><b>Outside, on top</b> lays the glass on the outside, overlapping the opening, standing proud by its thickness.</li>
+      <li><b>Set in</b> makes a stepped seat: the pane fills the opening and rests on the step, a press fit.</li>
+      <li><b>Set back</b> is how far the glass face sits back from the body's outside. 0 is flush.</li>
+      <li><b>Thickness</b> is this window's own glass thickness. Leave it empty to use the one in the Glass section.</li>
+    </ul>
+    <h4>The Glass section</h4>
+    <p>It shows once a window has glass on the outside.</p>
+    <ul class="help-list">
+      <li><b>Thickness</b>: set it to the clear sheet or the printed glass you use.</li>
+      <li><b>Overlap</b>: glass on the outside overlaps the body round the opening by this much, so the opening is that much smaller than the outline.</li>
+      <li><b>Thinnest wall behind</b> (with a rebate): a rebate is as deep as the glass plus its set-back. Where the wall behind it would get thinner than this, Anvil thickens it on the inside.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> for glass on the outside over an opening the model came with, Find windows makes the outline the overlap larger, so the glass rests on the body round it.</p>`,
+  },
+  {
+    id: 'lights',
+    tool: 'lights',
+    title: 'LED lights',
+    note: 'Click on a headlight or taillight and Anvil makes a pocket for an LED: a hole where the light shines out and a socket inside that holds it straight.',
+    words: 'led light lamp headlight taillight bulb pocket socket bore lighting',
+    related: ['windows', 'lenses', 'hollow', 'featurelayout'],
+    body: `<p>Place lights after <b>Shell › Hollow</b>: the socket goes on the inside of the finished wall. On a solid body the pocket is a blind hole as deep as the LED. All your lights go into one <b>LED lights</b> step in the <b>Steps</b> list.</p>
+    <ul class="help-list">
+      <li><b>LED</b>: choose <b>1.8 mm round</b>, <b>3 mm round</b>, <b>5 mm round</b>, or <b>Other</b> for your own size.</li>
+      <li><b>LED diameter</b> and <b>LED length</b>: typing over them switches to Other.</li>
+      <li><b>Room round it</b> is the play between the LED and the bore. <b>Socket wall</b> is how thick the socket is.</li>
+      <li><b>The light comes through</b> <b>An open hole</b>: fill the hole with clear glue or a lens.</li>
+      <li><b>The light comes through</b> <b>A thin window</b>: a thin skin stays on the outside. Print in clear or light resin so the light shows through. Set it with <b>Skin left on the outside</b>.</li>
+      <li><b>Place lights</b>, then click on the middle of each headlight or taillight. With Mirror on, the other side gets one too. <b>Done placing</b> stops.</li>
+      <li><b>Placed</b> lists each light. The bin removes one.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> the settings are used for the next light you place. Lights already placed keep their size, so set the LED first, then place.</p>
+    <details class="help-more"><summary>LED lights or a light in Windows?</summary><p>LED lights makes the pocket and socket for a real LED. A window marked as a light (the bulb button in <b>Windows</b>) is an opening that gets a clear printed lens from <b>Glass › Clear parts</b>.</p></details>`,
+  },
+];

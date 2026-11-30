@@ -10,7 +10,7 @@ import {
   restore,
   snapshot,
   toUnits,
-} from '../src/project.js';
+} from '../src/project.ts';
 
 const bytes = new Uint8Array(Array.from({ length: 70000 }, (_, i) => (i * 37) % 256)).buffer;
 

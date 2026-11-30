@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySymmetrize, symmetryReport } from '../src/geometry/symmetry.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
+import { applySymmetrize, symmetryReport } from '../src/geometry/symmetry.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { box, shell } from './shapes.js';
 
 // A 100 × 40 × 30 block on the centre line, its right side pushed out 3 mm

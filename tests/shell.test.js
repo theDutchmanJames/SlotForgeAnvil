@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.js';
-import { applyFloor, applyHollow, thicknessAt, volume, wallThickness } from '../src/geometry/shell.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
+import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
+import { applyFloor, applyHollow, thicknessAt, volume, wallThickness } from '../src/geometry/shell.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 // A closed box, subdivided so the wall has corners to work with.

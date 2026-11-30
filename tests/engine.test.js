@@ -14,8 +14,8 @@ import {
   orientMatrix,
   replay,
   runCount,
-} from '../src/geometry/engine.js';
-import { encodeSTL, LIMIT, readSTLMesh } from '../src/geometry/stl-mesh.js';
+} from '../src/geometry/engine.ts';
+import { encodeSTL, LIMIT, readSTLMesh } from '../src/geometry/stl-mesh.ts';
 import { model } from './models.js';
 
 // A closed box, x 0..sx, y 0..sy, z 0..sz, outward winding.

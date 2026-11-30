@@ -1,10 +1,10 @@
 // Masking tape: what lies under a taped spot is left alone by the tools after it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDelete, encodeRuns, replay } from '../src/geometry/engine.js';
-import { applyArchCut } from '../src/geometry/arches.js';
-import { applyWindows } from '../src/geometry/windows.js';
-import { holdTaped, keepTaped, tapeField, tapedCorners } from '../src/geometry/tape.js';
+import { applyDelete, encodeRuns, replay } from '../src/geometry/engine.ts';
+import { applyArchCut } from '../src/geometry/arches.ts';
+import { applyWindows } from '../src/geometry/windows.ts';
+import { holdTaped, keepTaped, tapeField, tapedCorners } from '../src/geometry/tape.ts';
 import { box, shell } from './shapes.js';
 
 const near = (mesh, at, r) => {

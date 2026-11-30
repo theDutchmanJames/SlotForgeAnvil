@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { when, renderHome } from '../src/home.js';
-import { listing } from '../src/project.js';
+import { when, renderHome } from '../src/home.ts';
+import { listing } from '../src/project.ts';
 
 test('Home: when a body was changed, in words', () => {
   const now = new Date(2026, 10, 30, 15, 0).getTime();

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyCutoff } from '../src/geometry/cutoff.js';
-import { bounds, meshStats } from '../src/geometry/engine.js';
-import { volume } from '../src/geometry/shell.js';
+import { applyCutoff } from '../src/geometry/cutoff.ts';
+import { bounds, meshStats } from '../src/geometry/engine.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { box } from './shapes.js';
 
 // A 40 × 40 × 20 block with a 6 × 6 post standing in it from z = 15 to 35,

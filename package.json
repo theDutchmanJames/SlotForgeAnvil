@@ -19,7 +19,8 @@
     "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:zip": "npm run build && electron-builder --win zip --publish never",
     "dist:mac": "npm run build && electron-builder --mac --publish never",
-    "dist:linux": "npm run build && electron-builder --linux --publish never"
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json"
   },
   "dependencies": {
     "sql.js": "^1.17.0",
@@ -27,8 +28,12 @@
     "three-mesh-bvh": "^0.9.18"
   },
   "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/sql.js": "1.16.1",
+    "@types/three": "0.187.0",
     "electron": "45.1.0",
     "electron-builder": "26.18.1",
+    "typescript": "7.0.2",
     "vite": "^8.3.8",
     "vite-plugin-singlefile": "^2.3.4"
   },

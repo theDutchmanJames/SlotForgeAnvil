@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { fitPart, placePart, printLayout, roundHoles } from '../src/geometry/chassisparts.js';
-import { applyOrient, applyOrientAt, guessOrient, orientShift } from '../src/geometry/engine.js';
-import { bounds } from '../src/geometry/bounds.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.js';
-import { joinMeshes } from '../src/geometry/topology.js';
+import { fitPart, placePart, printLayout, roundHoles } from '../src/geometry/chassisparts.ts';
+import { applyOrient, applyOrientAt, guessOrient, orientShift } from '../src/geometry/engine.ts';
+import { bounds } from '../src/geometry/bounds.ts';
+import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
+import { joinMeshes } from '../src/geometry/topology.ts';
 import { box } from './shapes.js';
 import { model } from './models.js';
 
@@ -118,7 +118,7 @@ test("Peter's posts and motor bracket fit his chassis", { skip: !existsSync(pete
 });
 
 test('parts travel with a chassis shared as a file', async () => {
-  const { encodeChassisFile, decodeChassisFile } = await import('../src/library-db.js');
+  const { encodeChassisFile, decodeChassisFile } = await import('../src/library-db.ts');
   const c = { name: 'Test', wheelbase: 60, clearance: 1, frontX: 0, front: { diameter: 20, width: 8, inOut: 25 }, rear: { diameter: 20, width: 10, inOut: 25 }, stl: { fileName: 'c.stl', flip: false }, parts: [{ id: 'p1', name: 'Bracket', fileName: 'Bracket.stl', stl: 'AAAA', on: false, mount: false, fit: { turn: 0, x: 1, y: 2, z: 3, matched: 2, of: 2 }, fits: 3, fitNo: 1 }] };
   const back = decodeChassisFile(encodeChassisFile(c, new Uint8Array([1, 2, 3]))).chassis;
   assert.deepEqual(back.parts, c.parts);

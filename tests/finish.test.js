@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDelete, applySlice, bounds, encodeRuns, meshStats, replay } from '../src/geometry/engine.js';
-import { applyAddPart, applySmooth, partPieces } from '../src/geometry/finish.js';
-import { volume } from '../src/geometry/shell.js';
+import { applyDelete, applySlice, bounds, encodeRuns, meshStats, replay } from '../src/geometry/engine.ts';
+import { applyAddPart, applySmooth, partPieces } from '../src/geometry/finish.ts';
+import { volume } from '../src/geometry/shell.ts';
 import { box, shell } from './shapes.js';
 
 // A closed box with a dent pushed into the middle of its top.

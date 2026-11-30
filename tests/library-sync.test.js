@@ -5,8 +5,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import initSqlJs from 'sql.js';
-import { addFolder, deleteChassis, encodeChassisFile, listChassis, listFolders, listParts, moveToFolder, openLibrary, renameFolder, saveChassis, savePart } from '../src/library-db.js';
-import { pull, push } from '../src/library-sync.js';
+import { addFolder, deleteChassis, encodeChassisFile, listChassis, listFolders, listParts, moveToFolder, openLibrary, renameFolder, saveChassis, savePart } from '../src/library-db.ts';
+import { pull, push } from '../src/library-sync.ts';
 
 const { LibraryFolders } = createRequire(import.meta.url)('../desktop/library-folders.cjs');
 const SQL = await initSqlJs();
