@@ -2,37 +2,55 @@
 // SlotForge Anvil desktop shell. Anvil is a single offline page
 // (dist/index.html, built by Vite); this shows it in its own window.
 // Based on SlotForge Foundry's shell, with the SlotForge update check
-// (desktop/update-check.cjs).
-const { app, BrowserWindow, Menu, dialog, shell, session, ipcMain, net } = require('electron');
-const fs = require('node:fs');
-const path = require('node:path');
+// (desktop/update-check.cts). Electron runs this TypeScript directly (type stripping).
+import type { BrowserWindow as Window, IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
+import type { UpdateCheckModule } from './update-check.cts';
+import type { LibraryFoldersModule } from './library-folders.cts';
+const { app, BrowserWindow, Menu, dialog, shell, session, ipcMain, net }: typeof import('electron') = require('electron');
+const fs: typeof import('node:fs') = require('node:fs');
+const path: typeof import('node:path') = require('node:path');
 
-const { UpdateCheck } = require('./update-check.cjs');
-const { LibraryFolders } = require('./library-folders.cjs');
+const { UpdateCheck }: UpdateCheckModule = require('./update-check.cts');
+const { LibraryFolders }: LibraryFoldersModule = require('./library-folders.cts');
 
 const ROOT = path.resolve(__dirname, '..');
-const HOMEPAGE = require('../package.json').homepage;
+const HOMEPAGE: string = require('../package.json').homepage;
 const PAGE = path.join(ROOT, 'dist', 'index.html');
 
 app.setAppUserModelId('nl.slotforge.anvil');
 
-// Start-up test (desktop/smoke.cjs): SLOTFORGE_DESKTOP_SMOKE names a file to
+// Start-up test (desktop/smoke.cts): SLOTFORGE_DESKTOP_SMOKE names a file to
 // write what the page showed to, then the app quits. --portable-data-dir keeps
 // the test's data in a throwaway folder.
 const SMOKE = process.env.SLOTFORGE_DESKTOP_SMOKE || '';
 const dataDir = process.argv.find(a => a.startsWith('--portable-data-dir='))?.slice(20);
 if (dataDir) app.setPath('userData', path.resolve(dataDir, 'app-profile'));
+// A test never reaches the user's own things: no browser, folder or file is
+// opened and no dialog is shown; each is noted in the test's result instead.
+const reached: string[] = [];
+if (SMOKE) {
+  const note = (what: string) => (...args: unknown[]) => {
+    reached.push(what + ' ' + args.filter(a => typeof a === 'string').join(' '));
+  };
+  shell.openExternal = async (...a) => note('openExternal')(...a);
+  shell.openPath = async (...a) => (note('openPath')(...a), '');
+  shell.showItemInFolder = (...a) => note('showItemInFolder')(...a);
+  dialog.showOpenDialog = (async (...a: unknown[]) => (note('showOpenDialog')(...a), { canceled: true, filePaths: [] })) as typeof dialog.showOpenDialog;
+  dialog.showSaveDialog = (async (...a: unknown[]) => (note('showSaveDialog')(...a), { canceled: true })) as typeof dialog.showSaveDialog;
+  dialog.showMessageBox = (async (...a: unknown[]) => (note('showMessageBox')(...a), { response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+  dialog.showErrorBox = (...a) => note('showErrorBox')(...a);
+}
 
-function smokeTest(win) {
-  const errors = [];
+function smokeTest(win: Window) {
+  const errors: string[] = [];
   win.webContents.on('console-message', e => {
     if (e.level === 'error') errors.push(e.message);
   });
-  const write = data => {
-    fs.writeFileSync(SMOKE, JSON.stringify({ version: app.getVersion(), profile: app.getPath('userData'), errors, ...data }));
+  const write = (data: object) => {
+    fs.writeFileSync(SMOKE, JSON.stringify({ version: app.getVersion(), profile: app.getPath('userData'), errors, reached, ...data }));
     app.exit(0);
   };
-  const fail = e => write({ failed: true, message: String(e?.stack || e) });
+  const fail = (e: unknown) => write({ failed: true, message: String((e as Error | undefined)?.stack || e) });
   setTimeout(() => fail('The page did not finish loading within 60 s.'), 60_000);
   win.webContents.once('did-finish-load', () =>
     setTimeout(
@@ -59,9 +77,9 @@ function smokeTest(win) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  let win = null;
+  let win: Window | null = null;
   const pageUrl = new URL('file:' + (process.platform === 'win32' ? '///' : '//') + PAGE.replaceAll('\\', '/'));
-  const sameFile = url => {
+  const sameFile = (url: string) => {
     try {
       const u = new URL(url);
       return u.protocol === 'file:' && decodeURIComponent(u.pathname) === decodeURIComponent(pageUrl.pathname);
@@ -69,7 +87,7 @@ if (!app.requestSingleInstanceLock()) {
       return false;
     }
   };
-  const external = url => {
+  const external = (url: string) => {
     try {
       if (['https:', 'http:', 'mailto:'].includes(new URL(url).protocol)) shell.openExternal(url);
     } catch {}
@@ -105,12 +123,13 @@ if (!app.requestSingleInstanceLock()) {
   updateTimer.unref();
   // Only Anvil's own page may ask: the page is a file, so the sender must be
   // the main frame of Anvil's window showing that file.
-  const ownPage = event =>
+  const ownPage = (event: IpcMainInvokeEvent) =>
     !!win &&
     event.sender === win.webContents &&
     event.senderFrame === win.webContents.mainFrame &&
     sameFile(event.senderFrame.url);
-  ipcMain.handle('update:action', async (event, action, payload) => {
+  // action and payload come from the page: untrusted, checked by each action.
+  ipcMain.handle('update:action', async (event, action: string, payload: any) => {
     if (!ownPage(event)) return { error: 'Unknown page.' };
     try {
       if (action === 'status') return { ok: true, value: updateCheck.status() };
@@ -133,15 +152,15 @@ if (!app.requestSingleInstanceLock()) {
       }
       throw Error('Unknown update action.');
     } catch (e) {
-      return { error: e.message, code: e.code };
+      return { error: (e as Error).message, code: (e as Error & { code?: string }).code };
     }
   });
 
   // Settings → Library: the library kept in folders the user picks.
   const libraryFolders = new LibraryFolders(app.getPath('userData'));
   const foldersLoaded = libraryFolders.load();
-  const pickFolder = async (title) => {
-    const r = await dialog.showOpenDialog(win, {
+  const pickFolder = async (title: string) => {
+    const r = await dialog.showOpenDialog(win!, {
       title,
       defaultPath: path.join(app.getPath('documents'), 'SlotForge Anvil', 'Library'),
       properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
@@ -150,7 +169,8 @@ if (!app.requestSingleInstanceLock()) {
     fs.mkdirSync(r.filePaths[0], { recursive: true });
     return r.filePaths[0];
   };
-  ipcMain.handle('library:action', async (event, action, a = {}) => {
+  // action and its arguments come from the page: untrusted, checked by LibraryFolders.
+  ipcMain.handle('library:action', async (event, action: string, a: any = {}) => {
     if (!ownPage(event)) return { error: 'Unknown page.' };
     try {
       await foldersLoaded;
@@ -181,7 +201,7 @@ if (!app.requestSingleInstanceLock()) {
       })();
       return { ok: true, value };
     } catch (e) {
-      return { error: e.message };
+      return { error: (e as Error).message };
     }
   });
 
@@ -229,7 +249,7 @@ if (!app.requestSingleInstanceLock()) {
       }
     });
     if (SMOKE) smokeTest(win);
-    win.once('ready-to-show', () => win.show());
+    win.once('ready-to-show', () => win!.show());
     win.on('closed', () => {
       win = null;
     });
@@ -240,7 +260,7 @@ if (!app.requestSingleInstanceLock()) {
     const mac = process.platform === 'darwin';
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
-        ...(mac ? [{ role: 'appMenu' }] : [{ label: 'File', submenu: [{ role: 'quit' }] }]),
+        ...((mac ? [{ role: 'appMenu' }] : [{ label: 'File', submenu: [{ role: 'quit' }] }]) as MenuItemConstructorOptions[]),
         { role: 'editMenu' },
         {
           label: 'View',
@@ -280,7 +300,7 @@ if (!app.requestSingleInstanceLock()) {
       openWindow();
     })
     .catch(e => {
-      dialog.showErrorBox('SlotForge Anvil could not start', e.stack || e.message);
+      dialog.showErrorBox('SlotForge Anvil could not start', (e as Error).stack || (e as Error).message);
       app.exit(1);
     });
 }

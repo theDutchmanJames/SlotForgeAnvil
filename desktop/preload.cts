@@ -4,7 +4,9 @@
 // (Settings → Library): chassis and STL files inside folders the user picked,
 // nothing else. Other files are opened and saved through the browser's own
 // file handling.
-const { contextBridge, ipcRenderer } = require('electron');
+// The sandbox cannot strip types: npm run build writes desktop/preload.cjs from this file.
+import type { DesktopBridge } from '../src/desktop-bridge.ts';
+const { contextBridge, ipcRenderer }: typeof import('electron') = require('electron');
 
 contextBridge.exposeInMainWorld(
   'slotforgeDesktop',
@@ -16,5 +18,5 @@ contextBridge.exposeInMainWorld(
     onUpdateChange: callback => ipcRenderer.on('update:changed', () => callback()),
     // Library folders; resolves to { ok, value } or { error }.
     library: (action, payload) => ipcRenderer.invoke('library:action', String(action), payload),
-  }),
+  } satisfies DesktopBridge),
 );

@@ -23,7 +23,7 @@ npm install
 
 - Windows: `npm run dist:win` builds all three into `dist/desktop/v<version>/`; `npm run dist:zip` builds only the zip.
 - macOS and Linux are built by GitHub (`.github/workflows/native-release.yml`) when a release is published. They are tested on each system and attached to the same release. `npm run dist:mac` and `npm run dist:linux` work on those systems too.
-- `npx electron desktop/make-icons.cjs` redraws `desktop/build/icon.png` and `icon.ico` from `src/assets/slotforge-anvil.svg`.
+- `npx electron desktop/make-icons.cts` redraws `desktop/build/icon.png` and `icon.ico` from `src/assets/slotforge-anvil.svg`.
 
 ## Releases
 
@@ -35,7 +35,7 @@ Release notes need a `## What's new` section with `- **Title:** text` lines: the
 
 ## Updates and theme
 
-Updates work as in the other SlotForge apps: `desktop/update-check.cjs` and `src/update-ui.js` are the same files as Foundry's. An installed or portable copy asks GitHub for the newest release a few seconds after it starts; a development copy only checks when asked in Settings.
+Updates work as in the other SlotForge apps: `desktop/update-check.cts` and `src/update-ui.ts` work as Circuit's (the same code, typed). An installed or portable copy asks GitHub for the newest release a few seconds after it starts; a development copy only checks when asked in Settings.
 
 The Light / Dark theme is `src/app-theme.js`, also from Foundry. It is saved under the shared SlotForge key, so the apps on one computer follow the same choice.
 

@@ -1,0 +1,14 @@
+// The desktop side: desktop/*.cts, which Electron 45 (Node 24) runs directly by stripping
+// the types (the preload is the exception: see tsconfig.preload.json). The tests and
+// scripts among them are checked by tsconfig.tools.json.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2023"],
+    "types": ["node"],
+    "resolveJsonModule": true
+  },
+  "include": ["desktop/main.cts", "desktop/preload.cts", "desktop/update-check.cts", "desktop/library-folders.cts"]
+}

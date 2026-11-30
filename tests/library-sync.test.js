@@ -8,7 +8,7 @@ import initSqlJs from 'sql.js';
 import { addFolder, deleteChassis, encodeChassisFile, listChassis, listFolders, listParts, moveToFolder, openLibrary, renameFolder, saveChassis, savePart } from '../src/library-db.ts';
 import { pull, push } from '../src/library-sync.ts';
 
-const { LibraryFolders } = createRequire(import.meta.url)('../desktop/library-folders.cjs');
+const { LibraryFolders } = createRequire(import.meta.url)('../desktop/library-folders.cts');
 const SQL = await initSqlJs();
 const chassis = (name) => ({ name, frontX: 0, wheelbase: 80, clearance: 1, front: { diameter: 20, width: 8, inOut: 25 }, rear: { diameter: 20, width: 10, inOut: 25 } });
 

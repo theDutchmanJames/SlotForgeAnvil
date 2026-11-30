@@ -1,18 +1,19 @@
 'use strict';
 // Draws the app icon files from src/assets/slotforge-anvil.svg:
 // desktop/build/icon.png (1024 px) and icon.ico (16 to 256 px).
-// Run: npx electron desktop/make-icons.cjs
-const { app, BrowserWindow } = require('electron');
-const fs = require('node:fs');
-const path = require('node:path');
+// Run: npx electron desktop/make-icons.cts
+import type { BrowserWindow as Window } from 'electron';
+const { app, BrowserWindow }: typeof import('electron') = require('electron');
+const fs: typeof import('node:fs') = require('node:fs');
+const path: typeof import('node:path') = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const svg = fs.readFileSync(path.join(root, 'src', 'assets', 'slotforge-anvil.svg'), 'utf8');
 const out = path.join(root, 'desktop', 'build');
 
-async function draw(win, size) {
+async function draw(win: Window, size: number) {
   const data = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
-  const b64 = await win.webContents.executeJavaScript(`new Promise((ok, no) => {
+  const b64: string = await win.webContents.executeJavaScript(`new Promise((ok, no) => {
     const img = new Image();
     img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = ${size};
       c.getContext('2d').drawImage(img, 0, 0, ${size}, ${size}); ok(c.toDataURL('image/png').split(',')[1]); };
@@ -23,7 +24,7 @@ async function draw(win, size) {
 }
 
 // An .ico file holding PNG images.
-function ico(pngs) {
+function ico(pngs: [number, Buffer][]) {
   const head = Buffer.alloc(6 + 16 * pngs.length);
   head.writeUInt16LE(0, 0);
   head.writeUInt16LE(1, 2);
@@ -47,7 +48,7 @@ app.whenReady().then(async () => {
   await win.loadURL('about:blank');
   fs.writeFileSync(path.join(out, 'icon.png'), await draw(win, 1024));
   const sizes = [16, 24, 32, 48, 64, 128, 256];
-  const pngs = [];
+  const pngs: [number, Buffer][] = [];
   for (const s of sizes) pngs.push([s, await draw(win, s)]);
   fs.writeFileSync(path.join(out, 'icon.ico'), ico(pngs));
   console.log('Wrote icon.png and icon.ico');

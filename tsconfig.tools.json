@@ -1,0 +1,13 @@
+// The tests and scripts: tests/*.cts and the desktop's test, start-up check and build
+// scripts, which Node 24 runs directly (it strips the types; nothing is compiled).
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["node"],
+    "resolveJsonModule": true
+  },
+  "include": ["desktop/*.test.cts", "desktop/smoke.cts", "desktop/make-icons.cts", "desktop/build-preload.cts"]
+}
