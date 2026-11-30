@@ -29,7 +29,7 @@ const AROUND = [[0, 0], ...Array.from({ length: 8 }, (_, k) => [Math.cos((k * Ma
 // span: openings the model has, closed in all round seen from above, get a
 // smooth skin across (window openings); off for an open car, whose open
 // cockpit must not get a roof.
-export const BUCK_DEFAULTS = { plate: false, plateThick: 2.4, plateBorder: 5, plateGap: 4, plateHole: 3, formerW: 0, formerL: 0, sheet: 0.5, allowance: 0.1, margin: 3, skirt: 3, plinth: 2, draft: 1, guide: 0.15, marks: 'line', raise: 0.5, grooveWidth: 0.6, grooveDepth: 0.3, span: true };
+export const BUCK_DEFAULTS = { upright: true, step: 2, plate: false, plateThick: 2.4, plateBorder: 5, plateGap: 4, plateHole: 3, formerW: 0, formerL: 0, sheet: 0.5, allowance: 0.1, margin: 3, skirt: 3, plinth: 2, draft: 1, guide: 0.15, marks: 'line', raise: 0.5, grooveWidth: 0.6, grooveDepth: 0.3, span: true };
 
 // opts: { wall, sheet, allowance, trim: { front, rear }, skirt, plinth, draft,
 //         margin, guide, outlines: [{ name, points, normal }], posts: [{ x, y }], cell }

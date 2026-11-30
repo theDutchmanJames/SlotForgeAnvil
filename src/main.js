@@ -60,7 +60,7 @@ import { REBUILD_DETAIL, rebuildCell } from './geometry/rebuild.js';
 import { GLASS_DEFAULTS, glassOf, pillarWarnings, windowOutlines, windowState } from './geometry/windows.js';
 import { mirrorPoint, sampleClosedCurve } from './geometry/curve.js';
 import { BUCK_DEFAULTS } from './geometry/buck.js';
-import { LENS_DEFAULTS } from './geometry/lenses.js';
+import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.js';
 import { joinMeshes } from './geometry/topology.js';
 import { tapedCorners } from './geometry/tape.js';
 import {
@@ -3317,6 +3317,7 @@ async function makeBuckNow() {
     opts.trim = { front: s.trimFront, rear: s.trimRear };
     opts.cabin = { from: nose + s.cabinFrom, to: nose + s.cabinTo };
     Object.assign(opts, { span: s.span, mode: s.mode, marks: s.marks, raise: s.raise, grooveWidth: s.grooveWidth, grooveDepth: s.grooveDepth, clearance: lensSettings().clearance });
+    Object.assign(opts, { upright: s.upright !== false, step: s.step });
     if (s.plate) opts.plate = { thick: s.plateThick, border: s.plateBorder, gap: s.plateGap, hole: s.plateHole, formerW: s.formerW, formerL: s.formerL };
     const out = await call('buck', { opts });
     buck.result = out;
@@ -3408,6 +3409,18 @@ function panelBuck() {
           )
     }
     ${
+      windowOutlines(own, 1).some((o) => standsUpright(o.normal))
+        ? S(
+            'upright',
+            'Windscreen and rear window',
+            s.upright !== false ? `as on the car · ${fmtLen(s.step, u, 1)} step` : 'laid face-up',
+            `<div class="hint">Windows that wrap round and face up stand as on the car: the glass on a low dome that runs down to the plinth, and round it the surface sunk by the step, so the formed sheet breaks sharply at the glass's edge to cut along. Laid face-up instead, their sides become tall walls.</div>
+      <div class="g2">${f('step', 'Step round the glass', 1)}</div>`,
+            { sw: { on: s.upright !== false, act: 'buck-upright' } },
+          )
+        : ''
+    }
+    ${
       own.length
         ? S(
             'plate',
@@ -3429,7 +3442,7 @@ function panelBuck() {
     )}
     ${buck.error ? `<div class="note bad">${esc(buck.error)}</div>` : ''}
     ${stale ? '<div class="note warn">The body or the settings changed since this buck was made. Make it again before exporting.</div>' : ''}
-    ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line.${r.windows.info.plate ? `<br><span class="muted">On one plate: ${fmtLen(r.windows.info.plate.size[0], u, 1)} × ${fmtLen(r.windows.info.plate.size[1], u, 1)}, ${r.windows.info.plate.holes} vacuum hole${r.windows.info.plate.holes === 1 ? '' : 's'}${r.windows.info.plate.fits ? ', fits your former' : ''}.</span>` : ''}</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
+    ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line${r.windows.info.windows.some((w) => w.upright) ? `, or for ${r.windows.info.windows.filter((w) => w.upright).map((w) => esc(w.name)).join(' and ')} (standing as on the car) along the step round the glass` : ''}.${r.windows.info.plate ? `<br><span class="muted">On one plate: ${fmtLen(r.windows.info.plate.size[0], u, 1)} × ${fmtLen(r.windows.info.plate.size[1], u, 1)}, ${r.windows.info.plate.holes} vacuum hole${r.windows.info.plate.holes === 1 ? '' : 's'}${r.windows.info.plate.fits ? ', fits your former' : ''}.</span>` : ''}</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
     ${
       r?.info
         ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)} · ${r.info.triangles.toLocaleString()} triangles · ${r.info.guides} guide line${r.info.guides === 1 ? '' : 's'}<br>
@@ -5328,6 +5341,9 @@ const actions = {
   },
   'buck-span'() {
     setBuckSetting('span', buckSettings().span === false);
+  },
+  'buck-upright'() {
+    setBuckSetting('upright', buckSettings().upright === false);
   },
   'buck-plate'() {
     setBuckSetting('plate', !buckSettings().plate);

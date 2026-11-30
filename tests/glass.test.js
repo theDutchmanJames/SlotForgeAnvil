@@ -296,3 +296,46 @@ test('a clear part\'s lip is narrower where it would run into the body behind th
   assert.ok(r.info.notes.some((n) => /lip is narrower/.test(n)), JSON.stringify(r.info.notes));
   assert.equal(meshStats(r.car.lenses).openEdges, 0);
 });
+
+test('a buck per window: a window facing up stands as on the car, with the surface round it sunk by a step', async () => {
+  const { makeWindowBucks, standsUpright } = await import('../src/geometry/lenses.js');
+  const { windowOutlines } = await import('../src/geometry/windows.js');
+  assert.equal(standsUpright([0, 0, 1]), true);
+  assert.equal(standsUpright([0.7, 0, 0.7]), true, 'a raked windscreen');
+  assert.equal(standsUpright([0, -0.8, 0.6]), false, 'a side window leaning in');
+  assert.equal(standsUpright([0, -1, 0]), false);
+  const ol = windowOutlines([roofWindow()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind: 'top', thick: 1, depth: 0, overlap: 0 } }));
+  const r = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1, upright: true, step: 2, guide: 0.1 });
+  assert.deepEqual(r.info.warnings, []);
+  assert.equal(r.info.windows[0].upright, true);
+  assert.equal(meshStats(r.car).openEdges, 0);
+  // On the car: the glass on the roof (z = 30), round it the roof 2 lower, and no guide line (the step is the edge).
+  const h = heightOf(r.car);
+  assert.ok(Math.abs(h(50, 0) - 30) < 0.02, `glass ${h(50, 0)}`);
+  assert.ok(Math.abs(h(66.5, 0) - 28) < 0.05, `sunk round it ${h(66.5, 0)}`);
+  assert.ok(Math.abs(h(50, 11.5) - 28) < 0.05, `sunk round it ${h(50, 11.5)}`);
+  // Laid out: glass, step, skirt and plinth, standing on z = 0.
+  const zs = r.print.positions.filter((_, i) => i % 3 === 2);
+  assert.ok(Math.abs(Math.max(...zs) - (2 + 2 + 2)) < 0.05, `height ${Math.max(...zs)}`);
+  // Switched off, the same window is laid face-up as before (here the same way up), with a guide line.
+  const flat = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1, upright: false, guide: 0.1 });
+  assert.equal(flat.info.windows[0].upright, false);
+});
+
+test('guide lines stay on the surface: broken where they would leave it or drop down a side', async () => {
+  const { surfaceRuns } = await import('../src/geometry/lenses.js');
+  const square = [[0, 0], [10, 0], [10, 10], [0, 10]];
+  const whole = surfaceRuns(square, () => 5, () => true, 0.5);
+  assert.equal(whole.length, 1);
+  assert.equal(whole[0].closed, true);
+  assert.equal(whole[0].points.length, 80);
+  // Off the surface along the far side: one open run round the other three sides.
+  const off = surfaceRuns(square, () => 5, (x, y) => y < 9.9, 0.5);
+  assert.equal(off.length, 1);
+  assert.equal(off[0].closed, false);
+  assert.ok(off[0].points.every(([, y]) => y < 9.9));
+  // A cliff (the height jumps) breaks the line too: no segment crosses it.
+  const cliff = surfaceRuns(square, (x) => (x > 5 ? 20 : 5), () => true, 0.5);
+  for (const run of cliff) for (let i = 1; i < run.points.length; i++) assert.ok(Math.abs(run.points[i][2] - run.points[i - 1][2]) <= 2);
+  assert.equal(cliff.length, 2);
+});

@@ -401,20 +401,57 @@ function printedLens(f, o, depth = 0) {
   return { mesh: outward(pos, idx), blocked: blocked / lip.length, narrowed: narrowed / lip.length };
 }
 
+// A closed outline as lines on a surface: points every `step` along it at the
+// surface's height, broken where it leaves the surface (ok false) or drops
+// down a cliff. Returns [{ points, closed }]; one closed run when it is whole.
+export function surfaceRuns(poly, height, ok, step) {
+  const pts = [];
+  for (let i = 0; i < poly.length; i++) {
+    const [ax, ay] = poly[i], [bx, by] = poly[(i + 1) % poly.length];
+    const m = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+    for (let k = 0; k < m; k++) {
+      const x = ax + ((bx - ax) * k) / m, y = ay + ((by - ay) * k) / m;
+      pts.push({ p: [x, y, height(x, y)], ok: ok(x, y) });
+    }
+  }
+  const n = pts.length;
+  if (!n) return [];
+  const jump = Math.max(0.6, 4 * step);
+  // Whether the line may run on from point i to the next.
+  const link = (i) => pts[i].ok && pts[(i + 1) % n].ok && Math.abs(pts[i].p[2] - pts[(i + 1) % n].p[2]) <= jump;
+  const breaks = [];
+  for (let i = 0; i < n; i++) if (!link(i)) breaks.push(i);
+  if (!breaks.length) return [{ points: pts.map((q) => q.p), closed: true }];
+  const runs = [];
+  let cur = [];
+  for (let s2 = 1; s2 <= n; s2++) {
+    const i = (breaks[0] + s2) % n;
+    if (pts[i].ok) cur.push(pts[i].p);
+    if (!link(i)) {
+      if (cur.length >= 3) runs.push({ points: cur, closed: false });
+      cur = [];
+    }
+  }
+  return runs;
+}
+
 // The lens buck, in the light's frame (standing on its plinth).
 // spec (a window's own buck, see windowBuck): r, how far in the buck's
 // surface is; grow, how far past the outline it reaches; trim, the line
-// the formed sheet is cut along; glue, whether a glue margin line goes on.
+// the formed sheet is cut along; glue, whether a glue margin line goes on;
+// step, band: round the glass the surface carries on `band` further, sunk
+// by `step`, so the formed sheet has a sharp edge to cut along (no guide line then).
 function lensBuck(f, o, spec = null) {
   const { c, outside } = f;
   const r = spec ? spec.r : o.wall + o.sheet + o.allowance;
   const grow = spec ? spec.grow : o.margin;
+  const step = spec?.step > 0 ? spec.step : 0, band = step ? Math.max(0, spec.band ?? 3) : 0;
   const cell = o.cell ?? Math.min(0.12, Math.max(0.05, c.size / 100));
   const k = o.draft > 0 ? 1 / Math.tan((o.draft * Math.PI) / 180) : Infinity;
   const spread = Number.isFinite(k) ? (o.skirt + o.plinth) / k + 1 : 1;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [x, y] of c.poly) (minX = Math.min(minX, x)), (maxX = Math.max(maxX, x)), (minY = Math.min(minY, y)), (maxY = Math.max(maxY, y));
-  const pad = grow + r + spread + 2 * cell;
+  const pad = grow + band + r + spread + 2 * cell;
   const x0 = minX - pad, y0 = minY - pad;
   const nx = Math.ceil((maxX - minX + 2 * pad) / cell) + 1, ny = Math.ceil((maxY - minY + 2 * pad) / cell) + 1;
   const X = (i) => x0 + i * cell, Y = (j) => y0 + j * cell;
@@ -425,10 +462,14 @@ function lensBuck(f, o, spec = null) {
       const h = outside(X(i), Y(j));
       H[i * ny + j] = Number.isFinite(h) ? h : -Infinity;
     }
-  // The lens: the opening and its glue margin.
+  // The lens: the opening and its glue margin (1); the sunk band round it (2).
   const inLens = new Uint8Array(nx * ny);
   const dist = distance2d(c.poly);
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) inLens[i * ny + j] = dist(X(i), Y(j)) > -grow ? 1 : 0;
+  for (let i = 0; i < nx; i++)
+    for (let j = 0; j < ny; j++) {
+      const d = dist(X(i), Y(j));
+      inLens[i * ny + j] = d > -grow ? 1 : band > 0 && d > -(grow + band) ? 2 : 0;
+    }
   // Moved in by r: the deepest a ball of radius r sits under the surface.
   const R = Math.ceil(r / cell);
   const disk = [];
@@ -444,9 +485,9 @@ function lensBuck(f, o, spec = null) {
   for (let i = 0; i < nx; i++)
     for (let j = 0; j < ny; j++) {
       if (!inLens[i * ny + j]) continue;
-      cells++;
+      if (inLens[i * ny + j] === 1) cells++;
       if (H[i * ny + j] === -Infinity) {
-        missed++;
+        if (inLens[i * ny + j] === 1) missed++;
         continue;
       }
       let m = Infinity;
@@ -456,11 +497,14 @@ function lensBuck(f, o, spec = null) {
         const v = H[a * ny + b] - h;
         if (v < m && v > -Infinity) m = v;
       }
-      Bh[i * ny + j] = m;
-      low = Math.min(low, m);
+      Bh[i * ny + j] = inLens[i * ny + j] === 2 ? m - step : m;
+      if (inLens[i * ny + j] === 1) low = Math.min(low, m);
     }
   if (!Number.isFinite(low)) return { error: 'the outline is not on the body' };
-  const base = low - o.skirt;
+  // The sunk band only where the body is no lower than the glass's lowest point
+  // (beside a pillar it can fall away down the car's side): the rest is plinth.
+  if (step) for (let q = 0; q < nx * ny; q++) if (inLens[q] === 2 && !(Bh[q] + step >= low)) inLens[q] = 0;
+  const base = low - step - o.skirt;
   const F = new Float32Array(nx * ny);
   for (let q = 0; q < nx * ny; q++) F[q] = inLens[q] && Bh[q] > base ? Bh[q] : base;
   // Draft: the sides lean out, so the sheet lets go.
@@ -519,12 +563,26 @@ function lensBuck(f, o, spec = null) {
     const g = (p, q) => F[(a + p) * ny + b + q];
     return g(0, 0) * (1 - u) * (1 - v) + g(1, 0) * u * (1 - v) + g(0, 1) * (1 - u) * v + g(1, 1) * u * v;
   };
-  if (o.guide > 0 && spec) {
-    pieces.push(tube(spec.trim.map(([x, y]) => [x, y, Fat(x, y)]), o.guide));
-  } else if (o.guide > 0) {
-    pieces.push(tube(c.poly.map(([x, y]) => [x, y, Fat(x, y)]), o.guide));
+  // A guide line goes only where the buck's own surface is (not down a side
+  // or the plinth, where a ray missed the body), so it never stands in the air.
+  const onSurface = (x, y) => {
+    const fa = (x - x0) / cell, fb = (y - y0) / cell;
+    for (const a of [Math.floor(fa), Math.ceil(fa)])
+      for (const b of [Math.floor(fb), Math.ceil(fb)]) {
+        if (a < 0 || b < 0 || a >= nx || b >= ny) return false;
+        const q = a * ny + b;
+        if (!inLens[q] || !(Bh[q] > base) || F[q] !== Bh[q]) return false;
+      }
+    return true;
+  };
+  const lines = (poly) => {
+    for (const run of surfaceRuns(poly, Fat, onSurface, Math.max(cell * 2, 0.25))) pieces.push(tube(run.points, o.guide, 6, run.closed));
+  };
+  if (o.guide > 0 && spec && !step) lines(spec.trim);
+  else if (o.guide > 0 && !spec) {
+    lines(c.poly);
     // Just inside the margin's edge, where the surface is still the lens.
-    pieces.push(tube(offsetOutline(c.poly, o.margin - cell * 1.5).map(([x, y]) => [x, y, Fat(x, y)]), o.guide));
+    lines(offsetOutline(c.poly, o.margin - cell * 1.5));
   }
   return { mesh: joinMeshes(pieces.map((p) => ({ positions: Float32Array.from(p.positions), indices: Uint32Array.from(p.indices) }))), cell, missed: missed / cells };
 }
@@ -536,13 +594,22 @@ function lensBuck(f, o, spec = null) {
 // flush pane); the buck reaches `runoff` past the outline so the sheet
 // forms right up to the trim line, which is the outline (on top) or the
 // outline the fit clearance smaller (in the rebate).
-function windowBuck(f, o, g) {
-  if (g.kind === 'inside') return lensBuck(f, o);
+// Upright (f seen from above, the window standing as on the car): no run-off past
+// the glass, but round it the surface carries on sunk by o.step, so the formed
+// sheet breaks sharply at the glass's edge.
+function windowBuck(f, o, g, upright = false) {
   const top = g.kind === 'top';
+  const steps = upright && o.step > 0 ? { step: o.step, band: o.band ?? 3 } : {};
+  if (g.kind === 'inside') return upright ? lensBuck(f, o, { r: o.wall + o.sheet + o.allowance, grow: o.margin, trim: f.c.poly, ...steps }) : lensBuck(f, o);
   const r = top ? 0 : g.depth + o.sheet;
   const trim = top ? f.c.poly : offsetOutline(f.c.poly, -o.clearance);
-  return lensBuck(f, o, { r, grow: o.runoff, trim });
+  return lensBuck(f, o, { r, grow: upright ? 0 : o.runoff, trim, ...steps });
 }
+
+// A window across the car that faces up (a windscreen, a rear window, a roof
+// window) gets an upright buck: laid face-up its wrap-round sides would stand as
+// tall walls. Side windows, which face out to a side, are laid face-up.
+export const standsUpright = (normal) => normal[2] >= 0.35 && Math.abs(normal[1]) < 0.5;
 
 // A buck per window: outlines as for makeLenses (with glass); opts as for
 // makeLenses plus runoff, and plate (see PLATE_DEFAULTS) to put them all on one
@@ -554,8 +621,9 @@ export function makeWindowBucks(mesh, outlines, opts) {
   const print = [], car = [], windows = [], warnings = [];
   for (const ol of outlines) {
     const g = { kind: 'inside', thick: 1, depth: 0, overlap: 0, ...ol.glass };
-    const f = lightFrame(ol, cast, o.margin + o.runoff + o.wall + o.sheet + o.allowance + 2 + g.depth);
-    const b = windowBuck(f, o, g);
+    const up = o.upright !== false && standsUpright(ol.normal);
+    const f = lightFrame(up ? { ...ol, normal: [0, 0, 1] } : ol, cast, o.margin + o.runoff + o.wall + o.sheet + o.allowance + 2 + g.depth);
+    const b = windowBuck(f, o, g, up);
     if (b.error) {
       warnings.push(`${ol.name}: ${b.error}, so it has no buck`);
       continue;
@@ -563,7 +631,7 @@ export function makeWindowBucks(mesh, outlines, opts) {
     if (b.missed > 0.02) warnings.push(`${ol.name}: ${Math.round(b.missed * 100)}% of the buck's edge is off the body; the buck is filled there`);
     print.push(b.mesh);
     car.push(onCar(f, b.mesh));
-    windows.push({ name: ol.name, kind: g.kind });
+    windows.push({ name: ol.name, kind: g.kind, upright: up });
   }
   const join = (l) => (l.length ? joinMeshes(l) : EMPTY());
   const plate = o.plate && print.length ? onePlate(print.map(standing), o.plate) : null;
