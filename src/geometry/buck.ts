@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // The window buck: one solid plug for the whole cabin, to vac-form a single
 // glazing insert that is glued in from the inside.
 //
@@ -13,10 +12,82 @@ import { bounds } from './bounds.ts';
 import { rayCaster } from './rays.ts';
 import { applyReduce } from './reduce.ts';
 import { cutter } from './windows.ts';
+import type { RayCast } from './rays.ts';
+import type { Mesh, Vec2, Vec3 } from './types.ts';
 
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = (a) => {
+/** How the windows show on the buck (see BUCK_DEFAULTS). */
+export type BuckMarks = 'line' | 'raised' | 'groove';
+/** The vacuum-forming buck's settings, as kept in the project. */
+export interface BuckOptions {
+  upright: boolean;
+  step: number;
+  plate: boolean;
+  plateThick: number;
+  plateBorder: number;
+  plateGap: number;
+  plateHole: number;
+  formerW: number;
+  formerL: number;
+  sheet: number;
+  allowance: number;
+  margin: number;
+  skirt: number;
+  plinth: number;
+  draft: number;
+  guide: number;
+  marks: BuckMarks;
+  raise: number;
+  grooveWidth: number;
+  grooveDepth: number;
+  span: boolean;
+}
+/** A window outline to show on the buck: points on the outer surface, and the window's outward normal. */
+export interface BuckOutline {
+  name: string;
+  points: readonly Vec3[];
+  normal: Vec3;
+}
+/** What makeBuck takes: the settings (defaults filled in) plus the body and the cabin. */
+export interface BuckParams extends Partial<BuckOptions> {
+  wall: number;
+  trim: { front: number; rear: number };
+  outlines?: readonly BuckOutline[];
+  posts?: readonly { x: number; y: number }[];
+  cell?: number;
+  cabin?: { from?: number; to?: number };
+  reduce?: boolean;
+}
+/** What makeBuck says about the buck. */
+export interface BuckInfo {
+  cell: number;
+  offset: number;
+  size: Vec3;
+  triangles: number;
+  guides: number;
+  marks: BuckMarks;
+  /** [x, y, z, how much]: where the buck differs from the inside of the wall, at least 2 mm apart. */
+  changed: [number, number, number, number][];
+  changedCount: number;
+  changedMost: number;
+  filledHoles: number;
+  short: Vec3[];
+  postHits: number[];
+  warnings: string[];
+}
+export interface BuckResult {
+  mesh: Mesh;
+  info: BuckInfo;
+}
+/** A piece built up in plain arrays. */
+export interface TubeMesh {
+  positions: number[];
+  indices: number[];
+}
+type Crossing = [number, number, string];
+
+const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: readonly number[], b: readonly number[]): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: readonly number[]): readonly number[] => {
   const l = Math.hypot(...a);
   return l ? a.map((x) => x / l) : a;
 };
@@ -30,18 +101,18 @@ const AROUND = [[0, 0], ...Array.from({ length: 8 }, (_, k) => [Math.cos((k * Ma
 // span: openings the model has, closed in all round seen from above, get a
 // smooth skin across (window openings); off for an open car, whose open
 // cockpit must not get a roof.
-export const BUCK_DEFAULTS = { upright: true, step: 2, plate: false, plateThick: 2.4, plateBorder: 5, plateGap: 4, plateHole: 3, formerW: 0, formerL: 0, sheet: 0.5, allowance: 0.1, margin: 3, skirt: 3, plinth: 2, draft: 1, guide: 0.15, marks: 'line', raise: 0.5, grooveWidth: 0.6, grooveDepth: 0.3, span: true };
+export const BUCK_DEFAULTS: BuckOptions = { upright: true, step: 2, plate: false, plateThick: 2.4, plateBorder: 5, plateGap: 4, plateHole: 3, formerW: 0, formerL: 0, sheet: 0.5, allowance: 0.1, margin: 3, skirt: 3, plinth: 2, draft: 1, guide: 0.15, marks: 'line', raise: 0.5, grooveWidth: 0.6, grooveDepth: 0.3, span: true };
 
 // opts: { wall, sheet, allowance, trim: { front, rear }, skirt, plinth, draft,
 //         margin, guide, outlines: [{ name, points, normal }], posts: [{ x, y }], cell }
-export function makeBuck(mesh, opts) {
+export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
   const o = { ...BUCK_DEFAULTS, ...opts };
   if (!(o.wall > 0)) throw Error('Enter the wall thickness of the body.');
   if (!Number.isFinite(o.trim?.front) || !Number.isFinite(o.trim?.rear)) throw Error('Set the trim line.');
   const b = bounds(mesh.positions);
   const cell = o.cell ?? Math.min(0.3, Math.max(0.08, b.size[0] / 450));
   const r = o.wall + o.sheet + o.allowance;
-  const trimAt = (x) => o.trim.front + ((o.trim.rear - o.trim.front) * (x - b.min[0])) / (b.size[0] || 1);
+  const trimAt = (x: number) => o.trim.front + ((o.trim.rear - o.trim.front) * (x - b.min[0])) / (b.size[0] || 1);
   const lowTrim = Math.min(o.trim.front, o.trim.rear);
 
   // ---- the body seen from above
@@ -49,12 +120,12 @@ export function makeBuck(mesh, opts) {
     ny = Math.ceil(b.size[1] / cell) + 5;
   const x0 = b.min[0] - 2 * cell,
     y0 = b.min[1] - 2 * cell;
-  const X = (i) => x0 + i * cell,
-    Y = (j) => y0 + j * cell;
-  const cast = rayCaster(mesh.positions, mesh.indices);
+  const X = (i: number) => x0 + i * cell,
+    Y = (j: number) => y0 + j * cell;
+  const cast: RayCast = rayCaster(mesh.positions, mesh.indices);
   const top = b.max[2] + 1;
   const H = new Float32Array(nx * ny).fill(-Infinity);
-  const shoot = (i, j) => {
+  const shoot = (i: number, j: number) => {
     const d = cast([X(i), Y(j), top], [0, 0, -1]);
     return d === Infinity ? -Infinity : top - d;
   };
@@ -83,7 +154,7 @@ export function makeBuck(mesh, opts) {
   let filledHoles = 0;
   {
     const air = new Uint8Array(nx * ny);
-    const queue = [];
+    const queue: number[] = [];
     for (let i = I0; i <= I1; i++)
       for (let j = J0; j <= J1; j++)
         if (H[i * ny + j] === -Infinity && (i === I0 || i === I1 || j === J0 || j === J1)) {
@@ -91,7 +162,7 @@ export function makeBuck(mesh, opts) {
           queue.push(i * ny + j);
         }
     while (queue.length) {
-      const k2 = queue.pop();
+      const k2 = queue.pop()!;
       const i = Math.floor(k2 / ny), j = k2 % ny;
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const a2 = i + di, c2 = j + dj;
@@ -103,7 +174,7 @@ export function makeBuck(mesh, opts) {
         }
       }
     }
-    const hole = [];
+    const hole: number[] = [];
     for (let i = I0; i <= I1; i++) for (let j = J0; j <= J1; j++) if (H[i * ny + j] === -Infinity && !air[i * ny + j]) hole.push(i * ny + j);
     filledHoles = o.span === false ? 0 : hole.length;
     if (filledHoles) {
@@ -113,7 +184,7 @@ export function makeBuck(mesh, opts) {
       for (let q = 0; q < nx * ny; q++) known[q] = H[q] > -Infinity ? 1 : 0;
       let left = hole.slice();
       while (left.length) {
-        const next = [], set = [];
+        const next: number[] = [], set: [number, number][] = [];
         for (const q of left) {
           const i = Math.floor(q / ny), j = q % ny;
           let sum = 0, n = 0;
@@ -168,8 +239,8 @@ export function makeBuck(mesh, opts) {
     // Spread from the open air (below the trim line, off the body, past the
     // cabin's ends, the grid's edge) through the spots a side ray left by.
     const seen = new Uint8Array(nx * ny);
-    const queue = [];
-    const open = (i, j) => i < I0 || i > I1 || j < J0 || j > J1 || H[i * ny + j] < trimAt(X(i));
+    const queue: number[] = [];
+    const open = (i: number, j: number) => i < I0 || i > I1 || j < J0 || j > J1 || H[i * ny + j] < trimAt(X(i));
     for (let i = I0; i <= I1; i++)
       for (let j = J0; j <= J1; j++) {
         const k2 = i * ny + j;
@@ -180,7 +251,7 @@ export function makeBuck(mesh, opts) {
         }
       }
     while (queue.length) {
-      const k2 = queue.pop();
+      const k2 = queue.pop()!;
       const i = Math.floor(k2 / ny), j = k2 % ny;
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const a = i + di, c = j + dj;
@@ -211,7 +282,7 @@ export function makeBuck(mesh, opts) {
       if (!(w.points?.length >= 3)) continue;
       const c = cutter(w.points, w.normal, 1);
       const poly = c.poly;
-      const exact = (x, y) => {
+      const exact = (x: number, y: number) => {
         let best = Infinity;
         for (let a = 0, b2 = poly.length - 1; a < poly.length; b2 = a++) {
           const [xi, yi] = poly[a], [xj, yj] = poly[b2];
@@ -248,7 +319,7 @@ export function makeBuck(mesh, opts) {
   let rMax = r;
   for (let q = 0; q < nx * ny; q++) if (Rs[q] > rMax) rMax = Rs[q];
   const R = Math.ceil(rMax / cell);
-  const disk = [];
+  const disk: [number, number, number][] = [];
   for (let di = -R; di <= R; di++)
     for (let dj = -R; dj <= R; dj++) {
       const d2 = (di * di + dj * dj) * cell * cell;
@@ -313,7 +384,7 @@ export function makeBuck(mesh, opts) {
   // Draft: the sides lean out a little, so the sheet lets go.
   if (Number.isFinite(k)) {
     const nb = [[-1, -1], [-1, 0], [-1, 1], [0, -1]];
-    const pass = (forward) => {
+    const pass = (forward: boolean) => {
       for (let s = 0; s < cx * cy; s++) {
         const q = forward ? s : cx * cy - 1 - s;
         const a = Math.floor(q / cy), c = q % cy;
@@ -329,24 +400,24 @@ export function makeBuck(mesh, opts) {
     pass(true);
     pass(false);
   }
-  const Fat = (x, y) => {
+  const Fat = (x: number, y: number): number => {
     const fa = (x - X(ci0)) / cell, fc = (y - Y(cj0)) / cell;
     if (fa < 0 || fc < 0 || fa > cx - 1 || fc > cy - 1) return -Infinity;
     const a = Math.min(cx - 2, Math.floor(fa)), c = Math.min(cy - 2, Math.floor(fc));
     const u = fa - a, v = fc - c;
-    const f = (p, q) => F[(a + p) * cy + c + q];
+    const f = (p: number, q: number) => F[(a + p) * cy + c + q];
     return f(0, 0) * (1 - u) * (1 - v) + f(1, 0) * u * (1 - v) + f(0, 1) * (1 - u) * v + f(1, 1) * u * v;
   };
-  const Gat = (x, y) => {
+  const Gat = (x: number, y: number): number => {
     const a = Math.round((x - X(ci0)) / cell), c = Math.round((y - Y(cj0)) / cell);
     if (a < 0 || c < 0 || a >= cx || c >= cy) return -1;
     return G[a * cy + c];
   };
 
   // ---- the solid
-  const pos = [], idx = [];
+  const pos: number[] = [], idx: number[] = [];
   for (let a = 0; a < cx; a++) for (let c = 0; c < cy; c++) pos.push(X(a + ci0), Y(c + cj0), F[a * cy + c]);
-  const at = (a, c) => a * cy + c;
+  const at = (a: number, c: number) => a * cy + c;
   for (let a = 0; a < cx - 1; a++)
     for (let c = 0; c < cy - 1; c++) {
       const p00 = at(a, c), p10 = at(a + 1, c), p11 = at(a + 1, c + 1), p01 = at(a, c + 1);
@@ -355,7 +426,7 @@ export function makeBuck(mesh, opts) {
       else idx.push(p00, p10, p01, p10, p11, p01);
     }
   const bottom = baseLow - o.plinth;
-  const ring = [];
+  const ring: number[] = [];
   for (let a = 0; a < cx - 1; a++) ring.push(at(a, 0));
   for (let c = 0; c < cy - 1; c++) ring.push(at(cx - 1, c));
   for (let a = cx - 1; a > 0; a--) ring.push(at(a, cy - 1));
@@ -370,7 +441,7 @@ export function makeBuck(mesh, opts) {
     const p = ring[n], q = ring[(n + 1) % ring.length], p2 = under[n], q2 = under[(n + 1) % ring.length];
     idx.push(p, p2, q2, p, q2, q, centre, q2, p2);
   }
-  let solid = { positions: pos, indices: idx };
+  let solid: TubeMesh = { positions: pos, indices: idx };
   if (o.reduce !== false) {
     // The height map is dense everywhere; thin it where it is flat, moving
     // the surface by no more than a hundredth of a millimetre.
@@ -381,32 +452,32 @@ export function makeBuck(mesh, opts) {
 
   // ---- trim line: where the cabin meets the skirt
   const trimLoops = contours(G, cx, cy, (a, c) => [X(a + ci0), Y(c + cj0)]).filter((l) => l.length > 8);
-  const trimPoints = [];
+  const trimPoints: Vec3[] = [];
   for (const l of trimLoops) for (const [x, y] of l) trimPoints.push([x, y, trimAt(x)]);
   if (o.guide > 0)
     for (const l of trimLoops) pieces.push(tube(l.map(([x, y]) => [x, y, trimAt(x)]), o.guide));
 
   // ---- window outlines on the buck, and the glue margin round them
-  const warnings = [];
-  const short = [];
+  const warnings: string[] = [];
+  const short: Vec3[] = [];
   for (const w of o.outlines ?? []) {
     const d = norm(w.normal.map((x) => -x));
     // The guide runs: a run stops where a point finds no buck under it (off
     // the cabin, below the trim line) or jumps (over a steep side), so no
     // straight piece of line bridges the gap through the air.
-    const runs = [[]];
+    const runs: Vec3[][] = [[]];
     let on = runs[0];
     const breakRun = () => {
       if (on.length) runs.push((on = []));
     };
     let missed = 0;
     for (const p of w.points) {
-      const g = (s) => {
+      const g = (s: number) => {
         const q = [p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s];
         return q[2] - Fat(q[0], q[1]);
       };
       // Walk in from the outer surface until under the buck's surface, then home in.
-      let s0 = 0, s1 = null;
+      let s0 = 0, s1: number | null = null;
       const ds = cell * 0.5;
       for (let s = ds; s <= 3 * r + 1; s += ds) {
         if (g(s) <= 0) {
@@ -421,18 +492,18 @@ export function makeBuck(mesh, opts) {
         continue;
       }
       for (let it = 0; it < 30; it++) {
-        const m = (s0 + s1) / 2;
+        const m: number = (s0 + s1) / 2;
         if (g(m) > 0) s0 = m;
         else s1 = m;
       }
-      const q = [p[0] + d[0] * s1, p[1] + d[1] * s1, p[2] + d[2] * s1];
+      const q: Vec3 = [p[0] + d[0] * s1, p[1] + d[1] * s1, p[2] + d[2] * s1];
       const last = on.at(-1);
       if (last && Math.hypot(q[0] - last[0], q[1] - last[1], q[2] - last[2]) > Math.max(1, 6 * cell)) breakRun();
       on.push(q);
       // Glue margin: the formed sheet ends at the trim line.
       let near = q[2] < trimAt(q[0]) ? 0 : Infinity;
       for (const t of trimPoints) near = Math.min(near, Math.hypot(q[0] - t[0], q[1] - t[1], q[2] - t[2]));
-      if (near < o.margin && !short.some((x) => Math.hypot(x[0] - p[0], x[1] - p[1], x[2] - p[2]) < 2)) short.push(p.slice());
+      if (near < o.margin && !short.some((x) => Math.hypot(x[0] - p[0], x[1] - p[1], x[2] - p[2]) < 2)) short.push(p.slice() as Vec3);
     }
     if (missed > w.points.length * 0.1) warnings.push(`${w.name}: the outline is below the trim line or off the cabin, so the buck cannot show it`);
     else if (o.guide > 0) {
@@ -440,7 +511,7 @@ export function makeBuck(mesh, opts) {
       const list = runs.filter((r2) => r2.length);
       const first = list[0], end = list.at(-1);
       const whole = list.length === 1 && missed === 0;
-      if (!whole && list.length > 1 && first && end && Math.hypot(...first[0].map((x, k) => x - end.at(-1)[k])) <= Math.max(1, 6 * cell)) {
+      if (!whole && list.length > 1 && first && end && Math.hypot(...first[0].map((x, k) => x - end.at(-1)![k])) <= Math.max(1, 6 * cell)) {
         list[0] = [...end, ...first];
         list.pop();
       }
@@ -450,7 +521,7 @@ export function makeBuck(mesh, opts) {
   if (short.length) warnings.push(`The glue margin is shorter than ${o.margin} mm in ${short.length} place${short.length === 1 ? '' : 's'} (marked on the car)`);
 
   // ---- posts through the insert
-  const postHits = [];
+  const postHits: number[] = [];
   (o.posts ?? []).forEach((p, n) => {
     const i = Math.round((p.x - x0) / cell), j = Math.round((p.y - y0) / cell);
     if (i >= 0 && j >= 0 && i < nx && j < ny && B[i * ny + j] >= trimAt(p.x)) postHits.push(n);
@@ -461,7 +532,7 @@ export function makeBuck(mesh, opts) {
   // ---- where the buck differs from the inside of the wall (undercuts, draft)
   const P = mesh.positions, T = mesh.indices;
   const faces = T.length / 3;
-  const changed = []; // [x, y, z, how much], at least 2 mm apart
+  const changed: [number, number, number, number][] = []; // [x, y, z, how much], at least 2 mm apart
   let count = 0, most = 0;
   for (let f = 0; f < faces; f++) {
     const a = T[f * 3] * 3, b2 = T[f * 3 + 1] * 3, c = T[f * 3 + 2] * 3;
@@ -483,7 +554,7 @@ export function makeBuck(mesh, opts) {
   }
 
   // ---- all pieces as one mesh, each piece facing outwards
-  let positions = [], indices = [];
+  let positions: number[] = [], indices: number[] = [];
   for (const pc of pieces) {
     const off = positions.length / 3;
     const ind = pc.indices.slice();
@@ -513,7 +584,7 @@ export function makeBuck(mesh, opts) {
   };
 }
 
-function signedVolume(p, t) {
+function signedVolume(p: ArrayLike<number>, t: ArrayLike<number>) {
   let v = 0;
   for (let f = 0; f < t.length; f += 3) {
     const a = t[f] * 3, b = t[f + 1] * 3, c = t[f + 2] * 3;
@@ -524,27 +595,27 @@ function signedVolume(p, t) {
 
 // A thin closed tube along a line (closed, or open with its ends capped): a
 // raised guide line once it sits half in the buck's surface.
-export function tube(points, radius, sides = 6, closed = true) {
+export function tube(points: readonly (readonly number[])[], radius: number, sides = 6, closed = true): TubeMesh {
   if (!closed) return openTube(points, radius, sides);
   // Even spacing, so the rings do not bunch up.
-  const pts = [];
+  const pts: (readonly number[])[] = [];
   const spacing = Math.max(radius * 1.5, 0.2);
   for (let i = 0; i < points.length; i++) {
     const a = points[i], b = points[(i + 1) % points.length];
     const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    if (!pts.length || Math.hypot(a[0] - pts.at(-1)[0], a[1] - pts.at(-1)[1], a[2] - pts.at(-1)[2]) >= spacing) pts.push(a);
+    if (!pts.length || Math.hypot(a[0] - pts.at(-1)![0], a[1] - pts.at(-1)![1], a[2] - pts.at(-1)![2]) >= spacing) pts.push(a);
     for (let s = spacing; s < L; s += spacing) {
       const t = s / L;
       const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-      if (Math.hypot(q[0] - pts.at(-1)[0], q[1] - pts.at(-1)[1], q[2] - pts.at(-1)[2]) >= spacing) pts.push(q);
+      if (Math.hypot(q[0] - pts.at(-1)![0], q[1] - pts.at(-1)![1], q[2] - pts.at(-1)![2]) >= spacing) pts.push(q);
     }
   }
   const n = pts.length;
-  const pos = [], idx = [];
-  let prevN = null;
+  const pos: number[] = [], idx: number[] = [];
+  let prevN: readonly number[] | null = null;
   for (let i = 0; i < n; i++) {
     const t = norm(pts[(i + 1) % n].map((x, k) => x - pts[(i - 1 + n) % n][k]));
-    let N = prevN ? norm(prevN.map((x, k) => x - t[k] * dot(prevN, t))) : norm(cross(t, Math.abs(t[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+    let N: readonly number[] = prevN ? norm(prevN.map((x, k) => x - t[k] * dot(prevN!, t))) : norm(cross(t, Math.abs(t[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
     if (!Number.isFinite(N[0]) || Math.hypot(...N) < 0.5) N = norm(cross(t, [0, 1, 0]));
     prevN = N;
     const Bv = cross(t, N);
@@ -562,8 +633,8 @@ export function tube(points, radius, sides = 6, closed = true) {
   return { positions: pos, indices: idx };
 }
 
-function openTube(points, radius, sides) {
-  const pts = [points[0]];
+function openTube(points: readonly (readonly number[])[], radius: number, sides: number): TubeMesh {
+  const pts: (readonly number[])[] = [points[0]];
   const spacing = Math.max(radius * 1.5, 0.2);
   for (let i = 0; i + 1 < points.length; i++) {
     const a = points[i], b = points[i + 1];
@@ -573,13 +644,13 @@ function openTube(points, radius, sides) {
       pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
     }
   }
-  if (Math.hypot(...pts.at(-1).map((x, k) => x - points.at(-1)[k])) > 1e-6) pts.push(points.at(-1));
+  if (Math.hypot(...pts.at(-1)!.map((x, k) => x - points.at(-1)![k])) > 1e-6) pts.push(points.at(-1)!);
   const n = pts.length;
-  const pos = [], idx = [];
-  let prevN = null;
+  const pos: number[] = [], idx: number[] = [];
+  let prevN: readonly number[] | null = null;
   for (let i = 0; i < n; i++) {
     const t = norm(pts[Math.min(n - 1, i + 1)].map((x, k) => x - pts[Math.max(0, i - 1)][k]));
-    let N = prevN ? norm(prevN.map((x, k) => x - t[k] * dot(prevN, t))) : norm(cross(t, Math.abs(t[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+    let N: readonly number[] = prevN ? norm(prevN.map((x, k) => x - t[k] * dot(prevN!, t))) : norm(cross(t, Math.abs(t[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
     if (!Number.isFinite(N[0]) || Math.hypot(...N) < 0.5) N = norm(cross(t, [0, 1, 0]));
     prevN = N;
     const Bv = cross(t, N);
@@ -609,10 +680,10 @@ function openTube(points, radius, sides) {
 
 // Closed lines where a grid value crosses 0 (marching squares), as lists of
 // [x, y]. at(a, c) gives the place of grid point a, c.
-function contours(G, cx, cy, at) {
-  const segs = [];
-  const v = (a, c) => G[a * cy + c];
-  const edge = (a1, c1, a2, c2) => {
+function contours(G: Float32Array, cx: number, cy: number, at: (a: number, c: number) => Vec2): Vec2[][] {
+  const segs: Crossing[][] = [];
+  const v = (a: number, c: number) => G[a * cy + c];
+  const edge = (a1: number, c1: number, a2: number, c2: number): Crossing => {
     const f1 = v(a1, c1), f2 = v(a2, c2);
     const t = f1 / (f1 - f2);
     const p = at(a1, c1), q = at(a2, c2);
@@ -621,7 +692,7 @@ function contours(G, cx, cy, at) {
   for (let a = 0; a < cx - 1; a++)
     for (let c = 0; c < cy - 1; c++) {
       const s = [v(a, c) >= 0, v(a + 1, c) >= 0, v(a + 1, c + 1) >= 0, v(a, c + 1) >= 0];
-      const crossings = [];
+      const crossings: Crossing[] = [];
       if (s[0] !== s[1]) crossings.push(edge(a, c, a + 1, c));
       if (s[1] !== s[2]) crossings.push(edge(a + 1, c, a + 1, c + 1));
       if (s[2] !== s[3]) crossings.push(edge(a, c + 1, a + 1, c + 1));
@@ -630,26 +701,26 @@ function contours(G, cx, cy, at) {
       else if (crossings.length === 4) segs.push([crossings[0], crossings[1]], [crossings[2], crossings[3]]);
     }
   // Chain the pieces by their shared grid edges.
-  const byKey = new Map();
+  const byKey = new Map<string, number[]>();
   segs.forEach((s, n) => {
-    for (const p of s) (byKey.get(p[2]) ?? byKey.set(p[2], []).get(p[2])).push(n);
+    for (const p of s) (byKey.get(p[2]) ?? byKey.set(p[2], []).get(p[2])!).push(n);
   });
   const used = new Uint8Array(segs.length);
-  const loops = [];
+  const loops: Vec2[][] = [];
   for (let n = 0; n < segs.length; n++) {
     if (used[n]) continue;
     used[n] = 1;
     const line = [segs[n][0], segs[n][1]];
     for (;;) {
-      const key = line.at(-1)[2];
+      const key = line.at(-1)![2];
       const nextSeg = (byKey.get(key) ?? []).find((m) => !used[m]);
       if (nextSeg === undefined) break;
       used[nextSeg] = 1;
       const s = segs[nextSeg];
       line.push(s[0][2] === key ? s[1] : s[0]);
     }
-    if (line.at(-1)[2] === line[0][2]) line.pop();
-    loops.push(line.map(([x, y]) => [x, y]));
+    if (line.at(-1)![2] === line[0][2]) line.pop();
+    loops.push(line.map(([x, y]): Vec2 => [x, y]));
   }
   return loops;
 }
