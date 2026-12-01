@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // The 3D view: the car, the original for comparison, the section cut,
 // measuring and picking. Z is up; the car stands on Z = 0 with its front at low X.
 import * as THREE from 'three';
@@ -6,18 +5,100 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
 import { guideZone } from './geometry/clearance.ts';
+import type { ClearanceChassis } from './geometry/clearance.ts';
+import type { Opening } from './geometry/repair.ts';
+import type { Mesh, Vec2, Vec3 } from './geometry/types.ts';
+
+/** An axis of the car frame. */
+export type Axis = 'x' | 'y' | 'z';
+/** What the model to show carries: the mesh, and the original to compare with. */
+export interface ViewModel extends Mesh {
+  original?: Mesh | null;
+}
+/** A point picked on the car: where, which face, and that face's facing. */
+export interface PickHit {
+  point: THREE.Vector3;
+  face: number;
+  normal: THREE.Vector3;
+}
+/** The wall behind a picked point: how thick, and where the inner surface is. */
+export interface Thickness {
+  distance: number;
+  end: THREE.Vector3;
+}
+/** The section cut: along which axis, where, and which side stays. */
+export interface SectionCut {
+  axis: Axis;
+  at: number;
+  flip?: boolean;
+}
+/** The colour scale of wall thickness. */
+export interface HeatScale {
+  min: number;
+  mid: number;
+  max: number;
+}
+/** A tilted plane guide: the tilt in degrees, the axis it leans along, and where it turns. */
+export interface GuideTilt {
+  tilt: number;
+  lean: Axis;
+  pivot: number;
+}
+/** A piece about to be added (glue tabs), as plain arrays. */
+export interface PieceMesh {
+  positions: ArrayLike<number>;
+  indices: number[];
+}
+/** One cutting plane of Cut off. */
+export interface CutterPlane {
+  at: Vec3;
+  normal: Vec3;
+  up?: Vec3 | null;
+  w: number;
+  h: number;
+}
+/** The cutting planes and which one has handles. */
+export interface CutterState {
+  cuts: CutterPlane[];
+  active: number;
+  mirror?: boolean;
+  mode?: 'translate' | 'rotate' | 'scale';
+}
+/** A line of the line tool, with its handles. */
+export interface CurveItem {
+  points: Vec3[];
+  color: number;
+  closed?: boolean;
+  active?: boolean;
+  handles?: Vec3[];
+  corners?: boolean[];
+  first?: boolean;
+}
+/** Where a point is on screen, in page pixels, and whether it is behind the camera. */
+export interface ScreenPoint {
+  x: number;
+  y: number;
+  behind: boolean;
+}
+interface Label {
+  el: HTMLDivElement;
+  point: THREE.Vector3;
+}
+// An object in the scene whose geometry and material may be freed.
+type Disposable = THREE.Object3D & { geometry?: THREE.BufferGeometry; material?: THREE.Material };
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const css = (name, fallback) =>
+const css = (name: string, fallback: string) =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 
 // The camera's up stays Z, so turning the view always feels the same.
 // Top and under lean a hair off vertical to keep the front on the left.
-const VIEWS = {
+const VIEWS: Record<string, Vec3> = {
   side: [0, -1, 0],
   top: [0, -1e-4, 1],
   front: [-1, 0, 0],
@@ -27,7 +108,59 @@ const VIEWS = {
 };
 
 export class Viewport {
-  constructor(host) {
+  declare host: HTMLElement;
+  declare renderer: THREE.WebGLRenderer;
+  declare canvas: HTMLCanvasElement;
+  declare scene: THREE.Scene;
+  declare perspective: THREE.PerspectiveCamera;
+  declare ortho: THREE.OrthographicCamera;
+  declare camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  declare controls: OrbitControls;
+  declare orbitButton: 'left' | 'right';
+  declare orthoHalf: number;
+  declare key: THREE.DirectionalLight;
+  declare clip: THREE.Plane;
+  declare clipping: THREE.Plane[];
+  declare groundGroup: THREE.Group;
+  declare overlay: THREE.Group;
+  declare ray: THREE.Raycaster;
+  declare labels: Label[];
+  declare size: number;
+  declare needsRender: boolean;
+  declare box: THREE.Box3 | null;
+  declare indices: Uint32Array;
+  declare positions: Float32Array;
+  declare faceCount: number;
+  declare base: Float32Array | null;
+  declare lastMask: ArrayLike<number | boolean> | null;
+  declare lastSel: number[];
+  declare geometry: THREE.BufferGeometry | null;
+  declare bodyMaterial: THREE.MeshStandardMaterial;
+  declare insideMaterial: THREE.MeshStandardMaterial;
+  declare body: THREE.Mesh | null;
+  declare inside: THREE.Mesh | null;
+  declare centres: Float32Array;
+  declare normals: Float32Array;
+  declare mirrorMap: Int32Array | null;
+  declare original: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null;
+  declare showOriginal: boolean;
+  declare showCentre: boolean;
+  declare centreLine: THREE.Line;
+  declare guide: THREE.Mesh | null;
+  declare pieceGroup: THREE.Group;
+  declare cutterChange: ((cut: CutterPlane) => void) | undefined;
+  declare cutterMoved: ((cut: CutterPlane) => void) | undefined;
+  declare cutterDragging: boolean;
+  declare cutters: THREE.Group;
+  declare transform: TransformControls;
+  declare ghost: THREE.Group | null;
+  declare loopGroup: THREE.Group | null;
+  declare curveGroup: THREE.Group | null;
+  declare extras: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null;
+  declare buck: THREE.Group | null;
+  declare ring: THREE.Mesh;
+
+  constructor(host: HTMLElement) {
     this.host = host;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -98,7 +231,7 @@ export class Viewport {
   }
 
   // Which mouse button turns the view: left in look mode, right while a tool uses the left.
-  setOrbitButton(which) {
+  setOrbitButton(which: 'left' | 'right') {
     this.orbitButton = which;
     const M = THREE.MOUSE;
     this.controls.mouseButtons =
@@ -130,7 +263,7 @@ export class Viewport {
     this.ortho.updateProjectionMatrix();
   }
 
-  setPerspective(on) {
+  setPerspective(on: boolean) {
     const from = this.camera,
       to = on ? this.perspective : this.ortho;
     if (from === to) return;
@@ -156,7 +289,7 @@ export class Viewport {
     this.render();
   }
 
-  view(name) {
+  view(name: string) {
     const v = VIEWS[name];
     if (!v || !this.box) return;
     const center = this.box.getCenter(new THREE.Vector3());
@@ -166,7 +299,7 @@ export class Viewport {
     // Frame the car: extent across the screen for this direction.
     const right = new THREE.Vector3().crossVectors(this.camera.up, eye).normalize();
     const up = new THREE.Vector3().crossVectors(eye, right).normalize();
-    const extent = (axis) =>
+    const extent = (axis: THREE.Vector3) =>
       Math.abs(axis.x) * size.x + Math.abs(axis.y) * size.y + Math.abs(axis.z) * size.z;
     const w = this.host.clientWidth || 1,
       h = this.host.clientHeight || 1;
@@ -185,7 +318,7 @@ export class Viewport {
 
   // ------------------------------------------------------------ the car
 
-  setModel(result) {
+  setModel(result: ViewModel) {
     const { positions, indices } = result;
     this.disposeModel();
     this.indices = indices;
@@ -248,7 +381,7 @@ export class Viewport {
     this.mirrorMap = null;
 
     const first = !this.box;
-    this.box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position);
+    this.box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
     this.size = Math.max(1, this.box.getSize(new THREE.Vector3()).length());
     this.drawGround();
     if (result.original) this.setOriginal(result.original);
@@ -259,7 +392,7 @@ export class Viewport {
   // A small picture of the body for Home: from the front corner, on a clear
   // background, without the ground, guides or anything else in the view.
   // Drawn off screen, so the view itself does not change. Returns a data URL.
-  thumbnail(w = 360, h = 220) {
+  thumbnail(w = 360, h = 220): string | null {
     if (!this.body || !this.box) return null;
     const center = this.box.getCenter(new THREE.Vector3());
     const size = this.box.getSize(new THREE.Vector3());
@@ -271,11 +404,11 @@ export class Viewport {
     cam.position.copy(center).addScaledVector(eye, dist);
     cam.lookAt(center);
     const target = new THREE.WebGLRenderTarget(w * 2, h * 2, { samples: 4, type: THREE.FloatType });
-    const hidden = this.scene.children.filter((o) => o.visible && o !== this.body && o !== this.inside && !o.isLight);
+    const hidden = this.scene.children.filter((o) => o.visible && o !== this.body && o !== this.inside && !(o as THREE.Object3D & { isLight?: boolean }).isLight);
     for (const o of hidden) o.visible = false;
     const background = this.scene.background;
     const keyAt = this.key.position.clone();
-    const colors = this.geometry.attributes.color;
+    const colors = this.geometry!.attributes.color as THREE.BufferAttribute;
     const painted = colors.array.slice();
     colors.array.fill(1);
     colors.needsUpdate = true;
@@ -290,7 +423,7 @@ export class Viewport {
     this.renderer.readRenderTargetPixels(target, 0, 0, w * 2, h * 2, lin);
     // A render target holds linear light: back to screen colours, and not premultiplied.
     const px = new Uint8ClampedArray(lin.length);
-    const srgb = (l) => 255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055);
+    const srgb = (l: number) => 255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055);
     for (let i = 0; i < lin.length; i += 4) {
       const a = Math.min(1, lin[i + 3]);
       if (a <= 0) continue;
@@ -311,11 +444,11 @@ export class Viewport {
     big.width = w * 2;
     big.height = h * 2;
     const img = new ImageData(px, w * 2, h * 2);
-    big.getContext('2d').putImageData(img, 0, 0);
+    big.getContext('2d')!.putImageData(img, 0, 0);
     const out = document.createElement('canvas');
     out.width = w;
     out.height = h;
-    const g = out.getContext('2d');
+    const g = out.getContext('2d')!;
     g.translate(0, h);
     g.scale(1, -1);
     g.drawImage(big, 0, 0, w, h);
@@ -340,7 +473,7 @@ export class Viewport {
     this.render();
   }
 
-  setOriginal(mesh) {
+  setOriginal(mesh: Mesh | null | undefined) {
     if (this.original) {
       this.scene.remove(this.original);
       this.original.geometry.dispose();
@@ -368,7 +501,7 @@ export class Viewport {
     this.scene.add(this.original);
   }
 
-  setShowOriginal(on) {
+  setShowOriginal(on: boolean) {
     this.showOriginal = on;
     if (this.original) this.original.visible = on;
     this.render();
@@ -380,7 +513,7 @@ export class Viewport {
     const size = this.box.getSize(new THREE.Vector3());
     const span = Math.ceil((Math.max(size.x, size.y) * 1.6) / 10) * 10;
     // Grid lines a little towards the text colour from the canvas, so they suit either theme.
-    const base = this.scene.background.clone(), ink = new THREE.Color(css('--ink', '#e8e6e1'));
+    const base = (this.scene.background as THREE.Color).clone(), ink = new THREE.Color(css('--ink', '#e8e6e1'));
     const grid = new THREE.GridHelper(span, span / 10, base.clone().lerp(ink, 0.16), base.clone().lerp(ink, 0.07));
     grid.rotation.x = Math.PI / 2;
     grid.position.set(0, 0, -0.01);
@@ -397,7 +530,7 @@ export class Viewport {
     this.groundGroup.add(line);
   }
 
-  setShowCentre(on) {
+  setShowCentre(on: boolean) {
     this.showCentre = on;
     if (this.centreLine) this.centreLine.visible = on;
     this.render();
@@ -405,7 +538,7 @@ export class Viewport {
 
   // ------------------------------------------------------------ section
 
-  setSection(section) {
+  setSection(section: SectionCut | null) {
     this.clipping.length = 0;
     if (section) {
       const k = 'xyz'.indexOf(section.axis);
@@ -422,11 +555,11 @@ export class Viewport {
 
   // ------------------------------------------------------------ selection colours
 
-  paintSelection(mask, sel = [0.93, 0.36, 0.38]) {
+  paintSelection(mask: ArrayLike<number | boolean> | null, sel: number[] = [0.93, 0.36, 0.38]) {
     if (!this.geometry) return;
     this.lastMask = mask;
     this.lastSel = sel;
-    const color = this.geometry.attributes.color;
+    const color = this.geometry.attributes.color as THREE.BufferAttribute;
     const arr = color.array;
     const base = this.base;
     for (let f = 0; f < this.faceCount; f++) {
@@ -444,7 +577,7 @@ export class Viewport {
 
   // Colour the car by wall thickness. values: one per vertex of the model.
   // Red below min, then blue (thin) – green (the wall asked for) – amber (thick).
-  setHeat(values, { min, mid, max } = {}) {
+  setHeat(values: ArrayLike<number> | null, { min, mid, max }: HeatScale = {} as HeatScale) {
     if (!this.geometry) return;
     if (!values) {
       this.base = null;
@@ -457,12 +590,12 @@ export class Viewport {
       ];
       const red = [0.9, 0.28, 0.3],
         grey = [0.55, 0.58, 0.62];
-      const colorOf = (t) => {
+      const colorOf = (t: number): number[] => {
         if (!Number.isFinite(t)) return grey;
         if (t < min) return red;
         const u = t <= mid ? (0.5 * (t - min)) / Math.max(mid - min, 1e-6) : 0.5 + (0.5 * (t - mid)) / Math.max(max - mid, 1e-6);
         const s = Math.min(1, Math.max(0, u));
-        const [a, b, k] = s <= 0.5 ? [stops[0], stops[1], s / 0.5] : [stops[1], stops[2], (s - 0.5) / 0.5];
+        const [a, b, k]: [number[], number[], number] = s <= 0.5 ? [stops[0], stops[1], s / 0.5] : [stops[1], stops[2], (s - 0.5) / 0.5];
         return a.map((x, i) => x + (b[i] - x) * k);
       };
       this.base = new Float32Array(this.faceCount * 9);
@@ -478,7 +611,7 @@ export class Viewport {
 
   // ------------------------------------------------------------ picking
 
-  pick(event) {
+  pick(event: { clientX: number; clientY: number }): PickHit | null {
     if (!this.body) return null;
     const r = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -487,27 +620,27 @@ export class Viewport {
     );
     this.ray.setFromCamera(ndc, this.camera);
     this.ray.firstHitOnly = !this.clipping.length;
-    const hits = this.bothSides(() => this.ray.intersectObject(this.body, false));
+    const hits = this.bothSides(() => this.ray.intersectObject(this.body!, false));
     // Respect the section cut: ignore what it hides.
     const hit = hits.find((h) => !this.clipping.length || this.clip.distanceToPoint(h.point) >= 0);
     if (!hit) return null;
-    const normal = new THREE.Vector3(...this.normals.subarray(hit.faceIndex * 3, hit.faceIndex * 3 + 3));
-    return { point: hit.point.clone(), face: hit.faceIndex, normal };
+    const normal = new THREE.Vector3(...(this.normals.subarray(hit.faceIndex! * 3, hit.faceIndex! * 3 + 3) as unknown as Vec3));
+    return { point: hit.point.clone(), face: hit.faceIndex!, normal };
   }
 
   // Wall thickness at a picked point: shoot inwards and find the inner surface.
-  thicknessAt(hit) {
+  thicknessAt(hit: PickHit): Thickness | null {
     const dir = hit.normal.clone().negate();
     const origin = hit.point.clone().addScaledVector(dir, 1e-3);
     const ray = new THREE.Raycaster(origin, dir, 0, this.size);
     ray.firstHitOnly = true;
-    const back = this.bothSides(() => ray.intersectObject(this.body, false))[0];
+    const back = this.bothSides(() => ray.intersectObject(this.body!, false))[0];
     if (!back) return null;
     return { distance: back.distance + 1e-3, end: back.point.clone() };
   }
 
   // Hits on the inside of a shell count too.
-  bothSides(fn) {
+  bothSides<T>(fn: () => T): T {
     const side = this.bodyMaterial.side;
     this.bodyMaterial.side = THREE.DoubleSide;
     try {
@@ -518,14 +651,14 @@ export class Viewport {
   }
 
   // Faces inside a sphere (brush).
-  facesInSphere(center, radius, frontOnly) {
-    const out = [];
+  facesInSphere(center: THREE.Vector3, radius: number, frontOnly: boolean): number[] {
+    const out: number[] = [];
     const sphere = new THREE.Sphere(center, radius);
     const view = this.viewDirection();
     const c = this.centres, n = this.normals;
-    this.geometry.boundsTree.shapecast({
+    (this.geometry!.boundsTree as MeshBVH).shapecast({
       intersectsBounds: (box) => sphere.intersectsBox(box),
-      intersectsTriangle: (tri, i) => {
+      intersectsTriangle: (_tri, i) => {
         const dx = c[i * 3] - center.x, dy = c[i * 3 + 1] - center.y, dz = c[i * 3 + 2] - center.z;
         if (dx * dx + dy * dy + dz * dz > radius * radius) return false;
         if (frontOnly && n[i * 3] * view.x + n[i * 3 + 1] * view.y + n[i * 3 + 2] * view.z > 0.05) return false;
@@ -542,11 +675,11 @@ export class Viewport {
   }
 
   // Faces whose centre falls inside a screen polygon (lasso).
-  facesInPolygon(points, frontOnly) {
+  facesInPolygon(points: Vec2[], frontOnly: boolean): number[] {
     const r = this.canvas.getBoundingClientRect();
     const m = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     const e = m.elements;
-    const poly = points.map(([x, y]) => [((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1]);
+    const poly = points.map(([x, y]): Vec2 => [((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1]);
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const [x, y] of poly) {
       minX = Math.min(minX, x); maxX = Math.max(maxX, x);
@@ -555,7 +688,7 @@ export class Viewport {
     const view = this.viewDirection();
     const camPos = this.camera.position;
     const persp = this.camera === this.perspective;
-    const out = [];
+    const out: number[] = [];
     const c = this.centres, n = this.normals;
     const p = new THREE.Vector3();
     for (let f = 0; f < this.faceCount; f++) {
@@ -575,16 +708,16 @@ export class Viewport {
   }
 
   // Face across the centre line, for mirrored selection.
-  mirrorOf(face) {
+  mirrorOf(face: number): number {
     if (!this.mirrorMap) this.buildMirrorMap();
-    return this.mirrorMap[face];
+    return this.mirrorMap![face];
   }
 
   buildMirrorMap() {
     const n = this.faceCount, c = this.centres;
-    const cell = Math.max(0.2, Math.cbrt((this.box.getSize(new THREE.Vector3()).toArray().reduce((a, b) => a * Math.max(b, 1), 1)) / n) * 2);
-    const grid = new Map();
-    const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+    const cell = Math.max(0.2, Math.cbrt((this.box!.getSize(new THREE.Vector3()).toArray().reduce((a, b) => a * Math.max(b, 1), 1)) / n) * 2);
+    const grid = new Map<string, number[]>();
+    const key = (x: number, y: number, z: number) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
     for (let f = 0; f < n; f++) {
       const k = key(c[f * 3], c[f * 3 + 1], c[f * 3 + 2]);
       const list = grid.get(k);
@@ -620,7 +753,7 @@ export class Viewport {
     this.render();
   }
 
-  marker(point, color = 0xffffff) {
+  marker(point: THREE.Vector3Like, color = 0xffffff) {
     const s = this.size * 0.006;
     const m = new THREE.Mesh(
       new THREE.SphereGeometry(s, 16, 12),
@@ -632,9 +765,9 @@ export class Viewport {
     this.render();
   }
 
-  segment(a, b, color = 0xffffff) {
+  segment(a: THREE.Vector3Like, b: THREE.Vector3Like, color = 0xffffff) {
     const line = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([a, b]),
+      new THREE.BufferGeometry().setFromPoints([a, b] as THREE.Vector3[]),
       new THREE.LineBasicMaterial({ color, depthTest: false }),
     );
     line.renderOrder = 10;
@@ -642,18 +775,18 @@ export class Viewport {
     this.render();
   }
 
-  label(point, text) {
+  label(point: THREE.Vector3, text: string) {
     const el = document.createElement('div');
     el.className = 'vp-label';
     el.textContent = text;
     this.host.append(el);
-    const l = { el, point: point.clone() };
+    const l: Label = { el, point: point.clone() };
     this.labels.push(l);
     this.placeLabel(l);
     return el;
   }
 
-  placeLabel(l) {
+  placeLabel(l: Label) {
     const p = l.point.clone().project(this.camera);
     l.el.style.left = `${((p.x + 1) / 2) * this.host.clientWidth}px`;
     l.el.style.top = `${((1 - p.y) / 2) * this.host.clientHeight}px`;
@@ -662,7 +795,7 @@ export class Viewport {
 
   // A see-through plane, for the slice tool and the section.
   // tilt: { tilt (degrees), lean, pivot } turns it as the slice step does.
-  planeGuide(axis, at, color = 0xe5484d, tilt = null) {
+  planeGuide(axis: Axis | null, at?: number, color = 0xe5484d, tilt: GuideTilt | null = null) {
     if (this.guide) {
       this.scene.remove(this.guide);
       this.guide.geometry.dispose();
@@ -671,7 +804,7 @@ export class Viewport {
     if (axis == null || !this.box) return this.render();
     const size = this.box.getSize(new THREE.Vector3()).multiplyScalar(1.15);
     const center = this.box.getCenter(new THREE.Vector3());
-    if (tilt?.tilt) return this.tiltedGuide(axis, at, color, tilt, size, center);
+    if (tilt?.tilt) return this.tiltedGuide(axis, at!, color, tilt, size, center);
     const dims = { x: [size.y, size.z], y: [size.x, size.z], z: [size.x, size.y] }[axis];
     const geo = new THREE.PlaneGeometry(dims[0], dims[1]);
     const mesh = new THREE.Mesh(
@@ -682,7 +815,7 @@ export class Viewport {
     mesh.add(edge);
     if (axis === 'x') mesh.rotation.set(Math.PI / 2, Math.PI / 2, 0);
     if (axis === 'y') mesh.rotation.set(Math.PI / 2, 0, 0);
-    mesh.position.copy(center).setComponent('xyz'.indexOf(axis), at);
+    mesh.position.copy(center).setComponent('xyz'.indexOf(axis), at!);
     mesh.renderOrder = 3;
     this.guide = mesh;
     this.scene.add(mesh);
@@ -696,12 +829,12 @@ export class Viewport {
   // handles; onChange(cut) gets it back after each drag, as
   // { at, normal, up, w, h }. Mirror copies show as outlines.
   // Pieces about to be added (glue tabs): drawn in amber, seen through the body.
-  showPieces(list) {
+  showPieces(list: PieceMesh[] | null) {
     if (!this.pieceGroup) {
       this.pieceGroup = new THREE.Group();
       this.scene.add(this.pieceGroup);
     }
-    for (const o of this.pieceGroup.children) {
+    for (const o of this.pieceGroup.children as Disposable[]) {
       o.geometry?.dispose();
       o.material?.dispose();
     }
@@ -718,13 +851,13 @@ export class Viewport {
     this.render();
   }
 
-  setCutter(state, onChange) {
+  setCutter(state: CutterState | null, onChange: (cut: CutterPlane) => void) {
     this.cutterChange = onChange;
     if (!this.cutters) {
       this.cutters = new THREE.Group();
       this.scene.add(this.cutters);
     }
-    for (const c of this.cutters.children) c.traverse((o) => o.geometry?.dispose());
+    for (const c of this.cutters.children) c.traverse((o) => (o as Disposable).geometry?.dispose());
     this.cutters.clear();
     if (!state?.cuts?.length) {
       if (this.transform) {
@@ -734,7 +867,7 @@ export class Viewport {
       }
       return this.render();
     }
-    const make = (cut, kind) => {
+    const make = (cut: CutterPlane, kind: 'active' | 'other' | 'copy') => {
       const g = new THREE.Group();
       const n = new THREE.Vector3(...cut.normal).normalize();
       let up = new THREE.Vector3(...(cut.up ?? [0, 0, 1]));
@@ -757,7 +890,7 @@ export class Viewport {
       this.cutters.add(g);
       return g;
     };
-    let active = null;
+    let active: THREE.Group | null = null;
     state.cuts.forEach((cut, i) => {
       const g = make(cut, i === state.active ? 'active' : 'other');
       if (i === state.active) active = g;
@@ -769,7 +902,7 @@ export class Viewport {
       this.transform.addEventListener('change', () => this.render());
       this.transform.addEventListener('dragging-changed', (e) => {
         this.controls.enabled = !e.value;
-        this.cutterDragging = e.value;
+        this.cutterDragging = e.value as boolean;
         if (!e.value && this.transform.object) this.cutterChange?.(this.cutOf(this.transform.object));
       });
       this.transform.addEventListener('objectChange', () => {
@@ -791,15 +924,15 @@ export class Viewport {
     this.render();
   }
 
-  cutOf(o) {
+  cutOf(o: THREE.Object3D): CutterPlane {
     const q = o.quaternion;
     const u = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
     const n = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-    const r = (x) => Math.round(x * 1e4) / 1e4;
-    return { at: o.position.toArray().map(r), normal: n.toArray().map(r), up: u.toArray().map(r), w: r(Math.abs(o.scale.x)), h: r(Math.abs(o.scale.y)) };
+    const r = (x: number) => Math.round(x * 1e4) / 1e4;
+    return { at: o.position.toArray().map(r) as Vec3, normal: n.toArray().map(r) as Vec3, up: u.toArray().map(r) as Vec3, w: r(Math.abs(o.scale.x)), h: r(Math.abs(o.scale.y)) };
   }
 
-  tiltedGuide(axis, at, color, { tilt, lean, pivot }, size, center) {
+  tiltedGuide(axis: Axis, at: number, color: number, { tilt, lean, pivot }: GuideTilt, size: THREE.Vector3, center: THREE.Vector3) {
     const k = 'xyz'.indexOf(axis),
       i = 'xyz'.indexOf(lean),
       j = 3 - k - i;
@@ -828,7 +961,7 @@ export class Viewport {
 
   // Quick preview of a hammer blow on the shape on screen, until the real
   // rebuild arrives. Moves everything within the head along the surface's facing.
-  previewBlow(at, radius, depth) {
+  previewBlow(at: Vec3, radius: number, depth: number) {
     if (!this.geometry) return;
     const pos = this.geometry.attributes.position;
     const nor = this.geometry.attributes.normal;
@@ -856,10 +989,10 @@ export class Viewport {
   }
 
   // The chassis as a see-through blue ghost: tyres, axles, deck and guide.
-  setGhost(c, ground, mesh = null) {
+  setGhost(c: ClearanceChassis | null, ground: number, mesh: Mesh | null = null) {
     if (this.ghost) {
       this.scene.remove(this.ghost);
-      this.ghost.traverse((o) => {
+      this.ghost.traverse((o: Disposable) => {
         o.geometry?.dispose();
         o.material?.dispose();
       });
@@ -869,7 +1002,7 @@ export class Viewport {
     const g = new THREE.Group();
     const fill = () => new THREE.MeshBasicMaterial({ color: 0x3b9cff, transparent: true, opacity: 0.18, depthTest: false, depthWrite: false });
     const line = () => new THREE.LineBasicMaterial({ color: 0x6fb6ff, transparent: true, opacity: 0.9, depthTest: false });
-    const add = (geo, x, y, z, edges = true) => {
+    const add = (geo: THREE.BufferGeometry, x: number, y: number, z: number, edges = true) => {
       const m = new THREE.Mesh(geo, fill());
       m.position.set(x, y, z);
       m.renderOrder = 20;
@@ -882,7 +1015,7 @@ export class Viewport {
       }
       return m;
     };
-    const axles = [
+    const axles: [number, ClearanceChassis['front']][] = [
       [c.frontX, c.front],
       [c.frontX + c.wheelbase, c.rear],
     ];
@@ -940,10 +1073,10 @@ export class Viewport {
   }
 
   // Outlines of openings: amber, red when chosen, white under the pointer.
-  outlines(list, hover = null, chosen = new Set()) {
+  outlines(list: Opening[] | null, hover: number | null = null, chosen: Set<number> = new Set()) {
     if (this.loopGroup) {
       this.scene.remove(this.loopGroup);
-      this.loopGroup.traverse((o) => o.geometry?.dispose());
+      this.loopGroup.traverse((o: Disposable) => o.geometry?.dispose());
       this.loopGroup = null;
     }
     if (list) {
@@ -963,10 +1096,10 @@ export class Viewport {
 
   // Window outlines from the line tool. list: [{ points: [[x,y,z]...], color,
   // closed, handles: [[x,y,z]...], corners: [bool], active }]
-  curves(list) {
+  curves(list: CurveItem[] | null) {
     if (this.curveGroup) {
       this.scene.remove(this.curveGroup);
-      this.curveGroup.traverse((o) => {
+      this.curveGroup.traverse((o: Disposable) => {
         o.geometry?.dispose();
         o.material?.dispose();
       });
@@ -999,14 +1132,14 @@ export class Viewport {
   }
 
   // Where a point in the scene is on screen, in page pixels.
-  screenOf(p) {
+  screenOf(p: Vec3): ScreenPoint {
     const v = new THREE.Vector3(...p).project(this.camera);
     const r = this.canvas.getBoundingClientRect();
     return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height, behind: v.z > 1 };
   }
 
   // Added parts printed on their own: see-through violet, where they go.
-  setExtras(mesh) {
+  setExtras(mesh: Mesh | null) {
     if (this.extras) {
       this.scene.remove(this.extras);
       this.extras.geometry.dispose();
@@ -1026,10 +1159,10 @@ export class Viewport {
   }
 
   // The window buck, see-through amber inside the body.
-  setBuck(mesh) {
+  setBuck(mesh: Mesh | null) {
     if (this.buck) {
       this.scene.remove(this.buck);
-      this.buck.traverse((o) => {
+      this.buck.traverse((o: Disposable) => {
         o.geometry?.dispose();
         o.material?.dispose();
       });
@@ -1055,7 +1188,7 @@ export class Viewport {
   }
 
   // Brush outline at the cursor.
-  brushRing(hit, radius) {
+  brushRing(hit: PickHit | null, radius: number) {
     if (!this.ring) {
       this.ring = new THREE.Mesh(
         new THREE.RingGeometry(0.92, 1, 48),
@@ -1074,7 +1207,7 @@ export class Viewport {
   }
 }
 
-function inside(x, y, poly) {
+function inside(x: number, y: number, poly: Vec2[]) {
   let hit = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const [xi, yi] = poly[i], [xj, yj] = poly[j];
