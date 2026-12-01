@@ -33,7 +33,7 @@ export function applySymmetrize(mesh: Mesh, { keep, at = 0 }: SymmetrizeParams):
   if (keep !== 'left' && keep !== 'right') throw Error('Choose which side to keep.');
   if (!Number.isFinite(at)) throw Error('Set the centre line.');
   // engine.ts is not typed yet and reads lean and pivot as required: they are not.
-  const half: Mesh = applySlice(mesh, { axis: 'y', at, keep: keep === 'left' ? 'below' : 'above' } as Parameters<typeof applySlice>[1]);
+  const half: Mesh = applySlice(mesh, { axis: 'y', at, keep: keep === 'left' ? 'below' : 'above' });
   const P = half.positions, T = half.indices;
   const V = P.length / 3;
   // On the line: the cut, where the two halves join. Those corners are shared.

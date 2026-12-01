@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Anvil's geometry engine: replays a project's steps over the imported mesh.
 // Pure functions on indexed meshes { positions: Float32Array, indices: Uint32Array },
 // so the same code runs in the worker and in Node tests.
@@ -31,14 +30,133 @@ import { applyLights } from './lights.ts';
 import { applySymmetrize } from './symmetry.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped, tapedFaces } from './tape.ts';
+import type { Tape, TapeSpot } from './tape.ts';
+import type { Bounds } from './bounds.ts';
+import type { GlueShape, GlueTab } from './gluetabs.ts';
+import type { TiltedPlane } from './finish.ts';
+import type { Mesh } from './types.ts';
+import type { Step } from '../project.ts';
+
+/** A 3 × 3 rotation, by rows. */
+export type Matrix3 = number[][];
+/** The fine angles of an orientation, in degrees. */
+export interface OrientAngles {
+  turn: number;
+  tilt: number;
+  lean: number;
+}
+/** The Orient step: which axes of the file point to the front and the roof, the fine angles, and a mirror. */
+export interface OrientParams {
+  front: string;
+  up: string;
+  turn?: number;
+  tilt?: number;
+  lean?: number;
+  mirror?: boolean;
+}
+/** Which way the file is turned, as guessOrient finds it. */
+export interface Orientation extends OrientAngles {
+  front: string;
+  up: string;
+}
+/** The Scale step: one factor, along one axis ('x', 'y', 'z') or all three. */
+export interface ScaleParams {
+  factor: number;
+  along?: string | null;
+}
+/** Where a slice cuts: axis = at, tilted by `tilt` degrees along `lean` about lean = pivot. */
+export interface SlicePlaneSpec {
+  axis: string;
+  at: number;
+  tilt?: number;
+  lean?: string;
+  pivot?: number;
+}
+/** An untilted slice plane. */
+export interface FlatSlicePlane {
+  k: number;
+  tilted: false;
+  normal: number[];
+  dist: (x: number, y: number, z: number) => number;
+}
+/** A tilted slice plane: k the cut axis, i the axis it slopes along. */
+export interface TiltedSlicePlane extends TiltedPlane {
+  tilted: true;
+}
+export type SlicePlane = FlatSlicePlane | TiltedSlicePlane;
+/** Which piece of a slice: below or above the plane. */
+export type SliceSide = 'below' | 'above';
+/** Glue tabs on a slice: on which piece, where along the cut, and their shape. */
+export interface SliceGlue extends Partial<GlueShape> {
+  on?: string;
+  tabs?: GlueTab[] | null;
+}
+/** The Slice step. */
+export interface SliceParams extends SlicePlaneSpec {
+  keep: string;
+  cap?: boolean;
+  walls?: boolean;
+  gap?: number;
+  glue?: SliceGlue | null;
+}
+export interface SliceInfo {
+  changed: number;
+  capped?: number;
+  glue?: number;
+  warnings?: string[];
+}
+export type SliceResult = Mesh & { info: SliceInfo };
+/** The Delete step: the triangles, as runs (see encodeRuns), and how to close the openings. */
+export interface DeleteParams {
+  faces: number[];
+  patch?: string;
+}
+/** What some steps need besides their own numbers. */
+export interface StepContext {
+  /** The files of added parts, by id. */
+  parts?: Map<string, Mesh>;
+  /** The masking tape, for the steps that keep it. */
+  tape?: Tape;
+}
+/** What a step gives back: the new mesh, and what it says about it. */
+export type StepOutput = Mesh & { info?: object };
+/** How a step came out, one per step. */
+export interface StepReport {
+  id: string;
+  state: 'off' | 'ok' | 'error';
+  info?: object;
+  error?: string;
+}
+/** What replay keeps after each step (see replay's cache). */
+export interface ReplayCacheEntry {
+  mesh: Mesh;
+  original: Mesh;
+  results: StepReport[];
+}
+export type ReplayCache = Map<string, ReplayCacheEntry>;
+export interface ReplayResult {
+  mesh: Mesh;
+  /** The imported mesh with only the Orient and Scale steps. */
+  original: Mesh;
+  results: StepReport[];
+}
+export interface MeshStats {
+  triangles: number;
+  vertices: number;
+  bounds: Bounds;
+  openEdges: number;
+  faultyEdges: number;
+  parts: number;
+  twins: Int32Array;
+}
 
 export const AXES = ['+x', '-x', '+y', '-y', '+z', '-z'];
-const unitOf = (axis) => {
+const unitOf = (axis: string) => {
   const v = [0, 0, 0];
   v['xyz'.indexOf(axis[1])] = axis[0] === '-' ? -1 : 1;
   return v;
 };
-const cross = (a, b) => [
+const cross = (a: readonly number[], b: readonly number[]) => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],
   a[0] * b[1] - a[1] * b[0],
@@ -47,9 +165,9 @@ const cross = (a, b) => [
 // ---------------------------------------------------------------- helpers
 
 // Selections are stored as runs: [start, length, start, length, ...].
-export function encodeRuns(faces) {
+export function encodeRuns(faces: Iterable<number>): number[] {
   const sorted = [...new Set(faces)].sort((a, b) => a - b);
-  const runs = [];
+  const runs: number[] = [];
   for (const f of sorted) {
     const last = runs.length - 2;
     if (last >= 0 && runs[last] + runs[last + 1] === f) runs[last + 1]++;
@@ -57,17 +175,17 @@ export function encodeRuns(faces) {
   }
   return runs;
 }
-export function decodeRuns(runs) {
-  const out = [];
+export function decodeRuns(runs: readonly number[]): number[] {
+  const out: number[] = [];
   for (let i = 0; i < runs.length; i += 2)
     for (let f = runs[i]; f < runs[i] + runs[i + 1]; f++) out.push(f);
   return out;
 }
-export const runCount = (runs) => runs.reduce((n, v, i) => (i % 2 ? n + v : n), 0);
+export const runCount = (runs: readonly number[]) => runs.reduce((n, v, i) => (i % 2 ? n + v : n), 0);
 
 // Drop vertices no triangle uses, keeping the order of the rest.
 // Drop corners no triangle uses. flags (optional, one per corner) are carried along.
-function compact(positions, indices, flags = null) {
+function compact(positions: Float32Array, indices: Uint32Array, flags: ArrayLike<number> | null = null) {
   const map = new Int32Array(positions.length / 3).fill(-1);
   let n = 0;
   for (const v of indices) if (map[v] < 0) map[v] = n++;
@@ -76,7 +194,7 @@ function compact(positions, indices, flags = null) {
   for (let v = 0; v < map.length; v++)
     if (map[v] >= 0) {
       out.set(positions.subarray(v * 3, v * 3 + 3), map[v] * 3);
-      if (kept) kept[map[v]] = flags[v];
+      if (kept) kept[map[v]] = flags![v];
     }
   return { positions: out, indices: indices.map((v) => map[v]), touched: kept };
 }
@@ -85,7 +203,7 @@ function compact(positions, indices, flags = null) {
 
 // front / up: the direction in the imported file that points to the car's
 // front / roof. Rows of the rotation are the new X (towards the back), Y, Z.
-export function orientMatrix(front, up) {
+export function orientMatrix(front: string, up: string): Matrix3 {
   if (!AXES.includes(front) || !AXES.includes(up))
     throw Error('Choose a direction for the front and for the top.');
   if (front[1] === up[1]) throw Error('Front and top must be different axes.');
@@ -99,8 +217,8 @@ export function orientMatrix(front, up) {
 // the roof axis (seen from above), tilt about the width (plus lifts the nose)
 // and lean about the length (plus lifts the right side, +Y). The rotation is
 // turn · tilt · lean. mirror swaps left and right.
-const rad = (d) => (d * Math.PI) / 180;
-export function angleMatrix(turn = 0, tilt = 0, lean = 0) {
+const rad = (d: number) => (d * Math.PI) / 180;
+export function angleMatrix(turn = 0, tilt = 0, lean = 0): Matrix3 {
   const ca = Math.cos(rad(turn)), sa = Math.sin(rad(turn));
   const cb = Math.cos(rad(tilt)), sb = Math.sin(rad(tilt));
   const cc = Math.cos(rad(lean)), sc = Math.sin(rad(lean));
@@ -111,23 +229,23 @@ export function angleMatrix(turn = 0, tilt = 0, lean = 0) {
   ];
 }
 // The turn, tilt and lean of a rotation, to 0.1°.
-export function matrixAngles(R) {
-  const r = (v) => Math.round((v * 1800) / Math.PI) / 10 || 0;
+export function matrixAngles(R: Matrix3): OrientAngles {
+  const r = (v: number) => Math.round((v * 1800) / Math.PI) / 10 || 0;
   return {
     turn: r(Math.atan2(R[1][0], R[0][0])),
     tilt: r(Math.asin(Math.max(-1, Math.min(1, -R[2][0])))),
     lean: r(Math.atan2(R[2][1], R[2][2])),
   };
 }
-const mul = (A, B) => A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
+const mul = (A: Matrix3, B: Matrix3): Matrix3 => A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
 
-export function applyOrient(mesh, o) {
+export function applyOrient(mesh: Mesh, o: OrientParams): Mesh {
   return applyOrientAt(mesh, o, null);
 }
 
 // at: the shift to use instead of centring this mesh, so a second mesh (a
 // part screwed to a chassis) can be turned and moved exactly like the first.
-export function applyOrientAt(mesh, o, at) {
+export function applyOrientAt(mesh: Mesh, o: OrientParams, at: readonly number[] | null): Mesh {
   const { mirror = false } = o;
   const out = turnOrient(mesh.positions, o);
   // Stand the car on Z = 0, centred on X and Y.
@@ -142,17 +260,17 @@ export function applyOrientAt(mesh, o, at) {
 }
 
 // The shift applyOrient gives this mesh (to pass to it for another mesh).
-export function orientShift(mesh, o) {
+export function orientShift(mesh: Mesh, o: OrientParams): number[] {
   return centreShift(turnOrient(mesh.positions, o));
 }
 
-function centreShift(p) {
+function centreShift(p: Float32Array): number[] {
   const { min, max } = bounds(p);
   return [-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]];
 }
 
-function turnOrient(p, { front, up, turn = 0, tilt = 0, lean = 0, mirror = false }) {
-  for (const [name, v] of [['turn', turn], ['tilt', tilt], ['lean', lean]])
+function turnOrient(p: ArrayLike<number>, { front, up, turn = 0, tilt = 0, lean = 0, mirror = false }: OrientParams): Float32Array {
+  for (const [name, v] of [['turn', turn], ['tilt', tilt], ['lean', lean]] as [string, number][])
     if (!Number.isFinite(v) || Math.abs(v) > 180) throw Error(`Enter a ${name} between -180 and 180 degrees.`);
   const [r1, r2, r3] = mul(angleMatrix(turn, tilt, lean), orientMatrix(front, up));
   const flip = mirror ? -1 : 1;
@@ -171,14 +289,14 @@ function turnOrient(p, { front, up, turn = 0, tilt = 0, lean = 0, mirror = false
 // centre plane is a principal axis of its surface: that sets the turn and
 // lean. The tilt is the one with the smallest outline seen from the side.
 // Angles under 1° are mostly an uneven mesh, not a crooked car: they come back as 0.
-export function squareAngles({ positions: p, indices: I }) {
-  const zero = { turn: 0, tilt: 0, lean: 0 };
+export function squareAngles({ positions: p, indices: I }: Mesh): OrientAngles {
+  const zero: OrientAngles = { turn: 0, tilt: 0, lean: 0 };
   const n = I.length / 3,
     step = Math.max(1, Math.floor(n / 80000));
   // The spread of the surface itself, triangle by triangle: area times the
   // exact second moment of each triangle, about a point near the middle.
   const o = bounds(p).min.map((v, k) => v + bounds(p).size[k] / 2);
-  const S = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], c = [0, 0, 0];
+  const S: Matrix3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], c = [0, 0, 0];
   let W = 0;
   for (let f = 0; f < n; f += step) {
     const v = [I[f * 3], I[f * 3 + 1], I[f * 3 + 2]].map((i) => [p[i * 3] - o[0], p[i * 3 + 1] - o[1], p[i * 3 + 2] - o[2]]);
@@ -213,7 +331,7 @@ export function squareAngles({ positions: p, indices: I }) {
   if (w[1] < 0) w = w.map((v) => -v);
   // The smallest rotation that takes w to +Y (Rodrigues).
   const k = [-w[2], 0, w[0]], s = Math.hypot(k[0], k[2]), cosA = w[1];
-  let R1 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  let R1: Matrix3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
   if (s > 1e-9) {
     const [kx, , kz] = k.map((v) => v / s), t = 1 - cosA;
     R1 = [
@@ -223,13 +341,13 @@ export function squareAngles({ positions: p, indices: I }) {
     ];
   }
   // Side outline over the tilt, on the vertices.
-  const vstep = Math.max(1, Math.floor(p.length / 3 / 100000)), xs = [], zs = [];
+  const vstep = Math.max(1, Math.floor(p.length / 3 / 100000)), xs: number[] = [], zs: number[] = [];
   for (let i = 0; i < p.length / 3; i += vstep) {
     const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
     xs.push(R1[0][0] * x + R1[0][1] * y + R1[0][2] * z);
     zs.push(R1[2][0] * x + R1[2][1] * y + R1[2][2] * z);
   }
-  const side = (deg) => {
+  const side = (deg: number) => {
     const cb = Math.cos(rad(deg)), sb = Math.sin(rad(deg));
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (let i = 0; i < xs.length; i++) {
@@ -251,7 +369,7 @@ export function squareAngles({ positions: p, indices: I }) {
     if (a < bestArea) [best, bestArea] = [d, a];
   }
   const angles = matrixAngles(mul(angleMatrix(0, best, 0), R1));
-  for (const key in angles) if (Math.abs(angles[key]) < 1) angles[key] = 0;
+  for (const key in angles) if (Math.abs(angles[key as keyof OrientAngles]) < 1) angles[key as keyof OrientAngles] = 0;
   return angles;
 }
 
@@ -259,12 +377,12 @@ export function squareAngles({ positions: p, indices: I }) {
 // shortest the height, and the roof is narrower than the sills. A car sitting
 // at an angle, even tilted or leaning, is squared up first (squareAngles), and the
 // front is the lower end (bonnet and nose sit lower than the tail).
-export function guessOrient(mesh) {
+export function guessOrient(mesh: Mesh): Orientation {
   const { size } = bounds(mesh.positions);
   const order = [0, 1, 2].sort((a, b) => size[b] - size[a]);
   const [lengthAxis, , upAxis] = order;
-  const name = (axis, positive) => (positive ? '+' : '-') + 'xyz'[axis];
-  const guess = { front: name(lengthAxis, true), up: name(upAxis, true), turn: 0, tilt: 0, lean: 0 };
+  const name = (axis: number, positive: boolean) => (positive ? '+' : '-') + 'xyz'[axis];
+  const guess: Orientation = { front: name(lengthAxis, true), up: name(upAxis, true), turn: 0, tilt: 0, lean: 0 };
   // Squared up first, so a car lying at an angle in the file is judged on
   // its real sills and roof.
   const square = () => {
@@ -310,7 +428,7 @@ export function guessOrient(mesh) {
 
 // With `along` ('x', 'y' or 'z') only that one way is scaled: longer, wider
 // or higher, and the other two stay as they are.
-export function applyScale(mesh, { factor, along = null }) {
+export function applyScale(mesh: Mesh, { factor, along = null }: ScaleParams): Mesh {
   if (!(factor > 0) || !Number.isFinite(factor)) throw Error('Enter a scale factor above 0.');
   const k = along ? 'xyz'.indexOf(along) : -1;
   if (along && k < 0) throw Error('Choose length, width or height.');
@@ -325,7 +443,7 @@ export function applyScale(mesh, { factor, along = null }) {
 // `tilt` degrees so that it slopes along the `lean` axis, about the line
 // where lean = pivot (and axis = at). Returns the signed distance of a point
 // (above the plane is positive) and the plane's normal.
-export function slicePlane({ axis, at, tilt = 0, lean, pivot = 0 }) {
+export function slicePlane({ axis, at, tilt = 0, lean, pivot = 0 }: SlicePlaneSpec): SlicePlane {
   const k = 'xyz'.indexOf(axis);
   if (k < 0) throw Error('Choose the direction of the cut.');
   if (!Number.isFinite(at)) throw Error('Enter where to cut.');
@@ -334,7 +452,7 @@ export function slicePlane({ axis, at, tilt = 0, lean, pivot = 0 }) {
     normal[k] = 1;
     return { k, tilted: false, normal, dist: (x, y, z) => [x, y, z][k] - at };
   }
-  const i = 'xyz'.indexOf(lean);
+  const i = 'xyz'.indexOf(lean as string); // lean left out: -1, the error below
   if (i < 0 || i === k) throw Error('Choose which way the cut slopes.');
   if (!Number.isFinite(tilt) || Math.abs(tilt) > 80) throw Error('Enter a tilt between -80° and 80°.');
   const a = (tilt * Math.PI) / 180,
@@ -355,14 +473,14 @@ export function slicePlane({ axis, at, tilt = 0, lean, pivot = 0 }) {
 // body open (for the floor line).
 // The frame of the slice plane for glue tabs: a point on it, its normal from
 // the `side` piece towards the other, and two directions along it.
-export function sliceFrame({ axis, at, tilt = 0, lean, pivot }, side) {
+export function sliceFrame({ axis, at, tilt = 0, lean, pivot }: SlicePlaneSpec, side: SliceSide) {
   const pl = slicePlane({ axis, at, tilt, lean, pivot });
   const c = [0, 0, 0];
   c[pl.k] = at;
-  if (pl.tilted) c[pl.i] = Number.isFinite(pivot) ? pivot : 0;
+  if (pl.tilted) c[pl.i] = Number.isFinite(pivot) ? pivot! : 0;
   const n = side === 'below' ? pl.normal : pl.normal.map((x) => -x);
   const t = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const cr = (a: readonly number[], b: readonly number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const u0 = cr(n, t), ul = Math.hypot(...u0);
   const u = u0.map((x) => x / ul);
   return { c, n, u, v: cr(n, u) };
@@ -370,21 +488,21 @@ export function sliceFrame({ axis, at, tilt = 0, lean, pivot }, side) {
 
 // Glue tabs for one piece of a slice (still open at the cut): their blocks
 // and where they sit.
-export function sliceTabs(mesh, plane, glue) {
+export function sliceTabs(mesh: Mesh, plane: SlicePlaneSpec, glue: SliceGlue) {
   const side = glue.on === 'above' ? 'above' : 'below';
   const pl = slicePlane(plane);
   const raw = sliceOne(mesh, pl, plane.at, side);
   return { side, ...glueTabs(raw, mesh, sliceFrame(plane, side), glue.tabs ?? [], glue) };
 }
 
-export function applySlice(mesh, { axis, at, keep, cap = false, walls = false, gap = 10, tilt = 0, lean, pivot, glue = null }) {
+export function applySlice(mesh: Mesh, { axis, at, keep, cap = false, walls = false, gap = 10, tilt = 0, lean, pivot, glue = null }: SliceParams): SliceResult {
   const plane = { axis, at, tilt, lean, pivot };
   if (keep === 'both') {
     const k = 'xyz'.indexOf(axis);
     let lo = applySlice(mesh, { ...plane, keep: 'below', cap, walls });
     let hi = applySlice(mesh, { ...plane, keep: 'above', cap, walls });
     // Glue tabs on one of the two, before they move apart.
-    let glueInfo = null;
+    let glueInfo: { tabs: number; warnings: string[] } | null = null;
     if (glue?.tabs?.length) {
       const g = sliceTabs(mesh, plane, glue);
       const target = g.side === 'below' ? lo : hi;
@@ -416,7 +534,7 @@ export function applySlice(mesh, { axis, at, keep, cap = false, walls = false, g
   return { positions: c.mesh.positions, indices: c.mesh.indices, info: { ...out.info, capped: c.capped } };
 }
 
-function sliceOne(mesh, plane, at, keep) {
+function sliceOne(mesh: Mesh, plane: SlicePlane, at: number, keep: string) {
   const { k, tilted, dist } = plane;
   if (keep !== 'below' && keep !== 'above') throw Error('Choose which side to keep.');
   const sign = keep === 'below' ? 1 : -1;
@@ -426,9 +544,9 @@ function sliceOne(mesh, plane, at, keep) {
   const d = new Float64Array(vcount);
   for (let v = 0; v < vcount; v++) d[v] = sign * dist(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]); // <= 0 is kept
   const pos = Array.from(p);
-  const out = [];
-  const cutVertex = new Map();
-  function onEdge(a, b) {
+  const out: number[] = [];
+  const cutVertex = new Map<number, number>();
+  function onEdge(a: number, b: number) {
     // A corner right on the plane is the crossing itself: no second corner there.
     if (d[a] === 0) return a;
     if (d[b] === 0) return b;
@@ -455,8 +573,8 @@ function sliceOne(mesh, plane, at, keep) {
     removed++;
     if (n === 0) continue;
     // Clip the triangle to the kept side, keeping its winding.
-    const poly = [];
-    const add = (v) => {
+    const poly: number[] = [];
+    const add = (v: number) => {
       if (poly.at(-1) !== v) poly.push(v);
     };
     for (let i = 0; i < 3; i++) {
@@ -477,7 +595,7 @@ function sliceOne(mesh, plane, at, keep) {
 
 // Delete triangles. patch: 'smooth' closes the openings this leaves with a
 // patch that bends with its rim (openings that were there before stay open).
-export function applyDelete(mesh, { faces, patch = 'open' }, { tape } = {}) {
+export function applyDelete(mesh: Mesh, { faces, patch = 'open' }: DeleteParams, { tape }: { tape?: Tape } = {}) {
   const count = mesh.indices.length / 3;
   const drop = new Uint8Array(count);
   for (let i = 0; i < faces.length; i += 2) {
@@ -487,7 +605,7 @@ export function applyDelete(mesh, { faces, patch = 'open' }, { tape } = {}) {
   }
   // Faces under masking tape stay.
   if (tape?.length) for (const f of tapedFaces(mesh, tape)) drop[f] = 0;
-  const keep = [];
+  const keep: number[] = [];
   const touched = new Uint8Array(mesh.positions.length / 3);
   for (let f = 0; f < count; f++)
     if (!drop[f]) keep.push(mesh.indices[f * 3], mesh.indices[f * 3 + 1], mesh.indices[f * 3 + 2]);
@@ -499,11 +617,11 @@ export function applyDelete(mesh, { faces, patch = 'open' }, { tape } = {}) {
   // first, so each opening is a clean outline.
   const sp = splitTouching(out.positions, out.indices, pairEdges(out.indices, out.positions.length / 3, out.positions).twins);
   const n0 = out.positions.length / 3;
-  const wasTouched = (v) => (v < n0 ? out.touched[v] : out.touched[sp.extra[v - n0]]);
+  const wasTouched = (v: number) => (v < n0 ? out.touched![v] : out.touched![sp.extra[v - n0]]);
   // The new openings: every corner on them was on a deleted triangle.
   const { twins } = pairEdges(sp.indices, sp.positions.length / 3, sp.positions);
   const pos = Array.from(sp.positions);
-  const add = [];
+  const add: number[] = [];
   let patched = 0;
   for (const loop of boundaryLoops(sp.indices, twins)) {
     if (!loop.every(wasTouched)) continue;
@@ -515,7 +633,9 @@ export function applyDelete(mesh, { faces, patch = 'open' }, { tape } = {}) {
 
 // ---------------------------------------------------------------- replay
 
-const OPS = {
+// untrusted: a step's params come from the project file; each step reads and checks its own.
+type StepOp = (mesh: Mesh, params: any, ctx?: StepContext) => StepOutput;
+const OPS: Record<string, StepOp> = {
   bodyshape: applyBodyShape,
   orient: applyOrient,
   scale: applyScale,
@@ -545,7 +665,7 @@ const OPS = {
   smooth: applySmooth,
   addpart: applyAddPart,
   // Masking tape changes nothing itself: the steps after it see it (see replay).
-  tape: (mesh, { spots = [] }) => ({ positions: mesh.positions, indices: mesh.indices, info: { spots: spots.length } }),
+  tape: (mesh: Mesh, { spots = [] }: { spots?: TapeSpot[] }) => ({ positions: mesh.positions, indices: mesh.indices, info: { spots: spots.length } }),
 };
 const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
@@ -558,12 +678,12 @@ const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer']);
 // when a later step is edited.
 // ctx: what some steps need besides their own numbers (ctx.parts: the files
 // of added parts, by id; ctx.tape: the masking tape, for the steps that keep it).
-export function replay(source, steps, cache = null, ctx = {}) {
+export function replay(source: Mesh, steps: readonly Step[], cache: ReplayCache | null = null, ctx: StepContext = {}): ReplayResult {
   let mesh = source,
     original = source;
-  let results = [];
+  let results: StepReport[] = [];
   let start = 0;
-  const keys = [];
+  const keys: string[] = [];
   let key = '';
   for (const step of steps) keys.push((key += JSON.stringify(step) + '|'));
   if (cache) {
@@ -579,11 +699,11 @@ export function replay(source, steps, cache = null, ctx = {}) {
     }
   }
   // The masking tape each step sees: every spot of the Tape steps before it.
-  const tapes = [];
-  let tape = [];
+  const tapes: TapeSpot[][] = [];
+  let tape: TapeSpot[] = [];
   for (const step of steps) {
     tapes.push(tape);
-    if (step.enabled && step.type === 'tape') tape = [...tape, ...(step.params.spots ?? [])];
+    if (step.enabled && step.type === 'tape') tape = [...tape, ...((step.params.spots ?? []) as TapeSpot[])];
   }
   for (let i = start; i < steps.length; i++) {
     const step = steps[i];
@@ -599,12 +719,12 @@ export function replay(source, steps, cache = null, ctx = {}) {
         if (SHAPES_ONLY.has(step.type)) original = op(original, step.params);
         results.push({ id: step.id, state: 'ok', info: taped ? { ...next.info, taped: taped.length } : next.info });
       } catch (e) {
-        results.push({ id: step.id, state: 'error', error: e.message });
+        results.push({ id: step.id, state: 'error', error: (e as Error).message });
       }
     }
     if (cache) {
       cache.set(keys[i], { mesh, original, results: results.slice() });
-      while (cache.size > 8) cache.delete(cache.keys().next().value);
+      while (cache.size > 8) cache.delete(cache.keys().next().value!);
     }
   }
   return { mesh, original: { positions: original.positions, indices: original.indices }, results };
@@ -612,7 +732,7 @@ export function replay(source, steps, cache = null, ctx = {}) {
 
 // ---------------------------------------------------------------- stats
 
-export function meshStats(mesh) {
+export function meshStats(mesh: Mesh): MeshStats {
   const { positions, indices } = mesh;
   const { twins } = meshEdges(indices, positions.length / 3);
   let open = 0,
@@ -624,7 +744,7 @@ export function meshStats(mesh) {
   // Loose pieces: faces joined through shared edges.
   const faces = indices.length / 3,
     seen = new Uint8Array(faces),
-    stack = [];
+    stack: number[] = [];
   let parts = 0;
   for (let f = 0; f < faces; f++) {
     if (seen[f]) continue;
@@ -632,7 +752,7 @@ export function meshStats(mesh) {
     seen[f] = 1;
     stack.push(f);
     while (stack.length) {
-      const g = stack.pop();
+      const g = stack.pop()!;
       for (let e = g * 3; e < g * 3 + 3; e++) {
         const t = twins[e];
         if (t >= 0) {

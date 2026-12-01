@@ -108,7 +108,7 @@ export function applySolid(mesh: Mesh, { bottom = null }: SolidParams = {}): Sol
   if (bottom != null) {
     const b = bounds(positions);
     if (bottom >= b.max[2]) throw Error('The flat bottom is above the car: lower it.');
-    if (bottom > b.min[2]) ({ positions, indices } = applySlice({ positions, indices }, { axis: 'z', at: bottom, keep: 'above' } as Parameters<typeof applySlice>[1]));
+    if (bottom > b.min[2]) ({ positions, indices } = applySlice({ positions, indices }, { axis: 'z', at: bottom, keep: 'above' }));
   }
   {
     const diag = Math.hypot(...bounds(positions).size);

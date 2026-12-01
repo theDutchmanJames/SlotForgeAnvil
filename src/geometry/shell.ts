@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // The shell: the floor line, and a new wall built inwards from the outer
 // skin. The outer skin never moves. For a model that is already hollow, its
 // old inner skin is taken away first; for a solid or a single skin, the
@@ -8,17 +7,56 @@ import { cleanOut } from './cleanout.ts';
 import { applySlice } from './engine.ts';
 import { faceFrame, rayCaster, rayCasterFacing, sampleFaces } from './rays.ts';
 import { next, pairEdges, partsOf, splitTouching } from './topology.ts';
+import type { RayCast } from './rays.ts';
+import type { Tape } from './tape.ts';
+import type { Mesh, Vec3 } from './types.ts';
+
+/** The floor line: its height, and whether to cut there or squish the lower body up onto it. */
+export interface FloorParams {
+  mode?: string;
+  at: number;
+  blend?: number;
+  closeWalls?: boolean;
+}
+export interface FloorResult extends Mesh {
+  info: { pressed?: number; walls: number };
+}
+/** A painted stroke of wall thickness: soft-edged, within radius of at. */
+export interface WallStroke {
+  at: readonly number[];
+  radius: number;
+  wall: number;
+}
+/** How thick the wall is: the base wall, towards top at the roof if set, and painted strokes. */
+export interface WallSpec {
+  wall: number;
+  top?: number | null;
+  strokes?: readonly WallStroke[] | null;
+}
+/** The Hollow step. clean: clean out first (see cleanout.ts). */
+export interface HollowParams extends Partial<WallSpec> {
+  clean?: boolean;
+}
+export interface HollowInfo {
+  cleaned?: number;
+  oldWall?: number;
+  scraps?: number;
+  solid?: number;
+}
+export interface HollowResult extends Mesh {
+  info: HollowInfo;
+}
 
 // ------------------------------------------------------------ floor line
 
 // at: height of the floor line. cut: remove what is below. squish: press the
 // lower body up onto the line over a blend zone above it, then open it there.
-export function applyFloor(mesh, { mode = 'cut', at, blend = 6, closeWalls = true }) {
+export function applyFloor(mesh: Mesh, { mode = 'cut', at, blend = 6, closeWalls = true }: FloorParams): FloorResult {
   if (!Number.isFinite(at)) throw Error('Set the height of the floor line.');
   const b = bounds(mesh.positions);
   if (at <= b.min[2] + 1e-6 && mode === 'cut') throw Error('The floor line is below the car: raise it to open the underside.');
   let m = mesh;
-  let info = {};
+  let info: { pressed?: number } = {};
   if (mode === 'squish') {
     if (!(blend > 0)) throw Error('Enter how high the squish reaches.');
     const zb = at + blend,
@@ -50,13 +88,13 @@ export function applyFloor(mesh, { mode = 'cut', at, blend = 6, closeWalls = tru
 
 // Already hollow? From outward-looking faces, the next surface inwards is
 // close by in a shell, far away in a solid.
-export function wallEstimate(mesh, cast) {
+export function wallEstimate(mesh: Mesh, cast: RayCast): number | null {
   const { positions, indices } = mesh;
   const n = indices.length / 3;
   const diag = Math.hypot(...bounds(positions).size);
   const eps = diag * 1e-5;
   const all = Array.from({ length: n }, (_, i) => i);
-  const walls = [];
+  const walls: number[] = [];
   for (const f of sampleFaces(all, 500)) {
     const { centre, normal } = faceFrame(positions, indices, f);
     if (!normal) continue;
@@ -77,7 +115,7 @@ export function wallEstimate(mesh, cast) {
 // are compared instead. Spread-out samples decide; every other triangle takes
 // the answer of the nearest sample across its own surface.
 export const LOOK = (() => {
-  const dirs = [];
+  const dirs: Vec3[] = [];
   const count = 96;
   for (let i = 0; i < count; i++) {
     const z = 1 - (2 * (i + 0.5)) / count;
@@ -88,7 +126,7 @@ export const LOOK = (() => {
   return dirs;
 })();
 
-export function openAir(cast, centre, normal, gap) {
+export function openAir(cast: RayCast, centre: readonly number[], normal: readonly number[], gap: number): number | null {
   const q = centre.map((x, k) => x + normal[k] * gap);
   let seen = 0,
     out = 0;
@@ -100,7 +138,7 @@ export function openAir(cast, centre, normal, gap) {
   return seen >= 3 ? out / seen : null;
 }
 
-export function classifySkins(mesh, cast) {
+export function classifySkins(mesh: Mesh, cast: RayCast): Int8Array {
   const { positions, indices } = mesh;
   const n = indices.length / 3;
   const b = bounds(positions);
@@ -108,10 +146,10 @@ export function classifySkins(mesh, cast) {
   const gap = Math.hypot(...b.size) * 2e-4;
   const label = new Int8Array(n).fill(-1);
   const step = Math.max(1, Math.floor(n / 9000));
-  const queue = [];
+  const queue: number[] = [];
   const mid = b.min.map((v, k) => (v + b.max[k]) / 2);
   const half = b.size.map((s) => Math.max(s / 2, 1e-6));
-  const reach = (p) => Math.hypot(...p.map((x, k) => (x - mid[k]) / half[k]));
+  const reach = (p: readonly number[]) => Math.hypot(...p.map((x, k) => (x - mid[k]) / half[k]));
   for (let f = 0; f < n; f += step) {
     const { centre, normal } = faceFrame(positions, indices, f);
     if (!normal) continue;
@@ -147,11 +185,11 @@ export function classifySkins(mesh, cast) {
 
 // Wall thickness for a point: the base wall, thinning towards the roof if
 // asked, then any painted strokes on top (soft-edged, last one wins).
-export function thicknessAt(p, opts, zmin, zmax) {
+export function thicknessAt(p: ArrayLike<number>, opts: WallSpec, zmin: number, zmax: number): number {
   let t = opts.wall;
   if (Number.isFinite(opts.top)) {
     const h = Math.min(1, Math.max(0, (p[2] - zmin) / Math.max(zmax - zmin, 1e-6)));
-    t = opts.wall + (opts.top - opts.wall) * h;
+    t = opts.wall + (opts.top! - opts.wall) * h;
   }
   for (const s of opts.strokes ?? []) {
     const d = Math.hypot(p[0] - s.at[0], p[1] - s.at[1], p[2] - s.at[2]);
@@ -163,14 +201,14 @@ export function thicknessAt(p, opts, zmin, zmax) {
   return t;
 }
 
-export function applyHollow(mesh, opts, { tape } = {}) {
+export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: Tape } = {}): HollowResult {
   const o = { wall: 1, top: null, strokes: [], ...opts };
   if (!(o.wall > 0)) throw Error('Enter a wall thickness above 0.');
-  const info = {};
+  const info: HollowInfo = {};
   // Clean out first (see cleanout.js): what is not the outside goes, and
   // all below the shrunk car, so the shell is empty and open underneath.
   if (o.clean) {
-    const thickest = Math.max(o.wall, Number.isFinite(o.top) ? o.top : 0, ...(o.strokes ?? []).map((s) => s.wall ?? 0));
+    const thickest = Math.max(o.wall, Number.isFinite(o.top) ? o.top! : 0, ...(o.strokes ?? []).map((s) => s.wall ?? 0));
     const c = cleanOut(mesh, { wall: thickest, tape });
     mesh = c.mesh;
     info.cleaned = c.info.removed;
@@ -224,10 +262,10 @@ export function applyHollow(mesh, opts, { tape } = {}) {
       for (let c = 0; c < 3; c++) normals[v + c] += normal[c] * area;
     }
   }
-  const nb = Array.from({ length: V }, () => []);
+  const nb = Array.from({ length: V }, (): number[] => []);
   for (let f = 0; f < F; f++)
     for (let k = 0; k < 3; k++) nb[indices[f * 3 + k]].push(indices[f * 3 + ((k + 1) % 3)]);
-  const unit = (arr) => {
+  const unit = (arr: Float64Array) => {
     for (let v = 0; v < V; v++) {
       const l = Math.hypot(arr[v * 3], arr[v * 3 + 1], arr[v * 3 + 2]) || 1;
       for (let c = 0; c < 3; c++) arr[v * 3 + c] /= l;
@@ -283,7 +321,7 @@ export function applyHollow(mesh, opts, { tape } = {}) {
   const pos = new Float32Array(V * 6);
   pos.set(positions);
   pos.set(inner, V * 3);
-  const tri = [];
+  const tri: number[] = [];
   for (let f = 0; f < F; f++) tri.push(indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]);
   for (let f = 0; f < F; f++) tri.push(indices[f * 3] + V, indices[f * 3 + 2] + V, indices[f * 3 + 1] + V);
   for (let e = 0; e < indices.length; e++) {
@@ -295,7 +333,7 @@ export function applyHollow(mesh, opts, { tape } = {}) {
   return { positions: pos, indices: Uint32Array.from(tri), info };
 }
 
-function compact(positions, indices) {
+function compact(positions: Float32Array, indices: Uint32Array) {
   const map = new Int32Array(positions.length / 3).fill(-1);
   let n = 0;
   for (const v of indices) if (map[v] < 0) map[v] = n++;
@@ -310,7 +348,7 @@ function compact(positions, indices) {
 const MEETING = 0.06;
 
 // Wall thickness at every corner: inwards along the corner's normal to the next surface.
-export function wallThickness(mesh) {
+export function wallThickness(mesh: Mesh): Float32Array {
   const { positions, indices } = mesh;
   const V = positions.length / 3;
   const normals = new Float64Array(V * 3);
@@ -337,12 +375,12 @@ export function wallThickness(mesh) {
   for (let v = 0; v < V; v++) start[v + 1] += start[v];
   const ring = new Int32Array(F * 3), at = start.slice(0, V);
   for (let f = 0; f < F; f++) for (let k = 0; k < 3; k++) ring[at[indices[f * 3 + k]]++] = f;
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   // Straight in along d from p, to the far side of the wall: the first
   // surface facing the way the ray goes (where it leaves the material). A
   // surface facing back at it is the same side again (a fold of a grainy
   // inner wall, the next bump of a scan's outside) and is looked through.
-  const through = (p, d) => {
+  const through = (p: readonly number[], d: readonly number[]) => {
     let q = p.map((x, c) => x + d[c] * eps),
       total = eps;
     for (let i = 0; i < 8; i++) {
@@ -386,9 +424,9 @@ export function wallThickness(mesh) {
       const f = ring[a];
       if (-(fn[f * 3] * d[0] + fn[f * 3 + 1] * d[1] + fn[f * 3 + 2] * d[2]) < 0.7) sharp = true;
     }
-    const each = [];
+    const each: number[] = [];
     if (sharp) {
-      const seen = [];
+      const seen: number[][] = [];
       for (let a = start[v]; a < start[v + 1]; a++) {
         const f = ring[a];
         const m = [-fn[f * 3], -fn[f * 3 + 1], -fn[f * 3 + 2]];
@@ -410,7 +448,7 @@ export function wallThickness(mesh) {
 }
 
 // Volume of a closed mesh, in mm³.
-export function volume({ positions: p, indices: t }) {
+export function volume({ positions: p, indices: t }: Mesh): number {
   let v = 0;
   for (let f = 0; f < t.length; f += 3) {
     const a = t[f] * 3, b = t[f + 1] * 3, c = t[f + 2] * 3;

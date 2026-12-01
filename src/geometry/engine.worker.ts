@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Geometry runs here so the window stays responsive on dense car models.
 import { readSTLMesh } from './stl-mesh.ts';
 import { applyOrient, guessOrient, meshStats, replay, squareAngles } from './engine.ts';
@@ -14,22 +13,39 @@ import { glassFor, windowOutlines, windowState } from './windows.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
+import type { MeshStats, ReplayCache } from './engine.ts';
+import type { ModelCheck, Opening } from './repair.ts';
+import type { BuckParams } from './buck.ts';
+import type { SolidPreview } from './solid.ts';
+import type { SymmetryReport } from './symmetry.ts';
+import type { PostsParams } from './posts.ts';
+import type { CarWindow, WindowsParams } from './windows.ts';
+import type { Mesh } from './types.ts';
+import type { Step } from '../project.ts';
+import type { BuiltShape, WorkerArgs, WorkerMethod, WorkerRequest } from './engine-messages.ts';
+export type { BuckRequest, BuiltShape, LensRequest, WorkerArgs, WorkerMethod, WorkerRequest, WorkerResponse } from './engine-messages.ts';
 
-let source = null;
-let current = null; // the last built shape
-let body = null; // the same before its posts
-let lastSteps = null;
-let cache = new Map();
-const ctx = { parts: new Map() }; // added parts' files, by id
-let variantCache = new Map();
-let skins = null,
-  solidView = null,
-  symmetryView = null;
-let checked = null,
-  openings = null,
-  walls = null;
+/** A value with the buffers to hand over with it (they are not copied). */
+interface Sent<T> {
+  value: T;
+  transfer: (v: T) => ArrayBufferLike[];
+}
 
-const copy = (a) => a.slice();
+let source: Mesh | null = null;
+let current: Mesh | null = null; // the last built shape
+let body: Mesh | null = null; // the same before its posts
+let lastSteps: Step[] | null = null;
+let cache: ReplayCache = new Map();
+const ctx: { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id
+let variantCache: ReplayCache = new Map();
+let skins: Int8Array | null = null,
+  solidView: SolidPreview | null = null,
+  symmetryView: SymmetryReport | null = null;
+let checked: ModelCheck | null = null,
+  openings: Opening[] | null = null,
+  walls: Float32Array | null = null;
+
+const copy = <T extends { slice(): T }>(a: T) => a.slice();
 
 const methods = {
   // A preview of steps not yet committed: replayed with a cache of its own, so
@@ -47,7 +63,7 @@ const methods = {
         results,
         stats: { ...stats, twins: undefined },
       },
-      transfer: (v) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
+      transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
     };
   },
   // bytes: the STL file. Returns the guessed orientation.
@@ -73,7 +89,7 @@ const methods = {
     const at = steps.findIndex((s) => (s.type === 'posts' || s.type === 'mounts' || s.type === 'interior') && s.enabled);
     body = at < 0 ? mesh : replay(source, steps.slice(0, at), cache, ctx).mesh;
     checked = openings = walls = skins = solidView = symmetryView = null;
-    const stats = meshStats(mesh);
+    const stats: MeshStats & { volume?: number } = meshStats(mesh);
     // Weight needs a closed body.
     if (stats.openEdges === 0 && stats.faultyEdges === 0) stats.volume = volume(mesh);
     // Copies: the worker keeps its own for the cache and later checks.
@@ -86,20 +102,20 @@ const methods = {
         results,
         stats: { ...stats, twins: undefined },
       },
-      transfer: (v) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
+      transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
     };
   },
   // What is wrong with the shape as it stands now.
   check() {
     if (!current) throw Error('No model is built yet.');
     checked ??= checkModel(current);
-    return { value: { ...checked, partOf: copy(checked.partOf) }, transfer: (v) => [v.partOf.buffer] };
+    return { value: { ...checked, partOf: copy(checked.partOf) }, transfer: (v: ModelCheck) => [v.partOf.buffer] };
   },
   // Wall thickness at every corner of the shape.
   thickness() {
     if (!current) throw Error('No model is built yet.');
     walls ??= wallThickness(current);
-    return { value: copy(walls), transfer: (v) => [v.buffer] };
+    return { value: copy(walls), transfer: (v: Float32Array) => [v.buffer] };
   },
   // Where the wheel arches are, and how wide the body is there.
   arches() {
@@ -114,13 +130,13 @@ const methods = {
   buck({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
-    const uncut = at < 0 ? current : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
-    const win = lastSteps.find((s) => s.type === 'windows' && s.enabled);
-    const posts = lastSteps.find((s) => s.type === 'posts' && s.enabled);
+    const uncut = at < 0 ? current! : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
+    const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
+    const posts = lastSteps.find((s) => s.type === 'posts' && s.enabled) as Step<PostsParams> | undefined;
     const gp = win?.params ?? {};
-    const name = (o) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
-    const outside = (w) => windowState(w) === 'open' && glassFor(w, gp).kind !== 'inside';
-    const each = (w) => windowState(w) === 'open' && (outside(w) || (opts.mode === 'each' && !w.lens));
+    const name = (o: { window: { name: string }; mirrored?: boolean }) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
+    const outside = (w: CarWindow) => windowState(w) === 'open' && glassFor(w, gp).kind !== 'inside';
+    const each = (w: CarWindow) => windowState(w) === 'open' && (outside(w) || (opts.mode === 'each' && !w.lens));
     const all = win?.params.windows ?? [];
     const cabinWins = opts.mode === 'each' ? [] : all.filter((w) => !outside(w));
     let cabin = null;
@@ -128,7 +144,8 @@ const methods = {
     // (with no windows at all it is made from the trim line and cabin alone).
     if (opts.mode !== 'each' && (cabinWins.some((w) => !w.lens) || !all.some((w) => outside(w) && !w.lens))) {
       const outlines = windowOutlines(cabinWins).map((o) => ({ name: name(o), points: o.points, normal: o.normal }));
-      cabin = makeBuck(uncut, { ...opts, outlines, posts: posts?.params.posts ?? [] });
+      // opts.plate is the window bucks' plate (makeWindowBucks): makeBuck does not read it.
+      cabin = makeBuck(uncut, { ...opts, outlines, posts: posts?.params.posts ?? [] } as BuckParams);
     }
     const own = windowOutlines(all.filter(each), 0.25).map((o) => ({ name: name(o), points: o.points, normal: o.normal, glass: glassFor(o.window, gp) }));
     const windows = own.length ? makeWindowBucks(uncut, own, opts) : null;
@@ -139,8 +156,8 @@ const methods = {
       info: cabin?.info ?? null,
       windows,
     };
-    const bufs = (v) => [v.positions.buffer, v.indices.buffer];
-    return { value, transfer: (v) => [...bufs(v), ...(v.windows ? [...bufs(v.windows.car), ...bufs(v.windows.print)] : [])] };
+    const bufs = (v: Mesh) => [v.positions.buffer, v.indices.buffer];
+    return { value, transfer: (v: typeof value) => [...bufs(v), ...(v.windows ? [...bufs(v.windows.car), ...bufs(v.windows.print)] : [])] };
   },
   // Find the windows, on the body as it was before it was hollowed (Hollow
   // keeps the outside as it is, and the model's own openings are clean
@@ -148,7 +165,7 @@ const methods = {
   trace({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => ['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior'].includes(s.type) && s.enabled);
-    const before = at < 0 ? current : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
+    const before = at < 0 ? current! : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
     return traceWindows(before, opts);
   },
   // A window outline made larger by `by` along the body (glass on the
@@ -174,8 +191,8 @@ const methods = {
   lenses({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
-    const uncut = at < 0 ? current : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
-    const win = lastSteps.find((s) => s.type === 'windows' && s.enabled);
+    const uncut = at < 0 ? current! : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
+    const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
     const lights = (win?.params.windows ?? []).filter((w) => !(opts.skip ?? []).includes(w.id) && windowState(w) === 'open');
     const gp = win?.params ?? {};
     const outlines = windowOutlines(lights, 0.25).map((o) => ({
@@ -199,7 +216,7 @@ const methods = {
   skins() {
     if (!current) throw Error('No model is built yet.');
     skins ??= classifySkins(current, rayCaster(current.positions, current.indices));
-    return { value: copy(skins), transfer: (v) => [v.buffer] };
+    return { value: copy(skins), transfer: (v: Int8Array) => [v.buffer] };
   },
   // A variant: the steps it is made of, built on their own (the model shown
   // stays as it is). Its own cache, emptied when an export run starts.
@@ -210,7 +227,7 @@ const methods = {
     const failed = results.filter((r) => r.state === 'error');
     return {
       value: { positions: copy(mesh.positions), indices: copy(mesh.indices), failed: failed.map((r) => r.error) },
-      transfer: (v) => [v.positions.buffer, v.indices.buffer],
+      transfer: (v: Mesh) => [v.positions.buffer, v.indices.buffer],
     };
   },
   // Panel lines found: the faces they run through, for the red preview.
@@ -222,7 +239,7 @@ const methods = {
     let count = 0;
     for (let v = 0; v < g.depth.length; v++) if (g.depth[v]) count++;
     for (let f = 0; f < faces.length; f++) if (g.depth[T[f * 3]] || g.depth[T[f * 3 + 1]] || g.depth[T[f * 3 + 2]]) faces[f] = 1;
-    return { value: { faces, count }, transfer: (v) => [v.faces.buffer] };
+    return { value: { faces, count }, transfer: (v: { faces: Uint8Array }) => [v.faces.buffer] };
   },
   // How well the two sides match, and where the centre line fits best.
   symmetry() {
@@ -235,22 +252,25 @@ const methods = {
     if (!current) throw Error('No model is built yet.');
     solidView ??= solidPreview(current);
     const v = solidView;
-    return v.faces ? { value: { ...v, faces: copy(v.faces) }, transfer: (x) => [x.faces.buffer] } : { value: v };
+    return v.faces ? { value: { ...v, faces: copy(v.faces) }, transfer: (x: { faces: Uint8Array }) => [x.faces.buffer] } : { value: v };
   },
   openings() {
     if (!current) throw Error('No model is built yet.');
     openings ??= listOpenings(current);
-    return { value: openings.map((o) => ({ ...o, points: copy(o.points) })), transfer: (v) => v.map((o) => o.points.buffer) };
+    return { value: openings.map((o) => ({ ...o, points: copy(o.points) })), transfer: (v: Opening[]) => v.map((o) => o.points.buffer) };
   },
-};
+} satisfies { [M in WorkerMethod]: (args: WorkerArgs[M]) => unknown };
 
-onmessage = ({ data }) => {
+// One method's answer: a value, or a value with buffers to hand over (Sent).
+type MethodOut = Partial<Sent<unknown>> | null | undefined;
+
+onmessage = ({ data }: MessageEvent<WorkerRequest>) => {
   const { id, method, args } = data;
   try {
-    const out = methods[method](args);
-    if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value));
+    const out = (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut)(args);
+    if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);
     else postMessage({ id, value: out });
   } catch (e) {
-    postMessage({ id, error: e?.message ?? String(e) });
+    postMessage({ id, error: (e as Error | null)?.message ?? String(e) });
   }
 };

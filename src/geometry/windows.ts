@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Windows: outlines drawn on the body with the surface curve tool. An open
 // window is cut straight through the wall, along the direction the window
 // faces, and the cut is closed with a strip between the outer and the inner
@@ -17,18 +16,141 @@ import { applyText, refine } from './detail.ts';
 import { fillLoop } from './fill.ts';
 import { boundaryLoops, joinMeshes, pairEdges, partsOf } from './topology.ts';
 import { keepTaped } from './tape.ts';
+import type { ClipResult } from './arches.ts';
+import type { TextItem } from './detail.ts';
+import type { Face } from './fill.ts';
+import type { Field, Tape } from './tape.ts';
+import type { Mesh, Vec2, Vec3 } from './types.ts';
 
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = (a) => {
+/** What a window does (see windowState). */
+export type WindowState = 'open' | 'solid' | 'fill' | 'recess';
+/** Where an open window's glass sits (see GLASS_KINDS). */
+export type GlassKind = 'inside' | 'flush' | 'top' | 'setin';
+/** A window's own glass settings, as saved. */
+export interface WindowGlass {
+  /** A GlassKind; anything else (or none) reads as 'inside' (see glassOf). */
+  glass?: string;
+  /** The glass's thickness; none or 0: the step's. */
+  thick?: number;
+  /** How far the glass face sits back from the body's outside. */
+  depth?: number;
+}
+/** A window outline drawn on the body with the surface curve tool, as saved in the Windows step. */
+export interface CarWindow extends WindowGlass {
+  id: string;
+  name: string;
+  /** The clicked points of the closed curve. */
+  points: Vec3[];
+  /** Per point: a sharp corner. */
+  corners?: boolean[];
+  /** Per point: the body's facing there. */
+  normals?: Vec3[];
+  /** The way the window faces, out of the car. */
+  normal: Vec3;
+  /** Also on the other side of the car. */
+  mirror?: boolean;
+  state?: WindowState;
+  /** Saved before `state` existed: false is a solid window. */
+  open?: boolean;
+  /** A headlight or taillight. */
+  lens?: boolean;
+}
+/** One outline that is really there: a window, or its mirror image. */
+export interface WindowOutline {
+  window: CarWindow;
+  mirrored: boolean;
+  /** The closed curve, sampled. */
+  points: Vec3[];
+  normal: Vec3;
+}
+/** The glass settings of the Windows step. */
+export interface GlassParams {
+  glassThick: number;
+  overlap: number;
+  minWall: number;
+}
+/** A window's glass with the step's defaults filled in (see glassFor). */
+export interface Glass {
+  kind: GlassKind;
+  thick: number;
+  depth: number;
+  overlap: number;
+  rebate: boolean;
+}
+/** The cutter's 2D shape test: > 0 inside, by the distance to the edge (exact within `cell` of it). */
+export interface Inside2d {
+  (x: number, y: number): number;
+  cell: number;
+}
+/** The cutter of one outline (see cutter): its frame u, v, d, plane `at`, depth range and shape. */
+export interface Cutter {
+  /** > 0 where the cutter takes material away. */
+  f: Field;
+  inside2d: Inside2d;
+  u: Vec3;
+  v: Vec3;
+  d: Vec3;
+  at: (x: number, y: number) => number;
+  lo: number;
+  hi: number;
+  size: number;
+  poly: Vec2[];
+}
+export interface WindowsParams extends Partial<GlassParams> {
+  windows?: CarWindow[];
+  depth?: number;
+  fine?: boolean;
+  pane?: number;
+  recess?: number;
+}
+export interface WindowsContext {
+  tape?: Tape;
+}
+export interface WindowsInfo {
+  cut: number;
+  alreadyOpen: number;
+  filled: number;
+  recessed: number;
+  rebates: number;
+  crumbs: number;
+  outside: number;
+  thickened: number;
+  warnings: string[];
+}
+export interface WindowsResult extends Mesh {
+  info: WindowsInfo;
+}
+/** Two windows too close together (see pillarWarnings). */
+export interface PillarWarning {
+  a: string;
+  b: string;
+  distance: number;
+  text: string;
+}
+/** The outline a patch is taken round: its points and facing. */
+type OutlineShape = Pick<WindowOutline, 'points' | 'normal'>;
+interface SinkItem {
+  o: WindowOutline;
+  depth: number;
+}
+interface ReportLine {
+  name: string;
+  ok?: boolean;
+  already?: boolean;
+  text?: string;
+}
+
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: ArrayLike<number>, b: ArrayLike<number>): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: number[]): Vec3 => {
   const l = Math.hypot(...a);
-  return l ? a.map((x) => x / l) : a;
+  return (l ? a.map((x) => x / l) : a) as Vec3;
 };
 
 // Every outline that is really there: each window, and its mirror image when
 // the window is mirrored. { window, mirrored, points (closed curve), normal }
-export function windowOutlines(windows = [], step = 0.4) {
-  const out = [];
+export function windowOutlines(windows: readonly CarWindow[] = [], step = 0.4): WindowOutline[] {
+  const out: WindowOutline[] = [];
   for (const w of windows) {
     if (!(w.points?.length >= 3)) continue;
     const points = sampleClosedCurve(w.points, w.corners, step);
@@ -42,11 +164,11 @@ export function windowOutlines(windows = [], step = 0.4) {
 // how deep it reaches. Depth is measured along d (into the car) from a plane
 // fitted through the outline, so a curved windscreen is cut whole while the
 // window on the far side of the car is left alone.
-export function cutter(points, normal, depth) {
+export function cutter(points: readonly (readonly number[])[], normal: readonly number[], depth: number): Cutter {
   const d = norm(normal.map((x) => -x));
-  const ref = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const ref: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
   const u = norm(cross(ref, d)), v = cross(d, u);
-  const poly = points.map((p) => [dot(p, u), dot(p, v)]);
+  const poly = points.map((p): Vec2 => [dot(p, u), dot(p, v)]);
   const s = points.map((p) => dot(p, d));
   // Least-squares plane s = a + b*u + c*v.
   const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0];
@@ -58,7 +180,7 @@ export function cutter(points, normal, depth) {
     }
   });
   const plane = solve3(M, r) ?? [s.reduce((a, b) => a + b, 0) / s.length, 0, 0];
-  const at = (x, y) => plane[0] + plane[1] * x + plane[2] * y;
+  const at = (x: number, y: number) => plane[0] + plane[1] * x + plane[2] * y;
   let resid = 0;
   poly.forEach(([x, y], i) => (resid = Math.max(resid, Math.abs(s[i] - at(x, y)))));
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -75,9 +197,9 @@ export function cutter(points, normal, depth) {
   // the sign there). Segments are kept per cell (for the distance) and per
   // row (for inside or out), so a long outline stays quick on a fine mesh.
   const cell = Math.max(0.3, size / 48);
-  const gx = Math.ceil((maxX - minX) / cell) + 3, gy = Math.ceil((maxY - minY) / cell) + 3;
-  const cx = (x) => Math.floor((x - minX) / cell) + 1, cy = (y) => Math.floor((y - minY) / cell) + 1;
-  const cells = new Map(), rows = Array.from({ length: gy }, () => []);
+  const gy = Math.ceil((maxY - minY) / cell) + 3;
+  const cx = (x: number) => Math.floor((x - minX) / cell) + 1, cy = (y: number) => Math.floor((y - minY) / cell) + 1;
+  const cells = new Map<number, number[]>(), rows = Array.from({ length: gy }, (): number[] => []);
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const [xi, yi] = poly[i], [xj, yj] = poly[j];
     for (let r = Math.max(0, cy(Math.min(yi, yj))); r <= Math.min(gy - 1, cy(Math.max(yi, yj))); r++) rows[r].push(j);
@@ -85,10 +207,10 @@ export function cutter(points, normal, depth) {
       for (let r = cy(Math.min(yi, yj)) - 1; r <= cy(Math.max(yi, yj)) + 1; r++) {
         const k = a * gy + r;
         if (!cells.has(k)) cells.set(k, []);
-        cells.get(k).push(j);
+        cells.get(k)!.push(j);
       }
   }
-  const inside2d = (x, y) => {
+  const inside2d = (x: number, y: number) => {
     if (x < minX - 1 || x > maxX + 1 || y < minY - 1 || y > maxY + 1) return -1;
     const r = cy(y);
     let odd = false;
@@ -106,7 +228,7 @@ export function cutter(points, normal, depth) {
     return odd ? best : -best;
   };
   // > 0 where the cutter takes material away.
-  const f = (p) => {
+  const f = (p: ArrayLike<number>) => {
     const x = dot(p, u), y = dot(p, v);
     const k = inside2d(x, y);
     if (k <= 0) return k;
@@ -117,12 +239,12 @@ export function cutter(points, normal, depth) {
   return { f, inside2d, u, v, d, at, lo, hi, size, poly };
 }
 
-function solve3(M, r) {
+function solve3(M: number[][], r: number[]): number[] | null {
   const [[a, b, c], [d, e, f], [g, h, i]] = M;
   const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
   if (Math.abs(det) < 1e-9) return null;
-  const col = (k) => M.map((row, j) => row.map((x, m) => (m === k ? r[j] : x)));
-  const d3 = (N) => N[0][0] * (N[1][1] * N[2][2] - N[1][2] * N[2][1]) - N[0][1] * (N[1][0] * N[2][2] - N[1][2] * N[2][0]) + N[0][2] * (N[1][0] * N[2][1] - N[1][1] * N[2][0]);
+  const col = (k: number) => M.map((row, j) => row.map((x, m) => (m === k ? r[j] : x)));
+  const d3 = (N: number[][]) => N[0][0] * (N[1][1] * N[2][2] - N[1][2] * N[2][1]) - N[0][1] * (N[1][0] * N[2][2] - N[1][2] * N[2][0]) + N[0][2] * (N[1][0] * N[2][1] - N[1][1] * N[2][0]);
   return [0, 1, 2].map((k) => d3(col(k)) / det);
 }
 
@@ -131,7 +253,7 @@ function solve3(M, r) {
 //   solid:  only an outline (for the buck)
 //   fill:   close an opening the model came with: a pane in the outline
 //   recess: sink the glass a fraction, for a crisp painted window
-export const windowState = (w) => w.state ?? (w.open === false ? 'solid' : 'open');
+export const windowState = (w: Pick<CarWindow, 'state' | 'open'>): WindowState => w.state ?? (w.open === false ? 'solid' : 'open');
 
 // Where an open window's glass sits:
 //   inside: behind the wall, glued in from inside (the opening is the outline)
@@ -140,16 +262,16 @@ export const windowState = (w) => w.state ?? (w.open === false ? 'solid' : 'open
 //   setin:  in a stepped seat: a flange in the rebate and a plug filling the
 //           opening, a press fit
 // depth: how far the glass face sits back from the body's outside (0: flush).
-export const GLASS_KINDS = ['inside', 'flush', 'top', 'setin'];
-export const GLASS_DEFAULTS = { glassThick: 1, overlap: 1.5, minWall: 0.6 };
-export const glassOf = (w) => (GLASS_KINDS.includes(w.glass) ? w.glass : 'inside');
+export const GLASS_KINDS: readonly GlassKind[] = ['inside', 'flush', 'top', 'setin'];
+export const GLASS_DEFAULTS: GlassParams = { glassThick: 1, overlap: 1.5, minWall: 0.6 };
+export const glassOf = (w: WindowGlass): GlassKind => ((GLASS_KINDS as readonly (string | undefined)[]).includes(w.glass) ? (w.glass as GlassKind) : 'inside');
 // The glass of a window: kind, thickness, set-back and overlap, with the step's defaults.
-export function glassFor(w, params = {}) {
+export function glassFor(w: WindowGlass, params: Partial<GlassParams> = {}): Glass {
   const o = { ...GLASS_DEFAULTS, ...params };
   const kind = glassOf(w);
   return {
     kind,
-    thick: w.thick > 0 ? w.thick : o.glassThick,
+    thick: (w.thick as number) > 0 ? (w.thick as number) : o.glassThick, // undefined > 0 is false
     depth: Math.max(0, w.depth ?? 0),
     overlap: kind === 'inside' ? 0 : o.overlap,
     rebate: kind === 'flush' || kind === 'setin',
@@ -158,24 +280,24 @@ export function glassFor(w, params = {}) {
 
 // A window outline made smaller by `by` along the body: the outline in the
 // window's own frame, moved in, put back on its plane.
-export function insetOutline(points, normal, by) {
+export function insetOutline(points: Vec3[], normal: Vec3, by: number): Vec3[] {
   if (!(by > 0)) return points;
   const c = cutter(points, normal, 1);
   return insetPoly(c.poly, by).map(([x, y]) => {
     const s = c.at(x, y);
-    return [0, 1, 2].map((k) => x * c.u[k] + y * c.v[k] + s * c.d[k]);
+    return [0, 1, 2].map((k) => x * c.u[k] + y * c.v[k] + s * c.d[k]) as Vec3;
   });
 }
 // A closed outline in its plane, moved in by `by`. Each point moves square
 // to its own edges, so near a sharp corner points end up past the corner,
 // closer to the other edge than `by`: those go, which leaves the corner
 // itself. Empty when nothing fits.
-export function insetPoly(poly, by) {
+export function insetPoly(poly: readonly (readonly number[])[], by: number): Vec2[] {
   const inner = offsetOutline(poly, -by).filter(([x, y]) => edgeDistance(poly, x, y) > by * 0.98);
   return inner.length >= 3 ? inner : [];
 }
 // How far a point is from a closed outline's edge.
-function edgeDistance(poly, x, y) {
+function edgeDistance(poly: readonly (readonly number[])[], x: number, y: number): number {
   let best = Infinity;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const [xi, yi] = poly[i], [xj, yj] = poly[j];
@@ -186,7 +308,7 @@ function edgeDistance(poly, x, y) {
   return best;
 }
 // The area of a closed outline in its frame (0 when it turned inside out).
-function areaOf(poly) {
+function areaOf(poly: readonly Vec2[]): number {
   let a = 0;
   for (let i = 0; i < poly.length; i++) a += poly[i][0] * poly[(i + 1) % poly.length][1] - poly[(i + 1) % poly.length][0] * poly[i][1];
   return a / 2;
@@ -197,14 +319,14 @@ function areaOf(poly) {
 // facing, is at least `want`. keep: how far in from the outline the wall
 // stays (the overlap; the rest is cut away). Returns the mesh and how many
 // points moved.
-function thickenBehind(mesh0, o, want, ramp, keep = Infinity) {
+function thickenBehind(mesh0: Mesh, o: OutlineShape, want: number, ramp: number, keep = Infinity): { mesh: Mesh; moved: number } {
   const c = cutter(o.points, o.normal, 1);
   const reach0 = want * 3 + 6;
   // Signed distance to the outline (inside > 0), -Infinity well clear of it.
   let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
   for (const [x, y] of c.poly) (lo = [Math.min(lo[0], x), Math.min(lo[1], y)]), (hi = [Math.max(hi[0], x), Math.max(hi[1], y)]);
   const pad = ramp + 1;
-  const dist = (x, y) => {
+  const dist = (x: number, y: number) => {
     if (x < lo[0] - pad || x > hi[0] + pad || y < lo[1] - pad || y > hi[1] + pad) return -Infinity;
     let best = Infinity, odd = false;
     const poly = c.poly;
@@ -219,7 +341,7 @@ function thickenBehind(mesh0, o, want, ramp, keep = Infinity) {
   };
   // The inside skin there fine enough to follow the rebate (it is often
   // coarse: a flat panel's inner wall in a few big triangles).
-  const near = (p) => {
+  const near = (p: ArrayLike<number>) => {
     const x = dot(p, c.u), y = dot(p, c.v);
     if (Math.abs(dot(p, c.d) - c.at(x, y)) >= reach0) return false;
     const k = dist(x, y);
@@ -267,7 +389,7 @@ function thickenBehind(mesh0, o, want, ramp, keep = Infinity) {
 // `from` and `to` from its plane. fn(patch) returns the patch changed,
 // keeping every corner it was given at its own number (moved or not) and
 // adding new ones after; the edge of the patch must be left as it was.
-function onPatch(mesh, o, pad, from, to, fn) {
+function onPatch<R extends { mesh: unknown }>(mesh: Mesh, o: OutlineShape, pad: number, from: number, to: number, fn: (patch: Mesh | null) => R): { mesh: Mesh; result: R } {
   const c = cutter(o.points, o.normal, 1);
   let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
   for (const [x, y] of c.poly) (lo = [Math.min(lo[0], x), Math.min(lo[1], y)]), (hi = [Math.max(hi[0], x), Math.max(hi[1], y)]);
@@ -281,7 +403,7 @@ function onPatch(mesh, o, pad, from, to, fn) {
     S[v] = dot(p, c.d) - c.at(X[v], Y[v]);
   }
   const local = new Int32Array(V).fill(-1);
-  const ids = [], keep = [], sub = [];
+  const ids: number[] = [], keep: number[] = [], sub: number[] = [];
   for (let f = 0; f < I.length; f += 3) {
     const a = I[f], b = I[f + 1], q = I[f + 2];
     const inBox =
@@ -301,20 +423,20 @@ function onPatch(mesh, o, pad, from, to, fn) {
   const sp = new Float32Array(ids.length * 3);
   ids.forEach((v, i) => sp.set(P.subarray(v * 3, v * 3 + 3), i * 3));
   const result = fn({ positions: sp, indices: Uint32Array.from(sub) });
-  const r = result.mesh;
+  const r = result.mesh as Mesh; // fn changes a patch it is given
   // Back together: the patch's corners at their own numbers, new ones after.
   const pos = new Float32Array((V + r.positions.length / 3 - ids.length) * 3);
   pos.set(P);
   ids.forEach((v, i) => pos.set(r.positions.subarray(i * 3, i * 3 + 3), v * 3));
   pos.set(r.positions.subarray(ids.length * 3), V * 3);
-  const map = (i) => (i < ids.length ? ids[i] : V + i - ids.length);
+  const map = (i: number) => (i < ids.length ? ids[i] : V + i - ids.length);
   const idx = new Uint32Array(keep.length + r.indices.length);
   idx.set(keep);
   for (let i = 0; i < r.indices.length; i++) idx[keep.length + i] = map(r.indices[i]);
   return { mesh: compactMesh(pos, idx), result };
 }
 // Drop corners no triangle uses.
-function compactMesh(pos, idx) {
+function compactMesh(pos: Float32Array, idx: Uint32Array): Mesh {
   const map = new Int32Array(pos.length / 3).fill(-1);
   let n = 0;
   for (const v of idx) if (map[v] < 0) map[v] = n++;
@@ -326,9 +448,9 @@ function compactMesh(pos, idx) {
 // The outside inside each outline sinks by its own depth, along the
 // window's facing (like cut-in text). list: [{ o, depth }]. Returns the mesh
 // and the names of outlines not on the body.
-function sinkOutlines(m, list) {
+function sinkOutlines(m: Mesh, list: SinkItem[]): { mesh: Mesh; missed: string[] } {
   if (!list.length) return { mesh: m, missed: [] };
-  const missed = [];
+  const missed: string[] = [];
   for (const item of list) {
     // As far round the plane as cut-in text looks (see applyText), and more.
     const c = cutter(item.o.points, item.o.normal, 1);
@@ -345,14 +467,14 @@ function sinkOutlines(m, list) {
   }
   return { mesh: m, missed };
 }
-function sinkAll(m, list) {
-  const texts = list.map(({ o, depth }) => {
+function sinkAll(m: Mesh, list: SinkItem[]): { mesh: Mesh; missed: string[] } {
+  const texts = list.map(({ o, depth }): TextItem & { name: string } => {
     const c = cutter(o.points, o.normal, 1);
-    const mid = o.points.reduce((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / o.points.length);
+    const mid = o.points.reduce((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / o.points.length) as Vec3;
     // The outline in the text frame: across (u) and up (v), round the middle, facing out (-d).
     const up = cross(norm(c.d.map((x) => -x)), c.u);
-    const polys = [o.points.map((p) => [dot([p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]], c.u), dot([p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]], up)])];
-    return { at: mid, normal: c.d.map((x) => -x), up, polys, mode: 'cut', depth, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}` };
+    const polys = [o.points.map((p): Vec2 => [dot([p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]], c.u), dot([p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]], up)])];
+    return { at: mid, normal: c.d.map((x) => -x) as Vec3, up, polys, mode: 'cut', depth, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}` };
   });
   const out = applyText(m, { texts, grain: 1.5 });
   // applyText says "Text n is not on the body": name the window instead.
@@ -370,10 +492,10 @@ function sinkAll(m, list) {
 //           outside overlaps the body round the opening (see glassFor)
 //   minWall: the thinnest wall left behind a rebate
 // fine: see clip (on for windows drawn now, off for those saved before).
-export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane = 1, recess = 0.3, ...rest }, { tape } = {}) {
-  const gp = { ...GLASS_DEFAULTS, ...rest };
-  let m = mesh;
-  const report = [];
+export function applyWindows(mesh: Mesh, { windows = [], depth = 3, fine = false, pane = 1, recess = 0.3, ...rest }: WindowsParams, { tape }: WindowsContext = {}): WindowsResult {
+  const gp: GlassParams = { ...GLASS_DEFAULTS, ...rest };
+  let m: Mesh = mesh;
+  const report: ReportLine[] = [];
   // Recessed windows: the outside within the outline moves in, like cut-in text.
   const sunk = windowOutlines(windows.filter((w) => windowState(w) === 'recess'));
   if (sunk.length) {
@@ -390,7 +512,7 @@ export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane
   // (or close the opening up). Mostly open (a lip may reach in) counts.
   // Looked at before anything changes: rays through the outline's middle,
   // along its facing, that meet nothing within the cut's reach.
-  const already = new Set();
+  const already = new Set<WindowOutline>();
   if (open.length) {
     const cast = rayCaster(m.positions, m.indices);
     for (const o of open) {
@@ -455,10 +577,10 @@ export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane
     const reach = g.rebate ? Math.max(depth, g.thick + g.depth + gp.minWall + 1.5) : depth;
     const c = cutter(points, o.normal, reach);
     const cut = onPatch(m, { ...o, points }, 2, c.lo - 2, c.hi + 2, (patch) => {
-      const r = patch ? clip(patch, keepTaped(c.f, tape), fine, false) : { removed: 0 };
+      const r: ClipResult | { removed: number } = patch ? clip(patch, keepTaped(c.f, tape), fine, false) : { removed: 0 };
       return { mesh: r, removed: r.removed };
     });
-    const out = cut.result.removed ? cut.mesh : { removed: 0 };
+    const out = (cut.result.removed ? cut.mesh : { removed: 0 }) as Mesh & { removed?: number }; // a mesh past the check below
     if (!out.removed && !cut.result.removed) {
       report.push({ name, text: 'The outline is not on the body' });
       continue;
@@ -469,7 +591,7 @@ export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane
     // Every edge the cut made lies on the cutter: mostly on its sides, and on
     // its back where the wall is thicker along the cut than it reaches (a
     // sloping lamp bowl). Openings the model had elsewhere do not.
-    const onCutter = (v) => Math.abs(c.f([out.positions[v * 3], out.positions[v * 3 + 1], out.positions[v * 3 + 2]])) < tol;
+    const onCutter = (v: number) => Math.abs(c.f([out.positions[v * 3], out.positions[v * 3 + 1], out.positions[v * 3 + 2]])) < tol;
     const loops = boundaryLoops(out.indices, twins).filter((l) => l.filter(onCutter).length >= l.length * 0.8);
     const closed = closeCut(out, loops, c);
     m = closed.mesh;
@@ -491,13 +613,13 @@ export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane
         for (let k = 0; k < 3; k++) mid[part[t]][k] += m.positions[v + k];
         count[part[t]]++;
       }
-      const atCut = (p) =>
+      const atCut = (p: ArrayLike<number>) =>
         cutters.some((c) => {
           const x = dot(p, c.u), y = dot(p, c.v), s2 = dot(p, c.d) - c.at(x, y);
           return c.inside2d(x, y) > -2 && s2 > c.lo - 1 && s2 < c.hi + 1;
         });
       const small = sizes.map((x, i) => x < Math.max(24, total * 2e-4) && atCut(mid[i].map((q) => q / count[i])));
-      const keep = [];
+      const keep: number[] = [];
       for (let t = 0; t < part.length; t++) {
         if (small[part[t]]) crumbs++;
         else keep.push(m.indices[t * 3], m.indices[t * 3 + 1], m.indices[t * 3 + 2]);
@@ -506,7 +628,7 @@ export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane
     }
   }
   // Filled windows: a pane in each outline, joined to the frame round it.
-  const panes = [];
+  const panes: Mesh[] = [];
   for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) {
     if (!(pane > 0)) throw Error('Enter how thick a filled window is.');
     panes.push(paneIn(o.points, o.normal, pane));
@@ -521,8 +643,8 @@ export function applyWindows(mesh, { windows = [], depth = 3, fine = false, pane
 // inside the same set `thick` in (against the window's facing), joined by a
 // band round the edge. The outline lies on the frame, so the pane's edge is
 // built into it and the two print as one.
-function paneIn(points, normal, thick) {
-  const pos = [];
+function paneIn(points: readonly Vec3[], normal: Vec3, thick: number): Mesh {
+  const pos: number[] = [];
   for (const p of points) pos.push(p[0], p[1], p[2]);
   const ring = points.map((_, i) => i);
   let top = fillLoop(pos, ring, 'smooth');
@@ -533,11 +655,11 @@ function paneIn(points, normal, thick) {
     const A = [pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2]], B = [pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]], C = [pos[c * 3], pos[c * 3 + 1], pos[c * 3 + 2]];
     facing += dot(cross([B[0] - A[0], B[1] - A[1], B[2] - A[2]], [C[0] - A[0], C[1] - A[1], C[2] - A[2]]), n0);
   }
-  if (facing < 0) top = top.map(([a, b, c]) => [a, c, b]);
+  if (facing < 0) top = top.map(([a, b, c]): Face => [a, c, b]);
   // The inside: every corner moved in by the thickness.
   const V = pos.length / 3;
   for (let v = 0; v < V; v++) for (let k = 0; k < 3; k++) pos.push(pos[v * 3 + k] - n0[k] * thick);
-  const idx = [];
+  const idx: number[] = [];
   for (const [a, b, c] of top) idx.push(a, b, c, a + V, c + V, b + V);
   // The band: each outline edge, the way the outside does not run it.
   const used = new Set(top.flatMap(([a, b, c]) => [`${a}>${b}`, `${b}>${c}`, `${c}>${a}`]));
@@ -555,7 +677,7 @@ function paneIn(points, normal, thick) {
 // running the other way; a loop that does not (where the skins touch, at a
 // crease, the outer and inner edges join up) is a flat shape there and is
 // filled as it lies.
-function closeCut(mesh, loops, c) {
+function closeCut(mesh: Mesh, loops: number[][], c: Cutter): { mesh: Mesh; error?: string } {
   const P = mesh.positions;
   const poly = c.poly;
   const seg = [0];
@@ -564,7 +686,7 @@ function closeCut(mesh, loops, c) {
     seg.push(seg[i] + Math.hypot(b[0] - a[0], b[1] - a[1]));
   }
   const T = seg[poly.length];
-  const tAt = (x, y) => {
+  const tAt = (x: number, y: number) => {
     let best = Infinity, t = 0;
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i], b = poly[(i + 1) % poly.length];
@@ -576,8 +698,8 @@ function closeCut(mesh, loops, c) {
     return t;
   };
   const flat = loops.map((l) => {
-    let prev = null, shift = 0;
-    const ts = l.map((v) => {
+    let prev = null as number | null, shift = 0;
+    const ts = l.map((v): Vec2 => {
       const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
       let t = tAt(dot(p, c.u), dot(p, c.v));
       if (prev != null) {
@@ -588,14 +710,14 @@ function closeCut(mesh, loops, c) {
       return [t + shift, dot(p, c.d)];
     });
     // The last step back to the start, then: how many times round?
-    let back = ts[0][0] - prev;
+    let back = ts[0][0] - prev!;
     while (back > T / 2) back -= T;
     while (back < -T / 2) back += T;
-    return { loop: l, ts, winding: Math.round((prev + back - ts[0][0]) / T) };
+    return { loop: l, ts, winding: Math.round((prev! + back - ts[0][0]) / T) };
   });
   if (!flat.length) return { mesh, error: 'The outline is not on the body' };
-  const faces = [];
-  const extra = []; // new corners (a fan's middle), after the mesh's own
+  const faces: number[] = [];
+  const extra: number[] = []; // new corners (a fan's middle), after the mesh's own
   const ring = flat.filter((f) => f.winding !== 0);
   for (const f of flat.filter((f) => f.winding === 0)) {
     const tri = earClip(f.ts);
@@ -617,10 +739,10 @@ function closeCut(mesh, loops, c) {
     };
   // Pair each outer loop with the inner loop nearest to it in depth.
   const left = minus.slice();
-  const depthOf = (f) => f.ts.reduce((s, x) => s + x[1], 0) / f.ts.length;
+  const depthOf = (f: (typeof flat)[number]) => f.ts.reduce((s, x) => s + x[1], 0) / f.ts.length;
   for (const a of plus) {
     left.sort((x, y) => Math.abs(depthOf(x) - depthOf(a)) - Math.abs(depthOf(y) - depthOf(a)));
-    faces.push(...zip(P, a.loop, left.shift().loop));
+    faces.push(...zip(P, a.loop, left.shift()!.loop));
   }
   const idx = new Uint32Array(mesh.indices.length + faces.length);
   idx.set(mesh.indices);
@@ -636,7 +758,7 @@ function closeCut(mesh, loops, c) {
 
 // Ear clipping of a flat polygon given as [[x, y], ...]. Triangles keep the
 // polygon's own order. Returns corner numbers, or null.
-function earClip(pts) {
+function earClip(pts: Vec2[]): number[] | null {
   const n = pts.length;
   if (n < 3) return null;
   let area = 0;
@@ -645,10 +767,10 @@ function earClip(pts) {
     area += a[0] * b[1] - b[0] * a[1];
   }
   const sign = area >= 0 ? 1 : -1;
-  const cr = (a, b, c) => ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * sign;
-  const inTri = (p, a, b, c) => cr(a, b, p) > 1e-12 && cr(b, c, p) > 1e-12 && cr(c, a, p) > 1e-12;
+  const cr = (a: Vec2, b: Vec2, c: Vec2) => ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * sign;
+  const inTri = (p: Vec2, a: Vec2, b: Vec2, c: Vec2) => cr(a, b, p) > 1e-12 && cr(b, c, p) > 1e-12 && cr(c, a, p) > 1e-12;
   const idx = [...Array(n).keys()];
-  const out = [];
+  const out: number[] = [];
   let guard = 0;
   while (idx.length > 3 && guard++ < n * n) {
     let best = -1, bestScore = -Infinity;
@@ -683,8 +805,8 @@ function earClip(pts) {
 // A strip of triangles between two loops running round the same opening.
 // Loops come from boundaryLoops (each runs the way a new face must run along
 // it); the second one is walked backwards, so both go the same way round.
-function zip(P, A, Bloop) {
-  const pt = (v) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+function zip(P: ArrayLike<number>, A: number[], Bloop: number[]): number[] {
+  const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
   let B = Bloop.slice().reverse();
   // Start B at the point nearest A's first point.
   const a0 = pt(A[0]);
@@ -695,12 +817,12 @@ function zip(P, A, Bloop) {
     if (dd < bd) (bd = dd), (best = j);
   });
   B = [...B.slice(best), ...B.slice(0, best)];
-  const len = (x, y) => {
+  const len = (x: number, y: number) => {
     const p = pt(x), q = pt(y);
     return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
   };
   const nA = A.length, nB = B.length;
-  const faces = [];
+  const faces: number[] = [];
   let i = 0, j = 0;
   while (i < nA || j < nB) {
     const ai = A[i % nA], ai1 = A[(i + 1) % nA], bj = B[j % nB], bj1 = B[(j + 1) % nB];
@@ -717,16 +839,16 @@ function zip(P, A, Bloop) {
 }
 
 // Pillars: where two window outlines come closer than `min`.
-export function pillarWarnings(windows, min = 1.5) {
+export function pillarWarnings(windows: readonly CarWindow[], min = 1.5): PillarWarning[] {
   const list = windowOutlines(windows, 0.6);
-  const out = [];
+  const out: PillarWarning[] = [];
   for (let a = 0; a < list.length; a++)
     for (let b = a + 1; b < list.length; b++) {
       let d = Infinity;
       for (const p of list[a].points)
         for (const q of list[b].points) d = Math.min(d, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]));
       if (d < min) {
-        const n = (o) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
+        const n = (o: WindowOutline) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
         out.push({ a: list[a].window.id, b: list[b].window.id, distance: d, text: `Only ${d.toFixed(2)} mm between ${n(list[a])} and ${n(list[b])}` });
       }
     }

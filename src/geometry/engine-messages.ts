@@ -1,0 +1,50 @@
+// The messages between the page (src/main.ts) and the geometry worker (engine.worker.ts).
+// Type-only, and apart from the worker, so the page can use them without the worker's globals.
+import type { MeshStats, OrientParams, StepReport } from './engine.ts';
+import type { BuckParams } from './buck.ts';
+import type { LensParams } from './lenses.ts';
+import type { TraceOptions } from './trace.ts';
+import type { GrooveOptions } from './detail.ts';
+import type { Mesh, Vec3 } from './types.ts';
+import type { Step } from '../project.ts';
+
+/** The buck's settings from the page: makeBuck's, plus the window bucks' (the same object goes to makeWindowBucks). */
+export type BuckRequest = Omit<BuckParams, 'outlines' | 'posts' | 'plate'> & LensParams & { mode?: string };
+/** The clear parts' settings from the page; skip: the ids of the windows left out. */
+export type LensRequest = LensParams & { skip?: string[] };
+
+/** What each method is sent (see call in main.ts): the method's name, and its arguments. */
+export interface WorkerArgs {
+  previewSteps: { steps: Step[] };
+  load: { bytes: ArrayBuffer };
+  straighten: { params: Pick<OrientParams, 'front' | 'up'> };
+  build: { steps: Step[] };
+  check: undefined;
+  thickness: undefined;
+  arches: undefined;
+  buck: { opts: BuckRequest };
+  trace: { opts: Partial<TraceOptions> };
+  growOutline: { points: Vec3[]; normal: Vec3; by: number };
+  lenses: { opts: LensRequest };
+  setPart: { id: string; bytes: ArrayBuffer };
+  skins: undefined;
+  variant: { steps: Step[]; fresh: boolean };
+  grooves: GrooveOptions;
+  symmetry: undefined;
+  solid: undefined;
+  openings: undefined;
+}
+export type WorkerMethod = keyof WorkerArgs;
+/** A message from the page: a job number, the method and its arguments. */
+export type WorkerRequest = { [M in WorkerMethod]: { id: number; method: M; args: WorkerArgs[M] } }[WorkerMethod];
+/** The answer: the job number with the method's value, or the error's message. */
+export type WorkerResponse = { id: number; value: unknown; error?: undefined } | { id: number; error: string; value?: undefined };
+/** A built shape, as build and previewSteps send it. */
+export interface BuiltShape {
+  positions: Float32Array;
+  indices: Uint32Array;
+  twins: Int32Array;
+  original: Mesh;
+  results: StepReport[];
+  stats: Omit<MeshStats, 'twins'> & { twins: undefined; volume?: number };
+}
