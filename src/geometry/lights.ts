@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // LED pockets behind headlights and taillights. At the light, a bore the
 // size of the LED goes into the body: through the wall (open, to fill with
 // clear glue or a lens) or up to a thin skin left on the outside (a window,
@@ -11,32 +10,70 @@ import { capLoops } from './finish.ts';
 import { rayCaster } from './rays.ts';
 import { boundaryLoops, pairEdges } from './topology.ts';
 import { keepTaped } from './tape.ts';
+import type { Tape } from './tape.ts';
+import type { Mesh, Vec3 } from './types.ts';
 
-export const LED_SIZES = {
+/** One LED the menu offers: its name, diameter and length (mm). */
+export interface LedSize {
+  name: string;
+  d: number;
+  length: number;
+}
+export type LightMode = 'open' | 'window';
+/** A pocket's sizes (mm) and how it meets the outside. */
+export interface LightSettings {
+  d: number;
+  length: number;
+  clearance: number;
+  tube: number;
+  mode: LightMode;
+  skin: number;
+}
+/** One light: where it is on the body, the way out there, and its sizes. */
+export interface Light extends Partial<LightSettings> {
+  at: Vec3;
+  normal: Vec3;
+}
+export interface LightsParams {
+  lights?: Light[];
+}
+export interface LightsResult extends Mesh {
+  info: { lights: number; warnings: string[] };
+}
+/** The pocket's frame: c on the outside, a pointing into the body, u and v across. */
+interface Frame {
+  c: Vec3;
+  a: Vec3;
+  u: Vec3;
+  v: Vec3;
+}
+type Local = (v: number) => Vec3;
+
+export const LED_SIZES: Record<string, LedSize> = {
   led18: { name: '1.8 mm round', d: 1.8, length: 3.5 },
   led3: { name: '3 mm round', d: 3, length: 5.5 },
   led5: { name: '5 mm round', d: 5, length: 8.5 },
 };
-export const LIGHT_DEFAULTS = { d: 3, length: 5.5, clearance: 0.1, tube: 1, mode: 'open', skin: 0.4 };
+export const LIGHT_DEFAULTS: LightSettings = { d: 3, length: 5.5, clearance: 0.1, tube: 1, mode: 'open', skin: 0.4 };
 
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const unit = (a) => {
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: ArrayLike<number>, b: ArrayLike<number>): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (a: readonly number[]): Vec3 => {
   const l = Math.hypot(...a);
-  return a.map((x) => x / l);
+  return a.map((x) => x / l) as Vec3;
 };
 
 // The pocket's frame: c on the outside, a pointing into the body, u and v across.
-function frame(l) {
+function frame(l: Light): Frame {
   const a = unit(l.normal.map((x) => -x));
   const u = unit(cross(a, Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
   return { c: l.at, a, u, v: cross(a, u) };
 }
 
 // A tube along the frame's axis: radii r0 (inside) and r1, from depth t0 to t1.
-function tube(fr, r0, r1, t0, t1, n = 28) {
-  const pos = [], idx = [];
-  const ring = (r, t) => {
+function tube(fr: Frame, r0: number, r1: number, t0: number, t1: number, n = 28): { positions: number[]; indices: number[] } {
+  const pos: number[] = [], idx: number[] = [];
+  const ring = (r: number, t: number) => {
     const s = pos.length / 3;
     for (let i = 0; i < n; i++) {
       const th = (2 * Math.PI * i) / n;
@@ -45,7 +82,7 @@ function tube(fr, r0, r1, t0, t1, n = 28) {
     return s;
   };
   const a = ring(r1, t0), b = ring(r1, t1), c = ring(r0, t1), d = ring(r0, t0);
-  const band = (p, q) => {
+  const band = (p: number, q: number) => {
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
       idx.push(p + i, q + i, q + j, p + i, q + j, p + j);
@@ -65,12 +102,12 @@ function tube(fr, r0, r1, t0, t1, n = 28) {
 }
 
 // lights: [{ at, normal, d, length, clearance, tube, mode, skin }].
-export function applyLights(mesh, { lights = [] }, { tape } = {}) {
-  let m = mesh;
-  const tubes = [];
-  const warnings = [];
+export function applyLights(mesh: Mesh, { lights = [] }: LightsParams, { tape }: { tape?: Tape } = {}): LightsResult {
+  let m: Mesh = mesh;
+  const tubes: { positions: number[]; indices: number[] }[] = [];
+  const warnings: string[] = [];
   lights.forEach((l0, i) => {
-    const l = { ...LIGHT_DEFAULTS, ...l0 };
+    const l: Light & LightSettings = { ...LIGHT_DEFAULTS, ...l0 };
     if (!(l.d > 0)) throw Error('Enter the LED size.');
     const fr = frame(l);
     const r = l.d / 2 + l.clearance;
@@ -90,13 +127,13 @@ export function applyLights(mesh, { lights = [] }, { tape } = {}) {
       warnings.push(`Light ${i + 1}: a thin window needs a hollow body. Made open instead.`);
       l.mode = 'open';
     }
-    if (l.mode === 'window' && wall <= l.skin + 0.2) {
+    if (l.mode === 'window' && wall! <= l.skin + 0.2) {
       warnings.push(`Light ${i + 1}: the wall is too thin to leave a window skin. Made open instead.`);
       l.mode = 'open';
     }
-    const t1 = hollow ? skinAt + wall + 0.3 : skinAt + l.length; // through the wall, or a blind hole the LED's length
-    const local = (p) => {
-      const d = [p[0] - fr.c[0], p[1] - fr.c[1], p[2] - fr.c[2]];
+    const t1 = hollow ? skinAt + wall! + 0.3 : skinAt + l.length; // through the wall, or a blind hole the LED's length
+    const local = (p: ArrayLike<number>): Vec3 => {
+      const d: Vec3 = [p[0] - fr.c[0], p[1] - fr.c[1], p[2] - fr.c[2]];
       return [dot(d, fr.u), dot(d, fr.v), dot(d, fr.a)];
     };
     // Where the bore starts: past the outside when open, under the skin for a window.
@@ -114,7 +151,7 @@ export function applyLights(mesh, { lights = [] }, { tape } = {}) {
     }
     m = closeBore(out, fr, r, tStart, t1, hollow);
     // The socket: from inside the wall to the LED's length behind it.
-    if (hollow) tubes.push(tube(fr, r, r + l.tube, skinAt + wall - 0.4, skinAt + wall + Math.max(1, l.length - wall)));
+    if (hollow) tubes.push(tube(fr, r, r + l.tube, skinAt + wall! - 0.4, skinAt + wall! + Math.max(1, l.length - wall!)));
   });
   const pos = Array.from(m.positions), idx = Array.from(m.indices);
   for (const t of tubes) {
@@ -128,17 +165,17 @@ export function applyLights(mesh, { lights = [] }, { tape } = {}) {
 // Close the wall round the bore. The bore's surface is a round side and, for
 // a window or a blind hole, a flat end. Laid flat like a squashed cup: the end
 // stays as it is, the side folds out round it (further from the end = further out).
-function closeBore(mesh, fr, r, tStart, t1, hollow) {
+function closeBore(mesh: Mesh, fr: Frame, r: number, tStart: number, t1: number, hollow: boolean): Mesh {
   const P = mesh.positions;
   const { twins } = pairEdges(mesh.indices, P.length / 3, P);
   const tol = r * 1e-4 + 1e-4;
-  const local = (v) => {
-    const d = [P[v * 3] - fr.c[0], P[v * 3 + 1] - fr.c[1], P[v * 3 + 2] - fr.c[2]];
+  const local: Local = (v) => {
+    const d: Vec3 = [P[v * 3] - fr.c[0], P[v * 3 + 1] - fr.c[1], P[v * 3 + 2] - fr.c[2]];
     return [dot(d, fr.u), dot(d, fr.v), dot(d, fr.a)];
   };
   // The flat end: the window's skin (at tStart), or a blind hole's bottom (at t1).
   const endAt = hollow ? tStart : t1;
-  const onCut = (v) => {
+  const onCut = (v: number) => {
     const q = local(v);
     const rho = Math.hypot(q[0], q[1]);
     return (Math.abs(rho - r) < tol && q[2] >= tStart - tol && q[2] <= t1 + tol) || ((Math.abs(q[2] - tStart) < tol || Math.abs(q[2] - t1) < tol) && rho <= r + tol);
@@ -148,7 +185,7 @@ function closeBore(mesh, fr, r, tStart, t1, hollow) {
   // One edge round the hole (a blind hole, or a window cut from the inside):
   // the bore is built, a tube from that edge to a flat end.
   if (loops.length === 1) return boreTo(mesh, loops[0], fr, local, hollow ? tStart : t1);
-  const flatten = (v) => {
+  const flatten = (v: number) => {
     const q = local(v);
     if (Math.abs(q[2] - endAt) < tol) return new Vector2(q[0], q[1]);
     const rho = Math.hypot(q[0], q[1]) || 1;
@@ -160,10 +197,10 @@ function closeBore(mesh, fr, r, tStart, t1, hollow) {
 
 // A bore from the edge round a hole (each corner straight along the axis) to
 // a flat end at depth tEnd, joined to the surface the hole is in.
-function boreTo(mesh, loop, fr, local, tEnd) {
+function boreTo(mesh: Mesh, loop: number[], fr: Frame, local: Local, tEnd: number): Mesh {
   const pos = Array.from(mesh.positions), idx = Array.from(mesh.indices);
   // Which way the surface runs round the hole: the bore must run the other way.
-  const used = new Set();
+  const used = new Set<string>();
   for (let f = 0; f < idx.length; f += 3) for (let e = 0; e < 3; e++) used.add(`${idx[f + e]}>${idx[f + ((e + 1) % 3)]}`);
   const forward = used.has(`${loop[0]}>${loop[1]}`);
   const end = loop.map((v) => {

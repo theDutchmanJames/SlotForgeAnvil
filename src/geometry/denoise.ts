@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Smooth scan: takes the grain out of a scanned surface and straightens the
 // ragged rims around openings and cut edges, without rounding creases or
 // shrinking the body. No point moves further than it is allowed to, the
@@ -20,18 +19,39 @@
 import { pairEdges } from './topology.ts';
 import { rayCaster } from './rays.ts';
 import { classifySkins } from './shell.ts';
+import type { Mesh } from './types.ts';
+
+/** What Smooth scan is set to (see the top of this file). */
+export interface ScanSmoothParams {
+  strength?: number;
+  tolerance?: number;
+  rim?: number;
+  edges?: boolean;
+  protect?: boolean;
+}
+export interface ScanSmoothInfo {
+  moved: number;
+  most: number;
+  mean: number;
+  creasePoints: number;
+  refused: number;
+  restored: number;
+}
+export interface ScanSmoothResult extends Mesh {
+  info: ScanSmoothInfo;
+}
 
 const CREASE = Math.cos((30 * Math.PI) / 180);
 // A triangle may turn at most this far from how it faced in the file (75°).
 const TURN = Math.cos((75 * Math.PI) / 180);
 
-export function checkScanSmooth({ strength, tolerance, rim = tolerance }) {
+export function checkScanSmooth({ strength, tolerance, rim = tolerance }: { strength: number; tolerance: number; rim?: number }): void {
   if (!(strength >= 1 && strength <= 10)) throw Error('Choose a strength from 1 to 10.');
   if (!(tolerance > 0) || !Number.isFinite(tolerance)) throw Error('Enter how far the surface may move, above 0.');
   if (!(rim > 0) || !Number.isFinite(rim)) throw Error('Enter how far the rims may move, above 0.');
 }
 
-export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tolerance * 4, edges = true, protect = false }) {
+export function applyScanSmooth(mesh: Mesh, { strength = 4, tolerance = 0.1, rim = tolerance * 4, edges = true, protect = false }: ScanSmoothParams): ScanSmoothResult {
   checkScanSmooth({ strength, tolerance, rim });
   const P0 = mesh.positions,
     P = Float32Array.from(P0),
@@ -61,7 +81,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
   const N = new Float32Array(F * 3),
     A = new Float32Array(F),
     C = new Float32Array(F * 3);
-  const faceNormal = (f, out, o) => {
+  const faceNormal = (f: number, out: Float32Array, o: number) => {
     const a = T[f * 3] * 3, b = T[f * 3 + 1] * 3, c = T[f * 3 + 2] * 3;
     const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
     const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
@@ -89,7 +109,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
   // where it was than allow[v], and no triangle around it turned over.
   const allow = new Float32Array(V).fill(tolerance);
   const n1 = new Float32Array(3);
-  const ok = (v) => {
+  const ok = (v: number) => {
     for (let i = vfStart[v]; i < vfStart[v + 1]; i++) {
       const f = vf[i];
       if (!(A0[f] > 0)) continue;
@@ -99,7 +119,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
     return true;
   };
   let refused = 0;
-  const moveTo = (v, x, y, z) => {
+  const moveTo = (v: number, x: number, y: number, z: number) => {
     let dx = x - P0[v * 3], dy = y - P0[v * 3 + 1], dz = z - P0[v * 3 + 2];
     const d = Math.hypot(dx, dy, dz);
     if (d > allow[v]) {
@@ -168,7 +188,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
     }
   }
   const onCrease = new Uint8Array(V);
-  const chain = [];
+  const chain: number[] = [];
   for (let v = 0; v < V; v++) {
     if (!creaseCount[v]) continue;
     onCrease[v] = 1;
@@ -179,7 +199,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
     const next = new Float32Array(chain.length * 3);
     // Only across the line, never along it: a point sliding along a rim
     // would crowd the triangles beside it.
-    const pass = (factor) => {
+    const pass = (factor: number) => {
       chain.forEach((v, i) => {
         const a = link[v * 2], b = link[v * 2 + 1];
         let dx = (P[a * 3] + P[b * 3]) / 2 - P[v * 3],
@@ -213,7 +233,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
     }
     let front = chain;
     for (const share of [0.7, 0.45 / 0.7, 0.2 / 0.45]) {
-      const sums = new Map();
+      const sums = new Map<number, number[]>();
       for (const v of front)
         for (let i = vfStart[v]; i < vfStart[v + 1]; i++)
           for (let k = 0; k < 3; k++) {
@@ -263,7 +283,7 @@ export function applyScanSmooth(mesh, { strength = 4, tolerance = 0.1, rim = tol
   // check) goes back to where it was.
   let folded = 0;
   for (let round = 0; round < 6; round++) {
-    const back = new Set();
+    const back = new Set<number>();
     for (let f = 0; f < F; f++) {
       if (!(A0[f] > 0)) continue;
       faceNormal(f, n1, 0);

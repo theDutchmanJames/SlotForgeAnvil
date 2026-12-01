@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Make solid: a hollow shell (an outer and an inner skin a wall apart)
 // becomes a solid. The inner skin goes, with anything closed in by the body
 // (seats, a dashboard), and the openings that leaves are closed: windows with
@@ -10,17 +9,43 @@ import { fillLoop } from './fill.ts';
 import { faceFrame, rayCaster, rayCounter, sampleFaces } from './rays.ts';
 import { classifySkins, wallEstimate } from './shell.ts';
 import { boundaryLoops, detachCrowded, loopLength, pairEdges, partsOf, splitTouching } from './topology.ts';
+import type { Mesh } from './types.ts';
+
+/** Which triangles go (faces[f] = 1), the wall found, and how many go. */
+export interface SolidPlan {
+  faces: Uint8Array;
+  wall: number;
+  gone: number;
+}
+/** For the panel: the plan and the share of the model that goes, or what is wrong. */
+export type SolidPreview =
+  | (SolidPlan & { share: number; error?: undefined })
+  | { error: string; faces?: undefined; wall?: undefined; gone?: undefined; share?: undefined };
+/** bottom: a height to cut the underside off flat at, or null to close it at the lowest point of its edge. */
+export interface SolidParams {
+  bottom?: number | null;
+}
+/** What Make solid did: triangles removed, the wall, openings closed, loose pieces taken out from inside. */
+export interface SolidInfo {
+  removed: number;
+  wall: number;
+  closed: number;
+  inside: number;
+}
+export interface SolidResult extends Mesh {
+  info: SolidInfo;
+}
 
 export const NOT_HOLLOW = 'No inner skin found: this model is already solid, or a single surface.';
 
 // Which triangles go (1) and which stay (0), without changing anything.
-export function solidPlan(mesh) {
+export function solidPlan(mesh: Mesh): SolidPlan {
   const { positions, indices } = mesh;
   const cast = rayCaster(positions, indices);
   const b = bounds(positions);
-  const wall = wallEstimate(mesh, cast);
+  const wall: number | null = wallEstimate(mesh, cast);
   if (wall == null || wall >= b.size[2] * 0.2) throw Error(NOT_HOLLOW);
-  const label = classifySkins(mesh, cast);
+  const label: ArrayLike<number> = classifySkins(mesh, cast);
   const faces = new Uint8Array(label.length);
   let gone = 0;
   for (let f = 0; f < label.length; f++)
@@ -33,16 +58,16 @@ export function solidPlan(mesh) {
 }
 
 // For the panel: never throws.
-export function solidPreview(mesh) {
+export function solidPreview(mesh: Mesh): SolidPreview {
   try {
     const { faces, wall, gone } = solidPlan(mesh);
     return { faces, wall, gone, share: gone / faces.length };
   } catch (e) {
-    return { error: e.message };
+    return { error: (e as Error).message };
   }
 }
 
-const loopArea = (p, loop) => {
+const loopArea = (p: ArrayLike<number>, loop: number[]) => {
   const n = [0, 0, 0];
   for (let i = 0; i < loop.length; i++) {
     const a = loop[i] * 3, b = loop[(i + 1) % loop.length] * 3;
@@ -55,13 +80,13 @@ const loopArea = (p, loop) => {
 
 // bottom: a height to cut the underside off flat at, or null to close the
 // underside at the lowest point of its edge.
-export function applySolid(mesh, { bottom = null } = {}) {
+export function applySolid(mesh: Mesh, { bottom = null }: SolidParams = {}): SolidResult {
   if (bottom != null && !Number.isFinite(bottom)) throw Error('Enter the height of the flat bottom.');
   const { faces, wall, gone } = solidPlan(mesh);
   let { positions } = mesh;
-  const keep = [];
+  const keep: number[] = [];
   for (let f = 0; f < faces.length; f++) if (!faces[f]) keep.push(mesh.indices[f * 3], mesh.indices[f * 3 + 1], mesh.indices[f * 3 + 2]);
-  let indices = Uint32Array.from(keep);
+  let indices: Uint32Array = Uint32Array.from(keep);
 
   // Openings that touch at one corner each get their own corner; then drop
   // the scraps the inner skin leaves behind.
@@ -71,33 +96,33 @@ export function applySolid(mesh, { bottom = null } = {}) {
     const t2 = pairEdges(indices, positions.length / 3, positions).twins;
     const { part, sizes } = partsOf(indices.length / 3, t2);
     const biggest = Math.max(...sizes);
-    const kept = [];
+    const kept: number[] = [];
     for (let f = 0; f < part.length; f++)
       if (sizes[part[f]] >= Math.max(4, biggest * 0.002)) kept.push(indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]);
     indices = Uint32Array.from(kept);
   }
 
-  const info = { removed: gone, wall, closed: 0, inside: 0 };
+  const info: SolidInfo = { removed: gone, wall, closed: 0, inside: 0 };
   // The flat bottom: cut the outer skin there first, so the underside's edge
   // runs along that height and its walls drop down to it.
   if (bottom != null) {
     const b = bounds(positions);
     if (bottom >= b.max[2]) throw Error('The flat bottom is above the car: lower it.');
-    if (bottom > b.min[2]) ({ positions, indices } = applySlice({ positions, indices }, { axis: 'z', at: bottom, keep: 'above' }));
+    if (bottom > b.min[2]) ({ positions, indices } = applySlice({ positions, indices }, { axis: 'z', at: bottom, keep: 'above' } as Parameters<typeof applySlice>[1]));
   }
   {
     const diag = Math.hypot(...bounds(positions).size);
     const { twins } = pairEdges(indices, positions.length / 3, positions);
     const loops = boundaryLoops(indices, twins).filter((l) => loopArea(positions, l) > diag * diag * 1e-9);
     if (loops.length) {
-      const edges = new Set();
+      const edges = new Set<number>();
       for (let f = 0; f < indices.length; f += 3)
         for (let k = 0; k < 3; k++) edges.add(edgeKey(indices[f + k], indices[f + ((k + 1) % 3)]));
       const pos = Array.from(positions);
-      const add = [];
+      const add: number[] = [];
       // The underside: a large opening that reaches down to the bottom of the car.
       const zmin = bounds(positions).min[2];
-      const underside = (loop) => loopLength(positions, loop) > diag * 0.04 && loop.some((v) => positions[v * 3 + 2] - zmin < diag * 1e-4);
+      const underside = (loop: number[]) => loopLength(positions, loop) > diag * 0.04 && loop.some((v) => positions[v * 3 + 2] - zmin < diag * 1e-4);
       for (const loop of loops) for (const f of patch(pos, loop, edges, underside(loop))) add.push(...f);
       positions = Float32Array.from(pos);
       indices = detachCrowded(positions, Uint32Array.from([...indices, ...add])).indices;
@@ -108,7 +133,7 @@ export function applySolid(mesh, { bottom = null } = {}) {
         const rest = boundaryLoops(indices, t2);
         if (!rest.length) break;
         const pos2 = Array.from(positions);
-        const more = [];
+        const more: number[] = [];
         for (const loop of rest) for (const f of patch(pos2, loop, edges, false)) more.push(...f);
         positions = Float32Array.from(pos2);
         indices = detachCrowded(positions, Uint32Array.from([...indices, ...more])).indices;
@@ -119,19 +144,19 @@ export function applySolid(mesh, { bottom = null } = {}) {
   return { ...compact(positions, indices), info };
 }
 
-const edgeKey = (a, b) => (a < b ? a * 4194304 + b : b * 4194304 + a);
+const edgeKey = (a: number, b: number) => (a < b ? a * 4194304 + b : b * 4194304 + a);
 
 // Close one opening without laying a patch edge on top of an edge the model
 // already has (a narrow slit would otherwise get a third triangle on an
 // edge). If that happens, fan out from the middle of the opening instead.
-function patch(pos, loop, edges, big) {
+function patch(pos: number[], loop: number[], edges: Set<number>, big: boolean): number[][] {
   const rim = new Set(loop.map((v, i) => edgeKey(v, loop[(i + 1) % loop.length])));
-  const clashes = (faces) =>
+  const clashes = (faces: number[][]) =>
     faces.some((f) => [0, 1, 2].some((k) => {
       const e = edgeKey(f[k], f[(k + 1) % 3]);
       return !rim.has(e) && edges.has(e);
     }));
-  let faces = big && facesDown(pos, loop) ? plinth(pos, loop) : null;
+  let faces: number[][] | null = big && facesDown(pos, loop) ? plinth(pos, loop) : null;
   if (!faces || clashes(faces)) faces = fillLoop(pos, loop, loop.length > 8 ? 'smooth' : 'flat');
   if (clashes(faces)) {
     const c = [0, 0, 0];
@@ -145,7 +170,7 @@ function patch(pos, loop, edges, big) {
 }
 
 // Does the patch for this opening face down (the underside of the car)?
-function facesDown(pos, loop) {
+function facesDown(pos: number[], loop: number[]): boolean {
   const n = [0, 0, 0];
   for (let i = 0; i < loop.length; i++) {
     const a = loop[i] * 3, b = loop[(i + 1) % loop.length] * 3;
@@ -161,7 +186,7 @@ function facesDown(pos, loop) {
 // that edge, and a flat bottom there. A patch spanning the opening would rise
 // into the car round the wheel arches; this never goes inside the body, so a
 // slice later cuts it cleanly.
-function plinth(pos, loop) {
+function plinth(pos: number[], loop: number[]): number[][] | null {
   let z0 = Infinity;
   for (const v of loop) z0 = Math.min(z0, pos[v * 3 + 2]);
   const tol = 1e-4;
@@ -171,8 +196,8 @@ function plinth(pos, loop) {
     pos.push(pos[v * 3], pos[v * 3 + 1], z0);
     return id;
   });
-  const faces = [];
-  const add = (a, b, c) => {
+  const faces: number[][] = [];
+  const add = (a: number, b: number, c: number) => {
     if (a !== b && b !== c && a !== c) faces.push([a, b, c]);
   };
   for (let i = 0; i < loop.length; i++) {
@@ -200,23 +225,23 @@ function plinth(pos, loop) {
 // Earcut leaves out points that lie in a straight line along the outline (the
 // foot of a wall under a wheel arch). Their triangles would leave a crack
 // along the wall: put each left-out point back into the triangle edge it lies on.
-function keepAllPoints(tris, n) {
+function keepAllPoints(tris: number[][], n: number): number[][] {
   const used = new Uint8Array(n);
   for (const t of tris) for (const i of t) used[i] = 1;
   if (used.every(Boolean)) return tris;
   // The points left out between outline points a and b, walking forward.
-  const between = (a, b) => {
-    const out = [];
+  const between = (a: number, b: number): number[] | null => {
+    const out: number[] = [];
     for (let i = (a + 1) % n; i !== b; i = (i + 1) % n) {
       if (used[i]) return null;
       out.push(i);
     }
     return out;
   };
-  const out = [];
+  const out: number[][] = [];
   const queue = tris.map((t) => [...t]);
   while (queue.length) {
-    const t = queue.pop();
+    const t = queue.pop()!;
     let split = false;
     for (let k = 0; k < 3 && !split; k++) {
       const a = t[k], b = t[(k + 1) % 3], o = t[(k + 2) % 3];
@@ -240,20 +265,20 @@ function keepAllPoints(tris, n) {
 // steering wheel) end up inside the solid: take them out. A piece is inside
 // when most rays from it, sideways and upwards, cross the body an odd number
 // of times. Downwards is left out: the underside may still be open.
-const DIRS = [[0.31, 0.17, 0.93], [0.83, -0.41, 0.38], [-0.62, 0.71, 0.33], [-0.27, -0.88, 0.39], [0.97, 0.21, 0.12]];
-function dropInside(positions, indices, info) {
+const DIRS: number[][] = [[0.31, 0.17, 0.93], [0.83, -0.41, 0.38], [-0.62, 0.71, 0.33], [-0.27, -0.88, 0.39], [0.97, 0.21, 0.12]];
+function dropInside(positions: Float32Array, indices: Uint32Array, info: SolidInfo): { indices: Uint32Array } {
   const { twins } = pairEdges(indices, positions.length / 3, positions);
   const { part, sizes } = partsOf(indices.length / 3, twins);
   if (sizes.length < 2) return { indices };
   const main = sizes.indexOf(Math.max(...sizes));
-  const mainTris = [];
-  const byPart = sizes.map(() => []);
+  const mainTris: number[] = [];
+  const byPart = sizes.map((): number[] => []);
   for (let f = 0; f < part.length; f++) {
     if (part[f] === main) mainTris.push(indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]);
     else byPart[part[f]].push(f);
   }
   const count = rayCounter(positions, Uint32Array.from(mainTris));
-  const drop = new Set();
+  const drop = new Set<number>();
   byPart.forEach((faces, p) => {
     if (p === main || !faces.length) return;
     let inside = 0, votes = 0;
@@ -268,12 +293,12 @@ function dropInside(positions, indices, info) {
   });
   if (!drop.size) return { indices };
   info.inside = drop.size;
-  const keep = [];
+  const keep: number[] = [];
   for (let f = 0; f < part.length; f++) if (!drop.has(part[f])) keep.push(indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]);
   return { indices: Uint32Array.from(keep) };
 }
 
-function compact(positions, indices) {
+function compact(positions: Float32Array, indices: Uint32Array): Mesh {
   const map = new Int32Array(positions.length / 3).fill(-1);
   let n = 0;
   for (const v of indices) if (map[v] < 0) map[v] = n++;

@@ -1,26 +1,48 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Symmetrize: keep one side of the car and mirror it over the other, so both
 // sides match exactly. The model is cut on the centre line (Y = at), the side
 // that goes is dropped, and the mirrored copy is joined to the kept side
 // along the cut, so a closed model stays closed. Car frame: +Y right.
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import type { HitPointInfo } from 'three-mesh-bvh';
 import { applySlice, bounds } from './engine.ts';
+import type { Mesh } from './types.ts';
+
+export type SymmetrySide = 'left' | 'right';
+export interface SymmetrizeParams {
+  keep: SymmetrySide;
+  at?: number;
+}
+export interface SymmetrizeResult extends Mesh {
+  info: { kept: SymmetrySide; at: number };
+}
+/** How far the sides differ about one centre line (mm). */
+export interface SymmetryMismatch {
+  mean: number;
+  typical: number;
+  most: number;
+}
+export interface SymmetryReport {
+  best: number;
+  atBest: SymmetryMismatch;
+  atZero: SymmetryMismatch;
+}
 
 // keep: 'left' (Y below the line) or 'right'. at: the centre line.
-export function applySymmetrize(mesh, { keep, at = 0 }) {
+export function applySymmetrize(mesh: Mesh, { keep, at = 0 }: SymmetrizeParams): SymmetrizeResult {
   if (keep !== 'left' && keep !== 'right') throw Error('Choose which side to keep.');
   if (!Number.isFinite(at)) throw Error('Set the centre line.');
-  const half = applySlice(mesh, { axis: 'y', at, keep: keep === 'left' ? 'below' : 'above' });
+  // engine.ts is not typed yet and reads lean and pivot as required: they are not.
+  const half: Mesh = applySlice(mesh, { axis: 'y', at, keep: keep === 'left' ? 'below' : 'above' } as Parameters<typeof applySlice>[1]);
   const P = half.positions, T = half.indices;
   const V = P.length / 3;
   // On the line: the cut, where the two halves join. Those corners are shared.
   const tol = 1e-5 * Math.max(1, Math.abs(at)) + 1e-6;
-  const onLine = (v) => Math.abs(P[v * 3 + 1] - at) <= tol;
+  const onLine = (v: number) => Math.abs(P[v * 3 + 1] - at) <= tol;
   // Corners on the line in the same place are one corner (a file may have
   // two there, which would leave a crack along the join).
   const same = new Int32Array(V);
-  const seen = new Map();
+  const seen = new Map<string, number>();
   for (let v = 0; v < V; v++) {
     same[v] = v;
     if (!onLine(v)) continue;
@@ -40,8 +62,8 @@ export function applySymmetrize(mesh, { keep, at = 0 }) {
     map[v] = pos.length / 3;
     pos.push(P[v * 3], 2 * at - P[v * 3 + 1], P[v * 3 + 2]);
   }
-  const idx = [];
-  const tri = (a, b, c) => {
+  const idx: number[] = [];
+  const tri = (a: number, b: number, c: number) => {
     // A triangle that collapsed to a line goes.
     if (a !== b && b !== c && a !== c) idx.push(a, b, c);
   };
@@ -59,9 +81,9 @@ export function applySymmetrize(mesh, { keep, at = 0 }) {
 // How well the two sides match about the line Y = at: corners of one side,
 // mirrored, against the surface. Returns the typical and the largest
 // difference (mm), from a spread of samples.
-function mismatch(bvh, P, at, samples) {
-  const p = new Vector3(), target = {};
-  const d = [];
+function mismatch(bvh: MeshBVH, P: Float32Array, at: number, samples: readonly number[]): SymmetryMismatch {
+  const p = new Vector3(), target = {} as HitPointInfo;
+  const d: number[] = [];
   for (const v of samples) {
     const hit = bvh.closestPointToPoint(p.set(P[v * 3], 2 * at - P[v * 3 + 1], P[v * 3 + 2]), target);
     if (hit) d.push(hit.distance);
@@ -73,7 +95,7 @@ function mismatch(bvh, P, at, samples) {
 
 // The centre line where the two sides match best, near Y = 0, and how much
 // the sides differ about it and about Y = 0.
-export function symmetryReport(mesh, count = 1500) {
+export function symmetryReport(mesh: Mesh, count = 1500): SymmetryReport {
   const P = mesh.positions;
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(P, 3));
@@ -81,7 +103,7 @@ export function symmetryReport(mesh, count = 1500) {
   const bvh = new MeshBVH(geo);
   const V = P.length / 3;
   const step = Math.max(1, Math.floor(V / count));
-  const samples = [];
+  const samples: number[] = [];
   for (let v = 0; v < V; v += step) samples.push(v);
   const w = bounds(P).size[1];
   // Coarse search over ±5% of the width, then finer round the best.

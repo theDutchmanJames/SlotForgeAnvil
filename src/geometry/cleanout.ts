@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Clean out: everything of a body that is not its outside goes, before
 // Hollow builds the new wall. The car is taken as a solid (the space its
 // outside closes in), shrunk by the wall; what is in that shrunk car, and
@@ -18,10 +17,24 @@ import { bounds } from './bounds.ts';
 import { rayCaster } from './rays.ts';
 import { pairEdges, partsOf } from './topology.ts';
 import { keepTaped } from './tape.ts';
+import type { Tape } from './tape.ts';
+import type { Mesh } from './types.ts';
+
+export interface CleanOutOptions {
+  /** The thickest wall the body gets (mm). */
+  wall: number;
+  /** Grid size (mm); from the body's size when left out. */
+  cell?: number | null;
+  tape?: Tape;
+}
+export interface CleanOutResult {
+  mesh: Mesh;
+  info: { removed: number; cell: number };
+}
 
 // opts: { wall (the thickest wall the body gets), cell (grid size; from the
 // body's size when left out) }. Returns { mesh, info: { removed, cell } }.
-export function cleanOut(mesh, { wall, cell = null, tape = null }) {
+export function cleanOut(mesh: Mesh, { wall, cell = null, tape = null }: CleanOutOptions): CleanOutResult {
   if (!(wall > 0)) throw Error('Enter a wall thickness above 0.');
   const P = mesh.positions, T = mesh.indices;
   const b = bounds(P);
@@ -29,8 +42,8 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
   const pad = 2;
   const o = b.min.map((v) => v - pad * h);
   const [nx, ny, nz] = b.size.map((s) => Math.ceil(s / h) + 2 * pad + 1);
-  const X = (i) => o[0] + i * h, Y = (j) => o[1] + j * h, Z = (k) => o[2] + k * h;
-  const at = (i, j, k) => (k * ny + j) * nx + i;
+  const X = (i: number) => o[0] + i * h, Y = (j: number) => o[1] + j * h, Z = (k: number) => o[2] + k * h;
+  const at = (i: number, j: number, k: number) => (k * ny + j) * nx + i;
   const cast = rayCaster(P, T);
   const far = Math.hypot(...b.size) + 10;
 
@@ -74,7 +87,7 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
         if (!(z < top[j * nx + i])) continue;
         const x = X(i);
         const yl = yLo[k * nx + i], yh = yHi[k * nx + i];
-        const sides = (x > xl) + (x < xh) + (y > yl) + (y < yh);
+        const sides = ((x > xl) as unknown as number) + ((x < xh) as unknown as number) + ((y > yl) as unknown as number) + ((y < yh) as unknown as number);
         if (sides >= 3) {
           inside[at(i, j, k)] = 1;
           count++;
@@ -91,14 +104,14 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
   for (let q = 0; q < N; q++) D[q] = inside[q] ? INF : 0;
   const line = new Float64Array(Math.max(nx, ny, nz)), out = new Float64Array(line.length);
   const v = new Int32Array(line.length + 1), zz = new Float64Array(line.length + 2);
-  const edt1 = (n) => {
+  const edt1 = (n: number) => {
     // Felzenszwalb and Huttenlocher's lower envelope of parabolas.
     let k = 0;
     v[0] = 0;
     zz[0] = -INF;
     zz[1] = INF;
     for (let q = 1; q < n; q++) {
-      let s;
+      let s: number;
       for (;;) {
         const p = v[k];
         s = (line[q] + q * q - (line[p] + p * p)) / (2 * q - 2 * p);
@@ -150,7 +163,7 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
   // mirror) has nothing that deep and stays as it is.
   const keep = Math.max(0.3, 1.5 * h);
   const gone = new Uint8Array(N);
-  const queue = [];
+  const queue: number[] = [];
   for (let q = 0; q < N; q++) if (D[q] > wall + h) (gone[q] = 1), queue.push(q);
   for (let n = 0; n < queue.length; n++) {
     const q = queue[n];
@@ -184,11 +197,11 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
   // through a window opening onto the inside) does not count, nor what
   // follows it until the rows come back out to the outside.
   const step = Math.max(1.5, 3 * h);
-  const outerAbove = (lo, rows, cols, out) => {
+  const outerAbove = (lo: Float32Array, rows: number, cols: number, out: number) => {
     const flag = new Uint8Array(rows * cols);
     for (let c = 0; c < cols; c++) {
       let best = out > 0 ? -Infinity : Infinity; // furthest out so far, from the top down
-      let prev = null, prevOk = false;
+      let prev: number | null = null, prevOk = false;
       for (let k = rows - 1; k >= 0; k--) {
         const v = lo[k * cols + c];
         if (!Number.isFinite(v)) {
@@ -197,7 +210,7 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
           continue;
         }
         if (out > 0 ? v > best : v < best) best = v;
-        const ok = Math.abs(v - best) <= tuck && (Math.abs(v - best) <= step || (prevOk && Math.abs(v - prev) <= step));
+        const ok: boolean = Math.abs(v - best) <= tuck && (Math.abs(v - best) <= step || (prevOk && Math.abs(v - prev!) <= step));
         if (ok) flag[k * cols + c] = 1;
         prev = v;
         prevOk = ok;
@@ -207,14 +220,14 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
   };
   const okYLo = outerAbove(yLo, nz, nx, -1), okYHi = outerAbove(yHi, nz, nx, 1);
   const okXLo = outerAbove(xLo, nz, ny, -1), okXHi = outerAbove(xHi, nz, ny, 1);
-  const lerp = (a, b2, t) => a + (b2 - a) * t;
+  const lerp = (a: number, b2: number, t: number) => a + (b2 - a) * t;
   // > 0 where the body goes.
-  const f = (p) => {
+  const f = (p: ArrayLike<number>) => {
     const fi = (p[0] - o[0]) / h, fj = (p[1] - o[1]) / h, fk = (p[2] - o[2]) / h;
     if (fi < 0 || fj < 0 || fk < 0 || fi > nx - 1.001 || fj > ny - 1.001 || fk > nz - 1.001) return -1;
     const i = Math.floor(fi), j = Math.floor(fj), k = Math.floor(fk);
     const u = fi - i, w = fj - j, s = fk - k;
-    const d = (a, c, e) => D[at(i + a, j + c, k + e)];
+    const d = (a: number, c: number, e: number) => D[at(i + a, j + c, k + e)];
     const depth = lerp(lerp(lerp(d(0, 0, 0), d(1, 0, 0), u), lerp(d(0, 1, 0), d(1, 1, 0), u), w), lerp(lerp(d(0, 0, 1), d(1, 0, 1), u), lerp(d(0, 1, 1), d(1, 1, 1), u), w), s);
     // Straight below the cut-away space: a column counts where all four
     // round the spot reach down here (so the cut stays inside the wall).
@@ -222,7 +235,7 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
     let go = Math.max(depth, r - p[2]);
     // Never the outside seen from a side or an end (see above).
     const ii = Math.round(fi), jj = Math.round(fj), kk = Math.round(fk);
-    const keepIf = (ok, lo, idx, d) => {
+    const keepIf = (ok: Uint8Array, _lo: Float32Array, idx: number, d: number) => {
       if (ok[idx]) go = Math.min(go, d - band);
     };
     keepIf(okYLo, yLo, kk * nx + ii, p[1] - yLo[kk * nx + ii]);
@@ -258,7 +271,7 @@ export function cleanOut(mesh, { wall, cell = null, tape = null }) {
       }
     }
   }
-  const kept = [];
+  const kept: number[] = [];
   for (let t = 0; t < part.length; t++) {
     const p = part[t];
     const offBody = p !== biggest && from[p] === mainOrig;
