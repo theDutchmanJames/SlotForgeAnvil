@@ -5,9 +5,11 @@ const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs'
 const { applyDelete, applyOrient, applyScale, applySlice, bounds, decodeRuns, encodeRuns, guessOrient, meshStats, orientMatrix, replay, runCount }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { encodeSTL, LIMIT, readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+import type { Mesh } from '../src/geometry/types.ts';
+import type { StepParams } from '../src/project.ts';
 
 // A closed box, x 0..sx, y 0..sy, z 0..sz, outward winding.
-function box(sx, sy, sz) {
+function box(sx: number, sy: number, sz: number): Mesh {
   const positions = new Float32Array([
     0, 0, 0, sx, 0, 0, sx, sy, 0, 0, sy, 0,
     0, 0, sz, sx, 0, sz, sx, sy, sz, 0, sy, sz,
@@ -19,7 +21,7 @@ function box(sx, sy, sz) {
   const indices = new Uint32Array(q.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]));
   return { positions, indices };
 }
-const signedVolume = ({ positions: p, indices: t }) => {
+const signedVolume = ({ positions: p, indices: t }: Mesh) => {
   let v = 0;
   for (let f = 0; f < t.length; f += 3) {
     const a = t[f] * 3, b = t[f + 1] * 3, c = t[f + 2] * 3;
@@ -31,7 +33,7 @@ const signedVolume = ({ positions: p, indices: t }) => {
 };
 
 // A binary STL of n separate triangles, laid out in a grid.
-function bigSTL(n) {
+function bigSTL(n: number) {
   const bytes = new Uint8Array(84 + n * 50),
     view = new DataView(bytes.buffer);
   view.setUint32(80, n, true);
@@ -149,7 +151,7 @@ test('test car Main3.stl: import, orient and statistics', { skip: !existsSync(MA
   const guess = guessOrient(mesh);
   assert.equal(guess.up, '+y');
   assert.equal(guess.front[1], 'z');
-  const { mesh: car } = replay(mesh, [{ id: 'o', type: 'orient', enabled: true, params: guess }]);
+  const { mesh: car } = replay(mesh, [{ id: 'o', type: 'orient', enabled: true, params: guess as unknown as StepParams }]);
   const stats = meshStats(car);
   assert.deepEqual(stats.bounds.size.map(Math.round), [189, 88, 58]);
   assert.equal(stats.parts, 1);
@@ -161,7 +163,8 @@ test('test car Main3.stl: import, orient and statistics', { skip: !existsSync(MA
 });
 
 // More test cars from James, never part of Anvil. Each runs only when present.
-const CARS = [
+type Car = { file: string; triangles: number; front: string; up: string; size: number[] } & ({ turn: number } | { turnNear: number });
+const CARS: Car[] = [
   // Already straight; front was guessed backwards before the "nose is lower" rule.
   { file: model('datsun.stl'), triangles: 23082, front: '-y', up: '+z', turn: 0, size: [100, 46, 30] },
   // Straight in the file, nose along +x.
@@ -182,7 +185,7 @@ for (const deg of [14, -14]) {
     const guess = guessOrient(turned);
     assert.equal(guess.front, '+x');
     assert.ok(Math.abs(guess.turn + deg) <= 1, `turn ${guess.turn}`);
-    const { mesh: oriented } = replay(turned, [{ id: 'o', type: 'orient', enabled: true, params: guess }]);
+    const { mesh: oriented } = replay(turned, [{ id: 'o', type: 'orient', enabled: true, params: guess as unknown as StepParams }]);
     const size = bounds(oriented.positions).size;
     assert.ok(Math.abs(size[0] - 141) < 1.5 && Math.abs(size[1] - 61.5) < 1.5, `size ${size.map(Math.round)}`);
   });
@@ -196,7 +199,7 @@ for (const car of CARS) {
     assert.equal(guess.up, car.up);
     if ('turn' in car) assert.equal(guess.turn, car.turn);
     else assert.ok(Math.abs(guess.turn - car.turnNear) <= 1, `turn ${guess.turn}`);
-    const { mesh: oriented } = replay(mesh, [{ id: 'o', type: 'orient', enabled: true, params: guess }]);
+    const { mesh: oriented } = replay(mesh, [{ id: 'o', type: 'orient', enabled: true, params: guess as unknown as StepParams }]);
     assert.deepEqual(bounds(oriented.positions).size.map(Math.round), car.size);
   });
 }
@@ -218,6 +221,6 @@ test('orient turn straightens a box turned in plan', () => {
     p[i + 1] = s * x + c * y;
   }
   const guess = guessOrient({ positions: p, indices: b.indices });
-  const { mesh } = replay({ positions: p, indices: b.indices }, [{ id: 'o', type: 'orient', enabled: true, params: guess }]);
+  const { mesh } = replay({ positions: p, indices: b.indices }, [{ id: 'o', type: 'orient', enabled: true, params: guess as unknown as StepParams }]);
   assert.deepEqual(bounds(mesh.positions).size.map(Math.round), [100, 40, 10]);
 });

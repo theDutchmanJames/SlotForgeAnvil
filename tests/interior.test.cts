@@ -8,7 +8,7 @@ const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside at |y| = 19), open underneath.
 const cockpit = { x0: 30, x1: 70, z: 10 };
-const asMesh = (p) => ({ positions: Float32Array.from(p.positions), indices: Uint32Array.from(p.indices) });
+const asMesh = (p: import('../src/geometry/posts.ts').ArrayMesh) => ({ positions: Float32Array.from(p.positions), indices: Uint32Array.from(p.indices) });
 
 test('tray outline: the inside of the walls less the gap, all along', () => {
   const t = trayOutline(shell(), { ...cockpit, gap: 0.3 });

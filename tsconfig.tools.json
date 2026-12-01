@@ -9,5 +9,5 @@
     "types": ["node"],
     "resolveJsonModule": true
   },
-  "include": ["tests/shapes.cts", "tests/models.cts", "desktop/*.test.cts", "desktop/smoke.cts", "desktop/make-icons.cts", "desktop/build-preload.cts", "scripts/*.cts", "vite.config.ts"]
+  "include": ["tests/*.cts", "desktop/*.test.cts", "desktop/smoke.cts", "desktop/make-icons.cts", "desktop/build-preload.cts", "scripts/*.cts", "vite.config.ts"]
 }

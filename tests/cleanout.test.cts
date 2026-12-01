@@ -13,8 +13,10 @@ const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('.
 const { guessOrient, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+import type { Mesh } from '../src/geometry/types.ts';
+import type { StepParams } from '../src/project.ts';
 
-const moved = (m, [x, y, z]) => {
+const moved = (m: Mesh, [x, y, z]: number[]) => {
   const P = Float32Array.from(m.positions);
   for (let v = 0; v < P.length; v += 3) (P[v] += x), (P[v + 1] += y), (P[v + 2] += z);
   return { positions: P, indices: m.indices };
@@ -63,7 +65,7 @@ test('a body without anything inside it keeps its outside as it is', () => {
 const PORSCHE = model('Porsche 911 Body.stl');
 test('test car Porsche (a scan with closed arches): an empty shell, the arches open', { skip: !existsSync(PORSCHE) }, () => {
   const src = readSTLMesh(readFileSync(PORSCHE));
-  const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) }]).mesh;
+  const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) as unknown as StepParams }]).mesh;
   const out = applyHollow(car, { wall: 1, clean: true });
   const s = meshStats(out);
   assert.equal(s.openEdges, 0);

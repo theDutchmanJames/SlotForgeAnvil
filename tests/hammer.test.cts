@@ -6,6 +6,7 @@ const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') 
 const { applyHammer }: typeof import('../src/geometry/hammer.ts') = require('../src/geometry/hammer.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+import type { Mesh } from '../src/geometry/types.ts';
 
 // A flat 40 × 40 mm sheet of 4 × 4 squares: coarse on purpose.
 function sheet(n = 4, size = 40) {
@@ -18,13 +19,13 @@ function sheet(n = 4, size = 40) {
     }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
 }
-const zAt = (m, x, y) => {
+const zAt = (m: Mesh, x: number, y: number) => {
   let best = Infinity, z = null;
   for (let v = 0; v < m.positions.length / 3; v++) {
     const d = Math.hypot(m.positions[v * 3] - x, m.positions[v * 3 + 1] - y);
     if (d < best) [best, z] = [d, m.positions[v * 3 + 2]];
   }
-  return z;
+  return z!;
 };
 
 test('a blow from behind raises a smooth bump, strongest in the middle', () => {
@@ -32,7 +33,7 @@ test('a blow from behind raises a smooth bump, strongest in the middle', () => {
   assert.ok(Math.abs(zAt(r, 20, 20) - 1) < 1e-6, 'full depth under the head');
   assert.ok(zAt(r, 24, 20) > 0.3 && zAt(r, 24, 20) < 0.9, 'less towards the edge');
   assert.equal(zAt(r, 35, 35), 0, 'nothing beyond the head');
-  assert.ok(r.info.added > 0, 'the coarse sheet was refined where the blow landed');
+  assert.ok(r.info.added! > 0, 'the coarse sheet was refined where the blow landed');
   assert.equal(meshStats(r).faultyEdges, 0);
 });
 
@@ -69,7 +70,7 @@ test('test car Main3: flaring a rear arch, then hollowing', { skip: !existsSync(
   const b = bounds(plain.positions);
   // The body side above the rear arch: the outermost point in a small window there.
   const x0 = b.min[0] + b.size[0] * 0.78;
-  const sideAt = (m) => {
+  const sideAt = (m: Mesh) => {
     let best = -Infinity;
     for (let v = 0; v < m.positions.length / 3; v++) {
       const [x, y, z] = m.positions.subarray(v * 3, v * 3 + 3);

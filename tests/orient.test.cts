@@ -1,4 +1,6 @@
 'use strict';
+import type { Mesh } from '../src/geometry/types.ts';
+import type { Matrix3 } from '../src/geometry/engine.ts';
 // Orient: turn, tilt, lean and mirror, and squaring up a car that lies at an
 // angle in its file.
 const { test }: typeof import('node:test') = require('node:test');
@@ -9,20 +11,20 @@ const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('.
 const { encodeProjectFile, newProject }: typeof import('../src/project.ts') = require('../src/project.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
-function box(sx, sy, sz) {
+function box(sx: number, sy: number, sz: number): Mesh {
   const positions = new Float32Array([0, 0, 0, sx, 0, 0, sx, sy, 0, 0, sy, 0, 0, 0, sz, sx, 0, sz, sx, sy, sz, 0, sy, sz]);
   const q = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
   return { positions, indices: new Uint32Array(q.flatMap(([a, b, c, d]) => [a, b, c, a, c, d])) };
 }
 // The mesh turned by a rotation matrix, as a file that lies crooked.
-function rotated(mesh, R) {
+function rotated(mesh: Mesh, R: Matrix3): Mesh {
   const p = mesh.positions,
     out = new Float32Array(p.length);
   for (let i = 0; i < p.length; i += 3)
     for (let r = 0; r < 3; r++) out[i + r] = R[r][0] * p[i] + R[r][1] * p[i + 1] + R[r][2] * p[i + 2];
   return { positions: out, indices: mesh.indices };
 }
-const signedVolume = ({ positions: p, indices: t }) => {
+const signedVolume = ({ positions: p, indices: t }: Mesh) => {
   let v = 0;
   for (let f = 0; f < t.length; f += 3) {
     const a = t[f] * 3, b = t[f + 1] * 3, c = t[f + 2] * 3;
@@ -30,7 +32,7 @@ const signedVolume = ({ positions: p, indices: t }) => {
   }
   return v / 6;
 };
-const near = (a, b, tol, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) <= tol, `${what}: ${a.map((x) => x.toFixed(2))} vs ${b}`));
+const near = (a: readonly number[], b: readonly number[], tol: number, what: string) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) <= tol, `${what}: ${a.map((x) => x.toFixed(2))} vs ${b}`));
 
 test('turn, tilt and lean go in and come back out of the rotation', () => {
   const a = { turn: 20, tilt: -12.5, lean: 7 };
@@ -41,10 +43,10 @@ test('plus tilt lifts the nose and plus lean lifts the right side', () => {
   const b = box(100, 40, 10);
   const tilted = applyOrient(b, { front: '-x', up: '+z', tilt: 10 });
   // The nose is at low X: its lowest corner is now above the tail's.
-  const lowestAtX = (m, sign) => Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].filter((v) => Math.sign(m.positions[v * 3]) === sign).map((v) => m.positions[v * 3 + 2]));
+  const lowestAtX = (m: Mesh, sign: number) => Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].filter((v) => Math.sign(m.positions[v * 3]) === sign).map((v) => m.positions[v * 3 + 2]));
   assert.ok(lowestAtX(tilted, -1) > lowestAtX(tilted, 1));
   const leaned = applyOrient(b, { front: '-x', up: '+z', lean: 10 });
-  const lowestAtY = (m, sign) => Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].filter((v) => Math.sign(m.positions[v * 3 + 1]) === sign).map((v) => m.positions[v * 3 + 2]));
+  const lowestAtY = (m: Mesh, sign: number) => Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].filter((v) => Math.sign(m.positions[v * 3 + 1]) === sign).map((v) => m.positions[v * 3 + 2]));
   assert.ok(lowestAtY(leaned, 1) > lowestAtY(leaned, -1));
 });
 
@@ -57,7 +59,7 @@ test('a box lying turned, tilted and leaning is squared up', () => {
 test('turning around or rolling over keeps a squared car square', () => {
   const crooked = rotated(box(100, 40, 10), angleMatrix(25, 12, -9));
   const g = guessOrient(crooked);
-  const flip = (s) => (s[0] === '+' ? '-' : '+') + s[1];
+  const flip = (s: string) => (s[0] === '+' ? '-' : '+') + s[1];
   // The same changes the Turn around and Upside down buttons make.
   const around = { ...g, front: flip(g.front), tilt: -g.tilt, lean: -g.lean };
   const over = { ...g, up: flip(g.up), turn: -g.turn, tilt: -g.tilt };
@@ -84,7 +86,7 @@ const MCLAREN = model('McLaren_MP4_12C.stl');
 for (const [name, R] of [
   ['turned, tilted and leaning', angleMatrix(20, 13, 6)],
   ['upside down and tilted', angleMatrix(0, 10, 180)],
-]) {
+] as const) {
   test(`test car McLaren ${name}: the guess stands it straight on its wheels`, { skip: !existsSync(MCLAREN) }, () => {
     const crooked = rotated(readSTLMesh(readFileSync(MCLAREN)), R);
     const guess = guessOrient(crooked);

@@ -9,8 +9,8 @@ const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('.
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A side panel with a round arch: points on a circle, for checking roundness.
-const circle = (cx, cz, r, n = 24) => {
-  const pos = [];
+const circle = (cx: number, cz: number, r: number, n = 24) => {
+  const pos: number[] = [];
   for (let i = 0; i < n; i++) {
     const a = Math.PI * (i / (n - 1));
     pos.push(cx - Math.cos(a) * r, 10, cz + Math.sin(a) * r);

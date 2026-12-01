@@ -23,7 +23,7 @@ for (const car of CARS) {
     // A shorter chassis is reported, by how much.
     const short = fitReport({ ...c, wheelbase: c.wheelbase - 2.5 }, found);
     assert.ok(short.problems.includes('wheelbase'));
-    assert.ok(Math.abs(short.wheelbaseOff - 2.5) < 0.06, `off ${short.wheelbaseOff}`); // the suggestion is rounded to 0.1 mm
+    assert.ok(Math.abs(short.wheelbaseOff! - 2.5) < 0.06, `off ${short.wheelbaseOff}`); // the suggestion is rounded to 0.1 mm
     // Tyres pushed out are reported as sticking out.
     const wide = fitReport({ ...c, rear: { ...c.rear, inOut: c.rear.inOut + 3 } }, found);
     assert.ok(wide.problems.includes('rear-wide'));

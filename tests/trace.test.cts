@@ -10,9 +10,12 @@ const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.ct
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { guessOrient, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+type Vec2 = import('../src/geometry/types.ts').Vec2;
+type Vec3 = import('../src/geometry/types.ts').Vec3;
+type CarWindow = import('../src/geometry/windows.ts').CarWindow;
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0.
-const side = (y, extra = {}) => ({
+const side = (y: number, extra: Partial<CarWindow> = {}): CarWindow => ({
   id: `s${y}`,
   name: 'Side',
   points: [[30, y, 16], [60, y, 16], [60, y, 26], [30, y, 26]],
@@ -22,7 +25,7 @@ const side = (y, extra = {}) => ({
   state: 'open',
   ...extra,
 });
-const near = (p, q, tol) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < tol;
+const near = (p: readonly number[], q: readonly number[], tol: number) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < tol;
 
 test('openings the model came with are found, left and right as one mirrored window', () => {
   const body = applyWindows(shell(), { windows: [side(-20), side(20)], depth: 3, fine: true });
@@ -58,12 +61,12 @@ test('a plain body has no windows to find', () => {
 
 test('an outline from a found edge: corners sharp, points only where needed, dents pointed out', () => {
   // A 20 × 10 rectangle with a small dent in its top edge.
-  const loop = [];
+  const loop: Vec3[] = [];
   for (let x = 0; x < 20; x += 0.25) loop.push([x, 0, 0]);
   for (let y = 0; y < 10; y += 0.25) loop.push([20, y, 0]);
   for (let x = 20; x > 0; x -= 0.25) loop.push([x, 10 - (Math.abs(x - 10) < 1 ? 1 - Math.abs(x - 10) : 0), 0]);
   for (let y = 10; y > 0; y -= 0.25) loop.push([0, y, 0]);
-  const s = simplify(loop, [0, 0, 1], 0.3);
+  const s = simplify(loop, [0, 0, 1], 0.3)!;
   assert.ok(s.corners.filter(Boolean).length >= 4);
   assert.ok(s.points.length < 30, `${s.points.length} points`);
   assert.ok(s.doubt.some((p) => Math.abs(p[0] - 10) < 1.5 && p[1] > 8), `dent at the top: ${JSON.stringify(s.doubt)}`);
@@ -72,7 +75,7 @@ test('an outline from a found edge: corners sharp, points only where needed, den
 const DATSUN = model('datsun.stl');
 test('test car Datsun: its windscreen, both pairs of side windows and its rear window', { skip: !existsSync(DATSUN) }, () => {
   const src = readSTLMesh(readFileSync(DATSUN));
-  const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) }]).mesh;
+  const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) as unknown as import('../src/project.ts').StepParams }]).mesh;
   const likely = traceWindows(car).found.filter((w) => w.likely);
   assert.equal(likely.length, 4, JSON.stringify(likely.map((w) => [w.kind, w.centre])));
   assert.equal(likely.filter((w) => w.mirror).length, 2);
@@ -82,8 +85,8 @@ test('test car Datsun: its windscreen, both pairs of side windows and its rear w
 test('two openings joined through a narrow gap (a scan\'s panel gap) are split apart', async () => {
   const { splitPinches } = await import('../src/geometry/trace.ts');
   // Two 20 × 10 rectangles side by side, run as one loop through a 0.5 mm neck.
-  const loop = [];
-  const line = (a, b) => {
+  const loop: Vec3[] = [];
+  const line = (a: Vec2, b: Vec2) => {
     const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.5);
     for (let i = 0; i < n; i++) loop.push([a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n, 0]);
   };
@@ -98,14 +101,14 @@ test('two openings joined through a narrow gap (a scan\'s panel gap) are split a
 
 test('a windscreen runs across the notch where the rear-view mirror is fixed', () => {
   // 60 × 30, facing up, with a 12 mm wide, 6 mm deep notch in the middle of its top edge.
-  const loop = [];
-  const line = (a, b) => {
+  const loop: Vec3[] = [];
+  const line = (a: Vec2, b: Vec2) => {
     const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.25);
     for (let i = 0; i < n; i++) loop.push([a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n, 0]);
   };
   line([0, 0], [60, 0]); line([60, 0], [60, 30]); line([60, 30], [36, 30]); line([36, 30], [33, 24]);
   line([33, 24], [27, 24]); line([27, 24], [24, 30]); line([24, 30], [0, 30]); line([0, 30], [0, 0]);
-  const s = simplify(loop, [0, 0, 1], 0.3);
+  const s = simplify(loop, [0, 0, 1], 0.3)!;
   assert.ok(s.points.every((p) => !(p[0] > 25 && p[0] < 35 && p[1] < 29)), `no point down in the notch: ${JSON.stringify(s.points)}`);
   assert.ok(s.doubt.some((p) => Math.abs(p[0] - 30) < 4 && p[1] > 28), 'the bridged notch is pointed out');
 });

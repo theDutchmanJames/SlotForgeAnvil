@@ -5,9 +5,10 @@ const { applyPanelLines, applyText, grooves, refine }: typeof import('../src/geo
 const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+import type { Vec2, Vec3 } from '../src/geometry/types.ts';
 
 // An "O": 6 × 8 outside, a 3 × 5 hole. Letter area 48 − 15 = 33 mm².
-const O = [
+const O: Vec2[][] = [
   [[-3, -4], [3, -4], [3, 4], [-3, 4]],
   [[-1.5, -2.5], [-1.5, 2.5], [1.5, 2.5], [1.5, -2.5]],
 ];
@@ -24,8 +25,8 @@ test('refine: finer triangles, still closed and the same shape', () => {
 
 test('text: raised and cut in by its depth over the letter area, the body stays closed', () => {
   const b = box(40, 20, 10, 4);
-  const at = [20.13, 10.07, 10], normal = [0, 0, 1], up = [0, 1, 0];
-  for (const [mode, sign] of [['raise', 1], ['cut', -1]]) {
+  const at: Vec3 = [20.13, 10.07, 10], normal: Vec3 = [0, 0, 1], up: Vec3 = [0, 1, 0];
+  for (const [mode, sign] of [['raise', 1], ['cut', -1]] as const) {
     const out = applyText(b, { texts: [{ at, normal, up, polys: O, mode, depth: 0.5 }] });
     const st = meshStats(out);
     assert.equal(st.openEdges, 0, `${mode}: open`);

@@ -5,9 +5,10 @@ const { applyMounts, prism }: typeof import('../src/geometry/mounts.ts') = requi
 const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+import type { Mesh } from '../src/geometry/types.ts';
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside of the side wall at |y| = 19), open underneath.
-const added = (before, after) => ({
+const added = (before: Mesh, after: Mesh) => ({
   positions: after.positions.slice(before.positions.length),
   indices: after.indices.slice(before.indices.length).map((v) => v - before.positions.length / 3),
 });

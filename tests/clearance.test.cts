@@ -35,7 +35,7 @@ test('clearance: tyres inside the body and the guide under the nose are found', 
   const r = checkClearance(body(), chassis({ guideAhead: 15, front: { diameter: 16, width: 8, inOut: 20 } }), 0, { gap: 0.2 });
   const keys = r.parts.map((p) => p.key).sort();
   assert.deepEqual(keys, ['front-left', 'front-right', 'guide']);
-  const fl = r.parts.find((p) => p.key === 'front-left');
+  const fl = r.parts.find((p) => p.key === 'front-left')!;
   assert.ok(fl.at[1] < 0 && Math.abs(fl.at[0] - 20) < 6, `front left at ${fl.at}`);
   assert.ok(Math.abs(fl.depth - 4.2) < 0.5, `depth ${fl.depth}`);
   assert.ok(r.faces.some(Boolean));

@@ -19,7 +19,7 @@ test('rows keep the order, so a window and its twin sit side by side', () => {
 });
 
 test('one plate: the bucks stand on a plate with vacuum holes beside them, clear of them', () => {
-  const out = onePlate(bucks(), { thick: 2.4, border: 5, gap: 4, hole: 3 });
+  const out = onePlate(bucks(), { thick: 2.4, border: 5, gap: 4, hole: 3 })!;
   assert.equal(out.info.bucks, 5);
   assert.ok(out.info.holes >= 4, `${out.info.holes} holes`);
   const m = out.mesh;
@@ -37,7 +37,7 @@ test('one plate: the bucks stand on a plate with vacuum holes beside them, clear
 });
 
 test('holes keep clear of the bucks and the edge, and spread out', () => {
-  const rects = [[5, 5, 15, 30], [19, 5, 29, 30]];
+  const rects: import('../src/geometry/buckplate.ts').PlateRect[] = [[5, 5, 15, 30], [19, 5, 29, 30]];
   const h = plateHoles(rects, 34, 40, 3);
   assert.ok(h.length >= 2);
   for (const [x, y] of h) {
@@ -49,10 +49,10 @@ test('holes keep clear of the bucks and the edge, and spread out', () => {
 });
 
 test('a plate too big for the vacuum former is a warning; one that fits says so', () => {
-  const small = onePlate(bucks(), { formerW: 40, formerL: 40 });
+  const small = onePlate(bucks(), { formerW: 40, formerL: 40 })!;
   assert.equal(small.info.fits, false);
   assert.match(small.info.warnings[0], /larger than your vacuum former/);
-  const big = onePlate(bucks(), { formerW: 150, formerL: 100 });
+  const big = onePlate(bucks(), { formerW: 150, formerL: 100 })!;
   assert.equal(big.info.fits, true);
   assert.equal(big.info.warnings.length, 0);
   // The rows run as long as the former's longer side allows.

@@ -8,14 +8,14 @@ const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The shell is 100 × 40 × 30 with a 1 mm wall; its nose is the flat face at x = 0.
 // A headlight on it: an oval 8 wide and 5 high round y = 8, z = 12, on both sides.
-const light = (extra = {}) => {
-  const points = Array.from({ length: 8 }, (_, k) => {
+const light = (extra: Partial<import('../src/geometry/windows.ts').CarWindow> = {}): import('../src/geometry/windows.ts').CarWindow => {
+  const points = Array.from({ length: 8 }, (_, k): import('../src/geometry/types.ts').Vec3 => {
     const a = (k * Math.PI) / 4;
     return [0, 8 + 4 * Math.cos(a), 12 + 2.5 * Math.sin(a)];
   });
   return { id: 'h', name: 'Headlight', points, corners: [], normal: [-1, 0, 0], mirror: true, state: 'open', lens: true, ...extra };
 };
-const outlinesOf = (wins) => windowOutlines(wins, 0.25).map((o) => ({ name: o.window.name + (o.mirrored ? ' (mirrored)' : ''), points: o.points, normal: o.normal }));
+const outlinesOf = (wins: import('../src/geometry/windows.ts').CarWindow[]) => windowOutlines(wins, 0.25).map((o) => ({ name: o.window.name + (o.mirrored ? ' (mirrored)' : ''), points: o.points, normal: o.normal }));
 
 test('light lenses: a printed lens and a buck per light, all closed', () => {
   const r = makeLenses(shell(), outlinesOf([light()]), { wall: 1 });
@@ -67,7 +67,7 @@ test('the lens buck sits wall + sheet + allowance inside the body, and prints st
 });
 
 test('a light not on the body is reported and makes no lens; no lights at all is an error', () => {
-  const off = light({ mirror: false, name: 'Stray', points: light().points.map((p) => [p[0], p[1] + 60, p[2]]) });
+  const off = light({ mirror: false, name: 'Stray', points: light().points.map((p): import('../src/geometry/types.ts').Vec3 => [p[0], p[1] + 60, p[2]]) });
   const r = makeLenses(shell(), outlinesOf([light({ mirror: false }), off]), { wall: 1 });
   assert.equal(r.info.lights.length, 1);
   assert.equal(r.info.warnings.length, 1);
@@ -76,7 +76,7 @@ test('a light not on the body is reported and makes no lens; no lights at all is
 });
 
 test('an outline moved out and in keeps its corners in step', () => {
-  const sq = [[0, 0], [10, 0], [10, 10], [0, 10]];
+  const sq: import('../src/geometry/types.ts').Vec2[] = [[0, 0], [10, 0], [10, 10], [0, 10]];
   assert.deepEqual(offsetOutline(sq, 1).map((p) => p.map((x) => Math.round(x * 1000) / 1000)), [[-1, -1], [11, -1], [11, 11], [-1, 11]]);
   assert.deepEqual(offsetOutline([...sq].reverse(), -1).map((p) => p.map((x) => Math.round(x * 1000) / 1000)), [[1, 9], [9, 9], [9, 1], [1, 1]]);
 });

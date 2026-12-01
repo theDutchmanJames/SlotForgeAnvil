@@ -1,4 +1,5 @@
 'use strict';
+import type { Mesh, Vec3 } from '../src/geometry/types.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
@@ -8,21 +9,21 @@ const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('.
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A closed box, subdivided so the wall has corners to work with.
-function box(sx, sy, sz, n = 8) {
-  const pos = [], idx = [], key = new Map();
-  const vert = (x, y, z) => {
+function box(sx: number, sy: number, sz: number, n = 8): Mesh {
+  const pos: number[] = [], idx: number[] = [], key = new Map<string, number>();
+  const vert = (x: number, y: number, z: number) => {
     const k = `${x},${y},${z}`;
     if (!key.has(k)) {
       key.set(k, pos.length / 3);
       pos.push(x, y, z);
     }
-    return key.get(k);
+    return key.get(k)!;
   };
   // Each face as an n×n grid, wound outwards.
-  const face = (o, u, v) => {
+  const face = (o: Vec3, u: Vec3, v: Vec3) => {
     for (let j = 0; j < n; j++)
       for (let i = 0; i < n; i++) {
-        const p = (a, b) => vert(...o.map((x, k) => x + u[k] * a / n + v[k] * b / n));
+        const p = (a: number, b: number) => vert(...(o.map((x, k) => x + u[k] * a / n + v[k] * b / n) as Vec3));
         const a = p(i, j), b = p(i + 1, j), c = p(i + 1, j + 1), d = p(i, j + 1);
         idx.push(a, b, c, a, c, d);
       }
@@ -88,7 +89,7 @@ test('re-walling an existing shell keeps the outside and sets the new wall', () 
   const open = applyFloor(box(100, 40, 30), { mode: 'cut', at: 0.5 });
   const thick = applyHollow(open, { wall: 3 });
   const thin = applyHollow(thick, { wall: 1 });
-  assert.ok(thin.info.oldWall > 2.5 && thin.info.oldWall < 3.5, `old wall ${thin.info.oldWall}`);
+  assert.ok(thin.info.oldWall! > 2.5 && thin.info.oldWall! < 3.5, `old wall ${thin.info.oldWall}`);
   assert.equal(meshStats(thin).openEdges, 0);
   assert.ok(volume(thin) < volume(thick) * 0.5);
   const b1 = bounds(thin.positions), b0 = bounds(thick.positions);
@@ -128,7 +129,7 @@ test('parts thinner than two walls stay solid', () => {
     indices: Uint32Array.from([...body.indices, ...Array.from(wing.indices, (v) => v + off)]),
   };
   const shell = applyHollow(both, { wall: 1 });
-  assert.ok(shell.info.solid > 0);
+  assert.ok(shell.info.solid! > 0);
   const t = wallThickness(shell);
   const onWing = [];
   for (let v = 0; v < shell.positions.length / 6; v++) {

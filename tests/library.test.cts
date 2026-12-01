@@ -1,4 +1,5 @@
 'use strict';
+import type { PostType } from '../src/geometry/posts.ts';
 const { before, test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const initSqlJs: typeof import('sql.js') = require('sql.js');
@@ -48,8 +49,8 @@ test('the library survives being stored and opened again, STL included', () => {
   const again = openLibrary(SQL, bytes);
   const row = listChassis(again)[0];
   assert.equal(row.stlName, 'printed.stl');
-  assert.equal(row.data.stl.flip, true);
-  assert.deepEqual(Array.from(readChassisStl(again, id)), [1, 2, 3, 4, 250]);
+  assert.equal(row.data.stl!.flip, true);
+  assert.deepEqual(Array.from(readChassisStl(again, id)!), [1, 2, 3, 4, 250]);
 });
 
 test('a library from a newer Anvil is refused', () => {
@@ -62,7 +63,7 @@ test('a chassis shared as a file comes back the same', () => {
   const text = encodeChassisFile(chassis, new Uint8Array([9, 8, 7]));
   const back = decodeChassisFile(text);
   assert.equal(back.chassis.wheelbase, 112);
-  assert.deepEqual(Array.from(back.stl), [9, 8, 7]);
+  assert.deepEqual(Array.from(back.stl!), [9, 8, 7]);
   assert.throws(() => decodeChassisFile('{"format":"other"}'), /not an Anvil chassis/);
   assert.throws(() => decodeChassisFile(JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { wheelbase: 1 } })), /damaged/);
 });
@@ -72,7 +73,7 @@ test('own post types are kept in the library, and an old library gets the table'
   const old = new SQL.Database();
   old.run('CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)');
   const db = openLibrary(SQL, old.export());
-  const id = savePostType(db, { name: 'M1.6 post', kind: 'screw', outer: 3.4, hole: 1.3, depth: 5, fillet: 1, stray: 'x' });
+  const id = savePostType(db, { name: 'M1.6 post', kind: 'screw', outer: 3.4, hole: 1.3, depth: 5, fillet: 1, stray: 'x' } as PostType); // deliberately wrong input: a field that is not kept
   const again = openLibrary(SQL, db.export());
   const list = listPostTypes(again);
   assert.equal(list.length, 1);
@@ -90,7 +91,7 @@ test('add-on parts are kept in the library with their file', () => {
   const id = savePart(db, { name: 'Rear wing', fileName: 'wing.stl', bytes, place: { z: 30, scale: 1 } });
   const again = openLibrary(SQL, db.export());
   assert.deepEqual(listParts(again), [{ id, name: 'Rear wing', stlName: 'wing.stl', data: { place: { z: 30, scale: 1 } }, root: '', folder: '' }]);
-  assert.deepEqual(Array.from(readPartStl(again, id)), [1, 2, 3, 4]);
+  assert.deepEqual(Array.from(readPartStl(again, id)!), [1, 2, 3, 4]);
   deletePart(again, id);
   assert.equal(listParts(again).length, 0);
 });

@@ -1,4 +1,6 @@
 'use strict';
+import type { Chassis } from '../src/project.ts';
+import type { LibraryDisk } from '../src/library-sync.ts';
 const { before, test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { createRequire }: typeof import('node:module') = require('node:module');
@@ -9,13 +11,13 @@ const initSqlJs: typeof import('sql.js') = require('sql.js');
 const { addFolder, deleteChassis, encodeChassisFile, listChassis, listFolders, listParts, moveToFolder, openLibrary, renameFolder, saveChassis, savePart }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
 const { pull, push }: typeof import('../src/library-sync.ts') = require('../src/library-sync.ts');
 
-const { LibraryFolders } = createRequire(__filename)('../desktop/library-folders.cts');
+const { LibraryFolders }: import('../desktop/library-folders.cts').LibraryFoldersModule = createRequire(__filename)('../desktop/library-folders.cts');
 // sql.js loads its WebAssembly first (a module-level await before the move to .cts).
 let SQL: import('sql.js').SqlJsStatic;
 before(async () => {
   SQL = await initSqlJs();
 });
-const chassis = (name) => ({ name, frontX: 0, wheelbase: 80, clearance: 1, front: { diameter: 20, width: 8, inOut: 25 }, rear: { diameter: 20, width: 10, inOut: 25 } });
+const chassis = (name: string) => ({ name, frontX: 0, wheelbase: 80, clearance: 1, front: { diameter: 20, width: 8, inOut: 25 }, rear: { diameter: 20, width: 10, inOut: 25 } }) as Chassis; // test data: no deck or guideAhead
 
 // The desktop side, called directly (in the app it is reached through the preload).
 async function setup() {
@@ -24,7 +26,7 @@ async function setup() {
   await L.load();
   mkdirSync(join(base, 'main'));
   await L.setMain(join(base, 'main'));
-  const disk = {
+  const disk: LibraryDisk = {
     scan: () => L.scan(),
     read: (r, p) => L.read(r, p),
     write: (r, p, b, rep) => L.write(r, p, b, rep),

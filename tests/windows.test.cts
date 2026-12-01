@@ -3,15 +3,18 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyFloor, applyHollow, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { applyFloor, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { applyWindows, pillarWarnings, windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+type Vec3 = import('../src/geometry/types.ts').Vec3;
+type Mesh = import('../src/geometry/types.ts').Mesh;
+type CarWindow = import('../src/geometry/windows.ts').CarWindow;
 
 // A side window on the -Y side (it faces -Y).
-const side = (x0 = 30, x1 = 60, extra = {}) => ({
+const side = (x0 = 30, x1 = 60, extra: Partial<CarWindow> = {}): CarWindow => ({
   id: 'w1',
   name: 'Side window',
   points: [[x0, -20, 12], [x1, -20, 12], [x1, -20, 24], [x0, -20, 24]],
@@ -23,7 +26,7 @@ const side = (x0 = 30, x1 = 60, extra = {}) => ({
 });
 
 test('a curve through clicked points passes through them; corners stay sharp', () => {
-  const pts = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]];
+  const pts: Vec3[] = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]];
   const c = sampleClosedCurve(pts, [true, true, true, true], 1);
   for (const p of pts) assert.ok(c.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-9));
   assert.ok(c.every((q) => q[0] >= -1e-9 && q[0] <= 10 + 1e-9), 'straight between corners');
@@ -109,17 +112,17 @@ test('test car Main3: side windows cut cleanly after hollowing', { skip: !exists
   const L = b.size[0], H = b.size[2];
   const xs = [0.42, 0.58].map((k) => b.min[0] + L * k), zs = [0.72, 0.85].map((k) => b.min[2] + H * k);
   const y = sideAt(body, (xs[0] + xs[1]) / 2, (zs[0] + zs[1]) / 2);
-  const w = { id: 'w', name: 'Side', corners: [], normal: [0, -1, 0], mirror: true, open: true, points: [[xs[0], y, zs[0]], [xs[1], y, zs[0]], [xs[1], y, zs[1]], [xs[0], y, zs[1]]].map(([x, , z]) => [x, sideAt(body, x, z), z]) };
+  const w: CarWindow = { id: 'w', name: 'Side', corners: [], normal: [0, -1, 0], mirror: true, open: true, points: [[xs[0], y, zs[0]], [xs[1], y, zs[0]], [xs[1], y, zs[1]], [xs[0], y, zs[1]]].map(([x, , z]): Vec3 => [x, sideAt(body, x, z), z]) };
   const { mesh, results } = replay(src, [...steps, { id: 'w', type: 'windows', enabled: true, params: { windows: [w], depth: 3 } }]);
   assert.equal(results[3].state, 'ok', JSON.stringify(results[3]));
-  assert.equal(results[3].info.cut, 2, JSON.stringify(results[3].info));
+  assert.equal((results[3].info as import('../src/geometry/windows.ts').WindowsInfo).cut, 2, JSON.stringify(results[3].info));
   const s = meshStats(mesh);
   assert.equal(s.openEdges, meshStats(body).openEdges, 'no new open edges');
   assert.equal(s.faultyEdges, 0);
 });
 
 // Where the body's -Y side is at (x, z): the outermost point found nearby.
-function sideAt(mesh, x, z) {
+function sideAt(mesh: Mesh, x: number, z: number) {
   let y = 0;
   const p = mesh.positions;
   for (let i = 0; i < p.length; i += 3) if (Math.abs(p[i] - x) < 1.5 && Math.abs(p[i + 2] - z) < 1.5) y = Math.min(y, p[i + 1]);
@@ -136,8 +139,8 @@ test('test car Datsun: an open window on the headlight in its bowl closes', { sk
     { id: 'o', type: 'orient', enabled: true, params: { front: g.front, up: g.up, turn: 0 } },
     { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
   ]).mesh;
-  const points = [[-38.921, -17.966, 13.776], [-39.175, -17.37, 12.359], [-39.242, -15.953, 11.763], [-39.125, -14.537, 12.359], [-38.921, -13.941, 13.776], [-39.001, -14.537, 15.193], [-39.182, -15.953, 15.789], [-38.984, -17.37, 15.193]];
-  const win = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: true, state: 'open', lens: true };
+  const points: Vec3[] = [[-38.921, -17.966, 13.776], [-39.175, -17.37, 12.359], [-39.242, -15.953, 11.763], [-39.125, -14.537, 12.359], [-38.921, -13.941, 13.776], [-39.001, -14.537, 15.193], [-39.182, -15.953, 15.789], [-38.984, -17.37, 15.193]];
+  const win: CarWindow = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: true, state: 'open', lens: true };
   const out = applyWindows(body, { windows: [win], depth: 3, fine: true });
   assert.deepEqual(out.info.warnings, []);
   assert.equal(out.info.cut, 2);

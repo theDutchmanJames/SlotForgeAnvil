@@ -5,11 +5,13 @@ const { applyLights }: typeof import('../src/geometry/lights.ts') = require('../
 const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+import type { Mesh } from '../src/geometry/types.ts';
+import type { Light } from '../src/geometry/lights.ts';
 
 // The test shell: 100 × 40 × 30, 1 mm wall, open underneath. A light on its
 // front (x = 0), its middle off the grid so no corner lies on the bore.
-const light = (over = {}) => ({ at: [0, 3.13, 15.07], normal: [-1, 0, 0], d: 3, length: 5.5, ...over });
-const look = (m) => rayCaster(m.positions, m.indices)([-5, 3.13, 15.07], [1, 0, 0]) - 5; // from the outside, along the bore
+const light = (over: Partial<Light> = {}): Light => ({ at: [0, 3.13, 15.07], normal: [-1, 0, 0], d: 3, length: 5.5, ...over });
+const look = (m: Mesh) => rayCaster(m.positions, m.indices)([-5, 3.13, 15.07], [1, 0, 0]) - 5; // from the outside, along the bore
 
 test('open light: a bore through the wall with a socket behind, the wall closed round it', () => {
   const s = shell();

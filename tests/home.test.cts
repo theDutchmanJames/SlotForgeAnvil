@@ -1,4 +1,5 @@
 'use strict';
+import type { Project } from '../src/project.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { when, renderHome }: typeof import('../src/home.ts') = require('../src/home.ts');
@@ -14,7 +15,7 @@ test('Home: when a body was changed, in words', () => {
 });
 
 test('Home: the bodies, the last one to carry on with, and finding one', () => {
-  const p = (name, steps) => ({ name, source: { fileName: name + '.stl', bytes: new ArrayBuffer(2e6) }, steps: Array(steps).fill({}), parts: {} });
+  const p = (name: string, steps: number) => ({ name, source: { fileName: name + '.stl', bytes: new ArrayBuffer(2e6) }, steps: Array(steps).fill({}), parts: {} }) as Project; // test data: only what listing reads
   const a = { ...listing('a', p('Porsche <917>', 4)), saved: 2, opened: 9 };
   const b = { ...listing('b', p('Datsun', 2)), saved: 5, opened: 5 };
   assert.equal(a.size, 2e6);

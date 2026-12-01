@@ -9,11 +9,13 @@ const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('.
 const { joinMeshes }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
 const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+import type { Mesh } from '../src/geometry/types.ts';
+import type { Chassis } from '../src/geometry/chassis.ts';
 
 // A slab sx × sy, h high, standing at z0, made of 1 mm cells, with 2 × 2 mm
 // holes centred on the given spots. Moved by at; turned a quarter turn if turn.
-function slab(sx, sy, h, holes, { at = [0, 0, 0], z0 = 0, turn = false } = {}) {
-  const cells = [];
+function slab(sx: number, sy: number, h: number, holes: number[][], { at = [0, 0, 0], z0 = 0, turn = false }: { at?: number[]; z0?: number; turn?: boolean } = {}) {
+  const cells: Mesh[] = [];
   for (let j = 0; j < sy; j++)
     for (let i = 0; i < sx; i++) {
       const cx = i + 0.5, cy = j + 0.5;
@@ -100,7 +102,7 @@ test('a part turns with the chassis exactly as the chassis turns', () => {
 
 // Peter's chassis and its parts, where the test models are.
 const peter = model("Peter's Chassis.stl");
-const read = (f) => {
+const read = (f: string) => {
   const b = readFileSync(f);
   return readSTLMesh(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 };
@@ -108,7 +110,7 @@ test("Peter's posts and motor bracket fit his chassis", { skip: !existsSync(pete
   const raw = read(peter);
   const o = guessOrient(raw);
   const ch = applyOrient(raw, o), shift = orientShift(raw, o);
-  const fit = (name) => fitPart(ch, applyOrientAt(read(model(name)), o, shift)).fits[0];
+  const fit = (name: string) => fitPart(ch, applyOrientAt(read(model(name)), o, shift)).fits[0];
   const p1 = fit('pillar_1.stl'), p2 = fit('pillar_2.stl'), br = fit('Bracket.stl');
   assert.equal(p1.matched, 4);
   assert.equal(p2.matched, 4);
@@ -121,6 +123,6 @@ test("Peter's posts and motor bracket fit his chassis", { skip: !existsSync(pete
 test('parts travel with a chassis shared as a file', async () => {
   const { encodeChassisFile, decodeChassisFile } = await import('../src/library-db.ts');
   const c = { name: 'Test', wheelbase: 60, clearance: 1, frontX: 0, front: { diameter: 20, width: 8, inOut: 25 }, rear: { diameter: 20, width: 10, inOut: 25 }, stl: { fileName: 'c.stl', flip: false }, parts: [{ id: 'p1', name: 'Bracket', fileName: 'Bracket.stl', stl: 'AAAA', on: false, mount: false, fit: { turn: 0, x: 1, y: 2, z: 3, matched: 2, of: 2 }, fits: 3, fitNo: 1 }] };
-  const back = decodeChassisFile(encodeChassisFile(c, new Uint8Array([1, 2, 3]))).chassis;
+  const back = decodeChassisFile(encodeChassisFile(c as Chassis, new Uint8Array([1, 2, 3]))).chassis;
   assert.deepEqual(back.parts, c.parts);
 });

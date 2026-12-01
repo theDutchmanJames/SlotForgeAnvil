@@ -1,4 +1,6 @@
 'use strict';
+import type { Mesh } from '../src/geometry/types.ts';
+import type { Step, Chassis } from '../src/project.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { replay, bounds }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
@@ -13,13 +15,13 @@ const source = () => {
   return b;
 };
 const type = { id: 'screw', name: 'M2', kind: 'screw', outer: 4, hole: 1.6, depth: 6, fillet: 1.2 };
-const steps = [
+const steps: Step[] = [
   { id: 'o', type: 'orient', enabled: true, params: { front: '-x', up: '+z', turn: 0 } },
   { id: 'f', type: 'floor', enabled: true, params: { mode: 'cut', at: 2 } },
   { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
   { id: 'p', type: 'posts', enabled: true, params: { posts: [{ x: 0, y: 0 }], type, base: 3, length: 0 } },
 ];
-const median = (a) => {
+const median = (a: ArrayLike<number>) => {
   const s = Array.from(a).filter(Number.isFinite).sort((x, y) => x - y);
   return s[Math.floor(s.length / 2)];
 };
@@ -48,7 +50,7 @@ test('variant at another scale: the body grows, the wall and the posts stay thei
   const w1 = median(wallThickness(plain)), w2 = median(wallThickness(big));
   assert.ok(Math.abs(w1 - 1) < 0.1 && Math.abs(w2 - 1) < 0.1, `wall ${w1} and ${w2}`);
   // The post: 4 mm round in both (its piece: the corners near its spot, low down).
-  const postWidth = (m, x) => {
+  const postWidth = (m: Mesh, x: number) => {
     let lo = Infinity, hi = -Infinity;
     for (let i = 0; i < m.positions.length; i += 3) {
       const [px, py, pz] = [m.positions[i], m.positions[i + 1], m.positions[i + 2]];
@@ -61,7 +63,7 @@ test('variant at another scale: the body grows, the wall and the posts stay thei
 });
 
 test('variant chassis: grown with the body', () => {
-  const c = { frontX: 10, wheelbase: 40, clearance: 1, deck: 3, guideAhead: 8, front: { diameter: 16, width: 8, inOut: 12 }, rear: { diameter: 16, width: 8, inOut: 12 } };
+  const c = { frontX: 10, wheelbase: 40, clearance: 1, deck: 3, guideAhead: 8, front: { diameter: 16, width: 8, inOut: 12 }, rear: { diameter: 16, width: 8, inOut: 12 } } as Chassis; // only what variantChassis reads
   const g = variantChassis(c, 1.5);
   assert.equal(g.wheelbase, 60);
   assert.equal(g.front.diameter, 24);

@@ -5,6 +5,7 @@ const { applyDelete, applySlice, bounds, encodeRuns, meshStats, replay }: typeof
 const { applyAddPart, applySmooth, partPieces }: typeof import('../src/geometry/finish.ts') = require('../src/geometry/finish.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+import type { Mesh } from '../src/geometry/types.ts';
 
 // A closed box with a dent pushed into the middle of its top.
 function bumpy() {
@@ -19,7 +20,7 @@ function bumpy() {
 test('smoothing a brushed spot flattens a bump, keeps the edges and the rest', () => {
   const m = bumpy();
   const out = applySmooth(m, { strokes: [{ at: [20, 20, 20], radius: 8 }], strength: 5 });
-  const top = (mesh) => Math.max(...Array.from(mesh.positions).filter((_, i) => i % 3 === 2));
+  const top = (mesh: Mesh) => Math.max(...Array.from(mesh.positions).filter((_, i) => i % 3 === 2));
   assert.ok(top(out) < 20.45, `bump down to ${top(out)}`);
   const b0 = bounds(m.positions), b1 = bounds(out.positions);
   assert.ok(Math.abs(b1.size[0] - b0.size[0]) < 1e-6 && Math.abs(b1.min[2] - b0.min[2]) < 1e-6, 'box edges stay');
@@ -51,7 +52,7 @@ test('delete and patch closes only the new opening', () => {
   const open = applyDelete(b, { faces: encodeRuns(faces) });
   assert.ok(meshStats(open).openEdges > 0);
   const patched = applyDelete(b, { faces: encodeRuns(faces), patch: 'smooth' });
-  assert.ok(patched.info.patched >= 1);
+  assert.ok(patched.info!.patched >= 1);
   const s = meshStats(patched);
   assert.equal(s.openEdges, 0);
   assert.equal(s.faultyEdges, 0);
@@ -82,7 +83,7 @@ test('slice at an angle: the cut slopes as asked and caps closed', () => {
   const P = low.positions;
   for (let i = 0; i < P.length; i += 3) assert.ok(P[i + 2] <= 10 + t * (P[i] - 20) + 1e-4, 'nothing above the sloped cut');
   // Higher at the back (high X) than at the front.
-  const topAt = (x0) => Math.max(...Array.from({ length: P.length / 3 }, (_, v) => v).filter((v) => Math.abs(P[v * 3] - x0) < 1e-4).map((v) => P[v * 3 + 2]));
+  const topAt = (x0: number) => Math.max(...Array.from({ length: P.length / 3 }, (_, v) => v).filter((v) => Math.abs(P[v * 3] - x0) < 1e-4).map((v) => P[v * 3 + 2]));
   assert.ok(Math.abs(topAt(40) - (10 + 20 * t)) < 1e-3 && Math.abs(topAt(0) - (10 - 20 * t)) < 1e-3);
   const st = meshStats(low);
   assert.equal(st.openEdges, 0);

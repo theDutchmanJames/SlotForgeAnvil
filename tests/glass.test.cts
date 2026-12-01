@@ -7,11 +7,17 @@ const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../sr
 const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
 const { applyWindows, glassFor, insetOutline }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+type Mesh = import('../src/geometry/types.ts').Mesh;
+type CarWindow = import('../src/geometry/windows.ts').CarWindow;
+type GlassKind = import('../src/geometry/lenses.ts').GlassKind;
+type LensGlass = import('../src/geometry/lenses.ts').LensGlass;
+type BuckParams = import('../src/geometry/buck.ts').BuckParams;
+type BuckOutline = import('../src/geometry/buck.ts').BuckOutline;
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0; a side
 // window 30 × 12 on its -Y side.
 const body = shell();
-const side = (extra = {}) => ({
+const side = (extra: Partial<CarWindow> = {}): CarWindow => ({
   id: 'w',
   name: 'Side window',
   points: [[30, -20, 10], [60, -20, 10], [60, -20, 22], [30, -20, 22]],
@@ -24,9 +30,9 @@ const side = (extra = {}) => ({
 const glass = { glassThick: 1, overlap: 1.5, minWall: 0.6 };
 // Along +Y from outside the -Y side at x, z: how far in the first surface
 // is, and how thick the wall there is (or null: through the opening).
-function probe(mesh) {
+function probe(mesh: Mesh) {
   const cast = rayCaster(mesh.positions, mesh.indices);
-  return (x, z) => {
+  return (x: number, z: number) => {
     const a = cast([x, -40, z], [0, 1, 0]);
     if (!(a < 20 + 5)) return null;
     const b = cast([x, -40 + a + 1e-3, z], [0, 1, 0]);
@@ -46,7 +52,7 @@ test('glass inside: the opening is the outline, as before', () => {
   const at = probe(applyWindows(body, { windows: [side()], depth: 3, fine: true, ...glass }));
   assert.equal(at(45, 16), null);
   assert.equal(at(45, 10.5), null, 'open right up to the outline');
-  assert.ok(Math.abs(at(45, 9).sunk) < 1e-3);
+  assert.ok(Math.abs(at(45, 9)!.sunk) < 1e-3);
 });
 
 test('glass on top: the opening is the overlap smaller, the body round it untouched', () => {
@@ -72,9 +78,9 @@ test('glass flush: a rebate as deep as the glass, the wall behind it never thinn
     assert.ok(r.wall >= 0.6 - 0.02, `wall behind ${r.wall}`);
   }
   // Outside the outline the body is as it was.
-  assert.ok(Math.abs(at(45, 9).sunk) < 1e-3);
-  assert.ok(Math.abs(at(25, 16).sunk) < 1e-3);
-  assert.ok(Math.abs(at(20, 16).wall - 1) < 0.02, 'the wall away from the window stays as it was');
+  assert.ok(Math.abs(at(45, 9)!.sunk) < 1e-3);
+  assert.ok(Math.abs(at(25, 16)!.sunk) < 1e-3);
+  assert.ok(Math.abs(at(20, 16)!.wall - 1) < 0.02, 'the wall away from the window stays as it was');
   const s = meshStats(out);
   assert.equal(s.openEdges, 0);
   assert.equal(s.faultyEdges, 0);
@@ -84,7 +90,7 @@ test('glass flush: a rebate as deep as the glass, the wall behind it never thinn
 
 test('glass set in and set back: the rebate is the glass plus its set-back deep', () => {
   const out = applyWindows(body, { windows: [side({ glass: 'setin', depth: 0.3, thick: 0.8 })], depth: 3, fine: true, ...glass });
-  const r = probe(out)(45, 10.7);
+  const r = probe(out)(45, 10.7)!;
   assert.ok(Math.abs(r.sunk - 1.1) < 0.02, `seat depth ${r.sunk}`);
   assert.ok(r.wall >= 0.6 - 0.02);
   assert.equal(meshStats(out).openEdges, 0);
@@ -118,7 +124,7 @@ test('clear parts follow where the glass sits: their face and back on the body, 
   const { makeLenses } = await import('../src/geometry/lenses.ts');
   const { windowOutlines } = await import('../src/geometry/windows.ts');
   const { bounds } = await import('../src/geometry/engine.ts');
-  const part = (kind, extra = {}) => {
+  const part = (kind: GlassKind, extra: Partial<LensGlass> = {}) => {
     const g = { kind, thick: 1, depth: 0, overlap: 1.5, minWall: 0.6, ...extra };
     const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: g }));
     const r = makeLenses(body, ol, { wall: 1, clearance: 0.1 });
@@ -129,7 +135,7 @@ test('clear parts follow where the glass sits: their face and back on the body, 
     assert.equal(s.parts, 1);
     return { b: bounds(r.car.lenses.positions), r };
   };
-  const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.02, `${msg}: ${a} not ${b}`);
+  const near = (a: number, b: number, msg: string) => assert.ok(Math.abs(a - b) < 0.02, `${msg}: ${a} not ${b}`);
   // Flush: face level with the body (y = -20), back on the rebate floor, the clearance smaller.
   let { b, r } = part('flush');
   near(b.min[1], -20, 'flush face');
@@ -151,7 +157,7 @@ test('clear parts follow where the glass sits: their face and back on the body, 
 });
 
 // The roof of the shell (z = 30) with a window drawn on it, facing up.
-const roofWindow = (extra = {}) => ({
+const roofWindow = (extra: Partial<CarWindow> = {}): CarWindow => ({
   id: 'r',
   name: 'Roof window',
   points: [[35, -10, 30], [65, -10, 30], [65, 10, 30], [35, 10, 30]],
@@ -161,10 +167,10 @@ const roofWindow = (extra = {}) => ({
   state: 'open',
   ...extra,
 });
-const buckOpts = (outlines, extra = {}) => ({ wall: 1, sheet: 0.5, allowance: 0.1, trim: { front: 20, rear: 20 }, outlines, posts: [], ...extra });
-const heightOf = (mesh) => {
+const buckOpts = (outlines: readonly BuckOutline[], extra: Partial<BuckParams> = {}): BuckParams => ({ wall: 1, sheet: 0.5, allowance: 0.1, trim: { front: 20, rear: 20 }, outlines, posts: [], ...extra });
+const heightOf = (mesh: Mesh) => {
   const cast = rayCaster(mesh.positions, mesh.indices);
-  return (x, y) => 100 - cast([x, y, 100], [0, 0, -1]);
+  return (x: number, y: number) => 100 - cast([x, y, 100], [0, 0, -1]);
 };
 
 test('the glazing buck spans an opening the model came with, instead of dropping into it', async () => {
@@ -202,7 +208,7 @@ test('window marks on the glazing buck: raised areas stand proud, a groove runs 
 test('a buck per window: its surface where the formed pane fits the glass', async () => {
   const { makeWindowBucks } = await import('../src/geometry/lenses.ts');
   const { windowOutlines } = await import('../src/geometry/windows.ts');
-  const surface = (kind, depth = 0) => {
+  const surface = (kind: GlassKind, depth = 0) => {
     const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind, thick: 1, depth, overlap: 1.5 } }));
     const r = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1 });
     assert.deepEqual(r.info.warnings, []);
@@ -247,7 +253,7 @@ test('an open car: with Span the model\'s openings off, the buck does not roof o
 
 test('cutting a window keeps small parts the model has elsewhere', async () => {
   const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = await import('./shapes.cts');
+  const { box } = (await import('./shapes.cts')) as unknown as import('./shapes.cts').ShapesModule;
   // A 2 mm "antenna" block of its own on the roof, a long way from the window.
   const ant = box(2, 2, 2, 1);
   for (let v = 0; v < ant.positions.length; v += 3) (ant.positions[v] += 10), (ant.positions[v + 2] += 31);
@@ -275,8 +281,8 @@ test('wall thickness at a window\'s rim reads the wall, not a corner cut short',
 test('Check tells pieces laid out side by side from parts that overlap', async () => {
   const { checkModel } = await import('../src/geometry/repair.ts');
   const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = await import('./shapes.cts');
-  const at = (m, x) => ({ positions: Float32Array.from(m.positions, (v, i) => (i % 3 === 0 ? v + x : v)), indices: m.indices });
+  const { box } = (await import('./shapes.cts')) as unknown as import('./shapes.cts').ShapesModule;
+  const at = (m: Mesh, x: number) => ({ positions: Float32Array.from(m.positions, (v, i) => (i % 3 === 0 ? v + x : v)), indices: m.indices });
   const b = box(10, 10, 2, 4);
   assert.equal(checkModel(joinMeshes([b, at(b, 14), at(b, 28)])).overlap, false);
   assert.equal(checkModel(joinMeshes([b, at(b, 5), at(b, 28)])).overlap, true);
@@ -286,7 +292,7 @@ test('a clear part\'s lip is narrower where it would run into the body behind th
   const { makeLenses } = await import('../src/geometry/lenses.ts');
   const { windowOutlines } = await import('../src/geometry/windows.ts');
   const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = await import('./shapes.cts');
+  const { box } = (await import('./shapes.cts')) as unknown as import('./shapes.cts').ShapesModule;
   // A rib inside, against the wall just below the window, where the lip goes.
   const rib = box(30, 2, 3, 4);
   for (let v = 0; v < rib.positions.length; v += 3) (rib.positions[v] += 30), (rib.positions[v + 1] += -19 + 0.15), (rib.positions[v + 2] += 6.5);
@@ -305,7 +311,7 @@ test('a buck per window: a window facing up stands as on the car, with the surfa
   assert.equal(standsUpright([0.7, 0, 0.7]), true, 'a raked windscreen');
   assert.equal(standsUpright([0, -0.8, 0.6]), false, 'a side window leaning in');
   assert.equal(standsUpright([0, -1, 0]), false);
-  const ol = windowOutlines([roofWindow()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind: 'top', thick: 1, depth: 0, overlap: 0 } }));
+  const ol = windowOutlines([roofWindow()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind: 'top' as const, thick: 1, depth: 0, overlap: 0 } }));
   const r = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1, upright: true, step: 2, guide: 0.1 });
   assert.deepEqual(r.info.warnings, []);
   assert.equal(r.info.windows[0].upright, true);
@@ -331,7 +337,7 @@ test('guide lines stay on the surface: broken where they would leave it or drop 
   assert.equal(whole[0].closed, true);
   assert.equal(whole[0].points.length, 80);
   // Off the surface along the far side: one open run round the other three sides.
-  const off = surfaceRuns(square, () => 5, (x, y) => y < 9.9, 0.5);
+  const off = surfaceRuns(square, () => 5, (_x, y) => y < 9.9, 0.5);
   assert.equal(off.length, 1);
   assert.equal(off[0].closed, false);
   assert.ok(off[0].points.every(([, y]) => y < 9.9));

@@ -29,10 +29,10 @@ test('undo and redo restore the steps', () => {
   let p = newProject('a.stl', bytes, { front: '+x', up: '+z' });
   h.push(snapshot(p));
   p.steps.push({ id: 'y', type: 'scale', enabled: true, params: { factor: 2 } });
-  p = restore(p, h.undo(snapshot(p)));
+  p = restore(p, h.undo(snapshot(p))!);
   assert.equal(p.steps.length, 1);
   assert.ok(h.canRedo);
-  p = restore(p, h.redo(snapshot(p)));
+  p = restore(p, h.redo(snapshot(p))!);
   assert.equal(p.steps.length, 2);
   assert.equal(p.source.bytes, bytes, 'the imported file is never copied by undo');
 });

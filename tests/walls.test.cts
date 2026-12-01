@@ -92,12 +92,12 @@ test('closing a cut with a small outline inside that runs its own way round (not
   // Open-topped tubes ending at z = 10: an outer wall, a hole in it (turned
   // round, as a hollow's inner skin), and a small island running the outer's
   // way, as where a hollowed body's skins pass through each other.
-  const pos = [], idx = [];
-  const tube = (x0, y0, x1, y1, flip) => {
+  const pos: number[] = [], idx: number[] = [];
+  const tube = (x0: number, y0: number, x1: number, y1: number, flip: boolean) => {
     const ring = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
     const b = pos.length / 3;
     for (const z of [0, 10]) for (const [x, y] of ring) pos.push(x, y, z);
-    const tri = (p, q, r) => (flip ? idx.push(p, r, q) : idx.push(p, q, r));
+    const tri = (p: number, q: number, r: number) => (flip ? idx.push(p, r, q) : idx.push(p, q, r));
     for (let i = 0; i < 4; i++) {
       const j = (i + 1) % 4;
       tri(b + i, b + j, b + 4 + j);

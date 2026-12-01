@@ -30,7 +30,8 @@ test('the buck sits wall + sheet + allowance inside the body, from the trim line
 
 test('guide lines, posts through the insert and a short glue margin are reported', () => {
   const body = shell();
-  const w = { id: 'w', name: 'Side', points: [[30, -20, 12], [60, -20, 12], [60, -20, 24], [30, -20, 24]], corners: [1, 1, 1, 1], normal: [0, -1, 0], mirror: true };
+  // corners as 1s, as an old saved window might have them (read as truthy).
+  const w: import('../src/geometry/windows.ts').CarWindow = { id: 'w', name: 'Side', points: [[30, -20, 12], [60, -20, 12], [60, -20, 24], [30, -20, 24]], corners: [1, 1, 1, 1] as unknown as boolean[], normal: [0, -1, 0], mirror: true };
   const outlines = windowOutlines([w]).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal }));
   const { mesh, info } = makeBuck(body, { ...opts, guide: 0.15, margin: 3, trim: { front: 14, rear: 14 }, outlines, posts: [{ x: 50, y: 0 }, { x: 150, y: 0 }] });
   assert.ok(info.guides >= 3, `trim line and two windows: ${info.guides}`);

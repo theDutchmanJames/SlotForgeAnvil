@@ -76,5 +76,5 @@ test('make solid: a loose piece inside the body (a seat) is taken out', () => {
 test('make solid: a model that is already solid is left alone', () => {
   const b = box(100, 40, 30, 8);
   assert.throws(() => applySolid(b), /No inner skin/);
-  assert.match(solidPreview(b).error, /No inner skin/);
+  assert.match(solidPreview(b).error!, /No inner skin/);
 });

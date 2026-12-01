@@ -1,4 +1,6 @@
 'use strict';
+import type { Mesh, Vec3 } from '../src/geometry/types.ts';
+import type { PostType } from '../src/geometry/posts.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
@@ -8,20 +10,20 @@ const { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve }:
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
-function box(sx, sy, sz, n = 8) {
-  const pos = [], idx = [], key = new Map();
-  const vert = (x, y, z) => {
+function box(sx: number, sy: number, sz: number, n = 8): Mesh {
+  const pos: number[] = [], idx: number[] = [], key = new Map<string, number>();
+  const vert = (x: number, y: number, z: number) => {
     const k = `${x},${y},${z}`;
     if (!key.has(k)) {
       key.set(k, pos.length / 3);
       pos.push(x, y, z);
     }
-    return key.get(k);
+    return key.get(k)!;
   };
-  const face = (o, u, v) => {
+  const face = (o: Vec3, u: Vec3, v: Vec3) => {
     for (let j = 0; j < n; j++)
       for (let i = 0; i < n; i++) {
-        const p = (a, b) => vert(...o.map((x, k) => x + (u[k] * a) / n + (v[k] * b) / n));
+        const p = (a: number, b: number) => vert(...(o.map((x, k) => x + (u[k] * a) / n + (v[k] * b) / n) as Vec3));
         const a = p(i, j), b = p(i + 1, j), c = p(i + 1, j + 1), d = p(i, j + 1);
         idx.push(a, b, c, a, c, d);
       }
@@ -41,7 +43,7 @@ const shell = () => {
   return applyHollow(applyFloor(b, { mode: 'cut', at: 0.5 }), { wall: 1 });
 };
 // Only the post: the faces added after the body.
-const postPart = (body, out) => ({
+const postPart = (body: Mesh, out: Mesh) => ({
   positions: out.positions.slice(body.positions.length),
   indices: Uint32Array.from(out.indices.slice(body.indices.length), (v) => v - body.positions.length / 3),
 });
@@ -97,7 +99,7 @@ test('posts warn when there is nothing above them or when too short', () => {
   assert.equal(out.info.made, 1);
   assert.ok(out.info.warnings.some((w) => w.startsWith('No body above')));
   assert.ok(out.info.warnings.some((w) => w.includes('too short')));
-  assert.throws(() => applyPosts(body, { posts: [], type: { outer: 2, hole: 3 } }));
+  assert.throws(() => applyPosts(body, { posts: [], type: { outer: 2, hole: 3 } as unknown as PostType })); // deliberately wrong input
 });
 
 test('loose post and fit test piece are closed solids', () => {
@@ -123,7 +125,7 @@ test('test car Main3: two posts under the roof after hollowing', { skip: !exists
   const posts = [x1, x2].map((x) => ({ x, y: 0, base: 3 }));
   const { mesh, results } = replay(src, [...steps, { id: 'p', type: 'posts', enabled: true, params: { posts, type: POST_TYPES.screw } }]);
   assert.equal(results[3].state, 'ok', JSON.stringify(results[3]));
-  assert.equal(results[3].info.made, 2, JSON.stringify(results[3].info));
+  assert.equal((results[3].info as { made: number }).made, 2, JSON.stringify(results[3].info));
   const top = bounds(mesh.positions).max[2];
   assert.ok(Math.abs(top - b.max[2]) < 1e-4, 'nothing pokes out of the roof');
 });
