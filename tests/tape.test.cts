@@ -1,11 +1,12 @@
+'use strict';
 // Masking tape: what lies under a taped spot is left alone by the tools after it.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyDelete, encodeRuns, replay } from '../src/geometry/engine.ts';
-import { applyArchCut } from '../src/geometry/arches.ts';
-import { applyWindows } from '../src/geometry/windows.ts';
-import { holdTaped, keepTaped, tapeField, tapedCorners } from '../src/geometry/tape.ts';
-import { box, shell } from './shapes.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyDelete, encodeRuns, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyArchCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
+const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { holdTaped, keepTaped, tapeField, tapedCorners }: typeof import('../src/geometry/tape.ts') = require('../src/geometry/tape.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 const near = (mesh, at, r) => {
   let n = 0;

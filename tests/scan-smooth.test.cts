@@ -1,12 +1,13 @@
+'use strict';
 // Smooth scan: grain out, ragged edges straight, creases sharp, nothing
 // moved further than allowed, nothing folded.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { applyScanSmooth, checkScanSmooth } from '../src/geometry/denoise.ts';
-import { meshStats } from '../src/geometry/engine.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { applyScanSmooth, checkScanSmooth }: typeof import('../src/geometry/denoise.ts') = require('../src/geometry/denoise.ts');
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A closed cube of side s, each face an n × n grid of squares.
 function gridCube(n, s) {

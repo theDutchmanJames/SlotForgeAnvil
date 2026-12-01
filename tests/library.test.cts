@@ -1,18 +1,14 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import initSqlJs from 'sql.js';
-import {
-  decodeChassisFile,
-  deleteChassis,
-  encodeChassisFile,
-  listChassis,
-  openLibrary,
-  readChassisStl,
-  renameChassis,
-  saveChassis,
-} from '../src/library-db.ts';
+'use strict';
+const { before, test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const initSqlJs: typeof import('sql.js') = require('sql.js');
+const { decodeChassisFile, deleteChassis, encodeChassisFile, listChassis, openLibrary, readChassisStl, renameChassis, saveChassis }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
 
-const SQL = await initSqlJs();
+// sql.js loads its WebAssembly first (a module-level await before the move to .cts).
+let SQL: import('sql.js').SqlJsStatic;
+before(async () => {
+  SQL = await initSqlJs();
+});
 const chassis = {
   name: 'Adjustable metal chassis',
   frontX: -57,
@@ -71,7 +67,7 @@ test('a chassis shared as a file comes back the same', () => {
   assert.throws(() => decodeChassisFile(JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { wheelbase: 1 } })), /damaged/);
 });
 
-import { deletePostType, listPostTypes, savePostType } from '../src/library-db.ts';
+const { deletePostType, listPostTypes, savePostType }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
 test('own post types are kept in the library, and an old library gets the table', () => {
   const old = new SQL.Database();
   old.run('CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)');
@@ -87,7 +83,7 @@ test('own post types are kept in the library, and an old library gets the table'
   assert.equal(listPostTypes(again).length, 0);
 });
 
-import { deletePart, listParts, readPartStl, savePart } from '../src/library-db.ts';
+const { deletePart, listParts, readPartStl, savePart }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
 test('add-on parts are kept in the library with their file', () => {
   const db = openLibrary(SQL, null);
   const bytes = new Uint8Array([1, 2, 3, 4]).buffer;
@@ -99,7 +95,7 @@ test('add-on parts are kept in the library with their file', () => {
   assert.equal(listParts(again).length, 0);
 });
 
-import { addFolder, listFolders, moveToFolder, removeFolder, renameFolder, folderName } from '../src/library-db.ts';
+const { addFolder, listFolders, moveToFolder, removeFolder, renameFolder, folderName }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
 test('folders: made, things moved in, renamed and removed with what is in them moving up', () => {
   const db = openLibrary(SQL, null);
   const a = saveChassis(db, { ...chassis, name: 'Plafit' });

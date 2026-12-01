@@ -1,11 +1,12 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { applyFill, applyRepair, checkModel, listOpenings } from '../src/geometry/repair.ts';
-import { applyReduce } from '../src/geometry/reduce.ts';
-import { encodeSTL, readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyFill, applyRepair, checkModel, listOpenings }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
+const { applyReduce }: typeof import('../src/geometry/reduce.ts') = require('../src/geometry/reduce.ts');
+const { encodeSTL, readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 function box(sx, sy, sz, ox = 0, oy = 0, oz = 0) {
   const o = [ox, oy, oz];

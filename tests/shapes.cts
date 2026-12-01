@@ -1,7 +1,8 @@
+'use strict';
 ﻿// Test shapes shared by several test files.
-import { applyFloor, applyHollow } from '../src/geometry/shell.ts';
+const { applyFloor, applyHollow }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 
-export function box(sx, sy, sz, n = 8) {
+function box(sx, sy, sz, n = 8) {
   const pos = [], idx = [], key = new Map();
   const vert = (x, y, z) => {
     const k = `${x},${y},${z}`;
@@ -28,8 +29,12 @@ export function box(sx, sy, sz, n = 8) {
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
 }
 // A 100 × 40 × 30 shell, 1 mm wall, open underneath, centred on Y = 0.
-export const shell = () => {
+const shell = () => {
   const b = box(100, 40, 30, 16);
   for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;
   return applyHollow(applyFloor(b, { mode: 'cut', at: 0.5 }), { wall: 1 });
 };
+
+/** What `require('./shapes.cts')` returns. */
+export type ShapesModule = { box: typeof box; shell: typeof shell };
+module.exports = { box, shell };

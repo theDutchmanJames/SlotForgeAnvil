@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applySolid, solidPreview } from '../src/geometry/solid.ts';
-import { applySlice, meshStats } from '../src/geometry/engine.ts';
-import { applyHollow, volume } from '../src/geometry/shell.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applySolid, solidPreview }: typeof import('../src/geometry/solid.ts') = require('../src/geometry/solid.ts');
+const { applySlice, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyHollow, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 test('make solid: a hollow shell loses its inner skin and is closed', () => {
   const s = shell();

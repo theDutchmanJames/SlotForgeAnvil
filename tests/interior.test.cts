@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyInterior, interiorPieces, trayOutline } from '../src/geometry/interior.ts';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyInterior, interiorPieces, trayOutline }: typeof import('../src/geometry/interior.ts') = require('../src/geometry/interior.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside at |y| = 19), open underneath.
 const cockpit = { x0: 30, x1: 70, z: 10 };

@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyCutoff } from '../src/geometry/cutoff.ts';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { box } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyCutoff }: typeof import('../src/geometry/cutoff.ts') = require('../src/geometry/cutoff.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // A 40 × 40 × 20 block with a 6 × 6 post standing in it from z = 15 to 35,
 // its middle at (20, 0). A wing leg, more or less.

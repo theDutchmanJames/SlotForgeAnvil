@@ -1,9 +1,10 @@
-﻿import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { replay, bounds } from '../src/geometry/engine.ts';
-import { wallThickness } from '../src/geometry/shell.ts';
-import { variantChassis, variantFactor, variantSteps } from '../src/variants.ts';
-import { box } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { replay, bounds }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { variantChassis, variantFactor, variantSteps }: typeof import('../src/variants.ts') = require('../src/variants.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // A 60 × 30 × 20 block, as imported.
 const source = () => {

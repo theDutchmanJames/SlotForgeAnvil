@@ -1,11 +1,12 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
-import { applyArchCut, applyStretch, flareBlows } from '../src/geometry/arches.ts';
-import { findArches } from '../src/geometry/chassis.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyArchCut, applyStretch, flareBlows }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
+const { findArches }: typeof import('../src/geometry/chassis.ts') = require('../src/geometry/chassis.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A side panel with a round arch: points on a circle, for checking roundness.
 const circle = (cx, cz, r, n = 24) => {

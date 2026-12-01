@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applySymmetrize, symmetryReport } from '../src/geometry/symmetry.ts';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applySymmetrize, symmetryReport }: typeof import('../src/geometry/symmetry.ts') = require('../src/geometry/symmetry.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // A 100 × 40 × 30 block on the centre line, its right side pushed out 3 mm
 // over the middle third (a dent the other way round would do the same).

@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applySlice, meshStats } from '../src/geometry/engine.ts';
-import { applyFloor, applyHollow } from '../src/geometry/shell.ts';
-import { applyArchCut } from '../src/geometry/arches.ts';
-import { box } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applySlice, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyFloor, applyHollow }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { applyArchCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // A closed hollow box: a 1 mm wall all round, both skins, no openings.
 function closedShell() {

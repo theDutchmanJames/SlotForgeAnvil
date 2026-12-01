@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyRebuild, insideVotes, rebuildGrid } from '../src/geometry/rebuild.ts';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyRebuild, insideVotes, rebuildGrid }: typeof import('../src/geometry/rebuild.ts') = require('../src/geometry/rebuild.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 const moved = (m, dx, dy, dz) => ({ positions: m.positions.map((v, i) => v + [dx, dy, dz][i % 3]), indices: m.indices });
 const join = (...ms) => {

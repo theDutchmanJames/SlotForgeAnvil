@@ -1,10 +1,11 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { checkClearance, guideZone } from '../src/geometry/clearance.ts';
-import { applyArchCut, applyGuideCut } from '../src/geometry/arches.ts';
-import { meshStats } from '../src/geometry/engine.ts';
-import { applyFloor } from '../src/geometry/shell.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { checkClearance, guideZone }: typeof import('../src/geometry/clearance.ts') = require('../src/geometry/clearance.ts');
+const { applyArchCut, applyGuideCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyFloor }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // A 100 × 40 × 20 block standing 1 mm above the track, centred on Y = 0.
 function body() {

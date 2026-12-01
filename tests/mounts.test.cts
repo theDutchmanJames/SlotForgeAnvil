@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyMounts, prism } from '../src/geometry/mounts.ts';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyMounts, prism }: typeof import('../src/geometry/mounts.ts') = require('../src/geometry/mounts.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside of the side wall at |y| = 19), open underneath.
 const added = (before, after) => ({

@@ -1,7 +1,8 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { when, renderHome } from '../src/home.ts';
-import { listing } from '../src/project.ts';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { when, renderHome }: typeof import('../src/home.ts') = require('../src/home.ts');
+const { listing }: typeof import('../src/project.ts') = require('../src/project.ts');
 
 test('Home: when a body was changed, in words', () => {
   const now = new Date(2026, 10, 30, 15, 0).getTime();

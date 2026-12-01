@@ -1,10 +1,11 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
-import { applyFloor, applyHollow, thicknessAt, volume, wallThickness } from '../src/geometry/shell.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyFloor, applyHollow, thicknessAt, volume, wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A closed box, subdivided so the wall has corners to work with.
 function box(sx, sy, sz, n = 8) {

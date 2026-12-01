@@ -1,14 +1,15 @@
+'use strict';
 // Find windows: openings the model came with, framed panes, left and right
 // as one mirrored window, few points with the corners kept.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { simplify, traceWindows } from '../src/geometry/trace.ts';
-import { applyWindows } from '../src/geometry/windows.ts';
-import { box, shell } from './shapes.js';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { guessOrient, replay } from '../src/geometry/engine.ts';
-import { model } from './models.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { simplify, traceWindows }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
+const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { guessOrient, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0.
 const side = (y, extra = {}) => ({

@@ -1,11 +1,12 @@
+'use strict';
 // Window bucks on one plate for the vacuum former.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { onePlate, packRows, plateHoles } from '../src/geometry/buckplate.ts';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { rayCaster } from '../src/geometry/rays.ts';
-import { box } from './shapes.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { onePlate, packRows, plateHoles }: typeof import('../src/geometry/buckplate.ts') = require('../src/geometry/buckplate.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // Five bucks as a windscreen and two mirrored pairs of side windows.
 const bucks = () => [box(30, 30, 11, 2), box(10, 25, 4, 2), box(10, 25, 4, 2), box(13, 20, 2.5, 2), box(13, 20, 2.5, 2)];

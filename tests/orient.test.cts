@@ -1,12 +1,13 @@
+'use strict';
 // Orient: turn, tilt, lean and mirror, and squaring up a car that lies at an
 // angle in its file.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { angleMatrix, applyOrient, bounds, guessOrient, matrixAngles, meshStats, squareAngles } from '../src/geometry/engine.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { encodeProjectFile, newProject } from '../src/project.ts';
-import { model } from './models.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { angleMatrix, applyOrient, bounds, guessOrient, matrixAngles, meshStats, squareAngles }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { encodeProjectFile, newProject }: typeof import('../src/project.ts') = require('../src/project.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 function box(sx, sy, sz) {
   const positions = new Float32Array([0, 0, 0, sx, 0, 0, sx, sy, 0, 0, sy, 0, 0, 0, sz, sx, 0, sz, sx, sy, sz, 0, sy, sz]);

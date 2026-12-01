@@ -1,11 +1,12 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
-import { applyFloor, applyHollow, volume } from '../src/geometry/shell.ts';
-import { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve } from '../src/geometry/posts.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyFloor, applyHollow, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve }: typeof import('../src/geometry/posts.ts') = require('../src/geometry/posts.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 function box(sx, sy, sz, n = 8) {
   const pos = [], idx = [], key = new Map();

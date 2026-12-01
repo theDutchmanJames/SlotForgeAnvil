@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applySlice, meshStats, sliceTabs } from '../src/geometry/engine.ts';
-import { applyCutoff } from '../src/geometry/cutoff.ts';
-import { spreadTabs } from '../src/geometry/gluetabs.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applySlice, meshStats, sliceTabs }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyCutoff }: typeof import('../src/geometry/cutoff.ts') = require('../src/geometry/cutoff.ts');
+const { spreadTabs }: typeof import('../src/geometry/gluetabs.ts') = require('../src/geometry/gluetabs.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The test shell: 100 × 40 × 30, 1 mm wall, open underneath. Cut across at x = 50.
 const plane = { axis: 'x', at: 50.3 };

@@ -1,13 +1,14 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
-import { fitPart, placePart, printLayout, roundHoles } from '../src/geometry/chassisparts.ts';
-import { applyOrient, applyOrientAt, guessOrient, orientShift } from '../src/geometry/engine.ts';
-import { bounds } from '../src/geometry/bounds.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { joinMeshes } from '../src/geometry/topology.ts';
-import { box } from './shapes.js';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { readFileSync, existsSync }: typeof import('node:fs') = require('node:fs');
+const { fitPart, placePart, printLayout, roundHoles }: typeof import('../src/geometry/chassisparts.ts') = require('../src/geometry/chassisparts.ts');
+const { applyOrient, applyOrientAt, guessOrient, orientShift }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/geometry/bounds.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { joinMeshes }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A slab sx × sy, h high, standing at z0, made of 1 mm cells, with 2 × 2 mm
 // holes centred on the given spots. Moved by at; turned a quarter turn if turn.

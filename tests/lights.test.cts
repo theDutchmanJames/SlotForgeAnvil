@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyLights } from '../src/geometry/lights.ts';
-import { meshStats } from '../src/geometry/engine.ts';
-import { rayCaster } from '../src/geometry/rays.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyLights }: typeof import('../src/geometry/lights.ts') = require('../src/geometry/lights.ts');
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The test shell: 100 × 40 × 30, 1 mm wall, open underneath. A light on its
 // front (x = 0), its middle off the grid so no corner lies on the bore.

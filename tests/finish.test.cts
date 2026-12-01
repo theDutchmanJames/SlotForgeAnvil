@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyDelete, applySlice, bounds, encodeRuns, meshStats, replay } from '../src/geometry/engine.ts';
-import { applyAddPart, applySmooth, partPieces } from '../src/geometry/finish.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { box, shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyDelete, applySlice, bounds, encodeRuns, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyAddPart, applySmooth, partPieces }: typeof import('../src/geometry/finish.ts') = require('../src/geometry/finish.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // A closed box with a dent pushed into the middle of its top.
 function bumpy() {

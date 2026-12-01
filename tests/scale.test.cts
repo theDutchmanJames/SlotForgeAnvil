@@ -1,10 +1,11 @@
+'use strict';
 // Scale: every way at once, or one way only.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyScale } from '../src/geometry/engine.ts';
-import { bounds } from '../src/geometry/bounds.ts';
-import { fileVersion } from '../src/project.ts';
-import { box } from './shapes.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyScale }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/geometry/bounds.ts');
+const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 test('one way only: the length, width or height alone changes', () => {
   const b = box(100, 40, 20, 4);

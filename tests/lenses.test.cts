@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { makeLenses, offsetOutline } from '../src/geometry/lenses.ts';
-import { windowOutlines } from '../src/geometry/windows.ts';
-import { shell } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { makeLenses, offsetOutline }: typeof import('../src/geometry/lenses.ts') = require('../src/geometry/lenses.ts');
+const { windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The shell is 100 × 40 × 30 with a 1 mm wall; its nose is the flat face at x = 0.
 // A headlight on it: an oval 8 wide and 5 high round y = 8, z = 12, on both sides.

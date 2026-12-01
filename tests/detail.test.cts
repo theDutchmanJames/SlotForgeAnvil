@@ -1,9 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { applyPanelLines, applyText, grooves, refine } from '../src/geometry/detail.ts';
-import { meshStats } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { box } from './shapes.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyPanelLines, applyText, grooves, refine }: typeof import('../src/geometry/detail.ts') = require('../src/geometry/detail.ts');
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // An "O": 6 × 8 outside, a 3 × 5 hole. Letter area 48 − 15 = 33 mm².
 const O = [

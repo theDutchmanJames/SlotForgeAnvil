@@ -1,16 +1,7 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import {
-  createHistory,
-  decodeProjectFile,
-  encodeProjectFile,
-  fmtLen,
-  fromUnits,
-  newProject,
-  restore,
-  snapshot,
-  toUnits,
-} from '../src/project.ts';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { createHistory, decodeProjectFile, encodeProjectFile, fmtLen, fromUnits, newProject, restore, snapshot, toUnits }: typeof import('../src/project.ts') = require('../src/project.ts');
 
 const bytes = new Uint8Array(Array.from({ length: 70000 }, (_, i) => (i * 37) % 256)).buffer;
 

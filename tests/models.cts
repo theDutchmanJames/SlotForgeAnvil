@@ -1,14 +1,19 @@
+'use strict';
 // Test car models are never part of Anvil. anvil.local.json (not committed)
 // may name the folders they are in: { "testModels": ["C:/path/to/models"] }.
 // model('car.stl') gives the path of the first folder that has it, or a path
 // that does not exist, so tests that need it are skipped.
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { join }: typeof import('node:path') = require('node:path');
 
-let folders = [];
+let folders: string[] = [];
 try {
-  const url = new URL('../anvil.local.json', import.meta.url);
-  if (existsSync(url)) folders = [JSON.parse(readFileSync(url, 'utf8')).testModels ?? []].flat();
+  const url = join(__dirname, '..', 'anvil.local.json');
+  if (existsSync(url)) folders = [JSON.parse(readFileSync(url, 'utf8')).testModels ?? []].flat(); // untrusted: a local file
 } catch {}
 
-export const model = (name) => folders.map((f) => join(f, name)).find(existsSync) ?? join('missing-test-models', name);
+const model = (name: string) => folders.map((f) => join(f, name)).find(existsSync) ?? join('missing-test-models', name);
+
+/** What `require('./models.cts')` returns. */
+export type ModelsModule = { model: typeof model };
+module.exports = { model };

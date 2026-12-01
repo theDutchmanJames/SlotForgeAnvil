@@ -1,15 +1,20 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import initSqlJs from 'sql.js';
-import { addFolder, deleteChassis, encodeChassisFile, listChassis, listFolders, listParts, moveToFolder, openLibrary, renameFolder, saveChassis, savePart } from '../src/library-db.ts';
-import { pull, push } from '../src/library-sync.ts';
+'use strict';
+const { before, test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { createRequire }: typeof import('node:module') = require('node:module');
+const { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync }: typeof import('node:fs') = require('node:fs');
+const { tmpdir }: typeof import('node:os') = require('node:os');
+const { join }: typeof import('node:path') = require('node:path');
+const initSqlJs: typeof import('sql.js') = require('sql.js');
+const { addFolder, deleteChassis, encodeChassisFile, listChassis, listFolders, listParts, moveToFolder, openLibrary, renameFolder, saveChassis, savePart }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
+const { pull, push }: typeof import('../src/library-sync.ts') = require('../src/library-sync.ts');
 
-const { LibraryFolders } = createRequire(import.meta.url)('../desktop/library-folders.cts');
-const SQL = await initSqlJs();
+const { LibraryFolders } = createRequire(__filename)('../desktop/library-folders.cts');
+// sql.js loads its WebAssembly first (a module-level await before the move to .cts).
+let SQL: import('sql.js').SqlJsStatic;
+before(async () => {
+  SQL = await initSqlJs();
+});
 const chassis = (name) => ({ name, frontX: 0, wheelbase: 80, clearance: 1, front: { diameter: 20, width: 8, inOut: 25 }, rear: { diameter: 20, width: 10, inOut: 25 } });
 
 // The desktop side, called directly (in the app it is reached through the preload).

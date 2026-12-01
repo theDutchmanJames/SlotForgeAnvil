@@ -1,13 +1,14 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
-import { volume } from '../src/geometry/shell.ts';
-import { makeBuck } from '../src/geometry/buck.ts';
-import { windowOutlines } from '../src/geometry/windows.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { shell } from './shapes.js';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { makeBuck }: typeof import('../src/geometry/buck.ts') = require('../src/geometry/buck.ts');
+const { windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // The shell is 100 × 40 × 30 with a 1 mm wall: outside y ±20, roof at 30.
 const opts = { wall: 1, sheet: 0.5, allowance: 0.1, trim: { front: 15, rear: 15 }, skirt: 3, plinth: 2, draft: 0, guide: 0 };

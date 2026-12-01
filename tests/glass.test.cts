@@ -1,11 +1,12 @@
+'use strict';
 // Where a window's glass sits: inside, outside flush (a rebate), outside on
 // top (the opening smaller by the overlap), set in (a stepped seat).
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { meshStats } from '../src/geometry/engine.ts';
-import { rayCaster } from '../src/geometry/rays.ts';
-import { applyWindows, glassFor, insetOutline } from '../src/geometry/windows.ts';
-import { shell } from './shapes.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+const { applyWindows, glassFor, insetOutline }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0; a side
 // window 30 × 12 on its -Y side.
@@ -246,7 +247,7 @@ test('an open car: with Span the model\'s openings off, the buck does not roof o
 
 test('cutting a window keeps small parts the model has elsewhere', async () => {
   const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = await import('./shapes.js');
+  const { box } = await import('./shapes.cts');
   // A 2 mm "antenna" block of its own on the roof, a long way from the window.
   const ant = box(2, 2, 2, 1);
   for (let v = 0; v < ant.positions.length; v += 3) (ant.positions[v] += 10), (ant.positions[v + 2] += 31);
@@ -274,7 +275,7 @@ test('wall thickness at a window\'s rim reads the wall, not a corner cut short',
 test('Check tells pieces laid out side by side from parts that overlap', async () => {
   const { checkModel } = await import('../src/geometry/repair.ts');
   const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = await import('./shapes.js');
+  const { box } = await import('./shapes.cts');
   const at = (m, x) => ({ positions: Float32Array.from(m.positions, (v, i) => (i % 3 === 0 ? v + x : v)), indices: m.indices });
   const b = box(10, 10, 2, 4);
   assert.equal(checkModel(joinMeshes([b, at(b, 14), at(b, 28)])).overlap, false);
@@ -285,7 +286,7 @@ test('a clear part\'s lip is narrower where it would run into the body behind th
   const { makeLenses } = await import('../src/geometry/lenses.ts');
   const { windowOutlines } = await import('../src/geometry/windows.ts');
   const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = await import('./shapes.js');
+  const { box } = await import('./shapes.cts');
   // A rib inside, against the wall just below the window, where the lip goes.
   const rib = box(30, 2, 3, 4);
   for (let v = 0; v < rib.positions.length; v += 3) (rib.positions[v] += 30), (rib.positions[v + 1] += -19 + 0.15), (rib.positions[v + 2] += 6.5);

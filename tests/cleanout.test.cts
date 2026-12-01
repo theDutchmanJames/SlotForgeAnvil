@@ -1,17 +1,18 @@
+'use strict';
 // Hollow › Clean out the inside: only the outside stays, the inside and all
 // straight below it go, then the even wall is built.
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats } from '../src/geometry/engine.ts';
-import { rayCaster } from '../src/geometry/rays.ts';
-import { applyHollow } from '../src/geometry/shell.ts';
-import { cleanOut } from '../src/geometry/cleanout.ts';
-import { joinMeshes } from '../src/geometry/topology.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { guessOrient, replay } from '../src/geometry/engine.ts';
-import { box } from './shapes.js';
-import { model } from './models.js';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+const { applyHollow }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { cleanOut }: typeof import('../src/geometry/cleanout.ts') = require('../src/geometry/cleanout.ts');
+const { joinMeshes }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { guessOrient, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 const moved = (m, [x, y, z]) => {
   const P = Float32Array.from(m.positions);

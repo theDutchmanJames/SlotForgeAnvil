@@ -1,22 +1,10 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import {
-  applyDelete,
-  applyOrient,
-  applyScale,
-  applySlice,
-  bounds,
-  decodeRuns,
-  encodeRuns,
-  guessOrient,
-  meshStats,
-  orientMatrix,
-  replay,
-  runCount,
-} from '../src/geometry/engine.ts';
-import { encodeSTL, LIMIT, readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { applyDelete, applyOrient, applyScale, applySlice, bounds, decodeRuns, encodeRuns, guessOrient, meshStats, orientMatrix, replay, runCount }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { encodeSTL, LIMIT, readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A closed box, x 0..sx, y 0..sy, z 0..sz, outward winding.
 function box(sx, sy, sz) {

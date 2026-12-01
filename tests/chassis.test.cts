@@ -1,10 +1,11 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { replay } from '../src/geometry/engine.ts';
-import { findArches, fitReport, suggestChassis } from '../src/geometry/chassis.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { findArches, fitReport, suggestChassis }: typeof import('../src/geometry/chassis.ts') = require('../src/geometry/chassis.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // James's test cars: never part of Anvil, only used when present.
 const CARS = [

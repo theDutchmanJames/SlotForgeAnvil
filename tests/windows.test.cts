@@ -1,13 +1,14 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { bounds, meshStats, replay } from '../src/geometry/engine.ts';
-import { applyFloor, applyHollow, volume } from '../src/geometry/shell.ts';
-import { applyWindows, pillarWarnings, windowOutlines } from '../src/geometry/windows.ts';
-import { sampleClosedCurve } from '../src/geometry/curve.ts';
-import { readSTLMesh } from '../src/geometry/stl-mesh.ts';
-import { box, shell } from './shapes.js';
-import { model } from './models.js';
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
+const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyFloor, applyHollow, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { applyWindows, pillarWarnings, windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
+const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
 // A side window on the -Y side (it faces -Y).
 const side = (x0 = 30, x1 = 60, extra = {}) => ({
