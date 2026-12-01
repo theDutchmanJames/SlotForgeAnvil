@@ -1,6 +1,135 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // A project is the imported file plus the list of steps taken on it.
 // Everything else (the shape you see) is rebuilt from these.
+
+import type { Variant } from './variants.ts';
+
+/** Lengths are kept in mm; this is only how they are shown and typed in. */
+export type Units = 'mm' | 'in';
+
+/** What you named a step and noted on it (the editor panel). */
+export interface StepEditor {
+  name?: string;
+  notes?: string;
+}
+/**
+ * A step's settings. Their shape depends on the step type, and the module that
+ * runs that type defines it; read from a project file, they are only checked
+ * when the step runs.
+ */
+export type StepParams = Record<string, unknown>;
+/** One step taken on the imported model. `type` is a key of STEP_NAMES. */
+export interface Step<P extends object = StepParams> {
+  id: string;
+  type: string;
+  enabled: boolean;
+  params: P;
+  editor?: StepEditor;
+}
+
+/** A model file kept in the project: the imported car, an added part, a chassis. */
+export interface ProjectFile {
+  fileName: string;
+  bytes: ArrayBuffer;
+}
+
+/** How the body will be printed. */
+export interface PrintSettings {
+  process: string;
+  material: string;
+  nozzle: number;
+}
+
+/** One axle's wheels. */
+export interface Wheels {
+  diameter: number;
+  width: number;
+  inOut: number;
+}
+/** The chassis the body fits (numbers typed in, or from the library). */
+export interface Chassis {
+  name: string;
+  frontX: number;
+  wheelbase: number;
+  wheelbaseMin?: number | null;
+  wheelbaseMax?: number | null;
+  clearance: number;
+  deck: number;
+  guideAhead: number;
+  front: Wheels;
+  rear: Wheels;
+  /** Its own STL, shown as the ghost (the bytes are the project's chassisMesh). */
+  stl?: { fileName: string; flip?: boolean; along?: number; height?: number };
+  /** Where it is in the library, when it came from there or was saved to it. */
+  libId?: string | null;
+  libRoot?: string;
+  libFolder?: string;
+  /** The chassis's parts (motor, guide and the like), as the chassis parts module places them. */
+  parts?: Record<string, unknown>[];
+  [key: string]: unknown;
+}
+
+/** Buck and light lens settings: their modules define them (the buck and lenses are made on request, never stored). */
+export type BuckSettings = Record<string, unknown>;
+export type LensSettings = Record<string, unknown>;
+
+/** A project: the imported file plus the list of steps taken on it. */
+export interface Project {
+  /** Set once the body is kept on this device. */
+  id?: string;
+  name: string;
+  units: Units;
+  mirror: boolean;
+  /** Protect the outside. */
+  protect: boolean;
+  print: PrintSettings;
+  chassis: Chassis | null;
+  /** A chassis STL shown as the ghost. */
+  chassisMesh: ProjectFile | null;
+  /** Added parts' files, by id. */
+  parts: Record<string, ProjectFile>;
+  buck: BuckSettings | null;
+  lenses: LensSettings | null;
+  variants?: Variant[];
+  source: ProjectFile;
+  steps: Step[];
+}
+
+/** Which way the imported file is turned, as first guessed. */
+export interface OrientGuess {
+  front: string;
+  up: string;
+  turn?: number;
+  tilt?: number;
+  lean?: number;
+}
+
+/** The light record Home shows for a body kept on this device. */
+export interface BodyListing {
+  id: string;
+  name: string;
+  fileName: string;
+  steps: number;
+  chassis: string | null;
+  size: number;
+  saved: number;
+  opened?: number;
+  thumb?: string;
+  length?: number;
+}
+
+/** What undo restores (see snapshot). */
+interface Snapshot {
+  name: string;
+  units: Units;
+  mirror: boolean;
+  protect: boolean;
+  print?: PrintSettings;
+  chassis?: Chassis | null;
+  buck?: BuckSettings | null;
+  lenses?: LensSettings | null;
+  variants?: Variant[];
+  steps: Step[];
+}
 
 export const FORMAT = 'slotforge-anvil-project';
 // The newest project format this Anvil reads. Version 2 adds body shaping: an
@@ -12,9 +141,9 @@ export const FORMAT = 'slotforge-anvil-project';
 // window's glass sits (outside, set in, set back, its own thickness);
 // version 6 adds Hollow's Clean out the inside.
 export const VERSION = 9;
-const glassUsed = (s) => s.type === 'windows' && (s.params.windows ?? []).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
-export const fileVersion = (p) =>
-  p.steps.some((s) => s.type === 'mounts' && (s.params.tabs ?? []).some((t) => t.kind === 'afx'))
+const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
+export const fileVersion = (p: Pick<Project, 'steps'>) =>
+  p.steps.some((s) => s.type === 'mounts' && ((s.params.tabs ?? []) as { kind?: string }[]).some((t) => t.kind === 'afx'))
     ? 9
     : p.steps.some((s) => s.type === 'scale' && s.params.along)
     ? 8
@@ -35,7 +164,7 @@ export const fileVersion = (p) =>
 let counter = 0;
 export const newId = () => `s${Date.now().toString(36)}${(counter++).toString(36)}`;
 
-export function newProject(fileName, bytes, guess) {
+export function newProject(fileName: string, bytes: ArrayBuffer, guess: OrientGuess): Project {
   return {
     name: fileName.replace(/\.stl$/i, '') || 'New body',
     units: 'mm',
@@ -53,20 +182,20 @@ export function newProject(fileName, bytes, guess) {
 }
 
 // How the body will be printed: sets default walls and the weight estimate.
-export const DEFAULT_PRINT = { process: 'resin', material: 'resin', nozzle: 0.4 };
-export const MATERIALS = {
+export const DEFAULT_PRINT: PrintSettings = { process: 'resin', material: 'resin', nozzle: 0.4 };
+export const MATERIALS: Record<string, { name: string; density: number; process: string }> = {
   resin: { name: 'Resin (standard)', density: 1.15, process: 'resin' },
   tough: { name: 'Resin (tough / ABS-like)', density: 1.12, process: 'resin' },
   pla: { name: 'PLA', density: 1.24, process: 'fdm' },
   petg: { name: 'PETG', density: 1.27, process: 'fdm' },
   abs: { name: 'ABS / ASA', density: 1.05, process: 'fdm' },
 };
-export const PRINT_WALLS = {
+export const PRINT_WALLS: Record<string, { wall: number; top: number; min: number }> = {
   resin: { wall: 1.0, top: 0.7, min: 0.6 },
   fdm: { wall: 1.2, top: 0.8, min: 0.8 },
 };
 
-export const STEP_NAMES = {
+export const STEP_NAMES: Record<string, string> = {
   bodyshape: 'Body shaping',
   orient: 'Orient',
   scale: 'Scale',
@@ -100,19 +229,28 @@ export const STEP_NAMES = {
 
 // ------------------------------------------------------------ units
 
-export function fmtLen(mm, units, digits) {
+export function fmtLen(mm: number, units: Units, digits?: number) {
   if (!Number.isFinite(mm)) return '–';
   if (units === 'in') return `${(mm / 25.4).toFixed(digits ?? 3)} in`;
   return `${mm.toFixed(digits ?? (Math.abs(mm) >= 100 ? 1 : 2))} mm`;
 }
-export const toUnits = (mm, units) => (units === 'in' ? mm / 25.4 : mm);
-export const fromUnits = (v, units) => (units === 'in' ? v * 25.4 : v);
+export const toUnits = (mm: number, units: Units) => (units === 'in' ? mm / 25.4 : mm);
+export const fromUnits = (v: number, units: Units) => (units === 'in' ? v * 25.4 : v);
 
 // ------------------------------------------------------------ undo / redo
 
-export function createHistory(limit = 60) {
-  const past = [],
-    future = [];
+/** Undo and redo over snapshots (see snapshot). */
+export interface History<T = string> {
+  push(state: T): void;
+  undo(current: T): T | null;
+  redo(current: T): T | null;
+  clear(): void;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+}
+export function createHistory<T = string>(limit = 60): History<T> {
+  const past: T[] = [],
+    future: T[] = [];
   return {
     push(state) {
       past.push(state);
@@ -122,12 +260,12 @@ export function createHistory(limit = 60) {
     undo(current) {
       if (!past.length) return null;
       future.push(current);
-      return past.pop();
+      return past.pop()!;
     },
     redo(current) {
       if (!future.length) return null;
       past.push(current);
-      return future.pop();
+      return future.pop()!;
     },
     clear() {
       past.length = future.length = 0;
@@ -142,29 +280,29 @@ export function createHistory(limit = 60) {
 }
 
 // What undo restores: everything except the imported file.
-export const snapshot = (p) =>
+export const snapshot = (p: Project) =>
   JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], steps: p.steps });
-export function restore(project, snap) {
-  const s = JSON.parse(snap);
+export function restore(project: Project, snap: string): Project {
+  const s: Snapshot = JSON.parse(snap);
   return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, buck: s.buck ?? null, lenses: s.lenses ?? null, variants: s.variants ?? [], steps: s.steps };
 }
 
 // ------------------------------------------------------------ project files
 
-function toBase64(bytes) {
+function toBase64(bytes: Uint8Array) {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000)
-    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000) as unknown as number[]);
   return btoa(s);
 }
-function fromBase64(text) {
+function fromBase64(text: string) {
   const s = atob(text);
   const out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
 }
 
-export function encodeProjectFile(p) {
+export function encodeProjectFile(p: Project) {
   return JSON.stringify({
     format: FORMAT,
     version: fileVersion(p),
@@ -184,8 +322,10 @@ export function encodeProjectFile(p) {
   });
 }
 
-export function decodeProjectFile(text) {
-  let data;
+export function decodeProjectFile(text: string): Project {
+  // untrusted: a project file from disk, checked below as far as Anvil checks
+  // it (the steps' settings are checked when they run).
+  let data: any;
   try {
     data = JSON.parse(text);
   } catch {
@@ -205,7 +345,7 @@ export function decodeProjectFile(text) {
     buck: data.buck ?? null,
     lenses: data.lenses ?? null,
     variants: Array.isArray(data.variants) ? data.variants : [],
-    parts: Object.fromEntries(Object.entries(data.parts ?? {}).map(([id, f]) => [id, { fileName: String(f.fileName || 'part.stl'), bytes: fromBase64(f.stl).buffer }])),
+    parts: Object.fromEntries(Object.entries(data.parts ?? {}).map(([id, f]: [string, any]) => [id, { fileName: String(f.fileName || 'part.stl'), bytes: fromBase64(f.stl).buffer }])),
     chassisMesh: data.chassisMesh?.stl ? { fileName: String(data.chassisMesh.fileName || 'chassis.stl'), bytes: fromBase64(data.chassisMesh.stl).buffer } : null,
     source: { fileName: String(data.source.fileName || 'model.stl'), bytes: fromBase64(data.source.stl).buffer },
     steps: data.steps,
@@ -224,10 +364,10 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], parts: p.parts ?? {}, source: p.source, steps: p.steps });
-const sizeOf = (p) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], parts: p.parts ?? {}, source: p.source, steps: p.steps });
+const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
-export function listing(id, p, extra = {}) {
+export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {
   return {
     id,
     name: p.name || 'Body',
@@ -240,7 +380,7 @@ export function listing(id, p, extra = {}) {
   };
 }
 function openDB() {
-  return new Promise((resolve, reject) => {
+  return new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB, 1);
     req.onupgradeneeded = () => {
       req.result.createObjectStore(BODIES);
@@ -252,8 +392,8 @@ function openDB() {
 }
 // The last body from before Home, read from the shared database the way the
 // library opens it (same version, same store), then its key alone removed.
-function oldStore(mode, fn) {
-  return new Promise((resolve, reject) => {
+function oldStore<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>) {
+  return new Promise<T | undefined>((resolve, reject) => {
     const req = indexedDB.open('slotforge-anvil', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('projects');
     req.onerror = () => reject(req.error);
@@ -266,10 +406,11 @@ function oldStore(mode, fn) {
     };
   });
 }
-let moved = null;
+let moved: Promise<void> | null = null;
 function moveOld() {
   moved ??= (async () => {
-    const old = await oldStore('readonly', (s) => s.get('current'));
+    // untrusted: whatever an older Anvil kept on this device, checked below.
+    const old: any = await oldStore('readonly', (s) => s.get('current'));
     if (!old?.source?.bytes || !Array.isArray(old.steps)) return;
     const id = bodyId();
     await run([BODIES, LIST], 'readwrite', (tx) => {
@@ -280,9 +421,9 @@ function moveOld() {
   })().catch(() => {});
   return moved;
 }
-async function run(stores, mode, fn) {
+async function run<T = undefined>(stores: string[], mode: IDBTransactionMode, fn: (tx: IDBTransaction) => IDBRequest<T> | void) {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  return new Promise<T | undefined>((resolve, reject) => {
     const tx = db.transaction(stores, mode);
     const req = fn(tx);
     tx.oncomplete = () => {
@@ -297,30 +438,31 @@ async function run(stores, mode, fn) {
 }
 // Keep a body (p.id must be set). extra: { thumb } and the like, kept in its
 // listing; unchanged: true keeps the time it was last changed.
-export async function saveLocal(p, { unchanged = false, ...extra } = {}) {
-  const old = (await run([LIST], 'readonly', (tx) => tx.objectStore(LIST).get(p.id))) ?? {};
+export async function saveLocal(p: Project, { unchanged = false, ...extra }: { unchanged?: boolean } & Partial<BodyListing> = {}) {
+  const old: Partial<BodyListing> = (await run<BodyListing>([LIST], 'readonly', (tx) => tx.objectStore(LIST).get(p.id!))) ?? {};
   const saved = unchanged && old.saved ? old.saved : Date.now();
   return run([BODIES, LIST], 'readwrite', (tx) => {
-    tx.objectStore(BODIES).put(record(p), p.id);
-    tx.objectStore(LIST).put({ ...old, ...listing(p.id, p), saved, opened: old.opened ?? Date.now(), ...extra }, p.id);
+    tx.objectStore(BODIES).put(record(p), p.id!);
+    tx.objectStore(LIST).put({ ...old, ...listing(p.id!, p), saved, opened: old.opened ?? Date.now(), ...extra }, p.id!);
   });
 }
 // Every kept body, last changed first (light records, no model files).
-export async function listLocal() {
+export async function listLocal(): Promise<BodyListing[]> {
   await moveOld();
-  const l = await run([LIST], 'readonly', (tx) => tx.objectStore(LIST).getAll());
+  const l = await run<BodyListing[]>([LIST], 'readonly', (tx) => tx.objectStore(LIST).getAll());
   return (l ?? []).sort((a, b) => b.saved - a.saved);
 }
-export async function loadLocal(id) {
-  const p = await run([BODIES], 'readonly', (tx) => tx.objectStore(BODIES).get(id));
+export async function loadLocal(id: string): Promise<Project | null> {
+  // untrusted: what is kept on this device may be from any Anvil, checked below.
+  const p: any = await run([BODIES], 'readonly', (tx) => tx.objectStore(BODIES).get(id));
   return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id } : null;
 }
-export const touchLocal = (id) =>
+export const touchLocal = (id: string) =>
   run([LIST], 'readwrite', (tx) => {
     const s = tx.objectStore(LIST), g = s.get(id);
     g.onsuccess = () => g.result && s.put({ ...g.result, opened: Date.now() }, id);
   });
-export const removeLocal = (id) =>
+export const removeLocal = (id: string) =>
   run([BODIES, LIST], 'readwrite', (tx) => {
     tx.objectStore(BODIES).delete(id);
     tx.objectStore(LIST).delete(id);

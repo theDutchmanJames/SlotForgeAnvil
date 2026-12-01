@@ -1,15 +1,16 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Home: where Anvil opens. Carry on with a body kept on this device, open
 // another, or start a new one from a car model or a project file.
 // Laid out like SlotForge Foundry's Home.
 // (its styles, home.css, come in through main.js)
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const icon = (id) => `<svg class="ico"><use href="#i-${id}"/></svg>`;
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+import type { BodyListing } from './project.ts';
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
+const icon = (id: string) => `<svg class="ico"><use href="#i-${id}"/></svg>`;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // When a body was last changed, in words.
-export function when(ms, now = Date.now()) {
+export function when(ms: number | null | undefined, now = Date.now()) {
   if (!ms) return '';
   const min = Math.floor((now - ms) / 60000);
   if (min < 1) return 'just now';
@@ -22,9 +23,9 @@ export function when(ms, now = Date.now()) {
   if (days < 30) return `${days} days ago`;
   return new Date(ms).toLocaleDateString();
 }
-const megabytes = (bytes) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} kB`);
+const megabytes = (bytes: number) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} kB`);
 
-function facts(b) {
+function facts(b: BodyListing) {
   return [
     plural(b.steps ?? 0, 'step'),
     b.length ? `${Math.round(b.length)} mm long` : '',
@@ -33,10 +34,10 @@ function facts(b) {
   ].filter(Boolean);
 }
 
-const picture = (b, cls = 'home-pic') =>
+const picture = (b: BodyListing, cls = 'home-pic') =>
   `<div class="${cls}">${b.thumb ? `<img src="${esc(b.thumb)}" alt="">` : `<span class="home-nopic">${icon('file')}<small>A picture appears once you work on it</small></span>`}</div>`;
 
-function bodyCard(b) {
+function bodyCard(b: BodyListing) {
   return `<article class="home-body" data-id="${esc(b.id)}">
   <button type="button" class="home-body-open" data-home="open" data-id="${esc(b.id)}" title="Carry on with ${esc(b.name)}">${picture(b)}</button>
   <div class="home-body-text">
@@ -55,11 +56,20 @@ function bodyCard(b) {
 </article>`;
 }
 
-const tile = (glyph, title, line, button) =>
+const tile = (glyph: string, title: string, line: string, button: string) =>
   `<div class="home-tile"><span class="home-tile-ico">${icon(glyph)}</span><div><b>${title}</b><span>${line}</span>${button ? `<div class="home-tile-opts">${button}</div>` : ''}</div></div>`;
 
+/** What Home shows. */
+export interface HomeState {
+  bodies?: BodyListing[];
+  query?: string;
+  error?: string;
+  /** How much of this device's storage is used, if the browser says. */
+  storage?: StorageEstimate | null;
+}
+
 // bodies: the light records from listLocal(), last changed first.
-export function renderHome({ bodies = [], query = '', error = '', storage = null }) {
+export function renderHome({ bodies = [], query = '', error = '', storage = null }: HomeState) {
   const q = query.trim().toLowerCase();
   const shown = q ? bodies.filter((b) => `${b.name} ${b.fileName} ${b.chassis ?? ''}`.toLowerCase().includes(q)) : bodies;
   const last = [...bodies].sort((a, b) => (b.opened ?? b.saved) - (a.opened ?? a.saved))[0];
@@ -102,7 +112,7 @@ export function renderHome({ bodies = [], query = '', error = '', storage = null
   </section>
   <section class="home-card">
     <h2 class="eyebrow">This device</h2>
-    <p>${bodies.length ? `${plural(bodies.length, 'body')} · ${megabytes(total)}` : 'Nothing kept yet'}${storage ? ` · ${megabytes(storage.usage)} of ${megabytes(storage.quota)} used` : ''}</p>
+    <p>${bodies.length ? `${plural(bodies.length, 'body')} · ${megabytes(total)}` : 'Nothing kept yet'}${storage ? ` · ${megabytes(storage.usage!)} of ${megabytes(storage.quota!)} used` : ''}</p>
     <p class="home-note">Bodies here stay on this computer only. <b>Save project</b> (Ctrl+S) writes a file to keep a copy or move a body to another computer.</p>
   </section>
 </aside>

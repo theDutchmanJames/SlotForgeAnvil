@@ -1,25 +1,32 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Text to outlines, with the fonts on this computer: the text is drawn large
 // on a canvas, and the edge of the ink is traced and smoothed. The outlines
 // (in mm, round the middle of the text, Y up) go into the project, so it
 // builds the same on a computer without that font.
+import type { Vec2 } from './geometry/types.ts';
+
+/** A text's outlines (mm, round the middle, Y up) and its size. */
+export interface TracedText {
+  polys: Vec2[][];
+  width: number;
+  height: number;
+}
 
 const SIZE = 220; // px: the drawing's font size
 
 export const TEXT_FONTS = ['Arial Black', 'Impact', 'Arial', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Georgia', 'Courier New'];
 
-export function traceText(text, family, heightMm, bold = true) {
+export function traceText(text: string, family: string, heightMm: number, bold = true): TracedText {
   const t = String(text).trim();
   if (!t) throw Error('Type the text first.');
   const font = `${bold ? '900 ' : ''}${SIZE}px "${family}", "Arial Black", Arial, sans-serif`;
-  const probe = document.createElement('canvas').getContext('2d');
+  const probe = document.createElement('canvas').getContext('2d')!;
   probe.font = font;
   const w = Math.ceil(probe.measureText(t).width) + SIZE;
   const h = Math.ceil(SIZE * 1.6);
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, w, h);
   ctx.fillStyle = '#fff';
@@ -44,20 +51,20 @@ export function traceText(text, family, heightMm, bold = true) {
   const s = heightMm / (y1 - y0 + 1);
   const cx = (x0 + x1 + 1) / 2, cy = (y0 + y1 + 1) / 2;
   const polys = loops
-    .map((l) => simplify(smooth(l), 0.6).map(([x, y]) => [round((x - cx) * s), round((cy - y) * s)]))
+    .map((l) => simplify(smooth(l), 0.6).map(([x, y]): Vec2 => [round((x - cx) * s), round((cy - y) * s)]))
     .filter((l) => l.length >= 3);
   return { polys, width: (x1 - x0 + 1) * s, height: heightMm };
 }
 
-const round = (v) => Math.round(v * 1000) / 1000;
+const round = (v: number) => Math.round(v * 1000) / 1000;
 
 // The edges between ink and no ink, joined into closed loops (ink on the left).
-function traceInk(ink, w, h) {
-  const at = (x, y) => (x >= 0 && y >= 0 && x < w && y < h ? ink[y * w + x] : 0);
-  const out = new Map(); // corner "x,y" → list of next corners
-  const add = (ax, ay, bx, by) => {
+function traceInk(ink: Uint8Array, w: number, h: number): Vec2[][] {
+  const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? ink[y * w + x] : 0);
+  const out = new Map<string, Vec2[]>(); // corner "x,y" → list of next corners
+  const add = (ax: number, ay: number, bx: number, by: number) => {
     const k = ax + ',' + ay;
-    (out.get(k) ?? out.set(k, []).get(k)).push([bx, by]);
+    (out.get(k) ?? out.set(k, []).get(k)!).push([bx, by]);
   };
   for (let y = 0; y <= h; y++)
     for (let x = 0; x <= w; x++) {
@@ -68,12 +75,12 @@ function traceInk(ink, w, h) {
       const lf = at(x - 1, y), rt = at(x, y);
       if (lf !== rt) lf ? add(x, y, x, y + 1) : add(x, y + 1, x, y);
     }
-  const loops = [];
+  const loops: Vec2[][] = [];
   for (const [k, list] of out) {
     while (list.length) {
       const [sx, sy] = k.split(',').map(Number);
-      const loop = [[sx, sy]];
-      let [cx, cy] = list.pop();
+      const loop: Vec2[] = [[sx, sy]];
+      let [cx, cy] = list.pop()!;
       let [px, py] = [sx, sy];
       let guard = 0;
       while (!(cx === sx && cy === sy) && guard++ < 1e6) {
@@ -97,16 +104,16 @@ function traceInk(ink, w, h) {
 }
 
 // Cut the pixel steps: the middle of each edge instead of its corners.
-const smooth = (l) => l.map((p, i) => {
+const smooth = (l: Vec2[]) => l.map((p, i): Vec2 => {
   const q = l[(i + 1) % l.length];
   return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
 });
 
 // Drop points that add nothing (Ramer–Douglas–Peucker, closed loop).
-function simplify(l, tol) {
+function simplify(l: Vec2[], tol: number): Vec2[] {
   if (l.length < 8) return l;
   const keep = new Uint8Array(l.length);
-  const rdp = (a, b) => {
+  const rdp = (a: number, b: number): void => {
     let best = -1, bd = tol;
     const [ax, ay] = l[a], [bx, by] = l[b];
     const len = Math.hypot(bx - ax, by - ay) || 1;

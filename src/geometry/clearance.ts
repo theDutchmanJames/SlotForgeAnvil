@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Does the body clear the chassis? Every corner of the body is checked
 // against the tyres, the room the guide swings in, and the chassis itself
 // (its STL when there is one, else the deck from its numbers). A corner
@@ -6,10 +5,89 @@
 // Y across (+Y right), Z up.
 import { BufferAttribute, BufferGeometry, Triangle, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import type { Mesh, Vec3 } from './types.ts';
+
+/** One pair of wheels: tyre diameter and width, and how far out each tyre's middle is. */
+export interface ClearanceAxle {
+  diameter: number;
+  width: number;
+  inOut: number;
+}
+/** What the check needs of a chassis (mm, car frame). */
+export interface ClearanceChassis {
+  frontX: number;
+  wheelbase: number;
+  deck: number;
+  guideAhead: number;
+  guideRadius?: number | null;
+  guideHeight?: number | null;
+  front: ClearanceAxle;
+  rear: ClearanceAxle;
+}
+export interface GuideZone {
+  x: number;
+  y: number;
+  r: number;
+  top: number;
+}
+export interface TyreZone {
+  key: string;
+  pair: 'front' | 'rear';
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  half: number;
+}
+export interface DeckZone {
+  x0: number;
+  x1: number;
+  half: number;
+  top: number;
+}
+export interface ChassisZones {
+  tyres: TyreZone[];
+  guide: GuideZone;
+  deck: DeckZone | null;
+}
+export interface ClearanceOptions {
+  gap?: number;
+  /** The chassis STL, placed. */
+  mesh?: Mesh | null;
+  /** Corners to leave out. */
+  skip?: ((x: number, y: number, z: number) => boolean) | null;
+}
+/** A part of the chassis the body is checked against. */
+export interface ClearancePart {
+  key: string;
+  pair?: 'front' | 'rear';
+  label: string;
+  kind: 'tyre' | 'guide' | 'chassis';
+}
+/** A part the body hits: how many corners, how deep, and where. */
+export interface ClearanceHit extends ClearancePart {
+  corners: number;
+  depth: number;
+  at: Vec3;
+  radius: number;
+}
+export interface ClearanceResult {
+  /** 1 = the face hits. */
+  faces: Uint8Array;
+  parts: ClearanceHit[];
+}
+interface Spot {
+  n: number;
+  d: number;
+  c: Vec3;
+  vs: number[];
+  more?: number;
+}
 
 // The room the guide needs: a round zone round the guide post, from the
 // track up to the top of the guide (braid plates and nut).
-export function guideZone(c, ground) {
+export function guideZone(c: ClearanceChassis, ground: number): GuideZone {
   const D = c.front.diameter;
   return {
     x: c.frontX - c.guideAhead,
@@ -20,14 +98,14 @@ export function guideZone(c, ground) {
 }
 
 // Where the parts of the chassis are, for the check and for the ghost.
-export function chassisZones(c, ground, withDeck = true) {
-  const tyres = [];
-  for (const [key, x] of [['front', c.frontX], ['rear', c.frontX + c.wheelbase]]) {
+export function chassisZones(c: ClearanceChassis, ground: number, withDeck = true): ChassisZones {
+  const tyres: TyreZone[] = [];
+  for (const [key, x] of [['front', c.frontX], ['rear', c.frontX + c.wheelbase]] as const) {
     const t = c[key];
     for (const side of [-1, 1])
       tyres.push({ key: `${key}-${side < 0 ? 'left' : 'right'}`, pair: key, label: `${key === 'front' ? 'Front' : 'Rear'} ${side < 0 ? 'left' : 'right'} tyre`, x, y: side * t.inOut, z: ground + t.diameter / 2, r: t.diameter / 2, half: t.width / 2 });
   }
-  let deck = null;
+  let deck: DeckZone | null = null;
   if (withDeck) {
     const inner = Math.min(c.front.inOut - c.front.width / 2, c.rear.inOut - c.rear.width / 2) * 2 * 0.9;
     const thick = Math.max(c.deck * 0.15, 0.5);
@@ -46,22 +124,22 @@ export function chassisZones(c, ground, withDeck = true) {
 // corners to leave out (where the posts meet the chassis).
 // Returns { faces: Uint8Array (1 = hits), parts: [...] }, each part with
 // { key, label, kind, corners, depth (how far into the gap or the part), at, radius }.
-export function checkClearance(body, c, ground, { gap = 0.5, mesh = null, skip = null } = {}) {
+export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, { gap = 0.5, mesh = null, skip = null }: ClearanceOptions = {}): ClearanceResult {
   const P = body.positions, T = body.indices;
   const V = P.length / 3;
   const zones = chassisZones(c, ground, !mesh);
   const hit = new Int16Array(V).fill(-1); // part index per corner
   const depth = new Float32Array(V);
-  const parts = [];
+  const parts: ClearancePart[] = [];
   // Closer than this is right on the edge of the gap (a cut made to it): fine.
   const EDGE = 0.01;
-  const mark = (v, part, d) => {
+  const mark = (v: number, part: number, d: number) => {
     if (d < EDGE) return;
     if (d <= depth[v] && hit[v] >= 0) return;
     hit[v] = part;
     depth[v] = d;
   };
-  const left = (v) => skip && skip(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+  const left = (v: number) => skip && skip(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
 
   for (const t of zones.tyres) {
     const id = parts.push({ key: t.key, pair: t.pair, label: t.label, kind: 'tyre' }) - 1;
@@ -107,7 +185,7 @@ export function checkClearance(body, c, ground, { gap = 0.5, mesh = null, skip =
     const id = parts.push({ key: 'chassis', label: 'Chassis', kind: 'chassis' }) - 1;
     const p = new Vector3(), n = new Vector3(), tri = new Triangle();
     const pa = new Vector3(), pb = new Vector3(), pc = new Vector3();
-    const cp = geo.index.array, pos = geo.attributes.position;
+    const cp = geo.index!.array, pos = geo.attributes.position;
     for (let v = 0; v < V; v++) {
       const x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2];
       if (x < box.lo[0] - gap || x > box.hi[0] + gap || y < box.lo[1] - gap || y > box.hi[1] + gap || z < box.lo[2] - gap || z > box.hi[2] + gap) continue;
@@ -130,7 +208,7 @@ export function checkClearance(body, c, ground, { gap = 0.5, mesh = null, skip =
   // where (middle and reach of its corners).
   const faces = new Uint8Array(T.length / 3);
   for (let f = 0; f < faces.length; f++) if (hit[T[f * 3]] >= 0 || hit[T[f * 3 + 1]] >= 0 || hit[T[f * 3 + 2]] >= 0) faces[f] = 1;
-  const sum = parts.map(() => ({ n: 0, d: 0, c: [0, 0, 0] }));
+  const sum = parts.map(() => ({ n: 0, d: 0, c: [0, 0, 0] as Vec3 }));
   for (let v = 0; v < V; v++) {
     if (hit[v] < 0) continue;
     const s = sum[hit[v]];
@@ -138,11 +216,11 @@ export function checkClearance(body, c, ground, { gap = 0.5, mesh = null, skip =
     s.d = Math.max(s.d, depth[v]);
     for (let k = 0; k < 3; k++) s.c[k] += P[v * 3 + k];
   }
-  const out = [];
+  const out: ClearanceHit[] = [];
   parts.forEach((part, i) => {
     const s = sum[i];
     if (!s.n) return;
-    const at = s.c.map((x) => x / s.n);
+    const at = s.c.map((x) => x / s.n) as Vec3;
     let radius = 0;
     for (let v = 0; v < V; v++) if (hit[v] === i) radius = Math.max(radius, Math.hypot(P[v * 3] - at[0], P[v * 3 + 1] - at[1], P[v * 3 + 2] - at[2]));
     out.push({ ...part, corners: s.n, depth: s.d, at, radius });
@@ -152,13 +230,13 @@ export function checkClearance(body, c, ground, { gap = 0.5, mesh = null, skip =
 }
 
 // Split the chassis part's corners into the separate spots they form on the body.
-function splitChassis(out, P, T, hit, depth, parts) {
+function splitChassis(out: ClearanceHit[], P: Float32Array, T: Uint32Array, hit: Int16Array, depth: Float32Array, parts: ClearancePart[]): ClearanceHit[] {
   const id = parts.findIndex((p) => p.key === 'chassis');
   const entry = out.find((p) => p.key === 'chassis');
   if (id < 0 || !entry) return out;
   const V = P.length / 3;
   const root = new Int32Array(V).map((_, i) => i);
-  const find = (a) => {
+  const find = (a: number) => {
     while (root[a] !== a) a = root[a] = root[root[a]];
     return a;
   };
@@ -167,11 +245,11 @@ function splitChassis(out, P, T, hit, depth, parts) {
       const a = T[f + k], b = T[f + ((k + 1) % 3)];
       if (hit[a] === id && hit[b] === id) root[find(a)] = find(b);
     }
-  const groups = new Map();
+  const groups = new Map<number, Spot>();
   for (let v = 0; v < V; v++) {
     if (hit[v] !== id) continue;
     const r = find(v);
-    const g = groups.get(r) ?? groups.set(r, { n: 0, d: 0, c: [0, 0, 0], vs: [] }).get(r);
+    const g = groups.get(r) ?? groups.set(r, { n: 0, d: 0, c: [0, 0, 0], vs: [] }).get(r)!;
     g.n++;
     g.d = Math.max(g.d, depth[v]);
     g.vs.push(v);
@@ -183,7 +261,7 @@ function splitChassis(out, P, T, hit, depth, parts) {
   const listed = groupsBySize.slice(0, 8);
   const rest = groupsBySize.slice(8);
   if (rest.length) {
-    const m = { n: 0, d: 0, c: [0, 0, 0], vs: [] };
+    const m: Spot = { n: 0, d: 0, c: [0, 0, 0], vs: [] };
     for (const g of rest) {
       m.n += g.n;
       m.d = Math.max(m.d, g.d);
@@ -193,7 +271,7 @@ function splitChassis(out, P, T, hit, depth, parts) {
     listed.push(Object.assign(m, { more: rest.length }));
   }
   const spots = listed.map((g, i) => {
-    const at = g.c.map((x) => x / g.n);
+    const at = g.c.map((x) => x / g.n) as Vec3;
     let radius = 0;
     for (const v of g.vs) radius = Math.max(radius, Math.hypot(P[v * 3] - at[0], P[v * 3 + 1] - at[1], P[v * 3 + 2] - at[2]));
     const label = g.more ? `Chassis, ${g.more} more spots` : i ? `Chassis, spot ${i + 1}` : 'Chassis';

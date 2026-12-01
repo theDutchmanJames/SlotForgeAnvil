@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Fine detail that survives printing. Both tools move the surface itself
 // (no pieces added or cut out), so a closed body stays closed:
 //   Panel lines: narrow grooves found on the outside are made deeper, as
@@ -6,10 +5,54 @@
 //   Text:        numbers and letters raised out of the surface or cut into
 //                it, following its curve. The body's triangles are made fine
 //                under the text first, finest where the outline runs.
+import type { Mesh, Vec2, Vec3 } from './types.ts';
+
+/** Says whether the edge a–b is split; n is the facing of a triangle on it. */
+export type SplitTest = (a: Vec3, b: Vec3, n: Vec3) => boolean;
+/** Per corner: how far below the surface round it (0: not a groove), and that surface's normal. */
+export interface Grooves {
+  depth: Float32Array;
+  up: Float32Array;
+}
+export interface GrooveOptions {
+  radius?: number;
+  min?: number;
+}
+export interface PanelLineOptions extends GrooveOptions {
+  depth?: number;
+  /** Pairs of first face and face count (a selection), or null for the whole body. */
+  faces?: ArrayLike<number> | null;
+}
+/** Where a text sits on the body. */
+export interface TextPlacement {
+  at: Vec3;
+  normal: Vec3;
+  up?: Vec3;
+  angle?: number;
+}
+export interface TextItem extends TextPlacement {
+  flip?: boolean;
+  /** Outlines in mm round the middle. */
+  polys?: Vec2[][];
+  mode?: 'raise' | 'cut';
+  depth: number;
+}
+export interface TextOptions {
+  texts?: TextItem[];
+  grain?: number | null;
+  edge?: number;
+}
+/** A text's frame: middle o, facing n, letters along u, upright along v. */
+export interface TextFrame {
+  o: Vec3;
+  n: Vec3;
+  u: Vec3;
+  v: Vec3;
+}
 
 // ------------------------------------------------------------ shared
 
-function normals(P, T) {
+function normals(P: ArrayLike<number>, T: ArrayLike<number>): Float64Array {
   const V = P.length / 3;
   const N = new Float64Array(V * 3);
   for (let f = 0; f < T.length; f += 3) {
@@ -29,22 +72,22 @@ function normals(P, T) {
 // Split edges in halves while split(a, b, n) says so (a, b: corner points; n:
 // the facing of a triangle on that edge), up to `rounds` times. An edge is
 // split when any triangle on it asks; neighbours share the new corners.
-export function refine(mesh, split, rounds = 12) {
+export function refine(mesh: Mesh, split: SplitTest, rounds = 12): Mesh {
   let pos = Array.from(mesh.positions), tri = Array.from(mesh.indices);
-  const P = (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  const P = (v: number): Vec3 => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
   for (let r = 0; r < rounds; r++) {
-    const mid = new Map();
+    const mid = new Map<number, number>();
     // A number per edge, unique for any model size (corners this round are all below V).
     const V = pos.length / 3;
-    const key = (a, b) => (a < b ? a * V + b : b * V + a);
+    const key = (a: number, b: number) => (a < b ? a * V + b : b * V + a);
     let any = false;
     for (let i = 0; i < tri.length; i += 3) {
       const A = P(tri[i]), B = P(tri[i + 1]), C = P(tri[i + 2]);
-      const n = unit(cross(sub(B, A), sub(C, A))) ?? [0, 0, 0];
+      const n: Vec3 = unit(cross(sub(B, A), sub(C, A))) ?? [0, 0, 0];
       for (let k = 0; k < 3; k++) {
         const a = tri[i + k], b = tri[i + ((k + 1) % 3)];
         const kk = key(a, b);
-        if (mid.get(kk) >= 0) continue;
+        if ((mid.get(kk) as number) >= 0) continue; // not there yet: undefined >= 0 is false
         if (split(P(a), P(b), n)) {
           mid.set(kk, pos.length / 3);
           const pa = P(a), pb = P(b);
@@ -54,10 +97,10 @@ export function refine(mesh, split, rounds = 12) {
       }
     }
     if (!any) break;
-    const out = [];
+    const out: number[] = [];
     for (let i = 0; i < tri.length; i += 3) {
       const v = [tri[i], tri[i + 1], tri[i + 2]];
-      const m = [0, 1, 2].map((k) => mid.get(key(v[k], v[(k + 1) % 3])));
+      const m = [0, 1, 2].map((k) => mid.get(key(v[k], v[(k + 1) % 3]))!); // every edge was visited above
       const n = m.filter((x) => x >= 0).length;
       if (!n) out.push(...v);
       else if (n === 3) out.push(v[0], m[0], m[2], m[0], v[1], m[1], m[2], m[1], v[2], m[0], m[1], m[2]);
@@ -82,11 +125,11 @@ export function refine(mesh, split, rounds = 12) {
 // is a ring of nearby corners (between r/2 and r away); it must be smooth (a
 // groove in a panel, not a corner between two panels). Returns per corner the
 // depth below that surface (0 when not a groove) and the surface's normal.
-export function grooves(mesh, { radius = 1, min = 0.04 } = {}) {
+export function grooves(mesh: Mesh, { radius = 1, min = 0.04 }: GrooveOptions = {}): Grooves {
   const P = mesh.positions, T = mesh.indices;
   const V = P.length / 3;
   const N = normals(P, T);
-  const nb = Array.from({ length: V }, () => []);
+  const nb = Array.from({ length: V }, (): number[] => []);
   for (let f = 0; f < T.length; f += 3)
     for (let k = 0; k < 3; k++) {
       const a = T[f + k], b = T[f + ((k + 1) % 3)];
@@ -98,14 +141,14 @@ export function grooves(mesh, { radius = 1, min = 0.04 } = {}) {
   const seen = new Int32Array(V).fill(-1);
   const r2 = radius * radius;
   for (let v = 0; v < V; v++) {
-    const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+    const p: Vec3 = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
     // Corners within the radius, over the surface.
-    const ring = [];
+    const ring: number[] = [];
     const stack = [v];
     seen[v] = v;
     let count = 0;
     while (stack.length && count < 400) {
-      const w = stack.pop();
+      const w = stack.pop()!;
       count++;
       for (const x of nb[w]) {
         if (seen[x] === v) continue;
@@ -117,7 +160,7 @@ export function grooves(mesh, { radius = 1, min = 0.04 } = {}) {
       }
     }
     if (ring.length < 4) continue;
-    const c = [0, 0, 0], n = [0, 0, 0];
+    const c: Vec3 = [0, 0, 0], n: Vec3 = [0, 0, 0];
     for (const x of ring) for (let k = 0; k < 3; k++) (c[k] += P[x * 3 + k]), (n[k] += N[x * 3 + k]);
     const nl = Math.hypot(...n);
     if (nl < ring.length * 0.85) continue; // the ring bends: a corner, not a panel
@@ -140,11 +183,11 @@ export function grooves(mesh, { radius = 1, min = 0.04 } = {}) {
 
 // Make the grooves `depth` deep (measured from the surface round them).
 // faces (optional): only grooves in these faces (a selection).
-export function applyPanelLines(mesh, { depth = 0.4, radius = 1, min = 0.04, faces = null }) {
+export function applyPanelLines(mesh: Mesh, { depth = 0.4, radius = 1, min = 0.04, faces = null }: PanelLineOptions): Mesh & { info: { moved: number } } {
   if (!(depth > 0)) throw Error('Enter how deep the panel lines should be.');
   const g = grooves(mesh, { radius, min });
   const P = Float32Array.from(mesh.positions);
-  let only = null;
+  let only: Uint8Array | null = null;
   if (faces) {
     only = new Uint8Array(P.length / 3);
     for (let i = 0; i < faces.length; i += 2) for (let f = faces[i]; f < faces[i] + faces[i + 1]; f++) for (let k = 0; k < 3; k++) only[mesh.indices[f * 3 + k]] = 1;
@@ -166,35 +209,35 @@ export function applyPanelLines(mesh, { depth = 0.4, radius = 1, min = 0.04, fac
 
 // A text's frame on the body: middle `at`, facing out along `normal`, its
 // letters upright along `up`, turned by `angle` degrees.
-export function textFrame(t) {
-  const n = unit(t.normal);
-  let up = t.up ?? [0, 0, 1];
+export function textFrame(t: TextPlacement): TextFrame {
+  const n = unit(t.normal)!;
+  let up: Vec3 = t.up ?? [0, 0, 1];
   let v = unit(sub(up, scale(n, dot(up, n))));
   if (!v) v = unit(sub([1, 0, 0], scale(n, n[0])));
-  let u = cross(v, n);
+  let u = cross(v!, n);
   const a = ((t.angle ?? 0) * Math.PI) / 180;
   if (a) {
     const ca = Math.cos(a), sa = Math.sin(a);
-    const u2 = add(scale(u, ca), scale(v, sa)), v2 = add(scale(v, ca), scale(u, -sa));
+    const u2 = add(scale(u, ca), scale(v!, sa)), v2 = add(scale(v!, ca), scale(u, -sa));
     u = u2;
     v = v2;
   }
-  return { o: t.at, n, u, v };
+  return { o: t.at, n, u, v: v! };
 }
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const unit = (a) => {
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (a: Vec3): Vec3 | null => {
   const l = Math.hypot(...a);
-  return l > 1e-12 ? a.map((x) => x / l) : null;
+  return l > 1e-12 ? (a.map((x) => x / l) as Vec3) : null;
 };
 
 // Does the segment a–b (2D) cross any outline?
-function crossesOutline(polys, a, b) {
+function crossesOutline(polys: Vec2[][], a: readonly number[], b: readonly number[]): boolean {
   const minx = Math.min(a[0], b[0]), maxx = Math.max(a[0], b[0]), miny = Math.min(a[1], b[1]), maxy = Math.max(a[1], b[1]);
-  const side = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const side = (p: readonly number[], q: readonly number[], r: readonly number[]) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
   for (const ring of polys)
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
       const c = ring[j], d = ring[i];
@@ -206,7 +249,7 @@ function crossesOutline(polys, a, b) {
 }
 
 // Inside the letters: an odd number of outlines round the point.
-function insideText(polys, x, y) {
+function insideText(polys: Vec2[][], x: number, y: number): boolean {
   let odd = false;
   for (const ring of polys)
     for (let a = 0, b = ring.length - 1; a < ring.length; b = a++)
@@ -222,28 +265,28 @@ function insideText(polys, x, y) {
 // given). edge: how fine along the outline, which is how steep the letters'
 // sides come out (0.1 mm: steeper than any printer shows). Only edges that
 // cross the outline are made that fine: inside a letter, all moves together.
-export function applyText(mesh, { texts = [], grain = null, edge = 0.1 }) {
-  let m = mesh;
-  const warnings = [];
+export function applyText(mesh: Mesh, { texts = [], grain = null, edge = 0.1 }: TextOptions): Mesh & { info: { moved: number; warnings: string[] } } {
+  let m: Mesh = mesh;
+  const warnings: string[] = [];
   let moved = 0;
   for (const [i, t] of texts.entries()) {
     if (!t.polys?.length) throw Error('A text has no letters. Type it again.');
     if (!(t.depth > 0)) throw Error('Enter how far the text stands out or goes in.');
     const fr = textFrame(t);
-    const polys = t.flip ? t.polys.map((r) => r.map(([x, y]) => [-x, y])) : t.polys;
+    const polys: Vec2[][] = t.flip ? t.polys.map((r) => r.map(([x, y]): Vec2 => [-x, y])) : t.polys;
     let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
     for (const r of polys) for (const [x, y] of r) (lo = [Math.min(lo[0], x), Math.min(lo[1], y)]), (hi = [Math.max(hi[0], x), Math.max(hi[1], y)]);
     // About a sixth of the letters' height: the width of a letter's stroke.
     const g = grain ?? Math.min(1.5, Math.max(0.5, (hi[1] - lo[1]) / 6));
     const pad = g * 2;
     const reach = Math.max(hi[0] - lo[0], hi[1] - lo[1]) * 0.6 + 3; // how far round the frame's middle the body counts
-    const local = (p) => {
+    const local = (p: Vec3): Vec3 => {
       const r = sub(p, fr.o);
       return [dot(r, fr.u), dot(r, fr.v), dot(r, fr.n)];
     };
-    const near = (q) => q[0] >= lo[0] - pad && q[0] <= hi[0] + pad && q[1] >= lo[1] - pad && q[1] <= hi[1] + pad && Math.abs(q[2]) < reach;
+    const near = (q: Vec3) => q[0] >= lo[0] - pad && q[0] <= hi[0] + pad && q[1] >= lo[1] - pad && q[1] <= hi[1] + pad && Math.abs(q[2]) < reach;
     // Does the edge pass over the text's box (a long edge can, with both ends far off)?
-    const over = (qa, qb) =>
+    const over = (qa: Vec3, qb: Vec3) =>
       Math.max(qa[0], qb[0]) >= lo[0] - pad && Math.min(qa[0], qb[0]) <= hi[0] + pad && Math.max(qa[1], qb[1]) >= lo[1] - pad && Math.min(qa[1], qb[1]) <= hi[1] + pad && Math.min(Math.abs(qa[2]), Math.abs(qb[2])) < reach;
     // Fine under the text, finest where the outline crosses an edge.
     m = refine(m, (a, b, fn) => {
@@ -260,7 +303,7 @@ export function applyText(mesh, { texts = [], grain = null, edge = 0.1 }) {
     const sign = t.mode === 'cut' ? -1 : 1;
     let count = 0;
     for (let v = 0; v < P.length / 3; v++) {
-      const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+      const p: Vec3 = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
       const q = local(p);
       if (!near(q)) continue;
       // Only the outside facing the text (not the inside of the wall, nor the far side).

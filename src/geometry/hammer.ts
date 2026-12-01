@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // The body panel hammer. Each blow pushes the surface in or out along its
 // own facing, strongest under the middle of the head and fading to nothing
 // at its edge. Planishing blows smooth instead of push. A dolly marks areas
@@ -7,13 +6,36 @@
 //
 // blow: { at: [x,y,z], radius, depth, kind: 'in' | 'out' | 'planish' }
 // dolly: { at: [x,y,z], radius }
+import type { Mesh, Vec3 } from './types.ts';
 
-const near = (p, q, r) => {
+export interface HammerBlow {
+  at: Vec3;
+  radius: number;
+  depth: number;
+  kind: 'in' | 'out' | 'planish';
+}
+export interface Dolly {
+  at: Vec3;
+  radius: number;
+}
+export interface HammerOptions {
+  blows?: HammerBlow[];
+  dollies?: Dolly[];
+}
+export interface HammerInfo {
+  blows: number;
+  /** Edges split where the blows land. */
+  added?: number;
+  /** Edges flipped to tidy slivers. */
+  flipped?: number;
+}
+
+const near = (p: readonly number[], q: readonly number[], r: number) => {
   const dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
   return dx * dx + dy * dy + dz * dz < r * r;
 };
 
-export function applyHammer(mesh, { blows = [], dollies = [] }) {
+export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOptions): Mesh & { info: HammerInfo } {
   if (!blows.length) return { positions: mesh.positions, indices: mesh.indices, info: { blows: 0 } };
   for (const b of blows)
     if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish'].includes(b.kind))
@@ -23,26 +45,26 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
   const V = pos.length / 3;
 
   // Neighbours, for planishing and for the facing of the surface.
-  const nb = Array.from({ length: V }, () => new Set());
+  const nb = Array.from({ length: V }, () => new Set<number>());
   for (let f = 0; f < tri.length; f += 3)
     for (let k = 0; k < 3; k++) {
       const a = tri[f + k], b = tri[f + ((k + 1) % 3)];
       nb[a].add(b);
       nb[b].add(a);
     }
-  const P = (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  const P = (v: number): Vec3 => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
 
   // Vertices near any blow, found once through a coarse grid.
   const maxR = Math.max(...blows.map((b) => b.radius));
   const cell = maxR;
-  const grid = new Map();
-  const keyOf = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  const grid = new Map<string, number[]>();
+  const keyOf = (x: number, y: number, z: number) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
   for (let v = 0; v < V; v++) {
     const k = keyOf(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
-    (grid.get(k) ?? grid.set(k, []).get(k)).push(v);
+    (grid.get(k) ?? grid.set(k, []).get(k)!).push(v);
   }
-  const around = (c, r) => {
-    const out = [];
+  const around = (c: Vec3, r: number) => {
+    const out: number[] = [];
     const span = Math.ceil(r / cell);
     const gx = Math.floor(c[0] / cell), gy = Math.floor(c[1] / cell), gz = Math.floor(c[2] / cell);
     for (let i = -span; i <= span; i++)
@@ -52,7 +74,7 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
     return out;
   };
   // How free a point is from dollies: 1 = free, 0 = fully held.
-  const free = (p) => {
+  const free = (p: Vec3) => {
     let f = 1;
     for (const d of dollies) {
       const dist = Math.hypot(p[0] - d.at[0], p[1] - d.at[1], p[2] - d.at[2]);
@@ -70,8 +92,8 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
     const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
     for (let k = 0; k < 3; k++) for (let c = 0; c < 3; c++) normals[tri[f + k] * 3 + c] += n[c];
   }
-  const facing = (verts) => {
-    const n = [0, 0, 0];
+  const facing = (verts: number[]) => {
+    const n: Vec3 = [0, 0, 0];
     for (const v of verts) for (let c = 0; c < 3; c++) n[c] += normals[v * 3 + c];
     const l = Math.hypot(...n) || 1;
     return n.map((x) => x / l);
@@ -79,16 +101,16 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
 
   // Distance along the surface from the head, out to its edge. Going
   // round the edge of a thin panel is far, so its other side stays put.
-  const alongSurface = (start, r) => {
-    const dist = new Map([[start, 0]]);
-    const open = [[0, start]];
+  const alongSurface = (start: number, r: number) => {
+    const dist = new Map<number, number>([[start, 0]]);
+    const open: [number, number][] = [[0, start]];
     while (open.length) {
       let bi = 0;
       for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i;
       const [d, v] = open[bi];
       open[bi] = open[open.length - 1];
       open.pop();
-      if (d > dist.get(v)) continue;
+      if (d > dist.get(v)!) continue; // v was put in dist before it was put in open
       for (const w of nb[v]) {
         const nd = d + Math.hypot(pos[v * 3] - pos[w * 3], pos[v * 3 + 1] - pos[w * 3 + 1], pos[v * 3 + 2] - pos[w * 3 + 2]);
         if (nd >= r || nd >= (dist.get(w) ?? Infinity)) continue;
@@ -112,14 +134,14 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
     }
     const dist = alongSurface(start, r);
     const verts = [...dist.keys()];
-    const weight = (v) => {
-      const g = dist.get(v) / r;
+    const weight = (v: number) => {
+      const g = dist.get(v)! / r; // v is one of dist's own keys
       return (1 - g * g) * (1 - g * g) * free(P(v));
     };
     if (blow.kind === 'planish') {
       for (let it = 0; it < 3; it++) {
         const next = verts.map((v) => {
-          const s = [0, 0, 0];
+          const s: Vec3 = [0, 0, 0];
           for (const w of nb[v]) for (let c = 0; c < 3; c++) s[c] += pos[w * 3 + c];
           const m = nb[v].size || 1;
           const k = 0.5 * weight(v) * Math.min(1, blow.depth > 0 ? blow.depth : 1);
@@ -129,7 +151,7 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
       }
       continue;
     }
-    const n = facing(verts.filter((v) => dist.get(v) < r * 0.5));
+    const n = facing(verts.filter((v) => dist.get(v)! < r * 0.5));
     const sign = blow.kind === 'out' ? 1 : -1;
     for (const v of verts) {
       const w = weight(v) * blow.depth * sign;
@@ -144,19 +166,19 @@ export function applyHammer(mesh, { blows = [], dollies = [] }) {
 // enough to bend smoothly. Always the longest edge of a triangle (longest-
 // edge bisection), so triangles stay well shaped instead of turning into
 // slivers.
-function refine(pos, tri, blows) {
+function refine(pos: number[], tri: number[], blows: HammerBlow[]): { pos: number[]; tri: number[]; added: number } {
   let added = 0;
-  const len2 = (a, b) => (pos[a * 3] - pos[b * 3]) ** 2 + (pos[a * 3 + 1] - pos[b * 3 + 1]) ** 2 + (pos[a * 3 + 2] - pos[b * 3 + 2]) ** 2;
+  const len2 = (a: number, b: number) => (pos[a * 3] - pos[b * 3]) ** 2 + (pos[a * 3 + 1] - pos[b * 3 + 1]) ** 2 + (pos[a * 3 + 2] - pos[b * 3 + 2]) ** 2;
   const reach = Math.max(...blows.map((b) => b.radius)) * 1.3;
   for (let pass = 0; pass < 12; pass++) {
     const F = tri.length / 3;
     const V0 = pos.length / 3;
-    const edges = new Map(); // key → faces
-    const key = (a, b) => (a < b ? a * V0 + b : b * V0 + a);
+    const edges = new Map<number, number[]>(); // key → faces
+    const key = (a: number, b: number) => (a < b ? a * V0 + b : b * V0 + a);
     for (let f = 0; f < F; f++)
       for (let k = 0; k < 3; k++) {
         const kk = key(tri[f * 3 + k], tri[f * 3 + ((k + 1) % 3)]);
-        (edges.get(kk) ?? edges.set(kk, []).get(kk)).push(f);
+        (edges.get(kk) ?? edges.set(kk, []).get(kk)!).push(f);
       }
     const used = new Uint8Array(F);
     let splits = 0;
@@ -173,7 +195,7 @@ function refine(pos, tri, blows) {
       const len = Math.sqrt(bl);
       const M = [0, 1, 2].map((c) => (pos[a * 3 + c] + pos[b * 3 + c]) / 2);
       if (!blows.some((bw) => len > bw.radius / 3 && near(M, bw.at, Math.min(reach, bw.radius * 1.15 + len / 2)))) continue;
-      const faces = edges.get(key(a, b));
+      const faces = edges.get(key(a, b))!; // every edge of every face is in edges
       if (faces.length > 2 || faces.some((g) => used[g])) continue;
       const m = pos.length / 3;
       pos.push(...M);
@@ -200,18 +222,18 @@ function refine(pos, tri, blows) {
 // that gives better-shaped triangles (sum of the opposite angles over 180°).
 // Slivers fold over at the slightest push; this removes them without
 // changing the shape, because only nearly flat pairs are touched.
-function tidy(pos, tri, blows) {
-  const P = (v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
-  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const angle = (o, a, b) => {
+function tidy(pos: number[], tri: number[], blows: HammerBlow[]): number {
+  const P = (v: number): Vec3 => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const angle = (o: number, a: number, b: number) => {
     const u = sub(P(a), P(o)), w = sub(P(b), P(o));
     const l = Math.hypot(...u) * Math.hypot(...w);
     return l ? Math.acos(Math.max(-1, Math.min(1, dot(u, w) / l))) : Math.PI;
   };
   const reach = Math.max(...blows.map((b) => b.radius)) * 1.3;
-  const inZone = (f) => {
+  const inZone = (f: number) => {
     const c = [0, 1, 2].map((k) => (pos[tri[f * 3] * 3 + k] + pos[tri[f * 3 + 1] * 3 + k] + pos[tri[f * 3 + 2] * 3 + k]) / 3);
     return blows.some((b) => near(c, b.at, Math.min(reach, b.radius * 1.3)));
   };
@@ -220,17 +242,17 @@ function tidy(pos, tri, blows) {
     const F = tri.length / 3, V = pos.length / 3;
     const zone = new Uint8Array(F);
     for (let f = 0; f < F; f++) zone[f] = inZone(f) ? 1 : 0;
-    const edges = new Map();
-    const key = (a, b) => (a < b ? a * V + b : b * V + a);
+    const edges = new Map<number, [number, number][]>();
+    const key = (a: number, b: number) => (a < b ? a * V + b : b * V + a);
     for (let f = 0; f < F; f++) {
       if (!zone[f]) continue;
       for (let k = 0; k < 3; k++) {
         const kk = key(tri[f * 3 + k], tri[f * 3 + ((k + 1) % 3)]);
-        (edges.get(kk) ?? edges.set(kk, []).get(kk)).push([f, k]);
+        (edges.get(kk) ?? edges.set(kk, []).get(kk)!).push([f, k]);
       }
     }
     // Every edge that already exists anywhere, so a flip never doubles one.
-    const exists = new Set();
+    const exists = new Set<number>();
     for (let f = 0; f < F; f++) for (let k = 0; k < 3; k++) exists.add(key(tri[f * 3 + k], tri[f * 3 + ((k + 1) % 3)]));
     const used = new Uint8Array(F);
     let flips = 0;

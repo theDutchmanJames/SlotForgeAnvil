@@ -1,7 +1,47 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Anvil's library: one SQLite database. It holds chassis and your own post
 // types; tyres, presets and rule sets join it later. These functions take an open
 // sql.js database, so the same code runs in the app and in Node tests.
+
+import type { Database, SqlJsStatic } from 'sql.js';
+import type { Chassis } from './project.ts';
+
+/** A chassis as the library lists it. */
+export interface ChassisRow {
+  id: string;
+  name: string;
+  data: Chassis;
+  stlName: string | null;
+  updated: number;
+  root: string;
+  folder: string;
+}
+/** One of your own post types. */
+export interface PostType {
+  name: string;
+  kind?: string;
+  outer?: number;
+  hole?: number;
+  depth?: number;
+  fillet?: number;
+}
+/** Where an add-on part was last placed. */
+export type PartPlace = Record<string, unknown>;
+/** An add-on part as the library lists it. */
+export interface PartRow {
+  id: string;
+  name: string;
+  stlName: string;
+  data: { place?: PartPlace };
+  root: string;
+  folder: string;
+}
+/** A folder: root '' is the library itself, or an extra folder on disk. */
+export interface Folder {
+  root: string;
+  path: string;
+}
+/** Model bytes as they come in: a file's ArrayBuffer, or bytes already read. */
+export type StlBytes = ArrayBuffer | Uint8Array;
 
 export const LIBRARY_VERSION = 1;
 export const CHASSIS_FORMAT = 'slotforge-anvil-chassis';
@@ -31,9 +71,10 @@ const PLACE_COLUMNS = [
   ['fstamp', 'REAL'],
   ['dirty', 'INTEGER NOT NULL DEFAULT 1'],
 ];
-export const ITEM_TABLES = { chassis: 'chassis', parts: 'parts' };
+export const ITEM_TABLES = { chassis: 'chassis', parts: 'parts' } as const;
+export type ItemKind = keyof typeof ITEM_TABLES;
 
-export function openLibrary(SQL, bytes) {
+export function openLibrary(SQL: SqlJsStatic, bytes?: ArrayLike<number> | null): Database {
   const db = bytes ? new SQL.Database(bytes) : new SQL.Database();
   for (const s of SCHEMA) db.run(s);
   // Libraries from before folders: their chassis and parts get the columns.
@@ -53,14 +94,14 @@ export function openLibrary(SQL, bytes) {
 const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
 // The numbers of a chassis, without where it sits in one particular body.
-export function chassisData(c) {
+export function chassisData(c: Chassis) {
   const { stl, libId, libRoot, libFolder, ...rest } = c;
   return { ...rest, stl: stl ? { fileName: stl.fileName, flip: !!stl.flip } : undefined };
 }
 
-export function listChassis(db) {
+export function listChassis(db: Database): ChassisRow[] {
   const rows = db.exec('SELECT id, name, data, stl_name, updated, root, folder FROM chassis ORDER BY name COLLATE NOCASE')[0];
-  return (rows?.values ?? []).map(([id, name, data, stlName, updated, root, folder]) => ({
+  return ((rows?.values ?? []) as [string, string, string, string | null, number, string, string][]).map(([id, name, data, stlName, updated, root, folder]) => ({
     id,
     name,
     data: JSON.parse(data),
@@ -71,13 +112,13 @@ export function listChassis(db) {
   }));
 }
 
-export function readChassisStl(db, id) {
+export function readChassisStl(db: Database, id: string) {
   const r = db.exec('SELECT stl FROM chassis WHERE id = ?', [id])[0];
-  return r?.values[0]?.[0] ?? null;
+  return (r?.values[0]?.[0] ?? null) as Uint8Array | null;
 }
 
 // Saves a new chassis, or replaces the one with this id.
-export function saveChassis(db, chassis, stlBytes = null, id = null) {
+export function saveChassis(db: Database, chassis: Chassis, stlBytes: StlBytes | null = null, id: string | null = null) {
   const data = chassisData(chassis);
   const name = String(chassis.name || 'My chassis').trim() || 'My chassis';
   const key = id ?? newId();
@@ -98,45 +139,45 @@ export function saveChassis(db, chassis, stlBytes = null, id = null) {
   return key;
 }
 
-export function renameChassis(db, id, name) {
+export function renameChassis(db: Database, id: string, name: string) {
   const row = listChassis(db).find((c) => c.id === id);
   if (!row) return;
   db.run('UPDATE chassis SET name = ?, data = ?, updated = ?, dirty = 1 WHERE id = ?', [name, JSON.stringify({ ...row.data, name }), Date.now(), id]);
 }
 
-export function deleteChassis(db, id) {
+export function deleteChassis(db: Database, id: string) {
   forget(db, 'chassis', id);
   db.run('DELETE FROM chassis WHERE id = ?', [id]);
 }
 
 // ------------------------------------------------------------ post types
 
-const POST_FIELDS = ['kind', 'outer', 'hole', 'depth', 'fillet'];
-export function listPostTypes(db) {
+const POST_FIELDS = ['kind', 'outer', 'hole', 'depth', 'fillet'] as const;
+export function listPostTypes(db: Database): (PostType & { id: string })[] {
   const rows = db.exec('SELECT id, name, data FROM post_types ORDER BY name COLLATE NOCASE')[0];
-  return (rows?.values ?? []).map(([id, name, data]) => ({ id, ...JSON.parse(data), name }));
+  return ((rows?.values ?? []) as [string, string, string][]).map(([id, name, data]) => ({ id, ...JSON.parse(data), name }));
 }
-export function savePostType(db, t, id = null) {
+export function savePostType(db: Database, t: PostType, id: string | null = null) {
   const name = String(t.name || 'My post').trim() || 'My post';
   const data = Object.fromEntries(POST_FIELDS.map((k) => [k, t[k]]));
   const key = id ?? `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
   db.run('INSERT OR REPLACE INTO post_types (id, name, data, updated) VALUES (?, ?, ?, ?)', [key, name, JSON.stringify(data), Date.now()]);
   return key;
 }
-export function deletePostType(db, id) {
+export function deletePostType(db: Database, id: string) {
   db.run('DELETE FROM post_types WHERE id = ?', [id]);
 }
 
 // ------------------------------------------------------------ add-on parts
 
-export function listParts(db) {
+export function listParts(db: Database): PartRow[] {
   const rows = db.exec('SELECT id, name, stl_name, data, root, folder FROM parts ORDER BY name COLLATE NOCASE')[0];
-  return (rows?.values ?? []).map(([id, name, stlName, data, root, folder]) => ({ id, name, stlName, data: JSON.parse(data), root, folder }));
+  return ((rows?.values ?? []) as [string, string, string, string, string, string][]).map(([id, name, stlName, data, root, folder]) => ({ id, name, stlName, data: JSON.parse(data), root, folder }));
 }
-export function readPartStl(db, id) {
-  return db.exec('SELECT stl FROM parts WHERE id = ?', [id])[0]?.values[0]?.[0] ?? null;
+export function readPartStl(db: Database, id: string) {
+  return (db.exec('SELECT stl FROM parts WHERE id = ?', [id])[0]?.values[0]?.[0] ?? null) as Uint8Array | null;
 }
-export function savePart(db, { name, fileName, bytes, place = {}, root = '', folder = '' }) {
+export function savePart(db: Database, { name, fileName, bytes, place = {}, root = '', folder = '' }: { name?: string; fileName?: string; bytes: StlBytes; place?: PartPlace; root?: string; folder?: string }) {
   const id = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
   db.run('INSERT INTO parts (id, name, stl, stl_name, data, updated, root, folder, dirty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)', [
     id,
@@ -150,7 +191,7 @@ export function savePart(db, { name, fileName, bytes, place = {}, root = '', fol
   ]);
   return id;
 }
-export function deletePart(db, id) {
+export function deletePart(db: Database, id: string) {
   forget(db, 'parts', id);
   db.run('DELETE FROM parts WHERE id = ?', [id]);
 }
@@ -158,8 +199,8 @@ export function deletePart(db, id) {
 // ------------------------------------------------------------ folders
 
 // A file kept on disk goes from there too, at the next write.
-function forget(db, kind, id) {
-  const file = db.exec(`SELECT file FROM ${ITEM_TABLES[kind]} WHERE id = ?`, [id])[0]?.values[0]?.[0];
+function forget(db: Database, kind: ItemKind, id: string) {
+  const file = db.exec(`SELECT file FROM ${ITEM_TABLES[kind]} WHERE id = ?`, [id])[0]?.values[0]?.[0] as string | null | undefined;
   if (file) {
     const [root, rel] = file.split('\n');
     db.run('INSERT OR REPLACE INTO gone (root, rel, dir) VALUES (?, ?, 0)', [root, rel]);
@@ -167,48 +208,48 @@ function forget(db, kind, id) {
 }
 
 // A folder's name as typed: one level, no characters a file system refuses.
-export function folderName(name) {
+export function folderName(name: unknown) {
   const n = String(name ?? '').trim().replace(/\s+/g, ' ');
   if (!n) throw Error('Give the folder a name.');
   if (/[\\/:*?"<>|]/.test(n) || n === '.' || n === '..' || /^[. ]|[. ]$/.test(n)) throw Error('A folder name cannot have \\ / : * ? " < > | in it, or start or end with a dot.');
   if (n.length > 80) throw Error('That folder name is too long.');
   return n;
 }
-const joinPath = (a, b) => (a ? `${a}/${b}` : b);
-const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+const joinPath = (a: string, b: string) => (a ? `${a}/${b}` : b);
+const parentOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 
 // Every folder: the empty ones and those things are in, with the folders round them.
-export function listFolders(db) {
-  const seen = new Map();
-  const add = (root, path) => {
+export function listFolders(db: Database): Folder[] {
+  const seen = new Map<string, Folder>();
+  const add = (root: string, path: string) => {
     for (let p = path; p; p = parentOf(p)) seen.set(`${root}\n${p}`, { root, path: p });
   };
-  for (const [root, path] of db.exec('SELECT root, path FROM folders')[0]?.values ?? []) add(root, path);
-  for (const table of Object.values(ITEM_TABLES)) for (const [root, folder] of db.exec(`SELECT DISTINCT root, folder FROM ${table}`)[0]?.values ?? []) add(root, folder);
+  for (const [root, path] of (db.exec('SELECT root, path FROM folders')[0]?.values ?? []) as [string, string][]) add(root, path);
+  for (const table of Object.values(ITEM_TABLES)) for (const [root, folder] of (db.exec(`SELECT DISTINCT root, folder FROM ${table}`)[0]?.values ?? []) as [string, string][]) add(root, folder);
   return [...seen.values()].sort((a, b) => a.root.localeCompare(b.root) || a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }));
 }
 
-export function addFolder(db, root, parent, name) {
+export function addFolder(db: Database, root: string, parent: string, name: string) {
   const path = joinPath(parent, folderName(name));
   db.run('INSERT OR IGNORE INTO folders (root, path) VALUES (?, ?)', [root, path]);
   return path;
 }
 
-export function moveToFolder(db, kind, id, folder) {
+export function moveToFolder(db: Database, kind: ItemKind, id: string, folder: string) {
   db.run(`UPDATE ${ITEM_TABLES[kind]} SET folder = ?, dirty = 1 WHERE id = ?`, [folder, id]);
 }
 
 // Everything in folder `from` and below it moves to `to` (merging with what
 // is there). Its folder on disk is taken away once empty.
-function moveFolder(db, root, from, to) {
+function moveFolder(db: Database, root: string, from: string, to: string) {
   const under = `folder = ? OR substr(folder, 1, ?) = ?`;
   const args = [from, from.length + 1, `${from}/`];
-  const re = (p) => to + p.slice(from.length);
+  const re = (p: string) => to + p.slice(from.length);
   for (const table of Object.values(ITEM_TABLES)) {
-    const rows = db.exec(`SELECT id, folder FROM ${table} WHERE root = ? AND (${under})`, [root, ...args])[0]?.values ?? [];
+    const rows = (db.exec(`SELECT id, folder FROM ${table} WHERE root = ? AND (${under})`, [root, ...args])[0]?.values ?? []) as [string, string][];
     for (const [id, folder] of rows) db.run(`UPDATE ${table} SET folder = ?, dirty = 1 WHERE id = ?`, [re(folder).replace(/^\//, ''), id]);
   }
-  const dirs = db.exec(`SELECT path FROM folders WHERE root = ? AND (path = ? OR substr(path, 1, ?) = ?)`, [root, ...args])[0]?.values.map((r) => r[0]) ?? [];
+  const dirs = db.exec(`SELECT path FROM folders WHERE root = ? AND (path = ? OR substr(path, 1, ?) = ?)`, [root, ...args])[0]?.values.map((r) => r[0] as string) ?? [];
   for (const d of dirs) {
     db.run('DELETE FROM folders WHERE root = ? AND path = ?', [root, d]);
     const n = re(d).replace(/^\//, '');
@@ -217,27 +258,27 @@ function moveFolder(db, root, from, to) {
   db.run('INSERT OR REPLACE INTO gone (root, rel, dir) VALUES (?, ?, 1)', [root, from]);
 }
 
-export function renameFolder(db, root, path, name) {
+export function renameFolder(db: Database, root: string, path: string, name: string) {
   const to = joinPath(parentOf(path), folderName(name));
   if (to !== path) moveFolder(db, root, path, to);
   return to;
 }
 
 // Removing a folder keeps what is in it: that moves up one level.
-export function removeFolder(db, root, path) {
+export function removeFolder(db: Database, root: string, path: string) {
   moveFolder(db, root, path, parentOf(path));
 }
 
 // ------------------------------------------------------------ sharing one chassis as a file
 
-const toBase64 = (bytes) => {
+const toBase64 = (bytes: Uint8Array) => {
   let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000) as unknown as number[]);
   return btoa(s);
 };
-const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
-export function encodeChassisFile(chassis, stlBytes = null) {
+export function encodeChassisFile(chassis: Chassis, stlBytes: StlBytes | null = null) {
   return JSON.stringify({
     format: CHASSIS_FORMAT,
     version: 1,
@@ -246,8 +287,9 @@ export function encodeChassisFile(chassis, stlBytes = null) {
   });
 }
 
-export function decodeChassisFile(text) {
-  let d;
+export function decodeChassisFile(text: string): { chassis: Chassis; stl: Uint8Array | null } {
+  // untrusted: a chassis file from disk, checked below as far as Anvil checks it.
+  let d: any;
   try {
     d = JSON.parse(text);
   } catch {

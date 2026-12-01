@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Variants: other versions of the same project, exported in one go. A
 // variant can leave steps out (the wing, the interior) and can be a different
 // scale (1:32 → 1:24). A different scale grows or shrinks the model right
@@ -6,15 +5,64 @@
 // what is a real size stays: the wall, posts, tabs, pins, holes, LED sockets,
 // panel line depth and the height of text.
 
-const P = (p, f) => (Array.isArray(p) ? p.map((x) => x * f) : p);
-const L = (v, f) => (Number.isFinite(v) ? v * f : v);
+import type { Chassis, Step, StepParams, Wheels } from './project.ts';
+
+/** Another version of the project: steps it leaves out, and its scale (1:from → 1:to). */
+export interface Variant {
+  id: string;
+  name: string;
+  from?: number | null;
+  to?: number | null;
+  /** The ids of the steps it leaves out. */
+  off?: string[];
+}
+
+type Point = number[];
+/** The places and sizes in a step's params that grow and shrink with the scale (each step type has some of them). */
+export type ScalableParams = {
+  [key: string]: unknown;
+  from?: number;
+  to?: number;
+  blend?: number;
+  base?: number;
+  at?: number;
+  pivot?: number;
+  amount?: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  r?: number;
+  top?: number;
+  length?: number;
+  edge?: number;
+  catchZ?: number;
+  ground?: number;
+  cell?: number;
+  bottom?: number;
+  x0?: number;
+  x1?: number;
+  helmet?: number;
+  cuts?: { at?: Point; w?: number; h?: number; x?: number; z?: number; r?: number }[];
+  strokes?: { at?: Point; radius?: number }[];
+  blows?: { at?: Point; radius?: number; depth?: number }[];
+  dollies?: { at?: Point; radius?: number }[];
+  posts?: { x?: number; y?: number; base?: number; length?: number }[];
+  tabs?: { x?: number }[];
+  windows?: { points?: Point[] }[];
+  place?: { x?: number; y?: number; z?: number; scale?: number };
+  lights?: { at?: Point }[];
+  texts?: { at?: Point }[];
+};
+
+const P = <T,>(p: T, f: number): T => (Array.isArray(p) ? (p.map((x: number) => x * f) as T) : p);
+const L = <T,>(v: T, f: number): T => (Number.isFinite(v) ? (((v as number) * f) as T) : v);
 
 // Each step type: what in its params is a place or a size of the car.
-const SCALE = {
+const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = {
   // The region and the base move with the scale; the percentages stay.
   bodyshape: (p, f) => ({ ...p, from: L(p.from, f), to: L(p.to, f), blend: L(p.blend, f), base: L(p.base, f) }),
   slice: (p, f) => ({ ...p, at: L(p.at, f), pivot: L(p.pivot, f) }),
-  cutoff: (p, f) => ({ ...p, cuts: p.cuts.map((c) => ({ ...c, at: P(c.at, f), w: L(c.w, f), h: L(c.h, f) })) }),
+  cutoff: (p, f) => ({ ...p, cuts: p.cuts!.map((c) => ({ ...c, at: P(c.at, f), w: L(c.w, f), h: L(c.h, f) })) }),
   floor: (p, f) => ({ ...p, at: L(p.at, f), blend: L(p.blend, f) }),
   hollow: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
   hammer: (p, f) => ({
@@ -44,21 +92,21 @@ const SCALE = {
 };
 
 // The steps of a variant: those it leaves out gone, and its scale put in.
-export function variantSteps(steps, variant) {
-  const off = new Set(variant.off ?? []);
+export function variantSteps(steps: Step[], variant: Pick<Variant, 'off' | 'from' | 'to'> & { id?: string }): Step[] {
+  const off = new Set<string>(variant.off ?? []);
   let list = steps.filter((s) => !off.has(s.id));
   const f = variantFactor(variant);
   if (f === 1) return list;
   // The scale goes in after the first steps that set the model up.
   let at = 0;
   while (at < list.length && (list[at].type === 'orient' || list[at].type === 'scale')) at++;
-  list = list.map((s, i) => (i < at || !SCALE[s.type] ? s : { ...s, params: SCALE[s.type](s.params, f) }));
+  list = list.map((s, i) => (i < at || !SCALE[s.type] ? s : { ...s, params: SCALE[s.type](s.params as ScalableParams, f) as StepParams }));
   list.splice(at, 0, { id: `variant-scale-${variant.id ?? 'x'}`, type: 'scale', enabled: true, params: { factor: f } });
   return list;
 }
 
 // How much bigger: from 1:32 to 1:24 is 32 / 24.
-export function variantFactor(v) {
+export function variantFactor(v: Pick<Variant, 'from' | 'to'>) {
   if (!v.from || !v.to || v.from === v.to) return 1;
   if (!(v.from > 0) || !(v.to > 0)) throw Error('A variant needs a scale like 1:24.');
   return v.from / v.to;
@@ -66,9 +114,9 @@ export function variantFactor(v) {
 
 // The chassis, grown or shrunk with the body (a real chassis at the other
 // scale will differ: check its numbers).
-export function variantChassis(c, f) {
+export function variantChassis<C extends Chassis | null | undefined>(c: C, f: number): C {
   if (!c || f === 1) return c;
-  const pair = (t) => ({ ...t, diameter: t.diameter * f, width: t.width * f, inOut: t.inOut * f });
+  const pair = (t: Wheels) => ({ ...t, diameter: t.diameter * f, width: t.width * f, inOut: t.inOut * f });
   return {
     ...c,
     frontX: c.frontX * f,
