@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // SlotForge Anvil: the workspace. One project at a time: the imported car
 // model plus the steps taken on it. The shape is rebuilt from the steps in
 // the geometry worker, so every step can be changed or switched off later.
@@ -88,21 +87,431 @@ import {
 } from './project.ts';
 import { renderHome } from './home.ts';
 import './home.css';
+import type { HomeState } from './home.ts';
+import type { BodyListing, Chassis, OrientGuess, Project, Step, StepParams, Units } from './project.ts';
+import type { Axis, CurveItem, CutterPlane, PickHit } from './viewport.ts';
+import type * as THREE from 'three';
+import type { Database } from 'sql.js';
+import type { BuildResult, BuildStats, StepOutcome } from './build-sheet.ts';
+import type { UpdateUIApi } from './update-ui.ts';
+import type { DesktopBridge } from './desktop-bridge.ts';
+import type { ThemeKey } from './app-theme.ts';
+import type { Variant } from './variants.ts';
+import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
+import type { Mesh, Vec3 } from './geometry/types.ts';
+import type { BuckRequest, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
+import type { Arch, Arches } from './geometry/chassis.ts';
+import type { ModelCheck, Opening } from './geometry/repair.ts';
+import type { SolidPreview } from './geometry/solid.ts';
+import type { SymmetryReport, SymmetrySide } from './geometry/symmetry.ts';
+import type { BuckInfo } from './geometry/buck.ts';
+import type { LensesResult, WindowBucksResult } from './geometry/lenses.ts';
+import type { TracedWindow } from './geometry/trace.ts';
+import type { CarWindow, WindowsParams, WindowState } from './geometry/windows.ts';
+import type { Cut, CutGlue, CutGlueTab, CutoffParams, CutoffPreview, SplitOptions } from './geometry/cutoff.ts';
+import type { ClearanceHit } from './geometry/clearance.ts';
+import type { InteriorParams } from './geometry/interior.ts';
+import type { Light, LightsParams, LightSettings } from './geometry/lights.ts';
+import type { MountsParams, MountTab } from './geometry/mounts.ts';
+import type { ArrayMesh, PostSpot, PostsParams, PostType } from './geometry/posts.ts';
+import type { ChassisPart } from './geometry/chassisparts.ts';
+import type { HammerBlow, HammerOptions, Dolly } from './geometry/hammer.ts';
+import type { FloorParams, HollowParams, WallStroke } from './geometry/shell.ts';
+import type { AddPartParams, PartPlace, SmoothParams, SmoothStroke } from './geometry/finish.ts';
+import type { TapeSpot } from './geometry/tape.ts';
+import type { GuideCutParams, StretchParams } from './geometry/arches.ts';
+import type { PanelLineOptions, TextItem } from './geometry/detail.ts';
+import type { BodyShapeParams } from './geometry/bodyshape.ts';
+import type { GlueShape, TabBlock } from './geometry/gluetabs.ts';
+import type { DeleteParams } from './geometry/engine.ts';
+import type { FillParams } from './geometry/repair.ts';
+import type { RebuildParams } from './geometry/rebuild.ts';
+import type { SymmetrizeParams } from './geometry/symmetry.ts';
+import type { SolidParams } from './geometry/solid.ts';
+import type { ScanSmoothParams } from './geometry/denoise.ts';
+import type { ReduceOptions } from './geometry/reduce.ts';
 
-const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const icon = (id) => `<svg class="ico"><use href="#i-${id}"/></svg>`;
-const round = (v, d = 3) => Number(Number(v).toFixed(d));
+const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
+const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]!);
+const icon = (id: string) => `<svg class="ico"><use href="#i-${id}"/></svg>`;
+const round = (v: unknown, d = 3) => Number(Number(v).toFixed(d));
+
+// ------------------------------------------------------------ types
+
+/** What a step reports after a build, as the panels and the step list read it (each step's module fills its own). */
+interface StepInfo {
+  warnings?: string[];
+  bodyBottom?: number;
+  triangles?: number;
+  cell?: number;
+  specks?: number;
+  removed?: number;
+  inside?: number;
+  closed?: number;
+  moved?: number;
+  mean?: number;
+  most?: number;
+  creasePoints?: number;
+  before?: number;
+  after?: number;
+  made?: number;
+  cut?: number;
+  alreadyOpen?: number;
+  filled?: number;
+  recessed?: number;
+  outside?: number;
+  rebates?: number;
+  thickened?: number;
+  glue?: number;
+  pins?: number;
+  changed?: number;
+  collapsed?: number;
+  doubled?: number;
+  split?: number;
+  flipped?: number;
+  holes?: number;
+  pressed?: number;
+  walls?: number;
+  oldWall?: number;
+  solid?: number;
+  added?: number;
+  taped?: number;
+}
+type BuildOutcome = StepOutcome & { info?: StepInfo };
+/** The rebuilt shape and its statistics, as the worker sends it (build and previewSteps). */
+interface Build extends BuildResult {
+  positions: Float32Array;
+  indices: Uint32Array;
+  twins: Int32Array;
+  original: Mesh;
+  stats: BuildStats & Omit<MeshStats, 'twins'>;
+  results: BuildOutcome[];
+}
+/** The glazing buck as the worker sends it: the cabin insert (empty without one) and the window bucks. */
+interface BuckAnswer extends Mesh {
+  info: BuckInfo | null;
+  windows: WindowBucksResult | null;
+}
+/** What each of the geometry worker's methods answers (WorkerArgs in engine-messages.ts is what each is sent). */
+interface EngineAnswers {
+  previewSteps: Build;
+  load: { guess: OrientGuess; triangles: number };
+  straighten: OrientAngles;
+  build: Build;
+  check: ModelCheck;
+  thickness: Float32Array;
+  arches: Arches;
+  buck: BuckAnswer;
+  trace: { found: TracedWindow[] };
+  growOutline: Vec3[];
+  lenses: LensesResult;
+  setPart: { triangles: number };
+  skins: Int8Array;
+  variant: Mesh & { failed: string[] };
+  grooves: { faces: Uint8Array; count: number };
+  symmetry: SymmetryReport;
+  solid: SolidPreview;
+  openings: Opening[];
+}
+/** A job sent to the worker, waiting for its answer. */
+interface Job {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+}
+
+/** The buck's settings: BUCK_DEFAULTS, the project's, and the defaults worked out from the body. */
+type BuckSettings = typeof BUCK_DEFAULTS & {
+  wall?: number;
+  trimFront?: number;
+  trimRear?: number;
+  cabinFrom?: number;
+  cabinTo?: number;
+  mode?: string;
+  marks?: string;
+  span?: boolean;
+  upright?: boolean;
+  step?: number;
+  plate?: boolean;
+  raise?: number;
+  grooveWidth?: number;
+  grooveDepth?: number;
+  plateThick?: number;
+  plateBorder?: number;
+  plateGap?: number;
+  plateHole?: number;
+  formerW?: number;
+  formerL?: number;
+} & Record<string, unknown>;
+/** The clear parts' settings: LENS_DEFAULTS and the project's. */
+type LensSettings = typeof LENS_DEFAULTS & { wall?: number; skip?: string[] } & Record<string, unknown>;
+/** The buck's settings once buckSettings has filled in the wall, the trim line and the cabin. */
+type FilledBuck = BuckSettings & { wall: number; trimFront: number; trimRear: number; cabinFrom: number; cabinTo: number };
+
+/** A window as the Windows panel works on it: the draft, or a copy of one being changed (corners and normals filled in). */
+type DraftWindow = CarWindow & { corners: boolean[]; normals: Vec3[] };
+/** Find windows: what it found, which are ticked, the glass for them, and how the search went. */
+interface TraceState {
+  busy: boolean;
+  found: TracedWindow[];
+  chosen: Set<number>;
+  glass: string;
+  error?: string;
+}
+/** A chassis post spot, kept with the chassis: along from the front axle, out from the centre. */
+interface ChassisPostSpot {
+  along: number;
+  side: number;
+}
+/** The chassis as the panels read it: with the post spots kept on it. */
+type BodyChassis = Chassis & { posts?: ChassisPostSpot[] };
+/** A post type to choose: the ready-made ones (builtin) and your own from the library. */
+type PostChoice = PostType & { id: string; builtin?: boolean };
+/** The post editor's draft. */
+type PostDraft = { id: string | null; name: string; kind: PostType['kind']; outer: number; hole: number; depth: number; fillet?: number };
+/** The Measure panel: the picked points, and the wall measured. */
+type Measure = PickHit[] & { wall?: number; wallMiss?: boolean };
+/** A drag on the car with the left mouse button: where it started, the lasso's points, and what the tool collected. */
+interface Drag {
+  x: number;
+  y: number;
+  mode: string;
+  points: [number, number][];
+  moved: boolean;
+  strokes?: (SmoothStroke & { wall?: number })[];
+  blows?: HammerBlow[];
+  dollies?: Dolly[];
+  spots?: TapeSpot[];
+  peel?: boolean;
+}
+/** A step's settings as the step list reads them (stepLine): the fields of every step type; each step has some. */
+interface StepLineParams {
+  front: string;
+  up: string;
+  turn?: number;
+  tilt?: number;
+  lean?: number | string;
+  mirror?: boolean;
+  factor: number;
+  along?: string | null;
+  axis: string;
+  at: number;
+  keep: string;
+  cap?: boolean;
+  split?: object | null;
+  cuts: Cut[];
+  open?: boolean;
+  label?: string;
+  parts?: number;
+  faces?: number[] | null;
+  patch?: string;
+  mode: string;
+  blend: number;
+  wall: number;
+  top: number;
+  strokes: unknown[];
+  clean?: boolean;
+  blows: unknown[];
+  dollies?: unknown[];
+  amount: number;
+  which?: string[];
+  tabs: MountTab[];
+  r: number;
+  strength: number;
+  protect?: boolean;
+  name: string;
+  join?: boolean;
+  place?: PartPlace;
+  windows: CarWindow[];
+  posts: PostSpot[];
+  type?: { name?: string };
+  length: number;
+  lights: Light[];
+  z: number;
+  driver?: boolean;
+  mount?: string;
+  depth: number;
+  texts: BodyText[];
+  cell: number;
+  bottom?: number | null;
+  loops: number[];
+  tolerance: number;
+  edges?: boolean;
+  rim?: number;
+  target: number;
+}
+/** A button's action (data-act): its data-v, when it has one. Bivariant, so each action can say what its value is. */
+type Action = { act(v?: string | boolean): void }['act'];
+/** An Add part step's settings, as the panel reads them. */
+type PartParams = AddPartParams & { name: string; place: PartPlace };
+/** A text on the body, with what the Text panel shows of it. */
+type BodyText = TextItem & { label: string; font: string; height: number };
+/** The clearance check as the panel reads it (with the error when it could not be done). */
+type ClearanceNow = { faces: Uint8Array | null; parts: ClearanceHit[]; error?: string };
+/** Glue tabs of a slice or a split, as the panel works on them. */
+type Glue = Partial<GlueShape> & { on?: string; count?: number; tabs: CutGlueTab[] };
+/** The glue tabs about to be made, for the view, and their warnings. */
+type GluePreview = { pieces: TabBlock[]; warnings: string[] };
+/** The results the worker works out on request (see lookup). */
+type LookupName = 'arches' | 'check' | 'openings' | 'thickness' | 'skins' | 'solid' | 'symmetry';
+/** One of them: the build it is for, the value, and whether it is on its way. */
+interface Lookup<T> {
+  token: number;
+  value: T | null;
+  busy: boolean;
+}
+/** A step's settings as the panels build them: an object of that step type's params. */
+type ParamsOf = object;
+
+interface ScaleUi {
+  mode: string;
+  from: number | null;
+  to: number;
+  factor: number;
+  length: number | null;
+  dim: number;
+  byReal: boolean;
+  real: (number | null)[];
+  realAt: number;
+  wheelbase: number | null;
+  oneDim: number;
+  oneTo: number | null;
+  editingId?: string | null;
+  back?: string | null;
+}
+type SliceUi = {
+  axis: string;
+  at: number | null;
+  keep: string;
+  tilt: number;
+  lean: string;
+  cap: boolean;
+  gap?: number;
+  pivot?: number | null;
+  glue?: Glue | null;
+  editingId?: string | null;
+};
+type CutoffUi = {
+  cuts: Cut[];
+  active: number;
+  mirror: boolean;
+  open: boolean;
+  mode: 'translate' | 'rotate' | 'scale';
+  editingId: string | null;
+  split?: SplitOptions | null;
+  splitLast?: SplitOptions | null;
+};
+/** The library tree: a folder being made or renamed. */
+interface LibEdit {
+  mode: 'new' | 'rename';
+  kind: string;
+  root: string;
+  path: string;
+}
+/** The window tool: drawing a new outline, or changing one; a point being dragged; a stretch to smooth. */
+interface WinUi {
+  draft: DraftWindow | null;
+  editing: string | null;
+  drag: { index: number; copy: DraftWindow; moved: boolean; x: number; y: number } | null;
+  smooth?: number[] | null;
+}
+type FixOpts = Record<string, unknown>;
+type HollowUi = { for: string | null; wall: number; lighten: boolean; top: number; clean: boolean };
+type FloorUi = { mode: string; at: number | null; blend: number; editingId: string | null };
+type PaintUi = { dir: string; wall: number | null; radius: number | null };
+type ReduceUi = { keep: number; tolerance: number | null };
+type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean };
+type SolidUi = { flat: boolean; bottom: number };
+type SymUi = { keep: SymmetrySide; at: number };
+type RebuildUi = { detail: string };
+type HammerUi = { mode: string; side: string; radius: number; force: number };
+type StretchUi = { length: number; width: number };
+type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
+type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined };
+type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean };
+type TextUi = { value: string; font: string; height: number; depth: number; mode: string; angle: number };
+type LightUi = LightSettings & { size: string };
+type TabSizes = typeof TAB_DEFAULTS;
+type TabsUi = { kind: keyof TabSizes; screw: TabSizes['screw']; clip: TabSizes['clip']; afx: TabSizes['afx']; edge: number | null | undefined; catchZ: number | null | undefined };
+type SmoothUi = { radius: number; strength: number; keepEdges: boolean };
+type TapeUi = { mode: string; radius: number };
+type InteriorUi = InteriorParams & { x0: number; x1: number; byArches?: boolean };
+
+/** Everything the workspace shows and is in the middle of, besides the project. */
+interface Ui {
+  menu: string | null;
+  panel: string;
+  editStep: string | null;
+  libShut: Set<string>;
+  libEdit: LibEdit | null;
+  libMove: string | null;
+  pointer: string;
+  look: { section: boolean; original: boolean; thickness?: boolean; chassis?: boolean } & Record<string, boolean | undefined>;
+  section: { axis: 'x' | 'y' | 'z'; at: number; flip: boolean };
+  brush: number;
+  frontOnly: Record<string, boolean>;
+  perspective: boolean;
+  lastView: string;
+  scale: ScaleUi;
+  slice: SliceUi;
+  cutoff: CutoffUi;
+  measure: Measure;
+  saved: string;
+  busy: boolean;
+  win: WinUi;
+  trace: TraceState | null;
+  traceEdges: Vec3[][] | null;
+  traceDoubt: Record<string, Vec3[]>;
+  partsDrop?: Set<number> | null;
+  closeLoops?: Set<number>;
+  interior?: InteriorUi | null;
+  interiorFor?: string | null;
+  interiorTouched?: boolean | null;
+  tabs?: TabsUi | null;
+  tabsFor?: string | null;
+  sym?: SymUi | null;
+  symFor?: string | null;
+  plines?: LinesUi | null;
+  plinesFor?: string | null;
+  text?: TextUi | null;
+  solid?: SolidUi | null;
+  solidFor?: string | null;
+  fixOpts?: FixOpts | null;
+  fixFor?: string | null;
+  fillMode?: string;
+  rebuild?: RebuildUi;
+  rebuildFor?: string | null;
+  scan?: ScanUi;
+  scanFor?: string | null;
+  reduce?: ReduceUi;
+  reduceFor?: string | null;
+  floor?: FloorUi;
+  hollow?: HollowUi | null;
+  paint?: PaintUi;
+  hammerOpts?: HammerUi;
+  stretch?: StretchUi;
+  stretchFor?: string | null;
+  archOpts?: ArchUi;
+  posts?: PostsUi;
+  postsFor?: string | null;
+  postDraft?: PostDraft | null;
+  postTest?: { wall: number; length: number } & Record<string, number>;
+  light?: LightUi;
+  varBusy?: boolean;
+  smooth?: SmoothUi;
+  tape?: TapeUi;
+  cutPainted?: boolean;
+}
 
 // ------------------------------------------------------------ state
 
-let project = null; // { name, units, mirror, source: { fileName, bytes }, steps }
-let result = null; // the rebuilt shape and its statistics
-let selection = null; // Uint8Array, one flag per triangle
+let project: Project | null = null; // { name, units, mirror, source: { fileName, bytes }, steps }
+let result: Build | null = null; // the rebuilt shape and its statistics
+let selection: Uint8Array | null = null; // Uint8Array, one flag per triangle
 let selectedCount = 0;
 let sourceTriangles = 0;
 const history = createHistory();
-const ui = {
+const ui: Ui = {
   menu: 'scale',
   panel: 'home', // home | orient | scale | slice | select | measure | stepinfo
   editStep: null,
@@ -140,7 +549,7 @@ const ui = {
 // and the SlotForge App Collection mark at the end of the status bar.
 export const BRAND_SLOGAN = 'HAMMERED INTO SHAPE';
 // The desktop app has Settings → Updates (the SlotForge update check, as in Foundry).
-const desktopUpdates = Boolean(globalThis.slotforgeDesktop?.updateCheck);
+const desktopUpdates = Boolean((globalThis as { slotforgeDesktop?: DesktopBridge }).slotforgeDesktop?.updateCheck);
 const footBrand = `<span class="sf-footer-brand"><img class="wm-dark" src="${collectionDark}" width="621" height="90" alt="SlotForge App Collection"><img class="wm-light" src="${collectionLight}" width="621" height="90" alt="SlotForge App Collection"></span>`;
 
 $('#app').innerHTML = `
@@ -199,25 +608,25 @@ const editor = createEditorTools({
   about: (...a) => about(...a),
   icon,
   preview: (steps) => call('previewSteps', { steps }),
-  showPreview: (r) => viewport.setModel(r),
+  showPreview: (r) => viewport.setModel(r as Build),
   restoreView: () => result && showResult(result),
   download: (html) => download(fileName('stl').replace(/\.stl$/, ' build sheet.html'), html, 'text/html'),
   error: (message) => toast(message, 'bad'),
 });
 // For checks in the browser while developing; not in the built app.
-if (import.meta.env.DEV) globalThis.__anvil = { get ui() { return ui; }, get project() { return project; }, viewport, get result() { return result; }, applyGuide: () => applyGuide(), renderPanel: () => renderPanel() };
+if (import.meta.env.DEV) (globalThis as { __anvil?: unknown }).__anvil = { get ui() { return ui; }, get project() { return project; }, viewport, get result() { return result; }, applyGuide: () => applyGuide(), renderPanel: () => renderPanel() };
 
 // ------------------------------------------------------------ geometry worker
 
-let worker = null,
+let worker: Worker | null = null,
   jobId = 0,
   loaded = false,
   buildToken = 0;
-const jobs = new Map();
-function call(method, args) {
+const jobs = new Map<number, Job>();
+function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<EngineAnswers[M]> {
   if (!worker) {
     worker = new EngineWorker();
-    worker.onmessage = ({ data }) => {
+    worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
       const job = jobs.get(data.id);
       if (!job) return;
       jobs.delete(data.id);
@@ -227,19 +636,19 @@ function call(method, args) {
     worker.onerror = (e) => {
       for (const job of jobs.values()) job.reject(Error(e.message || 'The geometry worker stopped. Try again.'));
       jobs.clear();
-      worker.terminate();
+      worker!.terminate();
       worker = null;
       loaded = false;
     };
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<EngineAnswers[M]>((resolve, reject) => {
     const id = ++jobId;
-    jobs.set(id, { resolve, reject });
-    worker.postMessage({ id, method, args });
+    jobs.set(id, { resolve: resolve as (value: unknown) => void, reject });
+    worker!.postMessage({ id, method, args });
   });
 }
 
-const partsSent = new Set();
+const partsSent = new Set<string>();
 async function rebuild() {
   if (!project) return;
   editor.stopPreview();
@@ -247,18 +656,18 @@ async function rebuild() {
   setBusy(true);
   try {
     if (!loaded) {
-      const info = await call('load', { bytes: project.source.bytes });
+      const info = await call('load', { bytes: project!.source.bytes });
       sourceTriangles = info.triangles;
       loaded = true;
       partsSent.clear();
     }
     // Added parts' files go to the worker once.
-    for (const [id, f] of Object.entries(project.parts ?? {}))
+    for (const [id, f] of Object.entries(project!.parts ?? {}))
       if (!partsSent.has(id)) {
         await call('setPart', { id, bytes: f.bytes.slice(0) });
         partsSent.add(id);
       }
-    const r = await call('build', { steps: project.steps });
+    const r = await call('build', { steps: project!.steps });
     if (token !== buildToken) return;
     result = r;
     selection = new Uint8Array(r.stats.triangles);
@@ -268,7 +677,7 @@ async function rebuild() {
     const broken = r.results.filter((s) => s.state === 'error');
     if (broken.length) toast(`${broken.length} step${broken.length > 1 ? 's' : ''} could not be done. See the step list.`, 'bad');
   } catch (e) {
-    if (token === buildToken) toast(e.message, 'bad');
+    if (token === buildToken) toast((e as Error).message, 'bad');
   } finally {
     if (token === buildToken) setBusy(false);
     renderAll();
@@ -277,23 +686,23 @@ async function rebuild() {
 }
 
 // The built body in the view, with the looks switched on (also after a preview).
-function showResult(r) {
+function showResult(r: Build) {
   viewport.setModel(r);
   viewport.setShowOriginal(ui.look.original);
   applyHeat();
-  viewport.setShowCentre(project.mirror);
+  viewport.setShowCentre(project!.mirror);
   applySection();
   applyGuide();
 }
 
-function setBusy(on) {
+function setBusy(on: boolean) {
   ui.busy = on;
   $('#busy').hidden = !on;
 }
 
 // ------------------------------------------------------------ projects
 
-async function openFile(file) {
+async function openFile(file: File) {
   try {
     const bytes = await file.arrayBuffer();
     if (/\.anvil$/i.test(file.name)) {
@@ -309,11 +718,11 @@ async function openFile(file) {
     } else toast('Open an STL car model or an Anvil project (.anvil).', 'bad');
   } catch (e) {
     setBusy(false);
-    toast(e.message, 'bad');
+    toast((e as Error).message, 'bad');
   }
 }
 
-async function startProject(p, alreadyLoaded = false, panel = 'home') {
+async function startProject(p: Project, alreadyLoaded = false, panel = 'home') {
   editor.reset();
   if (saveTimer) saveNow(); // the body open until now keeps its last change
   if (!p.id) p.id = bodyId();
@@ -357,22 +766,22 @@ async function startProject(p, alreadyLoaded = false, panel = 'home') {
   scheduleSave(false);
 }
 
-let saveTimer = null,
+let saveTimer: ReturnType<typeof setTimeout> | null = null,
   thumbAt = 0,
   changed = false; // whether the open body changed since it was kept
 // Keep the body on this device. Its picture for Home is taken now and then
 // (at most every 20 s, and always when you go back to Home).
 async function saveNow(picture = false) {
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimer as number | undefined);
   saveTimer = null;
   if (!project) return;
   const p = project;
-  const extra = { unchanged: !changed };
+  const extra: { unchanged: boolean } & Partial<BodyListing> = { unchanged: !changed };
   changed = false;
-  if (result) extra.length = result.stats.bounds.size[0];
+  if (result) extra.length = result!.stats.bounds.size[0];
   if (result && (picture || Date.now() - thumbAt > 20000)) {
     try {
-      extra.thumb = viewport.thumbnail();
+      extra.thumb = viewport.thumbnail() as string;
       thumbAt = Date.now();
     } catch {
       // No picture this time (no 3D on this machine); the body is still kept.
@@ -391,13 +800,13 @@ function scheduleSave(change = true) {
   if (change) changed = true;
   ui.saved = 'saving';
   renderState();
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimer as number | undefined);
   saveTimer = setTimeout(() => saveNow(), 600);
 }
 
 // ------------------------------------------------------------ Home
 
-const home = { query: '', bodies: [], error: '' };
+const home: HomeState & { bodies: BodyListing[] } = { query: '', bodies: [], error: '' };
 async function showHome() {
   document.body.classList.add('at-home');
   $('#home').hidden = false;
@@ -407,7 +816,7 @@ async function showHome() {
     home.error = '';
   } catch (e) {
     home.bodies = [];
-    home.error = `The bodies kept on this device could not be read: ${e.message}`;
+    home.error = `The bodies kept on this device could not be read: ${(e as Error).message}`;
   }
   home.storage = await navigator.storage?.estimate?.().catch(() => null);
   drawHome();
@@ -417,7 +826,7 @@ function drawHome() {
   const focus = document.activeElement?.matches?.('[data-home-search]');
   box.innerHTML = renderHome(home);
   if (focus) {
-    const f = box.querySelector('[data-home-search]');
+    const f = box.querySelector<HTMLInputElement>('[data-home-search]');
     f?.focus();
     f?.setSelectionRange(f.value.length, f.value.length);
   }
@@ -426,56 +835,56 @@ function leaveHome() {
   document.body.classList.remove('at-home');
   $('#home').hidden = true;
 }
-const bodyById = (id) => home.bodies.find((b) => b.id === id);
-const homeActions = {
+const bodyById = (id: string) => home.bodies.find((b) => b.id === id);
+const homeActions: Record<string, (data: DOMStringMap) => unknown> = {
   stl: () => $('#file').click(),
   anvil: () => $('#file').click(),
   guide: () => help.open('first-body'),
   async open({ id }) {
-    const p = await loadLocal(id);
+    const p = await loadLocal(id!);
     if (!p) return toast('That body could not be read. Remove it from Home, or open its project file.', 'bad');
     await startProject(p);
   },
   async file({ id }) {
-    const p = await loadLocal(id);
+    const p = await loadLocal(id!);
     if (!p) return toast('That body could not be read.', 'bad');
     download(fileName('anvil', p), encodeProjectFile(p), 'application/json');
     toast('Saved as a project file. It holds the original model and all its steps.');
   },
   async copy({ id }) {
-    const p = await loadLocal(id);
+    const p = await loadLocal(id!);
     if (!p) return toast('That body could not be read.', 'bad');
-    const b = bodyById(id);
+    const b = bodyById(id!);
     await saveLocal({ ...p, id: bodyId(), name: `${p.name} (copy)` }, { thumb: b?.thumb, length: b?.length });
     await showHome();
   },
   async remove({ id }) {
-    const b = bodyById(id);
+    const b = bodyById(id!);
     if (!b || !confirm(`Remove "${b.name}" from this device? This cannot be undone. Save it as a project file first if you may want it again.`)) return;
-    await removeLocal(id);
+    await removeLocal(id!);
     await showHome();
   },
 };
 $('#home').addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-home]');
+  const b = (e.target as Element).closest<HTMLElement>('[data-home]');
   if (!b) return;
   try {
-    await homeActions[b.dataset.home]?.(b.dataset);
+    await homeActions[b.dataset.home!]?.(b.dataset);
   } catch (err) {
-    toast(err.message, 'bad');
+    toast((err as Error).message, 'bad');
   }
 });
 $('#home').addEventListener('input', (e) => {
-  if (!e.target.matches('[data-home-search]')) return;
-  home.query = e.target.value;
+  if (!(e.target as Element).matches('[data-home-search]')) return;
+  home.query = (e.target as HTMLInputElement).value;
   drawHome();
 });
 
-function fileName(ext, p = project) {
-  return `${(p.name || 'body').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'body'}.${ext}`;
+function fileName(ext: string, p = project) {
+  return `${(p!.name || 'body').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'body'}.${ext}`;
 }
-function download(name, data, type) {
-  const url = URL.createObjectURL(new Blob([data], { type }));
+function download(name: string, data: BlobPart | Uint8Array, type: string) {
+  const url = URL.createObjectURL(new Blob([data as BlobPart], { type }));
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
@@ -486,9 +895,9 @@ function download(name, data, type) {
 }
 
 // Every change to the project goes through here, so undo always works.
-function commit(change, rebuildAfter = true) {
+function commit(change: () => unknown, rebuildAfter = true) {
   editor.stopPreview();
-  history.push(snapshot(project));
+  history.push(snapshot(project!));
   change();
   scheduleSave();
   if (rebuildAfter) rebuild();
@@ -498,15 +907,16 @@ function commit(change, rebuildAfter = true) {
   }
 }
 
-function addOrUpdateStep(type, params) {
-  const editing = project.steps.find((s) => s.id === ui.editStep && s.type === type);
+function addOrUpdateStep(type: string, params: ParamsOf) {
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === type);
   commit(() => {
-    if (editing) editing.params = params;
+    if (editing) editing.params = params as StepParams;
     else {
       // Show the new step as the one being edited, so the panel does not
       // offer the same change again.
-      const step = { id: newId(), type, enabled: true, params };
-      project.steps.push(step);
+      const step = { id: newId(), type, enabled: true, params: params as StepParams };
+      project!.steps.push(step);
+
       ui.editStep = step.id;
       ui.scale.editingId = ui.slice.editingId = ui.cutoff.editingId = null;
     }
@@ -515,7 +925,14 @@ function addOrUpdateStep(type, params) {
 
 // ------------------------------------------------------------ rendering
 
-const MENUS = [
+/** A menu of the tool bar: its tools as [id, icon, name], and tools still to come as [name, why]. */
+interface Menu {
+  id: string;
+  name: string;
+  tools: [string, string, string][];
+  later?: [string, string][];
+}
+const MENUS: Menu[] = [
   {
     id: 'repair',
     name: 'Repair',
@@ -557,15 +974,15 @@ function renderAll() {
 }
 
 function renderHeader() {
-  const name = $('#name');
+  const name = $<HTMLInputElement>('#name');
   name.disabled = !project;
   if (document.activeElement !== name) name.value = project?.name ?? '';
   $('#note').textContent = project
-    ? `From ${project.source.fileName}${sourceTriangles ? ` · ${sourceTriangles.toLocaleString()} triangles` : ''}`
+    ? `From ${project!.source.fileName}${sourceTriangles ? ` · ${sourceTriangles.toLocaleString()} triangles` : ''}`
     : 'No model open';
-  document.querySelector('[data-act="undo"]').disabled = !history.canUndo;
-  document.querySelector('[data-act="redo"]').disabled = !history.canRedo;
-  for (const a of ['save', 'export', 'final']) document.querySelector(`[data-act="${a}"]`).disabled = !result;
+  document.querySelector<HTMLButtonElement>('[data-act="undo"]')!.disabled = !history.canUndo;
+  document.querySelector<HTMLButtonElement>('[data-act="redo"]')!.disabled = !history.canRedo;
+  for (const a of ['save', 'export', 'final']) document.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!.disabled = !result;
   renderState();
 }
 
@@ -597,7 +1014,7 @@ function renderTools() {
       <button class="tbtn${ui.look.original ? ' on' : ''}" data-act="look" data-v="original"${has ? '' : ' disabled'}>${icon('compare')}Original</button>
     </div>
     <div class="grp" style="margin-left:auto">
-      <button class="tbtn${project && project.protect !== false ? ' on' : ''}" data-act="protect"${project ? '' : ' disabled'} title="Protect the outside: once the body is hollowed, selecting and smoothing only touch the inside">${icon('lock')}Protect outside</button>
+      <button class="tbtn${project && project!.protect !== false ? ' on' : ''}" data-act="protect"${project ? '' : ' disabled'} title="Protect the outside: once the body is hollowed, selecting and smoothing only touch the inside">${icon('lock')}Protect outside</button>
       <button class="tbtn${project?.mirror ? ' on' : ''}" data-act="mirror"${project ? '' : ' disabled'} title="Selections work on both sides of the centre line">${icon('mirror')}Mirror</button>
       <span class="seg"><button data-act="units" data-v="mm" class="${(project?.units ?? 'mm') === 'mm' ? 'on' : ''}"${project ? '' : ' disabled'}>mm</button><button data-act="units" data-v="in" class="${project?.units === 'in' ? 'on' : ''}"${project ? '' : ' disabled'}>in</button></span>
     </div>`;
@@ -648,12 +1065,12 @@ function renderViewChrome() {
   renderSectionBar();
 }
 
-function axisRange(axis) {
-  const b = result.stats.bounds,
+function axisRange(axis: string) {
+  const b = result!.stats.bounds,
     k = 'xyz'.indexOf(axis);
   return [b.min[k], b.max[k]];
 }
-const AXIS_NAMES = { x: 'Along', y: 'Across', z: 'Height' };
+const AXIS_NAMES: Record<string, string> = { x: 'Along', y: 'Across', z: 'Height' };
 
 function renderSectionBar() {
   const bar = $('#sectionbar');
@@ -664,7 +1081,7 @@ function renderSectionBar() {
   bar.innerHTML = `<span class="eyebrow">Section</span>
     <span class="seg">${['x', 'y', 'z'].map((a) => `<button data-act="section-axis" data-v="${a}" class="${s.axis === a ? 'on' : ''}">${AXIS_NAMES[a]}</button>`).join('')}</span>
     <input type="range" data-field="section-at" min="${lo}" max="${hi}" step="${(hi - lo) / 400}" value="${s.at}">
-    <span class="mono" id="section-val" style="min-width:76px">${fmtLen(s.at, project.units)}</span>
+    <span class="mono" id="section-val" style="min-width:76px">${fmtLen(s.at, project!.units)}</span>
     <button class="btn sm ghost" data-act="section-flip">Flip</button>`;
 }
 
@@ -681,15 +1098,21 @@ function applySection() {
 
 // The panel's heading: the menu it is in, its name, and a line on what it does.
 let panelMenu = '';
-function head(title, text) {
+function head(title: string, text: string) {
   const pill = result && topicOfTool(secPanel) ? '<button type="button" class="help-pill" data-act="help-here" title="Help for this tool (F1)"><span class="q">?</span>Help<kbd>F1</kbd></button>' : '';
   return `<div class="head">${pill}${panelMenu && panelMenu.toLowerCase() !== String(title).toLowerCase() ? `<span class="eyebrow">${panelMenu}</span>` : ''}<div class="cond">${title}</div>${text ? `<div class="muted">${text}</div>` : ''}</div>`;
 }
 // A part of a panel that folds: its number and name, and when folded its values in a short line. Open or
 // folded stays as you left it while the app runs; o.open is how it starts. o.sw: an on/off switch in its
 // header, as { on, act, v } (off, the section shows as off and stays folded).
-const secOpen = {};
-function sec(key, title, sum, body, o = {}) {
+/** How a folding section starts: n its number, open, and sw an on/off switch in its header. */
+interface SecOptions {
+  n?: number;
+  open?: boolean;
+  sw?: { on: boolean; act: string; v?: unknown };
+}
+const secOpen: Record<string, boolean> = {};
+function sec(key: string, title: string, sum: string | null | undefined, body: string, o: SecOptions = {}) {
   const sw = o.sw ? !!o.sw.on : true,
     open = sw && (secOpen[key] ?? o.open ?? !!o.sw);
   return `<div class="sec ${open ? 'open' : ''} ${sw ? '' : 'off'}">
@@ -700,19 +1123,18 @@ function sec(key, title, sum, body, o = {}) {
 // one starts open unless o.open says otherwise).
 let secN = 0,
   secPanel = '';
-const S = (id, title, sum, body, o = {}) => {
+const S = (id: string, title: string, sum: string | null | undefined, body: string, o: SecOptions = {}) => {
   secN += 1;
   return sec(`${secPanel}:${id}`, title, sum, body, { n: secN, open: secN === 1 || !!o.sw?.on, ...o });
 };
 // The panel's longer explanations, in a folded section at the end.
-const about = (...notes) => {
+const about = (...notes: (string | false | null | undefined | 0)[]) => {
   const b = notes.filter(Boolean).join('');
   return b ? sec(`${secPanel}:about`, 'How it works', '', b, { open: false }) : '';
 };
-function numField(field, value, units, step = 'any', attrs = '') {
+function numField(field: string, value: unknown, units: string, step = 'any', attrs = '') {
   return `<span class="num"><input data-field="${field}" type="number" step="${step}" value="${value}"${attrs ? ' ' + attrs : ''}>${units ? `<small>${units}</small>` : ''}</span>`;
 }
-const unitLabel = () => project.units;
 
 function renderPanel() {
   const el = $('#panel');
@@ -722,13 +1144,13 @@ function renderPanel() {
       : head('Anvil', 'Turn any car model into a light, printable slotcar body. Open an STL to start.');
     return;
   }
-  const editing = project.steps.find((s) => s.id === ui.editStep);
-  const panel = editing ? STEP_PANEL[editing.type] : ui.panel;
+  const editing = project!.steps.find((s) => s.id === ui.editStep);
+  const panel = editing ? STEP_PANEL[editing.type]! : ui.panel;
   secN = 0;
   secPanel = panel;
   help.follow(topicOfTool(panel));
   panelMenu = MENUS.find((m) => m.tools.some(([id]) => id === panel))?.name ?? '';
-  el.innerHTML = {
+  el.innerHTML = ({
     bodyshape: editor.shapePanel,
     featurelayout: editor.layoutPanel,
     home: panelHome,
@@ -772,7 +1194,7 @@ function renderPanel() {
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
-  }[panel](editing);
+  } as Record<string, (editing?: Step<never>) => string>)[panel]!(editing as Step<never> | undefined);
   if (editing) el.insertAdjacentHTML('afterbegin', editor.metadataPanel(editing));
   drawSeparateParts();
   drawPostMarks(panel === 'posts');
@@ -786,23 +1208,23 @@ function renderPanel() {
 }
 
 function panelHome() {
-  const b = result.stats.bounds.size,
-    u = project.units;
+  const b = result!.stats.bounds.size,
+    u = project!.units;
   return `${head('Your body', 'Pick a tool from the menus above, or use the tools on the left of the car.')}
     ${S('size', 'Size', `${fmtLen(b[0], u)} × ${fmtLen(b[1], u)} × ${fmtLen(b[2], u)}`, `<div class="kv"><span>Length</span><b>${fmtLen(b[0], u)}</b><span>Width</span><b>${fmtLen(b[1], u)}</b><span>Height</span><b>${fmtLen(b[2], u)}</b></div>`)}
     ${about('<div class="hint">Right mouse button turns the view while a tool is active, the middle button moves it, the wheel zooms.</div>')}`;
 }
 
 function orientStep() {
-  return project.steps.find((s) => s.type === 'orient');
+  return project!.steps.find((s) => s.type === 'orient') as Step<OrientParams> | undefined;
 }
 
 function panelOrient() {
   const s = orientStep();
-  const p = s?.params ?? { front: '+x', up: '+z' };
-  const b = result.stats.bounds.size,
-    u = project.units;
-  const axisButtons = (act, current, other) =>
+  const p: OrientParams = s?.params ?? { front: '+x', up: '+z' };
+  const b = result!.stats.bounds.size,
+    u = project!.units;
+  const axisButtons = (act: string, current: string, other: string) =>
     `<div class="axes">${AXES.map((a) => `<button data-act="${act}" data-v="${a}" class="${current === a ? 'on' : ''}"${a[1] === other[1] ? ' disabled' : ''}>${a.toUpperCase()}</button>`).join('')}</div>`;
   return `${head('Orient', 'Which way the front and the roof point in the file you opened. Anvil stands the car on its wheels with the front to the left in the side view.')}
     ${s ? '' : '<div class="note warn">There is no Orient step. Choosing a direction adds one.</div>'}
@@ -816,7 +1238,7 @@ function panelOrient() {
         ['tilt', 'Tilt', 'Plus lifts the nose', 'Side'],
         ['lean', 'Lean', 'Plus lifts the right side', 'Front'],
       ]
-        .map(([k, label, hint, view]) => `<div class="row" title="${hint}; check it in the ${view} view"><span style="width:38px;font-size:12px">${label}</span><button class="btn sm icon" data-act="orient-angle" data-v="${k}:-0.5" title="${label} 0.5° one way">−</button>${numField(`orient-${k}`, p[k] ?? 0, '°')}<button class="btn sm icon" data-act="orient-angle" data-v="${k}:0.5" title="${label} 0.5° the other way">+</button></div>`)
+        .map(([k, label, hint, view]) => `<div class="row" title="${hint}; check it in the ${view} view"><span style="width:38px;font-size:12px">${label}</span><button class="btn sm icon" data-act="orient-angle" data-v="${k}:-0.5" title="${label} 0.5° one way">−</button>${numField(`orient-${k}`, p[k as 'turn' | 'tilt' | 'lean'] ?? 0, '°')}<button class="btn sm icon" data-act="orient-angle" data-v="${k}:0.5" title="${label} 0.5° the other way">+</button></div>`)
         .join('')}
       <div class="row"><button class="btn sm" data-act="orient-straighten">Auto</button><button class="btn sm ghost" data-act="orient-level">Reset to 0</button></div>`, { open: true })}
     <div class="note">Length ${fmtLen(b[0], u)} · width ${fmtLen(b[1], u)} · height ${fmtLen(b[2], u)}</div>`;
@@ -829,30 +1251,30 @@ const SCALE_DIMS = [...SIZE_NAMES, 'wheelbase'];
 // The model's wheelbase: as typed in, or else between the middles of the two
 // wheel arches Anvil finds. NaN while that is being worked out or not found.
 function modelWheelbase() {
-  if (ui.scale.wheelbase > 0) return ui.scale.wheelbase;
+  if (ui.scale.wheelbase! > 0) return ui.scale.wheelbase!;
   const a = lookup('arches');
   return a?.arches.length === 2 ? a.arches[1].x - a.arches[0].x : NaN;
 }
-const scaleDimSize = (d) => (d === 3 ? modelWheelbase() : result.stats.bounds.size[d]);
+const scaleDimSize = (d: number) => (d === 3 ? modelWheelbase() : result!.stats.bounds.size[d]!);
 
 function scaleFactor() {
   const s = ui.scale;
-  if (s.mode === 'from') return s.from > 0 && s.to > 0 ? s.from / s.to : NaN;
+  if (s.mode === 'from') return s.from! > 0 && s.to > 0 ? s.from! / s.to : NaN;
   if (s.mode === 'length') {
     const want = s.byReal ? realTarget(s.dim ?? 0) : s.length;
-    return want > 0 ? want / scaleDimSize(s.dim ?? 0) : NaN;
+    return want! > 0 ? want! / scaleDimSize(s.dim ?? 0) : NaN;
   }
   return s.factor;
 }
 
 // The model size a real car's length, width or height comes to at the chosen scale.
-function realTarget(d) {
+function realTarget(d: number) {
   const s = ui.scale;
-  return s.real[d] > 0 && s.realAt > 0 ? s.real[d] / s.realAt : NaN;
+  return s.real[d]! > 0 && s.realAt > 0 ? s.real[d]! / s.realAt : NaN;
 }
 
 // A real car is about 4.4 m long: guess which common scale the file is at.
-function guessScale(length) {
+function guessScale(length: number) {
   const scales = [1, 8, 10, 12, 18, 20, 24, 32, 43, 64, 87, 100];
   const ratio = 4400 / length;
   return scales.reduce((best, s) => (Math.abs(Math.log(s / ratio)) < Math.abs(Math.log(best / ratio)) ? s : best));
@@ -865,42 +1287,42 @@ function oneWayPlan() {
   const s = ui.scale,
     d = s.oneDim,
     now = scaleDimSize(d),
-    want = s.oneTo;
+    want = s.oneTo!;
   if (!(now > 0) || !(want > 0) || Math.abs(want - now) < 1e-6) return null;
   if (d < 3) return { type: 'scale', params: { factor: want / now, along: 'xyz'[d] }, grow: [0, 1, 2].map((k) => (k === d ? want - now : 0)) };
   const a = lookup('arches');
-  if (s.wheelbase > 0 || a?.arches.length !== 2) return null;
+  if (s.wheelbase! > 0 || a?.arches.length !== 2) return null;
   return { type: 'stretch', params: { axis: 'x', amount: round(want - now, 3), ...stretchZone(a) }, grow: [want - now, 0, 0] };
 }
 
 function oneWayBody() {
   const s = ui.scale,
-    u = project.units,
+    u = project!.units,
     d = s.oneDim,
-    name = SCALE_DIMS[d],
+    name = SCALE_DIMS[d]!,
     now = scaleDimSize(d);
-  const cap = (n) => n[0].toUpperCase() + n.slice(1);
+  const cap = (n: string) => n[0]!.toUpperCase() + n.slice(1);
   const a = lookup('arches');
   const noArches = d === 3 && a && a.arches.length !== 2;
-  const c = project.chassis;
-  const how = {
+  const c = project!.chassis;
+  const how = ({
     0: 'Everything gets longer or shorter, the wheel arches too. To change only the distance between the wheels, choose Wheelbase.',
     1: 'The body gets wider or narrower; its length and height stay as they are.',
     2: 'The body gets higher or lower from the ground up; its length and width stay as they are.',
     3: 'The body is stretched or shortened between the wheel arches: the arches keep their shape, and the length changes by the same amount.',
-  }[d];
+  } as Record<number, string>)[d];
   return `<div class="hint">Change one size and leave the others as they are: the final say after scaling, such as a wheelbase that must match your chassis.</div>
     <div class="f">Change the<span class="seg">${SCALE_DIMS.map((n, i) => `<button data-act="scale-one-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
     <div class="f">${cap(name)} now<div class="row mono">${now > 0 ? fmtLen(now, u) : '–'}</div></div>
     ${noArches ? '<div class="note warn">Anvil needs to find both wheel arches to stretch between them. Use Length instead.</div>' : ''}
-    <div class="f">Make it<div class="row">${numField('scale-one-to', s.oneTo > 0 ? round(toUnits(s.oneTo, u)) : '', u)}${d === 3 && c ? `<button class="btn sm ghost" data-act="scale-one-chassis">Match the chassis (${fmtLen(c.wheelbase, u, 1)})</button>` : ''}</div></div>
+    <div class="f">Make it<div class="row">${numField('scale-one-to', s.oneTo! > 0 ? round(toUnits(s.oneTo!, u)) : '', u)}${d === 3 && c ? `<button class="btn sm ghost" data-act="scale-one-chassis">Match the chassis (${fmtLen(c.wheelbase, u, 1)})</button>` : ''}</div></div>
     <div class="hint">${how}</div>`;
 }
 
-function panelScale(editing) {
+function panelScale(editing?: Step<ScaleParams>) {
   const s = ui.scale,
-    u = project.units,
-    size = result.stats.bounds.size;
+    u = project!.units,
+    size = result!.stats.bounds.size;
   if (editing) {
     // A step is changed by its factor; the panel goes back to the way it was after.
     if (s.mode !== 'factor') s.back = s.mode;
@@ -922,30 +1344,30 @@ function panelScale(editing) {
       <div class="f">Make it<div class="row">1 : ${numField('scale-to', s.to, '')}<span class="seg">${[24, 32, 43, 64].map((n) => `<button data-act="scale-to" data-v="${n}" class="${s.to === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>`;
   else if (s.mode === 'length') {
     const d = s.dim ?? 0,
-      name = SCALE_DIMS[d],
+      name = SCALE_DIMS[d]!,
       now = scaleDimSize(d);
-    const cap = (n) => n[0].toUpperCase() + n.slice(1);
+    const cap = (n: string) => n[0]!.toUpperCase() + n.slice(1);
     body = `<div class="f">Measure the<span class="seg">${SCALE_DIMS.map((n, i) => `<button data-act="scale-dim" data-v="${i}" class="${d === i ? 'on' : ''}">${cap(n)}</button>`).join('')}</span></div>
       ${
         d === 3
-          ? `<div class="f">Wheelbase now<div class="row">${numField('scale-wheelbase', now > 0 ? round(toUnits(now, u)) : '', u)}<span class="muted">${ui.scale.wheelbase > 0 ? 'as you typed it' : now > 0 ? 'between the middles of the wheel arches' : lookups.arches.busy ? 'finding the wheel arches…' : 'no wheel arches found: measure it with Measure › distance and type it here'}</span></div></div>`
-          : `<div class="f">${cap(name)} now<div class="row mono">${fmtLen(size[d], u)}</div></div>`
+          ? `<div class="f">Wheelbase now<div class="row">${numField('scale-wheelbase', now > 0 ? round(toUnits(now, u)) : '', u)}<span class="muted">${ui.scale.wheelbase! > 0 ? 'as you typed it' : now > 0 ? 'between the middles of the wheel arches' : lookups.arches.busy ? 'finding the wheel arches…' : 'no wheel arches found: measure it with Measure › distance and type it here'}</span></div></div>`
+          : `<div class="f">${cap(name)} now<div class="row mono">${fmtLen(size[d]!, u)}</div></div>`
       }
       <div class="f">Set it from<span class="seg"><button data-act="scale-real" data-v="0" class="${s.byReal ? '' : 'on'}">The model size</button><button data-act="scale-real" data-v="1" class="${s.byReal ? 'on' : ''}">The real car</button></span></div>`;
     if (!s.byReal) body += `<div class="f">Make the ${name}<div class="row">${numField('scale-length', s.length ? round(toUnits(s.length, u)) : '', u)}</div></div>`;
     else {
       const t = realTarget(d);
-      body += `<div class="f">The real car's ${name}<div class="row">${numField('scale-real-size', s.real[d] ? round(toUnits(s.real[d], u)) : '', u)}<span class="muted">from its spec sheet</span></div></div>
+      body += `<div class="f">The real car's ${name}<div class="row">${numField('scale-real-size', s.real[d] ? round(toUnits(s.real[d]!, u)) : '', u)}<span class="muted">from its spec sheet</span></div></div>
       <div class="f">At<div class="row">1 : ${numField('scale-real-at', s.realAt, '')}<span class="seg">${[24, 32, 43, 64].map((n) => `<button data-act="scale-real-at" data-v="${n}" class="${s.realAt === n ? 'on' : ''}">1:${n}</button>`).join('')}</span></div></div>
       <div class="f">Makes the ${name}<div class="row mono">${t > 0 ? fmtLen(t, u) : '–'}</div></div>`;
       // The other sizes, set beside the real car's when those are known: a model
       // that is not true to the car shows here, and is not stretched to fit.
       const f = t / now;
       const others = [0, 1, 2, 3].filter((k) => k !== d);
-      body += others.map((k) => `<div class="f">The real car's ${SCALE_DIMS[k]}<div class="row">${numField(`scale-real-other-${k}`, s.real[k] ? round(toUnits(s.real[k], u)) : '', u)}<span class="muted">to compare, if you have it</span></div></div>`).join('');
-      const diff = others.filter((k) => s.real[k] > 0 && t > 0 && scaleDimSize(k) > 0).map((k) => {
+      body += others.map((k) => `<div class="f">The real car's ${SCALE_DIMS[k]}<div class="row">${numField(`scale-real-other-${k}`, s.real[k] ? round(toUnits(s.real[k]!, u)) : '', u)}<span class="muted">to compare, if you have it</span></div></div>`).join('');
+      const diff = others.filter((k) => s.real[k]! > 0 && t > 0 && scaleDimSize(k) > 0).map((k) => {
         const got = scaleDimSize(k) * f, want = realTarget(k), off = (got / want - 1) * 100;
-        return `${cap(SCALE_DIMS[k])} ${fmtLen(got, u)}, the real car gives ${fmtLen(want, u)}${Math.abs(off) >= 1 ? ` (${off > 0 ? '+' : ''}${round(off, 1)}%)` : ''}`;
+        return `${cap(SCALE_DIMS[k]!)} ${fmtLen(got, u)}, the real car gives ${fmtLen(want, u)}${Math.abs(off) >= 1 ? ` (${off > 0 ? '+' : ''}${round(off, 1)}%)` : ''}`;
       });
       if (diff.length) body += `<div class="hint">${diff.join('<br>')}. Only the ${name} sets the scale, so the body keeps its shape.</div>`;
     }
@@ -956,9 +1378,9 @@ function panelScale(editing) {
     const plan = oneWayPlan(),
       d = s.oneDim,
       name = SCALE_DIMS[d];
-    const after = plan ? `New size: ${fmtLen(size[0] + plan.grow[0], u)} long, ${fmtLen(size[1] + plan.grow[1], u)} wide, ${fmtLen(size[2] + plan.grow[2], u)} high${d === 3 ? `, wheelbase ${fmtLen(s.oneTo, u)}` : ''}` : '';
+    const after = plan ? `New size: ${fmtLen(size[0] + plan.grow[0]!, u)} long, ${fmtLen(size[1] + plan.grow[1]!, u)} wide, ${fmtLen(size[2] + plan.grow[2]!, u)} high${d === 3 ? `, wheelbase ${fmtLen(s.oneTo!, u)}` : ''}` : '';
     return `${head('Scale', 'Make the body the right size for your scale.')}
-    ${modeSeg}${S('one', 'One way only', s.oneTo > 0 ? `${name} to ${fmtLen(s.oneTo, u)}` : name, body)}
+    ${modeSeg}${S('one', 'One way only', s.oneTo! > 0 ? `${name} to ${fmtLen(s.oneTo!, u)}` : name!, body)}
     ${plan ? `<div class="note">${after}</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="scale-one-apply"${plan ? '' : ' disabled'}>Set the ${name}</button></div>
     ${about('<div class="hint">Measure › distance can also set the scale from a known length.</div>')}`;
@@ -967,7 +1389,7 @@ function panelScale(editing) {
   const preview = editing
     ? ''
     : `<div class="note">${ok ? `New size: ${fmtLen(size[0] * f, u)} long, ${fmtLen(size[1] * f, u)} wide, ${fmtLen(size[2] * f, u)} high · ×${round(f, 4)}` : 'Enter the numbers above.'}</div>`;
-  const title = { from: 'From a scale', length: 'To a size', factor: 'By a factor' }[s.mode];
+  const title = ({ from: 'From a scale', length: 'To a size', factor: 'By a factor' } as Record<string, string>)[s.mode]!;
   const sum = s.mode === 'from' ? `1:${s.from} → 1:${s.to}` : ok ? `×${round(f, 4)}` : '';
   return `${head(editing ? 'Change scale step' : 'Scale', 'Make the body the right size for your scale.')}
     ${editing ? '' : modeSeg}
@@ -976,7 +1398,7 @@ function panelScale(editing) {
     ${editing ? '' : about('<div class="hint">Measure › distance can also set the scale from a known length.</div>')}`;
 }
 
-const KEEP_NAMES = {
+const KEEP_NAMES: Record<string, Record<string, string>> = {
   x: { below: 'Front', above: 'Back' },
   y: { below: 'Left side', above: 'Right side' },
   z: { below: 'Below', above: 'Above' },
@@ -984,9 +1406,9 @@ const KEEP_NAMES = {
 
 // ------------------------------------------------------------ cut off
 
-function panelCutoff(editing) {
+function panelCutoff(editing?: Step<CutoffParams>) {
   const s = ui.cutoff,
-    u = project.units;
+    u = project!.units;
   if (editing && s.editingId !== editing.id) {
     Object.assign(s, { mirror: false, open: false, split: null }, structuredClone(editing.params), { active: 0, editingId: editing.id });
   }
@@ -999,13 +1421,13 @@ function panelCutoff(editing) {
     `<div class="hint">${splitting ? 'Put a small cutting plane across where the part joins the body. It comes off as its own piece, with locating pins so it glues back in the same place.' : 'Put a small cutting plane across where the part joins the body: only what the plane cuts free goes, the rest stays.'}</div>`,
     '<div class="hint">Works best before Hollow: on a hollow body the cut is closed with a ring.</div>',
   );
-  const placeBtn = (label) =>
+  const placeBtn = (label: string) =>
     placing
       ? `<div class="note">Click on the model where the part joins the body. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
       : `<button class="btn sm${s.cuts.length ? '' : ' primary'}" data-act="cut-place">${icon('cutoff')}${label}</button>`;
   if (!s.cuts.length) return `${intro}<div class="row">${placeBtn('Place a cutting plane')}</div>${how}`;
   s.active = Math.min(s.active, s.cuts.length - 1);
-  const c = s.cuts[s.active];
+  const c = s.cuts[s.active]!;
   const pv = editing ? null : cutoffPreviewNow();
   const status = editing
     ? '<div class="note">Change the planes, then Update step. The red part shows before a new cut only.</div>'
@@ -1024,7 +1446,7 @@ function panelCutoff(editing) {
   return `${intro}
     ${S('planes', 'Planes', `${n} plane${n === 1 ? '' : 's'}${s.mirror ? ' · mirrored' : ''}${!splitting && s.open ? ' · open' : ''}`, planes)}
     ${S('plane', `Plane ${s.active + 1}`, `${fmtLen(c.w, u, 1)} × ${fmtLen(c.h, u, 1)}`, plane, { open: true })}
-    ${splitting ? splitOptions(s.split) : ''}
+    ${splitting ? splitOptions(s.split!) : ''}
     ${status.replace('goes:', splitting ? 'is split off:' : 'goes:')}
     ${editing ? stepWarnings(editing) : ''}
     <div class="row"><button class="btn primary sm" data-act="cut-apply"${!editing && pv?.error ? ' disabled' : ''}>${editing ? 'Update step' : splitting ? 'Split off' : 'Cut off'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -1032,20 +1454,20 @@ function panelCutoff(editing) {
 }
 
 // Pins and the gap for Split off, and its glue tabs: two sections.
-function splitOptions(o) {
-  const u = project.units;
-  const f = (key, label) => `<span class="fx">${label}${numField(`cut-pin-${key}`, round(toUnits(o[key], u), 2), u)}</span>`;
+function splitOptions(o: SplitOptions) {
+  const u = project!.units;
+  const f = (key: 'diameter' | 'length' | 'clearance', label: string) => `<span class="fx">${label}${numField(`cut-pin-${key}`, round(toUnits(o[key]!, u), 2), u)}</span>`;
   const pins = `<div class="f">Locating pins<span class="seg">${[[0, 'None'], [1, 'One'], [2, 'Two']].map(([n, l]) => `<button data-act="cut-pins" data-v="${n}" class="${o.count === n ? 'on' : ''}">${l}</button>`).join('')}</span></div>
     ${o.count ? `<div class="g2">${f('diameter', 'Pin diameter')}${f('length', 'Pin length')}${f('clearance', 'Room round the pin')}</div>
     <div class="f">Pins on<span class="seg">${[['auto', 'Auto'], ['body', 'The body'], ['part', 'The part']].map(([k, l]) => `<button data-act="cut-pin-on" data-v="${k}" class="${o.on === k ? 'on' : ''}">${l}</button>`).join('')}</span>
       <span class="hint">The hole goes in the other side. Auto puts the hole where there is most room behind it.</span></div>` : ''}
-    <div class="f">Move the part away by<div class="row">${numField('cut-pin-gap', round(toUnits(o.gap, u), 2), u)}</div></div>`;
+    <div class="f">Move the part away by<div class="row">${numField('cut-pin-gap', round(toUnits(o.gap!, u), 2), u)}</div></div>`;
   return `${S('pins', 'Pins', o.count ? `${o.count} pin${o.count === 1 ? '' : 's'}` : 'none', pins, { open: true })}
     ${S('glue', 'Glue tabs', glueSum('cut'), glueSection('cut', [['body', 'The body'], ['part', 'The part']], ui.cutoff.editingId ? null : glueNow('cut')), { open: !!glueOf('cut') })}`;
 }
 
 // A step's warnings, as notes.
-const stepWarnings = (step) => (result.results.find((r) => r.id === step.id)?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
+const stepWarnings = (step: Step<object>) => (result!.results.find((r) => r.id === step.id)?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
 
 function cutoffParams() {
   const s = ui.cutoff;
@@ -1054,24 +1476,25 @@ function cutoffParams() {
 
 // What the cut would take off, worked out on the model shown. Kept until
 // the planes or the model change.
-let cutPreview = { key: null, value: null };
+let cutPreview: { key: string | null; result?: Build | null; value: CutoffPreview | null } = { key: null, value: null };
 function cutoffPreviewNow() {
   const key = JSON.stringify(cutoffParams());
   if (cutPreview.key !== key || cutPreview.result !== result) {
-    cutPreview = { key, result, value: cutoffPreview(result, cutoffParams()) };
+    cutPreview = { key, result, value: cutoffPreview(result!, cutoffParams()) };
   }
   return cutPreview.value;
 }
 
 // A new plane where the model was clicked, standing just off the surface and
 // facing out of it.
-function placeCut(hit) {
+function placeCut(hit: PickHit) {
+
   const n = hit.normal.clone().normalize();
-  const len = result.stats.bounds.size[0];
+  const len = result!.stats.bounds.size[0];
   const at = hit.point.clone().addScaledVector(n, len * 0.006);
   const up = Math.abs(n.z) > 0.9 ? [1, 0, 0] : [0, 0, 1];
   const side = round(Math.max(2, len * 0.06), 2);
-  const r = (x) => round(x, 4);
+  const r = (x: number) => round(x, 4);
   ui.cutoff.cuts.push({ at: at.toArray().map(r), normal: n.toArray().map(r), up, w: side, h: side });
   ui.cutoff.active = ui.cutoff.cuts.length - 1;
   ui.cutoff.mode = 'translate';
@@ -1080,23 +1503,23 @@ function placeCut(hit) {
   applyGuide();
 }
 
-function cutChanged(cut) {
-  ui.cutoff.cuts[ui.cutoff.active] = cut;
+function cutChanged(cut: CutterPlane) {
+  ui.cutoff.cuts[ui.cutoff.active] = cut as Cut;
   renderPanel();
   applyGuide();
 }
 
 // A tilted cut slopes along one of the other two directions, about the
 // middle of the model in that direction.
-const SLICE_LEAN = { x: 'z', y: 'z', z: 'x' };
-const LEAN_NAMES = { x: 'length', y: 'width', z: 'height' };
-const LEAN_END = { x: 'back', y: 'right side', z: 'top' };
-const AXIS_ENDS = { x: ['front', 'back'], y: ['left side', 'right side'] };
-function tiltHint({ axis, tilt, lean }) {
+const SLICE_LEAN: Record<string, string> = { x: 'z', y: 'z', z: 'x' };
+const LEAN_NAMES: Record<string, string> = { x: 'length', y: 'width', z: 'height' };
+const LEAN_END: Record<string, string> = { x: 'back', y: 'right side', z: 'top' };
+const AXIS_ENDS: Record<string, string[]> = { x: ['front', 'back'], y: ['left side', 'right side'] };
+function tiltHint({ axis, tilt, lean }: { axis: string; tilt: number; lean: string }) {
   if (axis === 'z') return `${tilt > 0 ? 'Higher' : 'Lower'} toward the ${LEAN_END[lean]}.`;
-  return `Leans toward the ${AXIS_ENDS[axis][tilt > 0 ? 1 : 0]} at the ${LEAN_END[lean]}.`;
+  return `Leans toward the ${AXIS_ENDS[axis]![tilt > 0 ? 1 : 0]} at the ${LEAN_END[lean]}.`;
 }
-function slicePivot(lean) {
+function slicePivot(lean: string) {
   const [lo, hi] = axisRange(lean);
   return round((lo + hi) / 2, 4);
 }
@@ -1116,21 +1539,21 @@ function sliceParams() {
 // ------------------------------------------------------------ glue tabs
 
 // Where a cut's glue tabs live: the slice's, or the split's.
-const glueOf = (owner) => (owner === 'slice' ? ui.slice.glue : ui.cutoff.split?.glue);
-function setGlue(owner, g) {
+const glueOf = (owner: string) => (owner === 'slice' ? ui.slice.glue : ui.cutoff.split?.glue) as Glue | null | undefined;
+function setGlue(owner: string, g: Glue | null) {
   if (owner === 'slice') ui.slice.glue = g;
-  else if (ui.cutoff.split) ui.cutoff.split.glue = g;
+  else if (ui.cutoff.split) ui.cutoff.split.glue = g as CutGlue | null;
 }
 
 // The Glue tabs part of a panel. sides: [[value, name], …] for "Tabs on".
-function glueSection(owner, sides, preview) {
+function glueSection(owner: string, sides: string[][], preview: { warnings?: string[] } | null) {
   const g = glueOf(owner),
-    u = project.units;
+    u = project!.units;
   const on = `<label class="chk"><input type="checkbox" data-field="glue-${owner}-on" ${g ? 'checked' : ''}>Glue tabs inside the cut</label>`;
   if (!g)
     return `${on}<div class="hint">Strips on the inside of the wall that stick out past the cut: the other piece slides over them, lines up, and has more to glue to.</div>`;
-  const cutLabel = (t) => (owner === 'cut' && ui.cutoff.cuts.length > 1 ? ` · plane ${(t.k ?? 0) + 1}` : '');
-  const f = (key, label) => `<span class="fx">${label}${numField(`glue-${owner}-${key}`, round(toUnits(g[key], u), 2), u)}</span>`;
+  const cutLabel = (t: CutGlueTab) => (owner === 'cut' && ui.cutoff.cuts.length > 1 ? ` · plane ${(t.k ?? 0) + 1}` : '');
+  const f = (key: keyof GlueShape, label: string) => `<span class="fx">${label}${numField(`glue-${owner}-${key}`, round(toUnits(g[key]!, u), 2), u)}</span>`;
   return `${on}
     <div class="f">Tabs on<span class="seg">${sides.map(([v, n]) => `<button data-act="glue-side" data-v="${owner}|${v}" class="${g.on === v ? 'on' : ''}">${n}</button>`).join('')}</span></div>
     <div class="row"><span class="num" style="width:64px"><input data-field="glue-${owner}-count" type="number" min="1" max="24" step="1" value="${g.count ?? 4}"></span><button class="btn sm" data-act="glue-spread" data-v="${owner}">Spread evenly</button><button class="btn sm ghost" data-act="glue-add" data-v="${owner}">${icon('plus')}Add a tab</button></div>
@@ -1144,37 +1567,37 @@ function glueSection(owner, sides, preview) {
     ${(preview?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}`;
 }
 // The Glue tabs section's folded line.
-function glueSum(owner) {
+function glueSum(owner: string) {
   const g = glueOf(owner);
   return g ? `${g.tabs.length} tab${g.tabs.length === 1 ? '' : 's'}` : 'off';
 }
 
 // The tabs about to be made, for the view (and their warnings for the panel).
-let gluePreview = { key: null, value: null };
-function glueNow(owner) {
+let gluePreview: { key: string | null; value: GluePreview | null } = { key: null, value: null };
+function glueNow(owner: string) {
   if (!result) return null;
-  const params = owner === 'slice' ? sliceParams() : cutoffParams();
+  const params = (owner === 'slice' ? sliceParams() : cutoffParams()) as SliceParams & CutoffParams;
   const g = owner === 'slice' ? params.glue : params.split?.glue;
   if (!g?.tabs?.length) return null;
   const key = JSON.stringify([buildToken, owner, params]);
   if (gluePreview.key === key) return gluePreview.value;
-  const mesh = { positions: result.positions, indices: result.indices };
-  let value;
+  const mesh = { positions: result!.positions, indices: result!.indices };
+  let value: GluePreview;
   try {
     value = owner === 'slice' ? sliceTabs(mesh, params, g) : splitTabPreview(mesh, params);
   } catch (e) {
-    value = { pieces: [], warnings: [e.message] };
+    value = { pieces: [], warnings: [(e as Error).message] };
   }
   gluePreview = { key, value };
   return value;
 }
 
-function panelSlice(editing) {
+function panelSlice(editing?: Step<SliceParams>) {
   const s = ui.slice,
-    u = project.units;
+    u = project!.units;
   if (editing && s.editingId !== editing.id) Object.assign(s, { tilt: 0, cap: false, gap: 10, pivot: null, glue: null }, structuredClone(editing.params), { editingId: editing.id });
   if (!editing) s.editingId = null;
-  const [lo, hi] = axisRange(s.axis);
+  const [lo, hi] = axisRange(s.axis) as [number, number];
   if (s.at == null || (!editing && (s.at < lo || s.at > hi))) s.at = s.axis === 'z' ? lo + (hi - lo) * 0.08 : (lo + hi) / 2;
   s.gap ??= 10;
   s.tilt ??= 0;
@@ -1184,15 +1607,15 @@ function panelSlice(editing) {
   const plane = `<div class="f">Direction<span class="seg">${['x', 'y', 'z'].map((a) => `<button data-act="slice-axis" data-v="${a}" class="${s.axis === a ? 'on' : ''}">${AXIS_NAMES[a]}</button>`).join('')}</span></div>
     <div class="f">Cut at<div class="row"><input type="range" data-field="slice-range" min="${lo}" max="${hi}" step="${(hi - lo) / 500}" value="${s.at}">${numField('slice-at', round(toUnits(s.at, u)), u)}</div>${s.tilt ? `<div class="hint">Measured at the middle of the ${LEAN_NAMES[s.lean]}.</div>` : ''}</div>
     <div class="f">Tilt<div class="row"><button class="btn sm icon" data-act="slice-tilt" data-v="-1" title="Tilt 1° one way">−</button>${numField('slice-tilt', s.tilt, '°')}<button class="btn sm icon" data-act="slice-tilt" data-v="1" title="Tilt 1° the other way">+</button>${s.tilt ? '<button class="btn sm ghost" data-act="slice-tilt" data-v="0">Level</button>' : ''}</div></div>
-    ${s.tilt ? `<div class="f">Slopes along<span class="seg">${leans.map((a) => `<button data-act="slice-lean" data-v="${a}" class="${s.lean === a ? 'on' : ''}">${LEAN_NAMES[a][0].toUpperCase() + LEAN_NAMES[a].slice(1)}</button>`).join('')}</span><div class="hint">${tiltHint(s)} Check the red plane in the view.</div></div>` : ''}`;
-  const keep = `<div class="f">Keep<span class="seg">${['below', 'above', 'both'].map((k) => `<button data-act="slice-keep" data-v="${k}" class="${s.keep === k ? 'on' : ''}">${k === 'both' ? 'Both' : KEEP_NAMES[s.axis][k]}</button>`).join('')}</span></div>
-    ${s.keep === 'both' ? `<div class="f">Move the two apart by<div class="row">${numField('slice-gap', round(toUnits(s.gap, u), 2), u)}</div></div>` : ''}
+    ${s.tilt ? `<div class="f">Slopes along<span class="seg">${leans.map((a) => `<button data-act="slice-lean" data-v="${a}" class="${s.lean === a ? 'on' : ''}">${LEAN_NAMES[a]![0]!.toUpperCase() + LEAN_NAMES[a]!.slice(1)}</button>`).join('')}</span><div class="hint">${tiltHint(s)} Check the red plane in the view.</div></div>` : ''}`;
+  const keep = `<div class="f">Keep<span class="seg">${['below', 'above', 'both'].map((k) => `<button data-act="slice-keep" data-v="${k}" class="${s.keep === k ? 'on' : ''}">${k === 'both' ? 'Both' : KEEP_NAMES[s.axis]![k]}</button>`).join('')}</span></div>
+    ${s.keep === 'both' ? `<div class="f">Move the two apart by<div class="row">${numField('slice-gap', round(toUnits(s.gap!, u), 2), u)}</div></div>` : ''}
     <label class="chk"><input type="checkbox" data-field="slice-cap" ${s.cap ? 'checked' : ''}>Close the cut (along the wall on a hollow shell)</label>`;
-  const keepName = s.keep === 'both' ? 'both' : KEEP_NAMES[s.axis][s.keep]?.toLowerCase();
+  const keepName = s.keep === 'both' ? 'both' : KEEP_NAMES[s.axis]![s.keep]?.toLowerCase();
   return `${head(editing ? 'Change slice step' : 'Slice', 'Cut the model with a flat plane and keep one side, or both to print in two.')}
-    ${S('plane', 'Plane', `${AXIS_NAMES[s.axis].toLowerCase()}${s.tilt ? ` · ${s.tilt}°` : ''}`, plane)}
+    ${S('plane', 'Plane', `${AXIS_NAMES[s.axis]!.toLowerCase()}${s.tilt ? ` · ${s.tilt}°` : ''}`, plane)}
     ${S('keep', 'Keep', keepName ?? '', keep, { open: true })}
-    ${s.keep === 'both' ? S('glue', 'Glue tabs', glueSum('slice'), glueSection('slice', [['below', KEEP_NAMES[s.axis].below], ['above', KEEP_NAMES[s.axis].above]], editing ? null : glueNow('slice')), { open: !!glueOf('slice') }) : ''}
+    ${s.keep === 'both' ? S('glue', 'Glue tabs', glueSum('slice'), glueSection('slice', [['below', KEEP_NAMES[s.axis]!.below!], ['above', KEEP_NAMES[s.axis]!.above!]], editing ? null : glueNow('slice')), { open: !!glueOf('slice') }) : ''}
     <div class="row"><button class="btn primary sm" data-act="slice-apply">${editing ? 'Update step' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">The cut is closed, so a hollow shell\'s wall stays solid between its skins.</div>')}`;
 }
@@ -1200,29 +1623,29 @@ function panelSlice(editing) {
 function panelSelect() {
   const tools = [['brush', 'Brush'], ['lasso', 'Lasso'], ['connected', 'Connected']];
   const pointer = tools.some(([t]) => t === ui.pointer) ? ui.pointer : null;
-  const tool = `${ui.pointer === 'brush' ? `<div class="f">Brush size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, project.units, 1)}</span></div></div>` : ''}
+  const tool = `${ui.pointer === 'brush' ? `<div class="f">Brush size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, project!.units, 1)}</span></div></div>` : ''}
     ${ui.pointer === 'connected' ? '' : `<label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly[ui.pointer] ? 'checked' : ''}>Only surfaces facing me</label>`}
     <div class="hint">Shift adds, Alt takes away.</div>`;
-  const selection = `<div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="hint">triangles selected${project.mirror ? ', mirrored across the centre line' : ''}</div></div>
+  const selection = `<div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="hint">triangles selected${project!.mirror ? ', mirrored across the centre line' : ''}</div></div>
     <div class="row"><button class="btn sm" data-act="sel-clear">Clear</button><button class="btn sm" data-act="sel-invert">Invert</button></div>
     <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>`;
   return `${head('Select', 'Pick a selection tool, then work on the car with the left mouse button.')}
     <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
-    ${S('tool', 'Tool', pointer ? tools.find(([t]) => t === pointer)[1].toLowerCase() : '', tool)}
+    ${S('tool', 'Tool', pointer ? tools.find(([t]) => t === pointer)![1]!.toLowerCase() : '', tool)}
     ${S('selection', 'Selection', '', selection, { open: true })}
-    ${project.protect !== false ? '<div class="hint">Protect the outside is on: only the inside of the body can be selected.</div>' : ''}
+    ${project!.protect !== false ? '<div class="hint">Protect the outside is on: only the inside of the body can be selected.</div>' : ''}
     <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Delete, leave open</button>
       <button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount ? '' : ' disabled'}>Delete and patch</button></div>
     ${about('<div class="hint">Patching closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</div>')}`;
 }
 
 function panelMeasure() {
-  const u = project.units,
+  const u = project!.units,
     m = ui.measure;
   const mode = ui.pointer === 'wall' ? 'wall' : 'distance';
   let body;
   if (mode === 'distance') {
-    const d = m.length === 2 ? m[0].point.distanceTo(m[1].point) : null;
+    const d = m.length === 2 ? m[0]!.point.distanceTo(m[1]!.point) : null;
     body = d == null
       ? `<div class="note">Click two points on the car.${m.length === 1 ? ' Now click the second point.' : ''}</div>`
       : `<div><div class="big-num">${fmtLen(d, u)}</div><div class="hint">straight line between the two points</div></div>
@@ -1240,7 +1663,7 @@ function panelMeasure() {
     ${body}`;
 }
 
-function panelStepInfo(editing) {
+function panelStepInfo(editing: Step<DeleteParams>) {
   return `${head('Delete selection', `This step deletes ${runCount(editing.params.faces).toLocaleString()} triangles.`)}
     <div class="note">To change what it deletes, switch it off or remove it, then select again.</div>
     <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
@@ -1248,11 +1671,11 @@ function panelStepInfo(editing) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
-const lookups = {
+const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
   arches: { token: -1, value: null, busy: false },
   check: { token: -1, value: null, busy: false },
   openings: { token: -1, value: null, busy: false },
@@ -1261,7 +1684,7 @@ const lookups = {
   solid: { token: -1, value: null, busy: false },
   symmetry: { token: -1, value: null, busy: false },
 };
-function lookup(name) {
+function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
   const l = lookups[name];
   if (l.token === buildToken) return l.value;
   if (!l.busy && !ui.busy && result) {
@@ -1273,7 +1696,7 @@ function lookup(name) {
         l.token = token;
         l.value = v;
       })
-      .catch((e) => toast(e.message, 'bad'))
+      .catch((e: Error) => toast(e.message, 'bad'))
       .finally(() => {
         l.busy = false;
         if (token !== buildToken) return;
@@ -1298,25 +1721,25 @@ const KINDS = [
   ['skin', 'Single skin', 'A surface with no thickness'],
   ['many', 'Many parts', 'Several pieces'],
 ];
-const VERDICT = {
+const VERDICT: Record<string, string> = {
   solid: 'This is a solid model',
   shell: 'This is a hollow shell',
   skin: 'This is a single skin',
   many: 'This is made of many parts',
 };
 
-function row(ok, title, text, action) {
+function row(ok: boolean, title: string, text: string, action: string) {
   return `<div class="crow"><svg class="ico ${ok ? 'ok' : 'wa'}"><use href="#i-${ok ? 'check' : 'warn'}"/></svg><div><b>${title}</b>${text ? `<br><span>${text}</span>` : ''}</div><span>${action}</span></div>`;
 }
 
 function panelCheck() {
   const c = lookup('check');
   if (!c) return head('Check', 'Looking at the model…');
-  const u = project.units;
+  const u = project!.units;
   const broken = c.collapsed + c.doubled;
   const bigParts = c.parts.filter((p) => !p.speck);
   const openings = c.loops.filter((l) => !l.crack).length - c.smallHoles;
-  const rows = [];
+  const rows: string[] = [];
   if (c.specks) rows.push(row(false, `${c.specks} specks`, `Tiny loose bits, ${c.speckTriangles.toLocaleString()} triangles`, 'Light fix removes them'));
   if (broken) rows.push(row(false, `${broken} broken triangles`, 'Collapsed to a line, or there twice', 'Light fix removes them'));
   if (c.crowded) rows.push(row(false, `${c.crowded} edge faults`, 'Places where surfaces touch along an edge', 'Light fix untangles them'));
@@ -1327,7 +1750,7 @@ function panelCheck() {
   const faults = rows.filter((r) => r.includes('"ico wa"')).length;
   if (!faults) rows.unshift(row(true, 'No faults', 'Every edge is shared by exactly two triangles', ''));
   const fixable = c.specks + broken + c.crowded + c.flipped + c.insideOutParts + c.smallHoles > 0;
-  let expect;
+  let expect: string;
   if (c.kind === 'skin')
     expect = '<div class="note warn"><b>This surface has no thickness.</b><br>It cannot be printed as it is. Thickening it inwards comes with the Shell tools.</div>';
   else if (c.kind === 'many' && !c.overlap)
@@ -1338,7 +1761,7 @@ function panelCheck() {
   const coarse =
     c.triangles < 4000
       ? '<div class="note warn">Only ' + c.triangles.toLocaleString() + ' triangles: curved panels may print with visible flat facets.</div>'
-      : c.triangles > 1_000_000 && !project.steps.some((s) => s.type === 'reduce')
+      : c.triangles > 1_000_000 && !project!.steps.some((s) => s.type === 'reduce')
         ? '<div class="note warn">Over a million triangles: every step will be slow. A printer cannot show that much detail at slot car size, so <button class="btn sm ghost" data-act="final-go" data-v="reduce">Reduce</button> it first.</div>'
         : '';
   const kind = `<div class="kinds">${KINDS.map(([k, n, d]) => `<div class="kind${c.kind === k ? ' on' : ''}"><b>${n}</b>${d}</div>`).join('')}</div>
@@ -1352,7 +1775,7 @@ function panelCheck() {
 }
 
 function fixOptions() {
-  const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'repair');
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'repair');
   if (editing) {
     if (ui.fixFor !== editing.id) {
       ui.fixOpts = { ...editing.params };
@@ -1362,14 +1785,14 @@ function fixOptions() {
     ui.fixOpts = { clean: true, untangle: true, winding: true, specks: true, holes: true };
     ui.fixFor = null;
   }
-  return ui.fixOpts;
+  return ui.fixOpts!;
 }
 
-function panelFix(editing) {
+function panelFix(editing?: Step) {
   const o = fixOptions();
   const c = editing ? null : lookup('check');
-  const n = (k) => (c ? ` <span class="muted">(${c[k].toLocaleString()} found)</span>` : '');
-  const opt = (key, label, count) => `<label class="chk"><input type="checkbox" data-field="fix-${key}" ${o[key] ? 'checked' : ''}>${label}${count ?? ''}</label>`;
+  const n = (k: 'specks' | 'crowded' | 'flipped' | 'smallHoles') => (c ? ` <span class="muted">(${c[k].toLocaleString()} found)</span>` : '');
+  const opt = (key: string, label: string, count?: string) => `<label class="chk"><input type="checkbox" data-field="fix-${key}" ${o[key] ? 'checked' : ''}>${label}${count ?? ''}</label>`;
   return `${head(editing ? 'Change light fix' : 'Light fix', 'Cleans up faults without moving the surface you see.')}
     ${S('fix', 'What to fix', '', `${opt('specks', 'Remove specks', n('specks'))}
     ${opt('clean', 'Remove broken and doubled triangles', c ? ` <span class="muted">(${(c.collapsed + c.doubled).toLocaleString()} found)</span>` : '')}
@@ -1382,14 +1805,14 @@ function panelFix(editing) {
 function panelParts() {
   const c = lookup('check');
   if (!c) return head('Parts', 'Finding the parts…');
-  const u = project.units;
+  const u = project!.units;
   ui.partsDrop ??= new Set(c.parts.filter((p) => p.speck).map((p) => p.id));
   if (c.parts.length === 1)
     return `${head('Parts', 'Separate pieces of the model.')}<div class="note ok">This model is one piece.</div>`;
   const rows = c.parts
     .slice(0, 60)
     .map((p, i) => {
-      const keep = !ui.partsDrop.has(p.id);
+      const keep = !ui.partsDrop!.has(p.id);
       const name = i === 0 ? 'Body' : p.speck ? 'Speck' : `Part ${i + 1}`;
       return `<label class="prow" data-part="${p.id}"><input type="checkbox" data-act="part-keep" data-v="${p.id}" ${keep ? 'checked' : ''}>
         <span><b>${name}</b><small>${p.triangles.toLocaleString()} triangles · ${p.size.map((s) => fmtLen(s, u, 1)).join(' × ')}</small></span></label>`;
@@ -1397,11 +1820,11 @@ function panelParts() {
     .join('');
   const more = c.parts.length > 60 ? `<div class="hint">And ${c.parts.length - 60} more small parts.</div>` : '';
   return `${head('Parts', 'Tick the parts to keep. Point at a part to see it on the car.')}
-    ${S('parts', 'Parts', `${c.parts.length - ui.partsDrop.size} of ${c.parts.length} kept`, `<div class="plist">${rows}</div>${more}`)}
-    <div class="row"><button class="btn primary sm" data-act="parts-apply"${ui.partsDrop.size ? '' : ' disabled'}>Remove ${ui.partsDrop.size} unticked part${ui.partsDrop.size === 1 ? '' : 's'}</button></div>`;
+    ${S('parts', 'Parts', `${c.parts.length - ui.partsDrop!.size} of ${c.parts.length} kept`, `<div class="plist">${rows}</div>${more}`)}
+    <div class="row"><button class="btn primary sm" data-act="parts-apply"${ui.partsDrop!.size ? '' : ' disabled'}>Remove ${ui.partsDrop!.size} unticked part${ui.partsDrop!.size === 1 ? '' : 's'}</button></div>`;
 }
 
-function panelOpenings(editing) {
+function panelOpenings(editing?: Step<FillParams>) {
   const list = lookup('openings');
   ui.fillMode ??= 'smooth';
   if (editing) {
@@ -1411,48 +1834,48 @@ function panelOpenings(editing) {
   }
   if (!list) return head('Close openings', 'Finding the openings…');
   if (!list.length) return `${head('Close openings', 'Openings in the surface.')}<div class="note ok">This model has no openings.</div>`;
-  const u = project.units;
+  const u = project!.units;
   const sorted = [...list].sort((a, b) => b.length - a.length);
   const rows = sorted
     .slice(0, 80)
     .map(
-      (o, i) => `<label class="prow" data-loop="${o.id}"><input type="checkbox" data-act="loop-close" data-v="${o.id}" ${ui.closeLoops.has(o.id) ? 'checked' : ''}>
+      (o, i) => `<label class="prow" data-loop="${o.id}"><input type="checkbox" data-act="loop-close" data-v="${o.id}" ${ui.closeLoops!.has(o.id) ? 'checked' : ''}>
         <span><b>${i === 0 && !o.small ? 'Largest opening' : o.small ? 'Small hole' : 'Opening'}</b><small>${fmtLen(o.length, u, 1)} around · ${o.edges} edges</small></span></label>`,
     )
     .join('');
   const small = list.filter((o) => o.small).length;
   return `${head('Close openings', 'Tick the openings to close. They show in amber on the car; point at one to find it.')}
-    ${S('list', 'Openings', `${ui.closeLoops.size} of ${list.length} ticked`, `<div class="hint">The underside and the windows of a body are openings too: leave those open.</div>
+    ${S('list', 'Openings', `${ui.closeLoops!.size} of ${list.length} ticked`, `<div class="hint">The underside and the windows of a body are openings too: leave those open.</div>
     ${small ? `<button class="btn sm ghost" data-act="loops-small">Tick the ${small} small hole${small > 1 ? 's' : ''}</button>` : ''}
     <div class="plist">${rows}</div>`)}
     ${S('patch', 'Patch', ui.fillMode, `<div class="f">Patch<span class="seg"><button data-act="fill-mode" data-v="smooth" class="${ui.fillMode === 'smooth' ? 'on' : ''}">Smooth</button><button data-act="fill-mode" data-v="flat" class="${ui.fillMode === 'flat' ? 'on' : ''}">Flat</button></span></div>`, { open: true })}
-    <div class="row"><button class="btn primary sm" data-act="fill-apply"${ui.closeLoops.size ? '' : ' disabled'}>Close ${ui.closeLoops.size || ''} opening${ui.closeLoops.size === 1 ? '' : 's'}</button></div>`;
+    <div class="row"><button class="btn primary sm" data-act="fill-apply"${ui.closeLoops!.size ? '' : ' disabled'}>Close ${ui.closeLoops!.size || ''} opening${ui.closeLoops!.size === 1 ? '' : 's'}</button></div>`;
 }
 
 // Make solid's flat bottom: 10% of the height above the lowest point, to start with.
 const solidDefault = () => {
-  const b = result.stats.bounds;
+  const b = result!.stats.bounds;
   return { flat: true, bottom: round(b.min[2] + b.size[2] * 0.1, 2) };
 };
 
-function panelRebuild(editing) {
-  const u = project.units;
-  const b = editing ? null : result.stats.bounds;
+function panelRebuild(editing?: Step<RebuildParams>) {
+  const u = project!.units;
+  const b = editing ? null : result!.stats.bounds;
   ui.rebuild ??= { detail: 'normal' };
   if (editing && ui.rebuildFor !== editing.id) {
     ui.rebuildFor = editing.id;
     // The detail level whose grid size is nearest the step's.
-    const bb = result.stats.bounds;
-    ui.rebuild.detail = Object.keys(REBUILD_DETAIL).reduce((best, k) => (Math.abs(rebuildCell(bb, k) - editing.params.cell) < Math.abs(rebuildCell(bb, best) - editing.params.cell) ? k : best), 'normal');
+    const bb = result!.stats.bounds;
+    ui.rebuild!.detail = Object.keys(REBUILD_DETAIL).reduce((best, k) => (Math.abs(rebuildCell(bb, k) - editing.params.cell) < Math.abs(rebuildCell(bb, best) - editing.params.cell) ? k : best), 'normal');
   }
   if (!editing) ui.rebuildFor = null;
-  const cell = rebuildCell(b ?? result.stats.bounds, ui.rebuild.detail);
-  const info = editing && result.results.find((r) => r.id === editing.id)?.info;
-  const names = { coarse: 'Coarse', normal: 'Normal', fine: 'Fine' };
+  const cell = rebuildCell(b ?? result!.stats.bounds, ui.rebuild!.detail);
+  const info = editing && result!.results.find((r) => r.id === editing.id)?.info;
+  const names: Record<string, string> = { coarse: 'Coarse', normal: 'Normal', fine: 'Fine' };
   return `${head(editing ? 'Change rebuild' : 'Rebuild', 'Makes the model again as one clean, closed piece.')}
-    ${S('detail', 'Detail', `${names[ui.rebuild.detail].toLowerCase()} · ${fmtLen(cell, u, 2)} grid`, `<div class="f">Detail<span class="seg">${Object.keys(REBUILD_DETAIL).map((k) => `<button data-act="rebuild-detail" data-v="${k}" class="${ui.rebuild.detail === k ? 'on' : ''}">${names[k]}</button>`).join('')}</span>
+    ${S('detail', 'Detail', `${names[ui.rebuild!.detail]!.toLowerCase()} · ${fmtLen(cell, u, 2)} grid`, `<div class="f">Detail<span class="seg">${Object.keys(REBUILD_DETAIL).map((k) => `<button data-act="rebuild-detail" data-v="${k}" class="${ui.rebuild!.detail === k ? 'on' : ''}">${names[k]}</button>`).join('')}</span>
       <span class="hint">A ${fmtLen(cell, u, 2)} grid: detail finer than that softens, and walls need to be at least ${fmtLen(cell * 2.5, u, 1)} thick to come through. Finer takes longer: from a few seconds to half a minute.</span></div>`)}
-    ${info ? `<div class="note">${info.triangles.toLocaleString()} triangles, on a ${fmtLen(info.cell, u, 2)} grid${info.specks ? `; ${info.specks} speck${info.specks === 1 ? '' : 's'} left out` : ''}.</div>` : ''}
+    ${info ? `<div class="note">${info.triangles!.toLocaleString()} triangles, on a ${fmtLen(info.cell!, u, 2)} grid${info.specks ? `; ${info.specks} speck${info.specks === 1 ? '' : 's'} left out` : ''}.</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="rebuild-apply">${icon('rebuild')}${editing ? 'Update step' : 'Rebuild'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about(
       '<div class="hint">Holes, overlapping parts, doubled and tangled triangles are gone. Overlapping parts merge into one. A hollow shell stays a shell.</div>',
@@ -1460,22 +1883,22 @@ function panelRebuild(editing) {
     )}`;
 }
 
-function symOptions(editing) {
+function symOptions(editing?: Step<SymmetrizeParams>) {
   ui.sym ??= { keep: 'left', at: 0 };
   if (editing && ui.symFor !== editing.id) {
     ui.symFor = editing.id;
-    ui.sym = { keep: editing.params.keep, at: editing.params.at };
+    ui.sym = { keep: editing.params.keep, at: editing.params.at! };
   }
   return ui.sym;
 }
 
-function panelSymmetry(editing) {
+function panelSymmetry(editing?: Step<SymmetrizeParams>) {
   // Only the panel lets go of a step it was editing (buttons call symOptions() too).
   if (!editing) ui.symFor = null;
   const o = symOptions(editing),
-    u = project.units;
+    u = project!.units;
   const r = editing ? null : lookup('symmetry');
-  const side = (y) => `${fmtLen(Math.abs(y), u, 2)} ${y > 0 ? 'right' : 'left'} of the centre line`;
+  const side = (y: number) => `${fmtLen(Math.abs(y), u, 2)} ${y > 0 ? 'right' : 'left'} of the centre line`;
   let report = '';
   if (!editing) {
     if (!r) report = '<div class="note">Comparing the two sides…</div>';
@@ -1491,29 +1914,29 @@ function panelSymmetry(editing) {
       <span class="hint">Left and right as seen from the driver's seat. The side that goes shows in red.</span></div>`)}
     ${S('line', 'Centre line', '', `<div class="f">Centre line<div class="row">${numField('sym-at', round(toUnits(o.at, u), 3), u)}</div></div>`, { open: true })}
     ${report}
-    ${!editing && result.stats.faultyEdges ? '<div class="hint">Faults on the kept side are copied to the other side too: run Light fix or Rebuild first.</div>' : ''}
+    ${!editing && result!.stats.faultyEdges ? '<div class="hint">Faults on the kept side are copied to the other side too: run Light fix or Rebuild first.</div>' : ''}
     <div class="row"><button class="btn primary sm" data-act="sym-apply">${icon('mirror')}${editing ? 'Update step' : 'Symmetrize'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Handy when one side is damaged or a little lopsided.</div>')}`;
 }
 
 // The faces on the side that goes, for the red preview.
-let symPaint = { key: null, faces: null };
+let symPaint: { key: string | null; faces: Uint8Array | null } = { key: null, faces: null };
 function symmetryFaces() {
-  const o = ui.sym;
+  const o = ui.sym!;
   const key = `${buildToken}|${o.keep}|${o.at}`;
   if (symPaint.key === key) return symPaint.faces;
-  const P = result.positions, T = result.indices;
+  const P = result!.positions, T = result!.indices;
   const faces = new Uint8Array(T.length / 3);
   const away = o.keep === 'left' ? 1 : -1;
   for (let f = 0; f < faces.length; f++) {
-    const y = (P[T[f * 3] * 3 + 1] + P[T[f * 3 + 1] * 3 + 1] + P[T[f * 3 + 2] * 3 + 1]) / 3;
+    const y = (P[T[f * 3]! * 3 + 1]! + P[T[f * 3 + 1]! * 3 + 1]! + P[T[f * 3 + 2]! * 3 + 1]!) / 3;
     if ((y - o.at) * away > 0) faces[f] = 1;
   }
   symPaint = { key, faces };
   return faces;
 }
 
-function panelSolid(editing) {
+function panelSolid(editing?: Step<SolidParams>) {
   ui.solid ??= solidDefault();
   if (editing && ui.solidFor !== editing.id) {
     const p = editing.params;
@@ -1521,21 +1944,21 @@ function panelSolid(editing) {
     ui.solidFor = editing.id;
   }
   if (!editing) ui.solidFor = null;
-  const u = project.units;
+  const u = project!.units;
   const intro = head(editing ? 'Change make solid' : 'Make solid', 'Turns a hollow shell into a solid.');
   const how = about(
     '<div class="hint">The inner skin goes and the windows and underside are closed. To make it a body again later, set a Floor line and Hollow it.</div>',
     '<div class="hint">Cut the underside off flat here rather than with a slice afterwards: a slice through a closed-up underside cannot always close it again.</div>',
   );
-  const open = S('bottom', 'Underside', ui.solid.flat ? 'flat' : 'walls down', `<label class="chk"><input type="checkbox" data-field="solid-flat" ${ui.solid.flat ? 'checked' : ''}>Cut the underside off flat</label>
-    ${ui.solid.flat ? `<div class="f">Flat bottom at<div class="row">${numField('solid-bottom', round(toUnits(ui.solid.bottom, u), 3), u)}</div>
+  const open = S('bottom', 'Underside', ui.solid!.flat ? 'flat' : 'walls down', `<label class="chk"><input type="checkbox" data-field="solid-flat" ${ui.solid!.flat ? 'checked' : ''}>Cut the underside off flat</label>
+    ${ui.solid!.flat ? `<div class="f">Flat bottom at<div class="row">${numField('solid-bottom', round(toUnits(ui.solid!.bottom, u), 3), u)}</div>
       <div class="hint">Everything below this height goes, and the body is closed flat there, wheel arches included.</div></div>`
     : '<div class="hint">The underside is closed with walls straight down from its edge to its lowest point.</div>'}`);
   if (editing) {
-    const info = result.results.find((r) => r.id === editing.id)?.info;
+    const info = result!.results.find((r) => r.id === editing.id)?.info;
     return `${intro}
       ${open}
-      ${info ? `<div class="note">${info.removed.toLocaleString()} triangles of inner skin removed${info.inside ? `, ${info.inside} loose piece${info.inside === 1 ? '' : 's'} inside` : ''}${info.closed ? `, ${info.closed} opening${info.closed === 1 ? '' : 's'} closed` : ''}.</div>` : ''}
+      ${info ? `<div class="note">${info.removed!.toLocaleString()} triangles of inner skin removed${info.inside ? `, ${info.inside} loose piece${info.inside === 1 ? '' : 's'} inside` : ''}${info.closed ? `, ${info.closed} opening${info.closed === 1 ? '' : 's'} closed` : ''}.</div>` : ''}
       <div class="row"><button class="btn primary sm" data-act="solid-apply">Update step</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>
       ${how}`;
   }
@@ -1544,66 +1967,67 @@ function panelSolid(editing) {
   if (pv.error) return `${intro}<div class="note warn">${esc(pv.error)}</div>`;
   return `${intro}
     ${open}
-    <div class="note">The inner skin shown in red goes: ${pv.gone.toLocaleString()} triangles, ${Math.round(pv.share * 100)}% of the model. The wall was about ${fmtLen(pv.wall, project.units)} thick. Loose pieces left inside the body, such as seats, go too.</div>
-    ${pv.share > 0.6 ? '<div class="note warn">That is more than half of the model. Check the red part is really the inside before going on.</div>' : ''}
+    <div class="note">The inner skin shown in red goes: ${pv.gone!.toLocaleString()} triangles, ${Math.round(pv.share! * 100)}% of the model. The wall was about ${fmtLen(pv.wall!, project!.units)} thick. Loose pieces left inside the body, such as seats, go too.</div>
+    ${pv.share! > 0.6 ? '<div class="note warn">That is more than half of the model. Check the red part is really the inside before going on.</div>' : ''}
     <div class="row"><button class="btn primary sm" data-act="solid-apply">${icon('solid')}Make solid</button></div>
     ${how}`;
 }
 
-let hoverLoop = null;
-function drawOpenings(show) {
+let hoverLoop: number | null = null;
+function drawOpenings(show: boolean) {
   const list = show ? lookups.openings.token === buildToken && lookups.openings.value : null;
   viewport.outlines(list || null, hoverLoop, ui.closeLoops);
 }
 
 function reduceTolerance() {
   ui.reduce ??= { keep: 50, tolerance: null };
-  return ui.reduce.tolerance ?? Math.max(0.005, round(Math.hypot(...result.stats.bounds.size) * 0.0004, 3));
+  return ui.reduce.tolerance ?? Math.max(0.005, round(Math.hypot(...result!.stats.bounds.size) * 0.0004, 3));
 }
 
 // Smooth scan: grain and ragged rims out of a scanned body, within a distance.
-function scanOptions(editing) {
+function scanOptions(editing?: Step<ScanSmoothParams>) {
   if (editing && ui.scanFor !== editing.id) {
-    ui.scan = { ...editing.params };
+    ui.scan = { ...editing.params } as ScanUi;
     ui.scanFor = editing.id;
   }
   if (!editing) ui.scanFor = null;
-  const diag = Math.hypot(...result.stats.bounds.size);
+  const diag = Math.hypot(...result!.stats.bounds.size);
   ui.scan ??= { strength: 4, tolerance: Math.max(0.02, round(diag * 0.0006, 3)), rim: Math.max(0.05, round(diag * 0.002, 2)), edges: true };
   ui.scan.rim ??= ui.scan.tolerance * 4;
   return ui.scan;
 }
 
-function panelScanSmooth(editing) {
+function panelScanSmooth(editing?: Step<ScanSmoothParams>) {
   const o = scanOptions(editing),
-    u = project.units;
-  const done = editing && result.results.find((r) => r.id === editing.id)?.info;
+    u = project!.units;
+  const done = editing && result!.results.find((r) => r.id === editing.id)?.info;
   return `${head(editing ? 'Change smooth scan' : 'Smooth scan', 'Takes the grain out of a scanned surface and straightens ragged rims.')}
     ${S('surface', 'Surface', `strength ${o.strength} · at most ${fmtLen(o.tolerance, u)}`, `<div class="f">Strength<div class="row"><input type="range" data-field="scan-strength" min="1" max="10" step="1" value="${o.strength}"><span class="mono" id="scan-strength-val">${o.strength}</span></div></div>
     <div class="f">The surface may move at most<div class="row">${numField('scan-tol', round(toUnits(o.tolerance, u), 4), u)}</div>
       <div class="hint">No point moves further than this, so the shape stays as it was. Raise it for coarser grain.</div></div>`)}
     ${S('edges', 'Rims and edges', o.edges ? `at most ${fmtLen(o.rim, u)}` : 'off', `<label class="chk"><input type="checkbox" data-field="scan-edges" ${o.edges ? 'checked' : ''}>Straighten ragged rims and edges</label>
     ${o.edges ? `<div class="f">Rims and edges may move at most<div class="row">${numField('scan-rim', round(toUnits(o.rim, u), 4), u)}</div><div class="hint">A ragged rim waves further than the grain on a panel. The surface beside it follows, fading out.</div></div>` : ''}`, { open: true })}
-    ${done ? `<div class="note">${done.moved.toLocaleString()} points moved, on average ${fmtLen(done.mean, u, 3)}, at most ${fmtLen(done.most, u, 3)}${done.creasePoints ? `; ${done.creasePoints.toLocaleString()} points along rims and creases straightened` : ''}.</div>` : ''}
+    ${done ? `<div class="note">${done.moved!.toLocaleString()} points moved, on average ${fmtLen(done.mean!, u, 3)}, at most ${fmtLen(done.most!, u, 3)}${done.creasePoints ? `; ${done.creasePoints.toLocaleString()} points along rims and creases straightened` : ''}.</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="scan-apply">${icon('smooth')}${editing ? 'Update step' : 'Smooth scan'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Takes the grain out of a scanned surface and straightens ragged rims around openings and cut edges. Creases and panel lines stay sharp, and the body does not shrink.</div>', '<div class="hint">The step goes before Hollow and the fitted details, so walls and windows are made on the cleaned body. Compare with Original under Look.</div>')}`;
 }
 
-function panelReduce(editing) {
+function panelReduce(editing?: Step<ReduceOptions>) {
   ui.reduce ??= { keep: 50, tolerance: null };
   if (editing && ui.reduceFor !== editing.id) {
-    ui.reduce = { keep: Math.round(editing.params.target * 100), tolerance: editing.params.tolerance };
+    ui.reduce = { keep: Math.round(editing.params.target! * 100), tolerance: editing.params.tolerance! };
     ui.reduceFor = editing.id;
   }
   if (!editing) ui.reduceFor = null;
-  const done = editing && result.results.find((r) => r.id === editing.id)?.info;
-  const n = done ? done.before : result.stats.triangles,
-    u = project.units;
+  const done = editing && result!.results.find((r) => r.id === editing.id)?.info;
+  const n = done ? done.before! : result!.stats.triangles,
+    u = project!.units;
   return `${head(editing ? 'Change reduce step' : 'Reduce', 'Fewer triangles where the surface is flat, so heavy files stay quick.')}
     ${S('keep', 'Triangles', `keep ${ui.reduce.keep}% · at most ${fmtLen(reduceTolerance(), u)}`, `<div class="f">Keep<input type="range" data-field="reduce-keep-range" min="5" max="95" step="5" value="${ui.reduce.keep}"><span class="mono" id="reduce-keep-val" style="font-size:12px;font-weight:400">${ui.reduce.keep}% · about ${Math.round((n * ui.reduce.keep) / 100).toLocaleString()} triangles</span></div>
     <div class="f">The shape may move at most<div class="row">${numField('reduce-tol', round(toUnits(reduceTolerance(), u), 4), u)}</div>
       <div class="hint">Anvil stops early rather than move the surface further than this.</div></div>`)}
-    <div class="note">${done ? `Before this step: ${n.toLocaleString()} triangles. After: ${done.after.toLocaleString()}.` : `Now ${n.toLocaleString()} triangles.`}</div>
+    <div class="note">${done ? `Before this step: ${n.toLocaleString()} triangles. After: ${done.after!.toLocaleString()}.`
+ : `Now ${n.toLocaleString()} triangles.`}</div>
     <div class="row"><button class="btn primary sm" data-act="reduce-apply">${editing ? 'Update step' : 'Reduce'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Openings keep their outline.</div>')}`;
 }
@@ -1611,32 +2035,32 @@ function panelReduce(editing) {
 
 // ------------------------------------------------------------ shell
 
-const printOf = () => ({ ...DEFAULT_PRINT, ...(project.print ?? {}) });
+const printOf = () => ({ ...DEFAULT_PRINT, ...(project!.print ?? {}) });
 // FDM walls are best as whole lines of the nozzle.
-function snapWall(t) {
+function snapWall(t: number) {
   const p = printOf();
   if (p.process !== 'fdm') return round(t, 2);
   return round(Math.max(1, Math.round(t / p.nozzle)) * p.nozzle, 2);
 }
-const lines = (t) => {
+const lines = (t: number) => {
   const p = printOf();
   return p.process === 'fdm' ? ` · ${Math.round(t / p.nozzle)} lines of ${p.nozzle} mm` : '';
 };
 
 function floorGuide() {
-  if (ui.panel === 'floor' || project.steps.find((s) => s.id === ui.editStep)?.type === 'floor') viewport.planeGuide('z', ui.floor.at, 0x3b9cff);
+  if (ui.panel === 'floor' || project!.steps.find((s) => s.id === ui.editStep)?.type === 'floor') viewport.planeGuide('z', ui.floor!.at!, 0x3b9cff);
 }
 
-function panelFloor(editing) {
-  const b = result.stats.bounds,
-    u = project.units;
+function panelFloor(editing?: Step<FloorParams>) {
+  const b = result!.stats.bounds,
+    u = project!.units;
   ui.floor ??= { mode: 'cut', at: null, blend: 6, editingId: null };
   if (editing && ui.floor.editingId !== editing.id) Object.assign(ui.floor, editing.params, { editingId: editing.id });
   if (!editing) ui.floor.editingId = null;
   const lo = b.min[2],
     hi = b.min[2] + b.size[2] * 0.4;
   if (ui.floor.at == null || (!editing && (ui.floor.at < lo || ui.floor.at > hi))) ui.floor.at = round(lo + b.size[2] * 0.06, 2);
-  const f = ui.floor;
+  const f = ui.floor as FloorUi & { at: number };
   const pressed = f.mode === 'squish' && f.at > lo ? Math.round((1 - (f.blend) / (f.at + f.blend - lo)) * 100) : 0;
   return `${head(editing ? 'Change floor line' : 'Floor line', 'Where the underside of the body ends.')}
     <span class="seg"><button data-act="floor-mode" data-v="cut" class="${f.mode === 'cut' ? 'on' : ''}">Cut</button><button data-act="floor-mode" data-v="squish" class="${f.mode === 'squish' ? 'on' : ''}">Squish</button></span>
@@ -1649,19 +2073,19 @@ function panelFloor(editing) {
     ${about('<div class="hint">Below the line is opened up, so the body can sit over a chassis.</div>')}`;
 }
 
-const hollowStep = () => [...project.steps].reverse().find((s) => s.type === 'hollow' && s.enabled);
+const hollowStep = () => [...project!.steps].reverse().find((s) => s.type === 'hollow' && s.enabled) as Step<HollowParams & { wall: number }> | undefined;
 
 function hollowOptions() {
   const p = printOf();
   const d = PRINT_WALLS[p.process];
-  const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow') as Step<HollowParams & { wall: number }> | undefined;
   if (editing && ui.hollow?.for !== editing.id) {
     ui.hollow = { for: editing.id, wall: editing.params.wall, lighten: Number.isFinite(editing.params.top), top: editing.params.top ?? d.top, clean: !!editing.params.clean };
   } else if (!editing && (!ui.hollow || ui.hollow.for)) {
     // New: cleaned out (an empty shell); steps saved before keep how they built.
     ui.hollow = { for: null, wall: snapWall(d.wall), lighten: false, top: snapWall(d.top), clean: true };
   }
-  return ui.hollow;
+  return ui.hollow!;
 }
 
 function printSettings() {
@@ -1672,9 +2096,9 @@ function printSettings() {
     ${p.process === 'fdm' ? `<span class="muted">nozzle</span>${numField('nozzle', p.nozzle, 'mm')}` : ''}</div></div>`;
 }
 
-function panelHollow(editing) {
+function panelHollow(editing?: Step) {
   const o = hollowOptions(),
-    u = project.units;
+    u = project!.units;
   const min = PRINT_WALLS[printOf().process].min;
   const check = lookups.check.token === buildToken ? lookups.check.value : null;
   const p = printOf();
@@ -1691,40 +2115,40 @@ function panelHollow(editing) {
 
 function paintRadius() {
   ui.paint ??= { dir: 'thinner', wall: null, radius: null };
-  return ui.paint.radius ?? round(Math.hypot(...result.stats.bounds.size) * 0.04, 1);
+  return ui.paint!.radius ?? round(Math.hypot(...result!.stats.bounds.size) * 0.04, 1);
 }
 
 function panelPaint() {
   const step = hollowStep(),
-    u = project.units;
+    u = project!.units;
   paintRadius();
   if (!step)
     return `${head('Paint thickness', 'Paint thinner or thicker areas on the wall.')}<div class="note warn">Hollow the body first: painting changes the wall that Hollow builds.</div>
       <button class="btn sm" data-act="tool" data-v="hollow">${icon('shell')}Hollow</button>`;
   const d = PRINT_WALLS[printOf().process];
-  if (ui.paint.wall == null) ui.paint.wall = snapWall(ui.paint.dir === 'thinner' ? d.min : step.params.wall * 1.5);
+  if (ui.paint!.wall == null) ui.paint!.wall = snapWall(ui.paint!.dir === 'thinner' ? d.min : step.params.wall * 1.5);
   const n = step.params.strokes?.length ?? 0;
   return `${head('Paint thickness', 'Paint on the car with the left mouse button.')}
-    <span class="seg"><button data-act="paint-dir" data-v="thinner" class="${ui.paint.dir === 'thinner' ? 'on' : ''}">Thinner</button><button data-act="paint-dir" data-v="thicker" class="${ui.paint.dir === 'thicker' ? 'on' : ''}">Thicker</button></span>
-    ${S('brush', 'Brush', `${fmtLen(ui.paint.wall, u)} wall · ${fmtLen(paintRadius(), u, 1)} brush`, `<div class="f">Paint the wall to<div class="row">${numField('paint-wall', round(toUnits(ui.paint.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(ui.paint.wall)}</span></div></div>
-    <div class="f">Brush size<div class="row"><input type="range" data-field="paint-radius" min="1" max="${round(Math.hypot(...result.stats.bounds.size) * 0.2, 0)}" step="0.5" value="${paintRadius()}"><span class="mono" id="paint-radius-val">${fmtLen(paintRadius(), u, 1)}</span></div></div>`)}
+    <span class="seg"><button data-act="paint-dir" data-v="thinner" class="${ui.paint!.dir === 'thinner' ? 'on' : ''}">Thinner</button><button data-act="paint-dir" data-v="thicker" class="${ui.paint!.dir === 'thicker' ? 'on' : ''}">Thicker</button></span>
+    ${S('brush', 'Brush', `${fmtLen(ui.paint!.wall!, u)} wall · ${fmtLen(paintRadius(), u, 1)} brush`, `<div class="f">Paint the wall to<div class="row">${numField('paint-wall', round(toUnits(ui.paint!.wall!, u), 3), u)}<span class="muted" style="font-size:12px">${lines(ui.paint!.wall!)}</span></div></div>
+    <div class="f">Brush size<div class="row"><input type="range" data-field="paint-radius" min="1" max="${round(Math.hypot(...result!.stats.bounds.size) * 0.2, 0)}" step="0.5" value="${paintRadius()}"><span class="mono" id="paint-radius-val">${fmtLen(paintRadius(), u, 1)}</span></div></div>`)}
     <div class="row"><span class="hint">${n} painted spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="paint-clear">Clear painting</button>' : ''}</div>
     ${ui.pointer === 'paint' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="paint">' + icon('brush') + 'Start painting</button>'}
     ${about('<div class="hint">Only the inside moves. Each stroke rebuilds the wall.</div>')}`;
 }
 
-function paintAt(e, hit = viewport.pick(e)) {
+function paintAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit || !drag) return;
   const r = paintRadius();
-  const last = drag.strokes.at(-1);
+  const last = drag.strokes!.at(-1);
   if (last && Math.hypot(...last.at.map((x, k) => x - hit.point.getComponent(k))) < r * 0.5) return;
-  const spot = { at: hit.point.toArray().map((x) => round(x, 3)), radius: r, wall: ui.paint.wall };
-  drag.strokes.push(spot);
-  if (project.mirror) drag.strokes.push({ ...spot, at: [spot.at[0], -spot.at[1], spot.at[2]] });
+  const spot = { at: hit.point.toArray().map((x) => round(x, 3)) as Vec3, radius: r, wall: ui.paint!.wall! };
+  drag.strokes!.push(spot);
+  if (project!.mirror) drag.strokes!.push({ ...spot, at: [spot.at[0], -spot.at[1], spot.at[2]] });
   viewport.marker(hit.point, 0x3b9cff);
 }
 
-function addStrokes(strokes) {
+function addStrokes(strokes: WallStroke[]) {
   const step = hollowStep();
   if (!step) return;
   viewport.clearOverlay();
@@ -1750,7 +2174,7 @@ function applyHeat() {
   const values = lookup('thickness');
   if (!values) return;
   const s = heatScale(),
-    u = project.units;
+    u = project!.units;
   viewport.setHeat(values, s);
   legend.hidden = false;
   legend.innerHTML = `<span class="eyebrow" style="font-size:10px">Wall thickness</span><span class="lbar"></span>
@@ -1765,11 +2189,12 @@ function wallStats() {
 }
 
 function wallStatus() {
-  const u = project.units,
-    s = result.stats,
+  const u = project!.units,
+    s = result!.stats,
     p = printOf();
-  const parts = [];
+  const parts: string[] = [];
   const w = wallStats();
+
   const min = PRINT_WALLS[p.process].min;
   let dot = 'no';
   if (w) {
@@ -1787,9 +2212,9 @@ function wallStatus() {
 // ------------------------------------------------------------ hammer
 
 function hammerOptions() {
-  const diag = Math.hypot(...result.stats.bounds.size);
+  const diag = Math.hypot(...result!.stats.bounds.size);
   ui.hammerOpts ??= { mode: 'hammer', side: 'out', radius: round(diag * 0.05, 1), force: round(diag * 0.002, 2) };
-  return ui.hammerOpts;
+  return ui.hammerOpts!;
 }
 
 // The hammer step that new blows go into. Blows are placed on the body as it
@@ -1797,20 +2222,20 @@ function hammerOptions() {
 // the outside (stretch, arch cuts). Only a Hammer step already sitting there
 // is reused; otherwise addBlows makes a new one in that place.
 function hammerStep() {
-  const firstHollow = project.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
-  const before = (firstHollow < 0 ? project.steps : project.steps.slice(0, firstHollow)).filter((s) => s.enabled);
+  const firstHollow = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
+  const before = (firstHollow < 0 ? project!.steps : project!.steps.slice(0, firstHollow)).filter((s) => s.enabled);
   const last = before.at(-1);
   return last?.type === 'hammer' ? last : null;
 }
 
-function panelHammer(editing) {
+function panelHammer(editing?: Step<HammerOptions>) {
   const o = hammerOptions(),
-    u = project.units;
-  const steps = editing ? [editing] : project.steps.filter((s) => s.type === 'hammer' && s.enabled);
+    u = project!.units;
+  const steps = editing ? [editing] : (project!.steps.filter((s) => s.type === 'hammer' && s.enabled) as Step<HammerOptions>[]);
   const blows = steps.reduce((n, s) => n + (s.params.blows?.length ?? 0), 0),
     dollies = steps.reduce((n, s) => n + (s.params.dollies?.length ?? 0), 0);
-  const diag = Math.hypot(...result.stats.bounds.size);
-  const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
+  const diag = Math.hypot(...result!.stats.bounds.size);
+  const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const sum = [o.mode === 'hammer' ? (o.side === 'out' ? 'out' : 'in') : '', `${fmtLen(o.radius, u, 1)} head`, o.mode !== 'dolly' ? fmtLen(o.force, u, 2) : ''].filter(Boolean).join(' · ');
   return `${head('Hammer', 'Tap or drag on the body with the left mouse button.')}
     <span class="seg"><button data-act="hammer-mode" data-v="hammer" class="${o.mode === 'hammer' ? 'on' : ''}">Hammer</button><button data-act="hammer-mode" data-v="dolly" class="${o.mode === 'dolly' ? 'on' : ''}">Dolly</button><button data-act="hammer-mode" data-v="planish" class="${o.mode === 'planish' ? 'on' : ''}">Planish</button></span>
@@ -1824,45 +2249,46 @@ function panelHammer(editing) {
     ${o.mode === 'hammer' ? `<div class="f">Hit<span class="seg"><button data-act="hammer-side" data-v="out" class="${o.side === 'out' ? 'on' : ''}">From behind: out</button><button data-act="hammer-side" data-v="in" class="${o.side === 'in' ? 'on' : ''}">From outside: in</button></span></div>` : ''}
     <div class="f">Head size<div class="row"><input type="range" data-field="hammer-radius" min="${round(diag * 0.01, 1)}" max="${round(diag * 0.2, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="hammer-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
     ${o.mode !== 'dolly' ? `<div class="f">${o.mode === 'planish' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}`)}
-    <div class="row"><span class="hint">${blows} blow${blows === 1 ? '' : 's'}${dollies ? `, ${dollies} dolly spot${dollies === 1 ? '' : 's'}` : ''}${project.mirror ? ' · mirrored' : ''}</span>${dollies ? '<button class="btn sm ghost" data-act="dolly-clear">Clear dolly</button>' : ''}</div>
+    <div class="row"><span class="hint">${blows} blow${blows === 1 ? '' : 's'}${dollies ? `, ${dollies} dolly spot${dollies === 1 ? '' : 's'}` : ''}${project!.mirror ? ' · mirrored' : ''}</span>${dollies ? '<button class="btn sm ghost" data-act="dolly-clear">Clear dolly</button>' : ''}</div>
     ${ui.pointer === 'hammer' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="hammer">' + icon('hammer') + 'Pick up the hammer</button>'}
     ${about('<div class="hint">Each blow moves the panel a little, most under the middle of the head.</div>', hollow ? '<div class="hint">The hammer works on the outside before Hollow, so the wall is rebuilt evenly behind it. Each stroke rebuilds the body.</div>' : '')}`;
 }
 
-function hammerAt(e, hit = viewport.pick(e)) {
+function hammerAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit || !drag) return;
   const o = hammerOptions();
-  const list = o.mode === 'dolly' ? drag.dollies : drag.blows;
+  const list: { at: Vec3 }[] = o.mode === 'dolly' ? drag.dollies! : drag.blows!;
   const last = list.at(-1);
   if (last && Math.hypot(...last.at.map((x, k) => x - hit.point.getComponent(k))) < o.radius * 0.4) return;
-  const at = hit.point.toArray().map((x) => round(x, 3));
-  const mirrored = project.mirror && Math.abs(at[1]) > o.radius * 0.25 ? [[at[0], -at[1], at[2]]] : [];
+  const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+  const mirrored: Vec3[] = project!.mirror && Math.abs(at[1]) > o.radius * 0.25 ? [[at[0], -at[1], at[2]]] : [];
   for (const p of [at, ...mirrored]) {
     if (o.mode === 'dolly') {
-      drag.dollies.push({ at: p, radius: o.radius });
-      viewport.marker(new hit.point.constructor(...p), 0x3b9cff);
+      drag.dollies!.push({ at: p, radius: o.radius });
+      viewport.marker(new (hit.point.constructor as new (...xyz: number[]) => THREE.Vector3)(...p), 0x3b9cff);
     } else {
-      const kind = o.mode === 'planish' ? 'planish' : o.side;
-      drag.blows.push({ at: p, radius: o.radius, depth: o.force, kind });
+      const kind = (o.mode === 'planish' ? 'planish' : o.side) as HammerBlow['kind'];
+      drag.blows!.push({ at: p, radius: o.radius, depth: o.force, kind });
       if (kind !== 'planish') viewport.previewBlow(p, o.radius, kind === 'out' ? o.force : -o.force);
     }
   }
 }
 
-function addBlows(blows, dollies) {
+function addBlows(blows: HammerBlow[], dollies: Dolly[]) {
   viewport.clearOverlay();
   commit(() => {
     let step = hammerStep();
     if (!step) {
       step = { id: newId(), type: 'hammer', enabled: true, params: { blows: [], dollies: [] } };
-      const at = project.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
-      if (at < 0) project.steps.push(step);
-      else project.steps.splice(at, 0, step);
+      const at = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
+      if (at < 0) project!.steps.push(step);
+      else project!.steps.splice(at, 0, step);
     }
     step.params = {
-      blows: [...(step.params.blows ?? []), ...blows],
-      dollies: [...(step.params.dollies ?? []), ...dollies],
+      blows: [...((step.params as HammerOptions).blows ?? []), ...blows],
+      dollies: [...((step.params as HammerOptions).dollies ?? []), ...dollies],
     };
+
   });
 }
 
@@ -1874,30 +2300,31 @@ function addBlows(blows, dollies) {
 // below the body does not push the chassis down.
 function bodyBottom() {
   // Posts and tabs both hang below the body: the first of them knows its bottom.
-  const first = project.steps.find((s) => s.enabled && (s.type === 'posts' || s.type === 'mounts'));
-  const info = first && result.results.find((r) => r.id === first.id)?.info;
-  return info?.bodyBottom ?? result.stats.bounds.min[2];
+  const first = project!.steps.find((s) => s.enabled && (s.type === 'posts' || s.type === 'mounts'));
+  const info = first && result!.results.find((r) => r.id === first.id)?.info;
+  return info?.bodyBottom ?? result!.stats.bounds.min[2];
 }
-const groundZ = () => bodyBottom() - project.chassis.clearance;
+const groundZ = () => bodyBottom() - project!.chassis!.clearance;
 
 function drawGhost() {
-  if (!result || !project?.chassis || !ui.look.chassis) return viewport.setGhost(null);
-  viewport.setGhost(project.chassis, groundZ(), chassisMeshPlaced());
+  // No ghost: the ground is not used then (setGhost's type asks for it anyway).
+  if (!result || !project?.chassis || !ui.look.chassis) return (viewport.setGhost as (c: null) => void)(null);
+  viewport.setGhost(project!.chassis, groundZ(), chassisMeshPlaced());
 }
 
 // The chassis STL turned like the car (front at low X, up Z), then put where
 // the user placed it: centred between the axles, standing on the track.
-let meshCache = { bytes: null, base: null, orient: null, shift: null, placed: new Map() };
+let meshCache: { bytes: ArrayBuffer | null; base: Mesh | null; orient?: OrientParams | null; shift?: number[] | null; placed: Map<boolean, { key: string; mesh: Mesh }> } = { bytes: null, base: null, orient: null, shift: null, placed: new Map() };
 function chassisBase() {
-  const m = project.chassisMesh;
-  if (!project.chassis?.stl || !m) return null;
+  const m = project!.chassisMesh;
+  if (!project!.chassis?.stl || !m) return null;
   if (meshCache.bytes !== m.bytes) {
     try {
       const raw = readSTLMesh(m.bytes);
       const orient = guessOrient(raw);
       meshCache = { bytes: m.bytes, base: applyOrient(raw, orient), orient, shift: orientShift(raw, orient), placed: new Map() };
     } catch (e) {
-      toast(`The chassis file could not be read: ${e.message}`, 'bad');
+      toast(`The chassis file could not be read: ${(e as Error).message}`, 'bad');
       meshCache = { bytes: m.bytes, base: null, placed: new Map() };
     }
   }
@@ -1906,8 +2333,8 @@ function chassisBase() {
 
 // A part's own file, read once: raw (as drawn, for printing) and turned like
 // the chassis (for fitting), keyed by its file and the chassis's turn.
-const chassisPartCache = new Map();
-function chassisPartMesh(part) {
+const chassisPartCache = new Map<string, { key: string; raw: Mesh | null; turned?: Mesh | null; by?: ArrayBuffer | null }>();
+function chassisPartMesh(part: ChassisPart) {
   if (!chassisBase()) return null;
   const key = `${part.stl.length}:${part.stl.slice(0, 64)}:${part.stl.slice(-64)}`;
   let c = chassisPartCache.get(part.id);
@@ -1922,35 +2349,35 @@ function chassisPartMesh(part) {
   }
   if (!c.raw) return null;
   if (c.by !== meshCache.bytes) {
-    c.turned = applyOrientAt(c.raw, meshCache.orient, meshCache.shift);
+    c.turned = applyOrientAt(c.raw, meshCache.orient!, meshCache.shift!);
     c.by = meshCache.bytes;
   }
   return c;
 }
-const base64Bytes = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
-function bytesBase64(bytes) {
+const base64Bytes = (text: string) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
+function bytesBase64(bytes: Uint8Array) {
   let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000) as unknown as number[]);
   return btoa(s);
 }
 
 // The parts that are on, fitted to the chassis (turned like the chassis).
 // clear: only those the body must clear (body mounts are meant to touch it).
 function fittedParts(clear = false) {
-  return (project.chassis?.parts ?? [])
+  return (project!.chassis?.parts ?? [])
     .filter((p) => p.on !== false && p.fit && !(clear && p.mount))
-    .map((p) => chassisPartMesh(p)?.turned && placePart(chassisPartMesh(p).turned, p.fit))
-    .filter(Boolean);
+    .map((p) => chassisPartMesh(p)?.turned && placePart(chassisPartMesh(p)!.turned!, p.fit!))
+    .filter(Boolean) as Mesh[];
 }
 
 // The chassis STL turned like the car (front at low X, up Z), with its parts
 // that are on, then put where the user placed it: centred between the axles,
 // standing on the track. clear: for the clearance check, body mounts left out.
 function chassisMeshPlaced(clear = false) {
-  const c = project.chassis;
+  const c = project!.chassis!;
   const base = chassisBase();
   if (!base) return null;
-  const s = c.stl;
+  const s = c.stl!;
   const key = JSON.stringify([s, c.frontX, c.wheelbase, groundZ(), (c.parts ?? []).map((p) => [p.id, p.on, p.mount, p.fit, p.stl.length]), clear]);
   const hit = meshCache.placed.get(clear);
   if (hit?.key === key) return hit.mesh;
@@ -1971,30 +2398,30 @@ function chassisMeshPlaced(clear = false) {
   return mesh;
 }
 // The key the clearance check keeps its result by.
-const chassisMeshKey = (clear) => meshCache.placed.get(clear)?.key ?? null;
+const chassisMeshKey = (clear: boolean) => meshCache.placed.get(clear)?.key ?? null;
 
 // Number fields of the chassis, as "path" → value in mm (typed in the current units).
-function setChassisField(path, raw) {
+function setChassisField(path: string, raw: string) {
   const v = Number(raw);
   if (path !== 'name' && !Number.isFinite(v)) return;
-  const u = project.units;
+  const u = project!.units;
   commit(() => {
-    const c = structuredClone(project.chassis);
-    const [a, b] = path.split('.');
+    const c = structuredClone(project!.chassis!) as Chassis & Record<string, unknown>;
+    const [a, b] = path.split('.') as [string, string | undefined];
     if (path === 'name') c.name = String(raw).trim() || 'My chassis';
-    else if (path === 'frontFromNose') c.frontX = round(result.stats.bounds.min[0] + fromUnits(v, u), 3);
+    else if (path === 'frontFromNose') c.frontX = round(result!.stats.bounds.min[0] + fromUnits(v, u), 3);
     else if (path === 'rearAlong') c.wheelbase = round(fromUnits(v, u), 3);
-    else if (b) c[a] = { ...c[a], [b]: round(fromUnits(v, u), 3) };
+    else if (b) c[a] = { ...(c[a] as object), [b]: round(fromUnits(v, u), 3) };
     else c[a] = path === 'wheelbaseMin' || path === 'wheelbaseMax' ? (raw === '' ? null : round(fromUnits(v, u), 3)) : round(fromUnits(v, u), 3);
-    project.chassis = c;
+    project!.chassis = c;
   }, false);
 }
 
 // ------------------------------------------------------------ chassis library
 
-const lib = { list: null, folders: [], busy: false, error: null };
+const lib: { list: ChassisRow[] | null; folders: Folder[]; busy: boolean; error: string | null } = { list: null, folders: [], busy: false, error: null };
 // Everything shown from the library, read afresh.
-function readLibrary(db) {
+function readLibrary(db: Database) {
   lib.list = listChassis(db);
   lib.folders = listFolders(db);
   partLib.list = listParts(db);
@@ -2004,14 +2431,14 @@ function libraryList() {
   lib.busy = true;
   library()
     .then(readLibrary)
-    .catch((e) => (lib.error = e.message))
+    .catch((e: Error) => (lib.error = e.message))
     .finally(() => {
       lib.busy = false;
       if (ui.panel === 'chassis') renderPanel();
     });
   return null;
 }
-async function libraryChange(fn, message) {
+async function libraryChange<T>(fn: (db: Database) => T, message?: string): Promise<T | void> {
   try {
     const out = await changeLibrary(fn);
     readLibrary(await library());
@@ -2020,22 +2447,25 @@ async function libraryChange(fn, message) {
     renderPanel();
     return out;
   } catch (e) {
-    toast(e.message, 'bad');
+    toast((e as Error).message, 'bad');
   }
 }
 
 // The library's folders as a tree, with the chassis or parts (kind) in them.
 // The library's own folders first, then each extra folder on disk.
-const rootLabel = (root) => root.split(/[\\/]/).filter(Boolean).pop() ?? root;
-const parentPath = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
-function libraryTree(kind, items, rowHtml) {
+const rootLabel = (root: string) => root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+const parentPath = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+/** A row of the library tree: a chassis or a part. */
+type LibItem = { id: string; root: string; folder: string };
+function libraryTree<R extends LibItem>(kind: string, items: R[], rowHtml: (r: R, depth: number) => string) {
   const folders = lib.folders ?? [];
   const roots = ['', ...new Set([...folders.map((f) => f.root), ...items.map((r) => r.root)].filter(Boolean))];
   const ed = ui.libEdit;
-  const nameField = (value) =>
+  const nameField = (value: string) =>
     `<div class="row lfold-edit"><span class="num" style="flex:1"><input data-field="lib-folder-name" type="text" value="${esc(value)}" placeholder="Folder name" style="font-family:var(--font-ui)"></span><button class="btn sm" data-act="lib-folder-ok">OK</button><button class="btn sm ghost" data-act="lib-folder-cancel">Cancel</button></div>`;
-  const count = (root, path) => items.filter((r) => r.root === root && (r.folder === path || r.folder.startsWith(`${path}/`))).length;
-  const level = (root, path, depth) => {
+  const count = (root: string, path: string) => items.filter((r) => r.root === root && (r.folder === path || r.folder.startsWith(`${path}/`))).length;
+  const level = (root: string, path: string, depth: number): string => {
+
     let html = '';
     for (const f of folders.filter((x) => x.root === root && x.path && parentPath(x.path) === path)) {
       const key = `${root}\n${f.path}`, shut = ui.libShut.has(key), v = esc(`${kind}|${root}|${f.path}`);
@@ -2075,24 +2505,24 @@ function libraryTree(kind, items, rowHtml) {
 // A row of the tree: indented to its folder, with a Move button.
 // use: the Use button, always shown; icons: the small buttons, shown over
 // the row's end while it is pointed at.
-const treeRow = (kind, r, depth, body, use, icons, cur = false) =>
+const treeRow = (kind: string, r: LibItem, depth: number, body: string, use: string, icons: string, cur = false) =>
   `<div class="prow lrow${cur ? ' cur' : ''}" style="padding-left:${7 + depth * 10}px">${body}<span class="lact"><span class="lbtns">${icons}<button class="btn sm icon ghost" data-act="lib-move" data-v="${kind}|${r.id}" title="Move to a folder">${icon('move')}</button></span>${use}</span></div>`;
 
 // The name typed for a new or renamed folder.
-function finishFolderEdit(value) {
+function finishFolderEdit(value: string | null | undefined) {
   const ed = ui.libEdit;
   if (!ed) return;
   ui.libEdit = null;
   if (!String(value ?? '').trim()) return renderPanel();
   libraryChange((db) => {
-    if (ed.mode === 'new') addFolder(db, ed.root, ed.path, value);
-    else renameFolder(db, ed.root, ed.path, value);
+    if (ed.mode === 'new') addFolder(db, ed.root, ed.path, value!);
+    else renameFolder(db, ed.root, ed.path, value!);
   }).then(() => renderPanel());
 }
 
 function libraryBox() {
   const list = libraryList(),
-    u = project.units;
+    u = project!.units;
   const rows = lib.error
     ? `<div class="note bad">The library could not be opened: ${esc(lib.error)}</div>`
     : !list
@@ -2110,20 +2540,20 @@ function libraryBox() {
               `<button class="btn sm" data-act="lib-use" data-v="${r.id}">Use</button>`,
               `<button class="btn sm icon ghost" data-act="lib-share" data-v="${r.id}" title="Share as a file">${icon('export')}</button>
               <button class="btn sm icon ghost" data-act="lib-delete" data-v="${r.id}" title="Remove from the library">${icon('trash')}</button>`,
-              project.chassis?.libId === r.id,
+              project!.chassis?.libId === r.id,
             ),
           )}</div>`;
-  const where = libraryFolders()?.main ? `<div class="muted" style="font-size:12px">Kept in ${esc(libraryFolders().main)}. Settings › Library.</div>` : '';
+  const where = libraryFolders()?.main ? `<div class="muted" style="font-size:12px">Kept in ${esc(libraryFolders()!.main)}. Settings › Library.</div>` : '';
   return `<div class="f">Your library${rows}${where}</div>
     <div class="row"><button class="btn sm ghost" data-act="chassis-import">${icon('open')}Load chassis file</button><button class="btn sm ghost" data-act="lib-folder-new" data-v="chassis||">${icon('plus')}New folder</button></div>`;
 }
 
-const chField = (path, value, unit = project.units) =>
-  `<span class="num"><input data-field="ch-${path}" type="number" step="any" value="${value == null ? '' : round(toUnits(value, project.units), 3)}">${unit ? `<small>${unit}</small>` : ''}</span>`;
+const chField = (path: string, value: number | null | undefined, unit: string = project!.units) =>
+  `<span class="num"><input data-field="ch-${path}" type="number" step="any" value="${value == null ? '' : round(toUnits(value, project!.units), 3)}">${unit ? `<small>${unit}</small>` : ''}</span>`;
 
 function panelChassis() {
-  const c = project.chassis,
-    u = project.units;
+  const c = project!.chassis,
+    u = project!.units;
   const libSum = () => (lib.list ? `${lib.list.length} saved` : '');
   if (!c) {
     const a = lookup('arches');
@@ -2133,8 +2563,8 @@ function panelChassis() {
       <div class="hint">Then type in your chassis's own numbers, or load its STL to see it inside the body.</div>
       ${S('library', 'Library', libSum(), libraryBox(), { open: true })}`;
   }
-  const front = c.frontX - result.stats.bounds.min[0];
-  const hasStl = !!(c.stl && project.chassisMesh);
+  const front = c.frontX - result!.stats.bounds.min[0];
+  const hasStl = !!(c.stl && project!.chassisMesh);
   const parts = c.parts ?? [];
   return `${head('Chassis', 'Numbers of your chassis. The ghost and the fit check follow as you type.')}
     ${S('numbers', 'Chassis', `${esc(c.name)} · ${fmtLen(c.wheelbase, u, 1)}`, `<div class="f">Name<span class="num" style="width:100%"><input data-field="ch-name" type="text" value="${esc(c.name)}" style="font-family:var(--font-ui)"></span></div>
@@ -2148,10 +2578,10 @@ function panelChassis() {
       <span class="fx">Guide ahead of front axle${chField('guideAhead', c.guideAhead)}</span>
     </div>
     <div class="row"><button class="btn sm ghost" data-act="tool" data-v="tyres">${icon('tyre')}Tyres</button><button class="btn sm ghost danger" data-act="chassis-remove">Remove chassis</button></div>`)}
-    ${S('stl', 'Chassis STL', hasStl ? esc(c.stl.fileName) : 'none', `${
+    ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
-        ? `<div class="hint">${esc(c.stl.fileName)} · shown in the ghost. Put it where it sits on your car.</div>
-      <div class="g2"><span class="fx">Move along${chField('stl.along', c.stl.along ?? 0)}</span><span class="fx">Height above the track${chField('stl.height', c.stl.height ?? 0.5)}</span></div>
+        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost. Put it where it sits on your car.</div>
+      <div class="g2"><span class="fx">Move along${chField('stl.along', c.stl!.along ?? 0)}</span><span class="fx">Height above the track${chField('stl.height', c.stl!.height ?? 0.5)}</span></div>
       <div class="row"><button class="btn sm ghost" data-act="stl-flip">Turn it around</button><button class="btn sm ghost danger" data-act="stl-remove">Remove STL</button></div>`
         : `<div class="hint">Load your chassis's own STL to see the real chassis inside the body. The tyre numbers above stay in charge of the fit.</div>
       <div class="row"><button class="btn sm ghost" data-act="stl-load">${icon('open')}Load chassis STL</button></div>`
@@ -2164,17 +2594,17 @@ function panelChassis() {
 
 // Parts screwed to the chassis (body posts, a motor bracket), kept with it.
 function chassisPartsBox() {
-  const c = project.chassis,
+  const c = project!.chassis!,
     parts = c.parts ?? [];
   const rows = parts
     .map((p) => {
       const fit = p.fit
-        ? `On ${p.fit.matched} of its ${p.fit.of} screw hole${p.fit.of === 1 ? '' : 's'}${p.fits > 1 ? ` · fit ${(p.fitNo ?? 0) + 1} of ${p.fits}` : ''}`
+        ? `On ${p.fit.matched} of its ${p.fit.of} screw hole${p.fit.of === 1 ? '' : 's'}${p.fits! > 1 ? ` · fit ${(p.fitNo ?? 0) + 1} of ${p.fits}` : ''}`
         : 'Its screw holes match none of the chassis: not shown on it';
       return `<div class="pair"><div class="ph"><label class="chk" style="margin:0"><input type="checkbox" data-act="cpart-on" data-v="${p.id}" ${p.on !== false ? 'checked' : ''}><b>${esc(p.name)}</b></label></div>
         <span class="muted" style="font-size:11.5px">${fit}</span>
         <span class="seg"><button data-act="cpart-mount" data-v="${p.id}:0" class="${p.mount ? '' : 'on'}" title="The body must clear it">Chassis part</button><button data-act="cpart-mount" data-v="${p.id}:1" class="${p.mount ? 'on' : ''}" title="Meets the body (body posts): left out of the clearance check">Body mount</button></span>
-        <div class="row">${p.fits > 1 ? `<button class="btn sm ghost" data-act="cpart-next" data-v="${p.id}">Other fit</button>` : ''}<button class="btn sm ghost danger" data-act="cpart-remove" data-v="${p.id}">Remove</button></div></div>`;
+        <div class="row">${p.fits! > 1 ? `<button class="btn sm ghost" data-act="cpart-next" data-v="${p.id}">Other fit</button>` : ''}<button class="btn sm ghost danger" data-act="cpart-remove" data-v="${p.id}">Remove</button></div></div>`;
     })
     .join('');
   const on = parts.filter((p) => p.on !== false).length;
@@ -2183,21 +2613,21 @@ function chassisPartsBox() {
 }
 
 // Fits a part to the chassis by its holes; fitNo picks among equal fits.
-function fitChassisPart(part, fitNo = 0) {
+function fitChassisPart(part: ChassisPart, fitNo = 0): ChassisPart {
   const m = chassisPartMesh(part);
   if (!m?.turned) return { ...part, fit: null, fits: 0, fitNo: 0 };
-  const { fits } = fitPart(chassisBase(), m.turned);
+  const { fits } = fitPart(chassisBase()!, m.turned);
   const n = fits.length ? fitNo % fits.length : 0;
   return { ...part, fit: fits[n] ?? null, fits: fits.length, fitNo: n };
 }
 
 function panelTyres() {
-  const c = project.chassis,
-    u = project.units;
+  const c = project!.chassis,
+    u = project!.units;
   if (!c) return panelChassis();
   const a = lookups.arches.token === buildToken ? lookups.arches.value : null;
   const r = a ? fitReport(c, a) : null;
-  const card = (key) => {
+  const card = (key: 'front' | 'rear') => {
     const t = c[key];
     const along = key === 'front' ? 0 : c.wheelbase;
     const note = r
@@ -2211,7 +2641,8 @@ function panelTyres() {
       <div class="g2"><span class="fx">Diameter${chField(`${key}.diameter`, t.diameter)}</span><span class="fx">Width${chField(`${key}.width`, t.width)}</span></div>
       <span class="muted" style="font-size:11.5px">${note}</span>`;
   };
-  const sum = (key) => `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${r && r[key].stickOut > 0.05 ? ' · sticks out' : ''}`;
+  const sum = (key: 'front' | 'rear') =>
+ `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${r && r[key].stickOut > 0.05 ? ' · sticks out' : ''}`;
   return `${head('Tyres', 'Each pair moves together and stays mirrored.')}
     ${S('front', 'Front pair', sum('front'), card('front'))}${S('rear', 'Rear pair', sum('rear'), card('rear'), { open: true })}
     <div class="muted" style="font-size:12px">Wheelbase from the two pairs: <b style="color:var(--ink)">${fmtLen(c.wheelbase, u)}</b></div>
@@ -2219,28 +2650,28 @@ function panelTyres() {
 }
 
 // One plain sentence on the car about what does not fit, with the ways out.
-function renderFitBar(show) {
+function renderFitBar(show: boolean) {
   const bar = $('#fitbar');
   const a = show && project?.chassis && result ? lookup('arches') : null;
   if (!show || !project?.chassis || !a || !result) {
     bar.hidden = true;
     return;
   }
-  const c = project.chassis,
-    u = project.units,
+  const c = project!.chassis,
+    u = project!.units,
     r = fitReport(c, a);
   let html = '';
   if (r.problems.includes('wheelbase')) {
-    const longer = r.wheelbaseOff > 0;
-    const inRange = (c.wheelbaseMin == null || r.bodyWheelbase >= c.wheelbaseMin) && (c.wheelbaseMax == null || r.bodyWheelbase <= c.wheelbaseMax);
-    html = `<div><b>The body is ${fmtLen(Math.abs(r.wheelbaseOff), u)} ${longer ? 'longer' : 'shorter'} between the arches than this chassis.</b><br><span class="muted">Arches ${fmtLen(r.bodyWheelbase, u)} apart · chassis ${fmtLen(c.wheelbase, u)}${c.wheelbaseMin != null || c.wheelbaseMax != null ? ` (can go from ${fmtLen(c.wheelbaseMin ?? c.wheelbase, u)} to ${fmtLen(c.wheelbaseMax ?? c.wheelbase, u)})` : ''}</span></div>
-      <div class="acts"><button class="btn primary sm" data-act="fit-wheelbase"${inRange ? '' : ' title="Outside the chassis\\u2019s range"'}>Set chassis to ${fmtLen(r.bodyWheelbase, u, 1)}</button><button class="btn ghost sm" data-act="stretch-match">${longer ? 'Shorten' : 'Lengthen'} the body</button></div>`;
+    const longer = r.wheelbaseOff! > 0;
+    const inRange = (c.wheelbaseMin == null || r.bodyWheelbase! >= c.wheelbaseMin) && (c.wheelbaseMax == null || r.bodyWheelbase! <= c.wheelbaseMax);
+    html = `<div><b>The body is ${fmtLen(Math.abs(r.wheelbaseOff!), u)} ${longer ? 'longer' : 'shorter'} between the arches than this chassis.</b><br><span class="muted">Arches ${fmtLen(r.bodyWheelbase!, u)} apart · chassis ${fmtLen(c.wheelbase, u)}${c.wheelbaseMin != null || c.wheelbaseMax != null ? ` (can go from ${fmtLen(c.wheelbaseMin ?? c.wheelbase, u)} to ${fmtLen(c.wheelbaseMax ?? c.wheelbase, u)})` : ''}</span></div>
+      <div class="acts"><button class="btn primary sm" data-act="fit-wheelbase"${inRange ? '' : ' title="Outside the chassis\\u2019s range"'}>Set chassis to ${fmtLen(r.bodyWheelbase!, u, 1)}</button><button class="btn ghost sm" data-act="stretch-match">${longer ? 'Shorten' : 'Lengthen'} the body</button></div>`;
   } else if (r.frontOff != null && Math.abs(r.frontOff) > 0.5) {
     html = `<div><b>The front axle is ${fmtLen(Math.abs(r.frontOff), u)} ${r.frontOff > 0 ? 'ahead of' : 'behind'} the middle of the front arch.</b></div>
       <div class="acts"><button class="btn primary sm" data-act="fit-front">Line it up</button></div>`;
   } else {
-    const wide = ['front', 'rear'].find((k) => r.problems.includes(`${k}-wide`));
-    const tall = ['front', 'rear'].find((k) => r.problems.includes(`${k}-tall`));
+    const wide = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-wide`));
+    const tall = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-tall`));
     if (wide)
       html = `<div><b>The ${wide} tyres stick out ${fmtLen(r[wide].stickOut, u)} on each side.</b><br><span class="muted">Body ${fmtLen((a.arches[wide === 'front' ? 0 : 1]?.halfWidth ?? 0) * 2, u)} wide there · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-in" data-v="${wide}">Move tyres in ${fmtLen(r[wide].stickOut + 0.1, u, 1)}</button><button class="btn ghost sm" data-act="widen-fit">Widen the body</button></div>`;
@@ -2255,14 +2686,14 @@ function renderFitBar(show) {
 }
 
 function chassisStatus() {
-  const c = project.chassis;
+  const c = project!.chassis;
   if (!c) return '<span class="sb"><span class="dot no"></span><b>Chassis</b>none yet</span>';
   const a = lookup('arches');
   if (!a) return `<span class="sb"><span class="dot no"></span><b>Chassis</b>${esc(c.name)}</span>`;
   const r = fitReport(c, a),
-    u = project.units;
+    u = project!.units;
   let text = 'fits';
-  if (r.problems.includes('wheelbase')) text = `wheelbase ${fmtLen(Math.abs(r.wheelbaseOff), u)} too ${r.wheelbaseOff > 0 ? 'long' : 'short'}`;
+  if (r.problems.includes('wheelbase')) text = `wheelbase ${fmtLen(Math.abs(r.wheelbaseOff!), u)} too ${r.wheelbaseOff! > 0 ? 'long' : 'short'}`;
   else if (r.problems.some((p) => p.endsWith('wide'))) text = 'tyres stick out';
   else if (r.problems.some((p) => p.endsWith('tall'))) text = 'tyres too tall';
   else if (clearanceNow().parts.length) {
@@ -2276,39 +2707,39 @@ function chassisStatus() {
 // ------------------------------------------------------------ clearance
 
 // Room to keep between the body and every part of the chassis.
-const clearGap = () => project.chassis?.gap ?? 0.5;
+const clearGap = () => project!.chassis?.gap ?? 0.5;
 
 // The check, kept until the body, the chassis or the gap changes.
-let clearCache = { key: null, value: null };
-function clearanceNow() {
+let clearCache: { key: string | null; value: ClearanceNow | null } = { key: null, value: null };
+function clearanceNow(): ClearanceNow {
   const c = project?.chassis;
   if (!c || !result) return { faces: null, parts: [] };
   // Body mounts on the chassis are meant to touch the body: left out.
   const mesh = chassisMeshPlaced(true);
-  const posts = postsStep()?.enabled ? postsStep().params : null;
+  const posts = postsStep()?.enabled ? postsStep()!.params : null;
   const key = JSON.stringify([buildToken, { ...c, parts: undefined }, groundZ(), mesh ? chassisMeshKey(true) : null, posts?.posts, posts?.type?.outer, tabsStep()?.params.tabs]);
-  if (clearCache.key === key) return clearCache.value;
+  if (clearCache.key === key) return clearCache.value!;
   // Where a post meets the chassis is meant to touch: leave those spots out.
   const reach = posts ? (posts.type?.outer ?? 3) / 2 + (posts.type?.fillet ?? 0) + 0.5 : 0;
   const spots = posts?.posts ?? [];
   // Tabs are made to touch the chassis too.
   const tabs = tabsStep()?.params;
-  const tabSpots = (tabs?.tabs ?? []).map((t) => ({ x: t.x, side: t.side, half: (tabs[t.kind]?.width ?? 6) / 2 + 0.5 }));
+  const tabSpots = (tabs?.tabs ?? []).map((t) => ({ x: t.x, side: t.side, half: (tabs![t.kind as keyof TabSizes]?.width ?? 6) / 2 + 0.5 }));
   const skip = spots.length || tabSpots.length
-    ? (x, y) => spots.some((p) => Math.hypot(x - p.x, y - p.y) < reach) || tabSpots.some((t) => Math.abs(x - t.x) < t.half && Math.sign(y) === t.side)
+    ? (x: number, y: number) => spots.some((p) => Math.hypot(x - p.x, y - p.y) < reach) || tabSpots.some((t) => Math.abs(x - t.x) < t.half && Math.sign(y) === t.side)
     : null;
-  let value;
+  let value: ClearanceNow;
   try {
-    value = checkClearance({ positions: result.positions, indices: result.indices }, c, groundZ(), { gap: clearGap(), mesh, skip });
+    value = checkClearance({ positions: result!.positions, indices: result!.indices }, c, groundZ(), { gap: clearGap(), mesh, skip });
   } catch (e) {
-    value = { faces: null, parts: [], error: e.message };
+    value = { faces: null, parts: [], error: (e as Error).message };
   }
   clearCache = { key, value };
   return value;
 }
 
-function clearFix(p) {
-  const u = project.units;
+function clearFix(p: ClearanceHit) {
+  const u = project!.units;
   if (p.kind === 'tyre') return `<button class="btn sm" data-act="clear-arch" data-v="${p.pair}">Cut the ${p.pair} arches round the tyres</button>`;
   if (p.kind === 'guide') return '<button class="btn sm" data-act="clear-guide">Cut room for the guide</button>';
   const hollow = hollowStep();
@@ -2326,14 +2757,15 @@ function clearFix(p) {
 
 // The wall to thin to at a chassis hit: a little more than the hit is deep,
 // as the thinning fades out towards the edge of the spot; never under the minimum.
-function thinTo(p) {
+function thinTo(p: ClearanceHit) {
   const min = PRINT_WALLS[printOf().process].min;
-  return round(Math.max(min, hollowStep().params.wall - p.depth * 1.5 - 0.1), 2);
+  return round(Math.max(min, hollowStep()!.params.wall - p.depth * 1.5 - 0.1), 2);
 }
 
-function panelClearance(editing) {
-  const c = project.chassis,
-    u = project.units;
+function panelClearance(editing?: Step<GuideCutParams>) {
+
+  const c = project!.chassis,
+    u = project!.units;
   // A Guide room step opened from the list: what it does, and the way back.
   if (editing?.type === 'guidecut')
     return `${head('Guide room', `This step cuts a round notch for the guide, ${fmtLen(editing.params.r, u, 1)} round, under the nose.`)}
@@ -2365,27 +2797,27 @@ function panelClearance(editing) {
 
 // Steps that change the outside go before Hollow (after any hammering), so the
 // wall is built behind them and earlier hammer blows still land where they were made.
-function addBeforeHollow(type, params) {
-  const editing = project.steps.find((s) => s.id === ui.editStep && s.type === type);
-  commit(() => {
-    if (editing) return (editing.params = params);
-    const step = { id: newId(), type, enabled: true, params };
-    const at = project.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
-    if (at < 0) project.steps.push(step);
-    else project.steps.splice(at, 0, step);
+function addBeforeHollow(type: string, params: ParamsOf) {
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === type);
+  commit((): StepParams | void => {
+    if (editing) return (editing.params = params as StepParams);
+    const step = { id: newId(), type, enabled: true, params: params as StepParams };
+    const at = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
     ui.editStep = step.id;
   });
 }
 
 // The part of the body between the arches, where stretching happens.
-function stretchZone(a) {
-  const [f, r] = a.arches;
+function stretchZone(a: Arches) {
+  const [f, r] = a.arches as [Arch, Arch];
   return { from: round(f.x + f.width / 2, 3), to: round(r.x - r.width / 2, 3) };
 }
 
 function stretchOptions() {
   ui.stretch ??= { length: 0, width: 0 };
-  const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'stretch');
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'stretch') as Step<StretchParams> | undefined;
   if (editing && ui.stretchFor !== editing.id) {
     ui.stretchFor = editing.id;
     if (editing.params.axis === 'x') ui.stretch.length = editing.params.amount;
@@ -2395,15 +2827,15 @@ function stretchOptions() {
   return ui.stretch;
 }
 
-function panelStretch(editing) {
+function panelStretch(editing?: Step<StretchParams>) {
   const o = stretchOptions(),
-    u = project.units,
-    b = result.stats.bounds;
+    u = project!.units,
+    b = result!.stats.bounds;
   const a = lookups.arches.token === buildToken ? lookups.arches.value : lookup('arches');
-  const hasChassis = !!project.chassis;
+  const hasChassis = !!project!.chassis;
   const showX = !editing || editing.params.axis === 'x',
     showY = !editing || editing.params.axis === 'y';
-  const by = (v) => (v ? `${v > 0 ? '+' : '−'}${fmtLen(Math.abs(v), u)}` : 'as it is');
+  const by = (v: number) => (v ? `${v > 0 ? '+' : '−'}${fmtLen(Math.abs(v), u)}` : 'as it is');
   return `${head(editing ? 'Change stretch' : 'Stretch', 'Lengthen or shorten the body between the wheel arches, or make it wider.')}
     ${showX ? S('length', 'Between the arches', by(o.length), `<div class="f">Between the arches${a?.arches.length === 2 ? `<div class="hint">The arches are ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart.</div>` : '<div class="note warn" style="font-weight:400">Anvil needs to find both wheel arches to stretch between them.</div>'}
       <div class="row">Make it ${numField('st-length', round(toUnits(o.length, u), 3), u)} longer${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="x">Match the chassis</button>' : ''}</div>
@@ -2415,31 +2847,31 @@ function panelStretch(editing) {
 }
 
 function archOptions() {
-  const L = result.stats.bounds.size[0];
+  const L = result!.stats.bounds.size[0];
   ui.archOpts ??= { front: true, rear: true, gap: round(Math.max(0.3, L * 0.006), 2), flare: round(L * 0.006, 2), head: round(L * 0.04, 1) };
-  return ui.archOpts;
+  return ui.archOpts!;
 }
 
 // The circle an arch is cut to: round the tyre, plus the gap.
-function archCircle(key, gap) {
-  const c = project.chassis;
+function archCircle(key: 'front' | 'rear', gap: number) {
+  const c = project!.chassis!;
   const t = c[key];
   const x = key === 'front' ? c.frontX : c.frontX + c.wheelbase;
   return { x: round(x, 3), z: round(groundZ() + t.diameter / 2, 3), r: round(t.diameter / 2 + gap, 3) };
 }
 
-function panelArches(editing) {
-  const u = project.units;
-  if (!project.chassis)
+function panelArches(editing?: Step<{ which?: string[] }>) {
+  const u = project!.units;
+  if (!project!.chassis)
     return `${head('Wheel arches', 'Cut and flare the arches round the tyres of your chassis.')}<div class="note warn">Set up a chassis first: the arches are cut round its tyres.</div>
       <button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button>`;
   const o = archOptions();
   if (editing)
-    return `${head('Wheel arches', `This step cuts the ${editing.params.which?.join(' and ') ?? ''} arch${editing.params.which?.length > 1 ? 'es' : ''} round the tyres.`)}
+    return `${head('Wheel arches', `This step cuts the ${editing.params.which?.join(' and ') ?? ''} arch${editing.params.which?.length! > 1 ? 'es' : ''} round the tyres.`)}
       <div class="note">To cut differently, remove this step and cut again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
-  const pick = (k, n) => `<label class="chk"><input type="checkbox" data-act="arch-pick" data-v="${k}" ${o[k] ? 'checked' : ''}>${n}</label>`;
+  const pick = (k: 'front' | 'rear', n: string) => `<label class="chk"><input type="checkbox" data-act="arch-pick" data-v="${k}" ${o[k] ? 'checked' : ''}>${n}</label>`;
   return `${head('Wheel arches', 'Cut the arches round your tyres, or flare them out with the hammer.')}
-    ${S('which', 'Arches', ['front', 'rear'].filter((k) => o[k]).join(' and ') || 'none', `<div class="row">${pick('front', 'Front')}${pick('rear', 'Rear')}</div>`)}
+    ${S('which', 'Arches', (['front', 'rear'] as const).filter((k) => o[k]).join(' and ') || 'none', `<div class="row">${pick('front', 'Front')}${pick('rear', 'Rear')}</div>`)}
     ${S('cut', 'Cut round the tyres', `${fmtLen(o.gap, u)} gap`, `<div class="f">Cut round the tyres<div class="row">Gap round the tyre ${numField('ar-gap', round(toUnits(o.gap, u), 3), u)}</div>
       <div class="hint">Removes the body inside a circle round each tyre, on both sides.</div></div>`, { open: true })}
     ${S('flare', 'Flare out', `${fmtLen(o.flare, u)} out`, `<div class="f">Flare out<div class="g2"><span class="fx">How far out${numField('ar-flare', round(toUnits(o.flare, u), 3), u)}</span><span class="fx">Hammer head${numField('ar-head', round(toUnits(o.head, u), 2), u)}</span></div>
@@ -2453,16 +2885,16 @@ function panelArches(editing) {
 // One Posts step, at the end: posts are placed on the finished body and hang
 // from its wall, so they come after Hollow and everything that moves the outside.
 function postsStep() {
-  return project.steps.find((s) => s.type === 'posts' && s.enabled) ?? null;
+  return (project!.steps.find((s) => s.type === 'posts' && s.enabled) ?? null) as Step<PostsParams & { type: PostType & { id?: string | null } }> | null;
 }
 
-const postLib = { list: null, busy: false, error: null };
+const postLib: { list: (LibraryPostType & { id: string })[] | null; busy: boolean; error: string | null } = { list: null, busy: false, error: null };
 function postLibrary() {
   if (postLib.list || postLib.busy || postLib.error) return postLib.list ?? [];
   postLib.busy = true;
   library()
     .then((db) => (postLib.list = listPostTypes(db)))
-    .catch((e) => (postLib.error = e.message))
+    .catch((e: Error) => (postLib.error = e.message))
     .finally(() => {
       postLib.busy = false;
       if (['posts', 'posteditor'].includes(ui.panel)) renderPanel();
@@ -2470,19 +2902,19 @@ function postLibrary() {
   return [];
 }
 // Ready-made types first, then your own from the library.
-function postTypes() {
-  return [...Object.entries(POST_TYPES).map(([id, t]) => ({ id, ...t, builtin: true })), ...postLibrary()];
+function postTypes(): PostChoice[] {
+  return [...Object.entries(POST_TYPES).map(([id, t]) => ({ id, ...t, builtin: true })), ...(postLibrary() as PostChoice[])];
 }
-const postTypeById = (id) => postTypes().find((t) => t.id === id) ?? { id: 'screw', ...POST_TYPES.screw, builtin: true };
-const typeSizes = (t) => ({ id: t.id, name: t.name, kind: t.kind, outer: t.outer, hole: t.hole, depth: t.depth, fillet: t.fillet });
+const postTypeById = (id: string): PostChoice => postTypes().find((t) => t.id === id) ?? { id: 'screw', ...POST_TYPES.screw, builtin: true };
+const typeSizes = (t: PostChoice | PostDraft) => ({ id: t.id, name: t.name, kind: t.kind, outer: t.outer, hole: t.hole, depth: t.depth, fillet: t.fillet });
 
 function postOptions() {
-  ui.posts ??= { type: 'screw', fixed: false, length: round(result.stats.bounds.size[2] * 0.6, 0), float: 0.3, base: null };
+  ui.posts ??= { type: 'screw', fixed: false, length: round(result!.stats.bounds.size[2] * 0.6, 0), float: 0.3, base: null };
   const s = postsStep();
   if (s && ui.postsFor !== s.id) {
     ui.postsFor = s.id;
-    Object.assign(ui.posts, { type: s.params.type?.id ?? ui.posts.type, fixed: s.params.length > 0, base: s.params.base });
-    if (s.params.length > 0) ui.posts.length = s.params.length;
+    Object.assign(ui.posts, { type: s.params.type?.id ?? ui.posts.type, fixed: s.params.length! > 0, base: s.params.base });
+    if (s.params.length! > 0) ui.posts.length = s.params.length!;
   }
   return ui.posts;
 }
@@ -2491,35 +2923,35 @@ function postOptions() {
 // or typed in when there is no chassis.
 function postBase() {
   const o = postOptions(),
-    c = project.chassis;
+    c = project!.chassis;
   if (c) return round(groundZ() + c.deck + o.float, 3);
-  return round(o.base ?? bodyBottom() + result.stats.bounds.size[2] * 0.15, 3);
+  return round(o.base ?? bodyBottom() + result!.stats.bounds.size[2] * 0.15, 3);
 }
 
-function postParams(posts) {
+function postParams(posts: PostSpot[]) {
   const o = postOptions();
   return { posts, type: typeSizes(postTypeById(o.type)), base: postBase(), length: o.fixed ? o.length : 0 };
 }
 
-function setPosts(posts) {
+function setPosts(posts: PostSpot[]) {
   commit(() => {
     const step = postsStep();
-    if (!posts.length && step) project.steps = project.steps.filter((s) => s !== step);
+    if (!posts.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
     else if (step) step.params = postParams(posts);
-    else if (posts.length) project.steps.push({ id: newId(), type: 'posts', enabled: true, params: postParams(posts) });
+    else if (posts.length) project!.steps.push({ id: newId(), type: 'posts', enabled: true, params: postParams(posts) });
   });
 }
 const currentPosts = () => postsStep()?.params.posts ?? [];
 // After a setting changed: rebuild the posts that are there with it.
 const refreshPosts = () => (postsStep() ? setPosts(currentPosts()) : renderPanel());
 
-function placePost(hit) {
+function placePost(hit: PickHit) {
   const t = postTypeById(postOptions().type);
   let [x, y] = [round(hit.point.x, 2), round(hit.point.y, 2)];
   if (Math.abs(y) < t.outer * 0.6) y = 0; // on the centre line
   const add = [{ x, y }];
-  if (project.mirror && y !== 0) add.push({ x, y: -y });
-  const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < t.outer;
+  if (project!.mirror && y !== 0) add.push({ x, y: -y });
+  const near = (p: PostSpot, q: PostSpot) => Math.hypot(p.x - q.x, p.y - q.y) < t.outer;
   const posts = currentPosts();
   if (add.some((p) => posts.some((q) => near(p, q)))) return toast('There is already a post there.', 'bad');
   setPosts([...posts, ...add]);
@@ -2527,8 +2959,8 @@ function placePost(hit) {
 
 // The chassis's own post spots, as blue marks at the bottom of the posts.
 let postMarksShown = false;
-function drawPostMarks(show) {
-  const c = project?.chassis;
+function drawPostMarks(show: boolean) {
+  const c = project?.chassis as BodyChassis | null | undefined;
   if (!show || !c?.posts?.length) {
     if (postMarksShown) viewport.clearOverlay();
     postMarksShown = false;
@@ -2540,22 +2972,23 @@ function drawPostMarks(show) {
   postMarksShown = true;
 }
 function chassisSpots() {
-  const c = project.chassis;
+  const c = project!.chassis as BodyChassis | null;
   return (c?.posts ?? []).flatMap((p) => {
-    const x = round(c.frontX + p.along, 2);
+    const x = round(c!.frontX + p.along, 2);
+
     return p.side > 0.01 ? [{ x, y: p.side }, { x, y: -p.side }] : [{ x, y: 0 }];
   });
 }
 
-function panelPosts(editing) {
+function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: string | null } }>) {
   const o = postOptions(),
-    u = project.units,
-    c = project.chassis;
+    u = project!.units,
+    c = project!.chassis;
   const step = editing ?? postsStep();
   const posts = step?.params.posts ?? [];
-  const info = step && result.results.find((r) => r.id === step.id);
+  const info = step && result!.results.find((r) => r.id === step.id);
   const t = postTypeById(o.type);
-  const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
+  const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const placing = ui.pointer === 'post';
   const spots = chassisSpots();
   return `${head('Posts', 'Posts hang from the inside of the body down to the chassis.')}
@@ -2572,13 +3005,13 @@ function panelPosts(editing) {
         ? S('list', 'Placed', `${posts.length} post${posts.length === 1 ? '' : 's'}`, `<div class="plist">${posts
             .map(
               (p, i) =>
-                `<div class="prow"><span><b>Post ${i + 1}</b><small>${fmtLen(p.x - (c ? c.frontX : result.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}</small></span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></div>`,
+                `<div class="prow"><span><b>Post ${i + 1}</b><small>${fmtLen(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}</small></span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></div>`,
             )
             .join('')}</div>
       <div class="row"><button class="btn sm ghost danger" data-act="post-clear">Remove all</button>${c ? '<button class="btn sm ghost" data-act="post-save-spots">Keep these spots with the chassis</button>' : ''}</div>`, { open: true })
         : ''
     }
-    ${step && Math.abs(step.params.base - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
+    ${step && Math.abs(step.params.base! - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
     ${placing ? '<div class="hint">Click on the body. The Under and Top views make it easy to place them.</div>' : ''}
@@ -2592,15 +3025,15 @@ function postDraft() {
     const t = postTypeById(postOptions().type);
     ui.postDraft = { ...typeSizes(t), id: t.builtin ? null : t.id, name: t.builtin ? `My ${t.name}` : t.name };
   }
-  ui.postTest ??= { wall: PRINT_WALLS[project.print?.process ?? 'resin'].wall, length: 12 };
-  return ui.postDraft;
+  ui.postTest ??= { wall: PRINT_WALLS[project!.print?.process ?? 'resin'].wall, length: 12 };
+  return ui.postDraft!;
 }
 
 function panelPostEditor() {
   const d = postDraft(),
-    u = project.units;
+    u = project!.units;
   const wall = (d.outer - d.hole) / 2;
-  const f = (k, label) => `<span class="fx">${label}${numField(`pe-${k}`, round(toUnits(d[k], u), 2), u)}</span>`;
+  const f = (k: 'outer' | 'hole' | 'depth' | 'fillet', label: string) => `<span class="fx">${label}${numField(`pe-${k}`, round(toUnits(d[k]!, u), 2), u)}</span>`;
   return `${head('Post editor', 'Make your own post type and keep it in your library: sized for your screws, brass tube or inserts.')}
     ${S('type', 'Post type', `${esc(d.name)} · ${d.kind === 'socket' ? 'socket' : 'screw hole'}`, `<div class="f">Start from<select data-field="pe-from"><option value="">…</option>${postTypes()
       .map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`)
@@ -2609,7 +3042,7 @@ function panelPostEditor() {
     <span class="seg"><button data-act="pe-kind" data-v="screw" class="${d.kind === 'screw' ? 'on' : ''}">Screw hole</button><button data-act="pe-kind" data-v="socket" class="${d.kind === 'socket' ? 'on' : ''}">Socket (tube, insert)</button></span>`)}
     ${S('size', 'Size', `${fmtLen(d.outer, u, 1)} round · ${d.kind === 'socket' ? 'socket' : 'hole'} ${fmtLen(d.hole, u, 1)}`, `<div class="g2">${f('outer', 'Post diameter')}${f('hole', d.kind === 'socket' ? 'Socket diameter' : 'Hole diameter')}${d.kind === 'screw' ? f('depth', 'Hole depth') : ''}${f('fillet', 'Flare at the top')}</div>`, { open: true })}
     ${S('test', 'Print a test first', '', `<div class="hint">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube.</div>
-      <div class="g2"><span class="fx">Wall${numField('pt-wall', round(toUnits(ui.postTest.wall, u), 2), u)}</span><span class="fx">Post length${numField('pt-length', round(toUnits(ui.postTest.length, u), 2), u)}</span></div>
+      <div class="g2"><span class="fx">Wall${numField('pt-wall', round(toUnits(ui.postTest!.wall, u), 2), u)}</span><span class="fx">Post length${numField('pt-length', round(toUnits(ui.postTest!.length, u), 2), u)}</span></div>
       <div class="row"><button class="btn sm" data-act="pe-fit">${icon('export')}Fit test piece</button><button class="btn sm ghost" data-act="pe-loose">${icon('export')}Loose post</button></div>`)}
     <div class="note${wall < 0.8 ? ' warn' : ''}">Post wall round the hole: ${fmtLen(wall, u)}${wall < 0.8 ? '. Thin: it may split when the screw goes in.' : ''}</div>
     <div class="row"><button class="btn sm primary" data-act="pe-save">${icon('save')}${d.id ? 'Update in library' : 'Save to library'}</button>${d.id ? '<button class="btn sm ghost" data-act="pe-save-new">Save as new</button><button class="btn sm ghost danger" data-act="pe-delete">Delete</button>' : ''}</div>
@@ -2619,17 +3052,17 @@ function panelPostEditor() {
 // ------------------------------------------------------------ fine detail
 
 // Panel lines: deepened to at least what the printer shows (its minimum wall, roughly).
-function lineOptions(editing) {
+function lineOptions(editing?: Step<PanelLineOptions>) {
   ui.plines ??= { depth: PRINT_WALLS[printOf().process].min * 0.6, radius: 1, min: 0.03, onlySel: false };
   if (editing && ui.plinesFor !== editing.id) {
     ui.plinesFor = editing.id;
     Object.assign(ui.plines, { depth: editing.params.depth, radius: editing.params.radius, min: editing.params.min, onlySel: !!editing.params.faces });
   }
-  return ui.plines;
+  return ui.plines!;
 }
 
 // The grooves found with these settings, worked out by the worker (for the red preview).
-let grooveView = { key: null, value: null, busy: false };
+let grooveView: { key: string | null; value: { faces: Uint8Array | null; count: number; error?: string } | null; busy: boolean } = { key: null, value: null, busy: false };
 function groovesNow() {
   const o = lineOptions();
   const key = `${buildToken}|${o.radius}|${o.min}`;
@@ -2638,8 +3071,9 @@ function groovesNow() {
     grooveView.busy = true;
     call('grooves', { radius: o.radius, min: o.min })
       .then((v) => (grooveView = { key, value: v, busy: false }))
-      .catch((e) => {
-        grooveView = { key, value: { faces: null, count: 0, error: e.message }, busy: false };
+      .catch((e: Error) => {
+        grooveView = { key, value: { faces: null, count: 0, error: (e as Error).message }, busy: false };
+
       })
       .finally(() => {
         if (ui.panel === 'panellines') renderPanel();
@@ -2648,12 +3082,12 @@ function groovesNow() {
   return null;
 }
 
-function panelLines(editing) {
+function panelLines(editing?: Step<PanelLineOptions>) {
   if (!editing) ui.plinesFor = null;
   const o = lineOptions(editing),
-    u = project.units;
+    u = project!.units;
   const g = editing ? null : groovesNow();
-  const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
+  const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   return `${head(editing ? 'Change panel lines' : 'Panel lines', 'Anvil finds the narrow grooves on the outside and makes them deeper.')}
     ${hollow ? '<div class="hint">The body is hollow already: deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</div>' : ''}
     ${S('depth', 'Depth', `${fmtLen(o.depth, u, 2)} deep`, `<div class="g2"><span class="fx">Make them deep${numField('pl-depth', round(toUnits(o.depth, u), 2), u)}</span></div>`)}
@@ -2668,48 +3102,48 @@ function panelLines(editing) {
 
 // Text: what to put on next, and the texts on the body.
 function textOptions() {
-  ui.text ??= { value: '23', font: TEXT_FONTS[0], height: round(result.stats.bounds.size[2] * 0.25, 1), depth: 0.4, mode: 'raise', angle: 0 };
-  return ui.text;
+  ui.text ??= { value: '23', font: TEXT_FONTS[0]!, height: round(result!.stats.bounds.size[2] * 0.25, 1), depth: 0.4, mode: 'raise', angle: 0 };
+  return ui.text!;
 }
 // The Text step to change, even while it is switched off.
-const textStep = () => project.steps.find((s) => s.type === 'text') ?? null;
+const textStep = () => (project!.steps.find((s) => s.type === 'text') ?? null) as Step<{ texts: BodyText[] }> | null;
 const currentTexts = () => textStep()?.params.texts ?? [];
-function setTexts(texts) {
+function setTexts(texts: BodyText[]) {
   commit(() => {
     const step = textStep();
-    if (!texts.length && step) project.steps = project.steps.filter((s) => s !== step);
+    if (!texts.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
     else if (step) step.params = { texts };
     else if (texts.length) {
       const s = { id: newId(), type: 'text', enabled: true, params: { texts } };
-      const at = project.steps.findIndex((x) => x.type === 'hollow' && x.enabled);
-      if (at < 0) project.steps.push(s);
-      else project.steps.splice(at, 0, s);
+      const at = project!.steps.findIndex((x) => x.type === 'hollow' && x.enabled);
+      if (at < 0) project!.steps.push(s);
+      else project!.steps.splice(at, 0, s);
     }
   });
 }
 
-function placeText(hit) {
+function placeText(hit: PickHit) {
   const o = textOptions();
   let traced;
   try {
     traced = traceText(o.value, o.font, o.height);
   } catch (e) {
-    return toast(e.message, 'bad');
+    return toast((e as Error).message, 'bad');
   }
   const n = hit.normal.toArray();
   // Upright: up the car's side; on a roof or bonnet, the top of the letters to the front.
-  const up = Math.abs(n[2]) > 0.7 ? [-1, 0, 0] : [0, 0, 1];
-  const t = { label: o.value, font: o.font, height: o.height, at: hit.point.toArray().map((x) => round(x, 3)), normal: n.map((x) => round(x, 4)), up, angle: o.angle, mode: o.mode, depth: o.depth, polys: traced.polys };
+  const up: Vec3 = Math.abs(n[2]) > 0.7 ? [-1, 0, 0] : [0, 0, 1];
+  const t: BodyText = { label: o.value, font: o.font, height: o.height, at: hit.point.toArray().map((x) => round(x, 3)) as Vec3, normal: n.map((x) => round(x, 4)) as Vec3, up, angle: o.angle, mode: o.mode as BodyText['mode'], depth: o.depth, polys: traced.polys };
   const add = [t];
   // The other side: in the same place, reading the right way round.
-  if (project.mirror && Math.abs(t.at[1]) > traced.width * 0.6) add.push({ ...t, at: [t.at[0], -t.at[1], t.at[2]], normal: [t.normal[0], -t.normal[1], t.normal[2]], flip: true });
+  if (project!.mirror && Math.abs(t.at[1]) > traced.width * 0.6) add.push({ ...t, at: [t.at[0], -t.at[1], t.at[2]], normal: [t.normal[0], -t.normal[1], t.normal[2]], flip: true });
   setTexts([...currentTexts(), ...add]);
   setPointer('look');
 }
 
-function panelText(editing) {
+function panelText(editing?: Step<{ texts: BodyText[] }>) {
   const o = textOptions(),
-    u = project.units;
+    u = project!.units;
   const texts = (editing ?? textStep())?.params.texts ?? [];
   const placing = ui.pointer === 'textplace';
   return `${head('Text', 'Race numbers, names and letters, raised out of the body or cut into it.')}
@@ -2719,7 +3153,7 @@ function panelText(editing) {
     <div class="g2"><span class="fx">Height of the letters${numField('tx-height', round(toUnits(o.height, u), 2), u)}</span>
       <span class="fx">${o.mode === 'cut' ? 'Cut in by' : 'Stands out by'}${numField('tx-depth', round(toUnits(o.depth, u), 2), u)}</span>
       <span class="fx">Turned${numField('tx-angle', o.angle, '°')}</span></div>
-    <div class="hint">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>`, { open: true })}
+    <div class="hint">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project!.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>`, { open: true })}
     ${texts.length ? S('list', 'On the body', `${texts.length} text${texts.length === 1 ? '' : 's'}`, `<div class="plist">${texts
       .map((t, i) => `<div class="prow"><span><b>${esc(t.label)}</b><small>${esc(t.font)} · ${fmtLen(t.height, u, 1)} · ${t.mode === 'cut' ? 'cut in' : 'raised'} ${fmtLen(t.depth, u, 2)}${t.flip ? ' · other side' : ''}</small></span><button class="btn sm icon ghost" data-act="tx-remove" data-v="${i}" title="Remove this text">${icon('trash')}</button></div>`)
       .join('')}</div>`, { open: true }) : ''}
@@ -2732,10 +3166,10 @@ function panelText(editing) {
 // ------------------------------------------------------------ variants
 
 function panelVariants() {
-  const vs = project.variants ?? [];
-  const optional = project.steps.filter((s) => OPTIONAL_STEPS.includes(s.type));
+  const vs = project!.variants ?? [];
+  const optional = project!.steps.filter((s) => OPTIONAL_STEPS.includes(s.type));
   const states = new Map((result?.results ?? []).map((r) => [r.id, r]));
-  const card = (v, i) => {
+  const card = (v: Variant, i: number) => {
     const f = variantFactor(v);
     const left = optional.filter((s) => v.off?.includes(s.id)).length;
     return S(`v${i}`, esc(v.name || `Variant ${i + 1}`), `1:${v.from ?? '–'} → 1:${v.to ?? '–'}${left ? ` · ${left} left out` : ''}`, `<div class="row"><span class="num" style="width:100%"><input data-field="var-${i}-name" type="text" value="${esc(v.name)}" style="font-family:var(--font-ui)"></span><button class="btn sm icon ghost" data-act="var-remove" data-v="${i}" title="Remove this variant">${icon('trash')}</button></div>
@@ -2748,27 +3182,27 @@ function panelVariants() {
   return `${head('Variants', 'Other versions of this body, exported in one go.')}
     ${vs.map(card).join('')}
     <div class="row"><button class="btn sm" data-act="var-add">${icon('plus')}Add a variant</button></div>
-    ${scaled ? `<div class="hint">At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LED sockets, panel line depth and text height stay their real size.${project.chassis ? ' Posts and tabs stay where they are on the body: check they suit your chassis at that scale.' : ''}</div>` : ''}
+    ${scaled ? `<div class="hint">At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LED sockets, panel line depth and text height stay their real size.${project!.chassis ? ' Posts and tabs stay where they are on the body: check they suit your chassis at that scale.' : ''}</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="var-export"${vs.length && !ui.varBusy ? '' : ' disabled'}>${icon('export')}${ui.varBusy ? 'Exporting…' : `Export ${vs.length} variant${vs.length === 1 ? '' : 's'}`}</button></div>
     ${about('<div class="hint">A variant can be at another scale (1:32 → 1:24) and with or without parts such as the wing or the interior. Each comes out as its own STL file.</div>')}`;
 }
 
 async function exportVariants() {
-  const vs = project.variants ?? [];
+  const vs = project!.variants ?? [];
   if (!vs.length || ui.varBusy) return;
   ui.varBusy = true;
   renderPanel();
   try {
     for (const [i, v] of vs.entries()) {
       toast(`Building ${v.name || `variant ${i + 1}`}…`);
-      const m = await call('variant', { steps: variantSteps(project.steps, v), fresh: i === 0 });
+      const m = await call('variant', { steps: variantSteps(project!.steps, v), fresh: i === 0 });
       if (m.failed.length) toast(`${v.name}: ${m.failed.length} step${m.failed.length === 1 ? '' : 's'} could not be done: ${m.failed[0]}`, 'bad');
       const name = `${fileName('stl').replace(/\.stl$/, '')} - ${(v.name || `variant ${i + 1}`).replace(/[\\/:*?"<>|]+/g, '-')}.stl`;
-      download(name, encodeSTL(m, `SlotForge Anvil · ${project.name} · ${v.name}`), 'model/stl');
+      download(name, encodeSTL(m, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/stl');
     }
     toast(`${vs.length} variant${vs.length === 1 ? '' : 's'} exported.`);
   } catch (e) {
-    toast(e.message, 'bad');
+    toast((e as Error).message, 'bad');
   } finally {
     ui.varBusy = false;
     renderPanel();
@@ -2779,36 +3213,37 @@ async function exportVariants() {
 
 function lightOptions() {
   ui.light ??= { size: 'led3', ...LIGHT_DEFAULTS };
-  return ui.light;
+  return ui.light!;
 }
 // The LED lights step to change, even while it is switched off.
-const lightsStep = () => project.steps.find((s) => s.type === 'lights') ?? null;
+const lightsStep = () => (project!.steps.find((s) => s.type === 'lights') ?? null) as Step<LightsParams & { lights: Light[] }> | null;
 const currentLights = () => lightsStep()?.params.lights ?? [];
-function setLights(lights) {
+function setLights(lights: Light[]) {
+
   commit(() => {
     const step = lightsStep();
-    if (!lights.length && step) project.steps = project.steps.filter((s) => s !== step);
+    if (!lights.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
     else if (step) step.params = { lights };
-    else if (lights.length) project.steps.push({ id: newId(), type: 'lights', enabled: true, params: { lights } });
+    else if (lights.length) project!.steps.push({ id: newId(), type: 'lights', enabled: true, params: { lights } });
   });
 }
 
-function placeLight(hit) {
+function placeLight(hit: PickHit) {
   const o = lightOptions();
-  const n = hit.normal.toArray().map((x) => round(x, 4));
-  const at = hit.point.toArray().map((x) => round(x, 3));
-  const l = { at, normal: n, d: o.d, length: o.length, clearance: o.clearance, tube: o.tube, mode: o.mode, skin: o.skin };
+  const n = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
+  const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+  const l: Light = { at, normal: n, d: o.d, length: o.length, clearance: o.clearance, tube: o.tube, mode: o.mode, skin: o.skin };
   const add = [l];
-  if (project.mirror && Math.abs(at[1]) > o.d) add.push({ ...l, at: [at[0], -at[1], at[2]], normal: [n[0], -n[1], n[2]] });
+  if (project!.mirror && Math.abs(at[1]) > o.d) add.push({ ...l, at: [at[0], -at[1], at[2]], normal: [n[0], -n[1], n[2]] });
   setLights([...currentLights(), ...add]);
 }
 
-function panelLights(editing) {
+function panelLights(editing?: Step<LightsParams & { lights: Light[] }>) {
   const o = lightOptions(),
-    u = project.units;
+    u = project!.units;
   const lights = (editing ?? lightsStep())?.params.lights ?? [];
   const placing = ui.pointer === 'lightplace';
-  const f = (key, label) => `<span class="fx">${label}${numField(`lt-${key}`, round(toUnits(o[key], u), 2), u)}</span>`;
+  const f = (key: 'd' | 'length' | 'clearance' | 'tube' | 'skin', label: string) => `<span class="fx">${label}${numField(`lt-${key}`, round(toUnits(o[key], u), 2), u)}</span>`;
   return `${head('LED lights', 'Pockets for LEDs behind the headlights and taillights.')}
     ${S('led', 'LED', `${o.size === 'own' ? 'Other' : LED_SIZES[o.size]?.name ?? ''} · ${fmtLen(o.d, u, 1)}`, `<span class="seg">${Object.entries(LED_SIZES).map(([k, s]) => `<button data-act="lt-size" data-v="${k}" class="${o.size === k ? 'on' : ''}">${s.name}</button>`).join('')}<button data-act="lt-size" data-v="own" class="${o.size === 'own' ? 'on' : ''}">Other</button></span>
     <div class="g2">${f('d', 'LED diameter')}${f('length', 'LED length')}${f('clearance', 'Room round it')}${f('tube', 'Socket wall')}</div>`)}
@@ -2816,14 +3251,14 @@ function panelLights(editing) {
       <div class="hint">${o.mode === 'open' ? 'Fill the hole with clear glue or a lens.' : 'A thin skin stays on the outside: print in clear or light resin so the light shows through.'}</div>
     ${o.mode === 'window' ? `<div class="g2">${f('skin', 'Skin left on the outside')}</div>` : ''}`, { open: true })}
     ${lights.length ? S('list', 'Placed', `${lights.length} light${lights.length === 1 ? '' : 's'}`, `<div class="plist">${lights
-      .map((l, i) => `<div class="prow"><span><b>Light ${i + 1}</b><small>${fmtLen(l.d, u, 1)} LED · ${l.mode === 'window' ? 'thin window' : 'open'} · ${l.at[0] < (result.stats.bounds.min[0] + result.stats.bounds.max[0]) / 2 ? 'front' : 'rear'}, ${l.at[1] > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="lt-remove" data-v="${i}" title="Remove this light">${icon('trash')}</button></div>`)
+      .map((l, i) => `<div class="prow"><span><b>Light ${i + 1}</b><small>${fmtLen(l.d!, u, 1)} LED · ${l.mode === 'window' ? 'thin window' : 'open'} · ${l.at[0] < (result!.stats.bounds.min[0] + result!.stats.bounds.max[0]) / 2 ? 'front' : 'rear'}, ${l.at[1] > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="lt-remove" data-v="${i}" title="Remove this light">${icon('trash')}</button></div>`)
       .join('')}</div>`, { open: true }) : ''}
-    ${editing ? stepWarnings(editing) : lightsStep() ? stepWarnings(lightsStep()) : ''}
+    ${editing ? stepWarnings(editing) : lightsStep() ? stepWarnings(lightsStep()!) : ''}
     ${placing ? '<div class="note">Click on the middle of a headlight or taillight.</div>' : ''}
     <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="lightplace">${icon('bulb')}Place lights</button>`}</div>
     ${about(
       '<div class="hint">Each pocket is a bore through the wall where the light shines out, and a socket inside that holds the LED straight. Click on a light to place one.</div>',
-      `<div class="hint">Place lights after Hollow: the socket goes on the inside of the finished wall. On a solid body the pocket is a blind hole as deep as the LED.${project.mirror ? ' Mirror is on: the other side gets one too.' : ''}</div>`,
+      `<div class="hint">Place lights after Hollow: the socket goes on the inside of the finished wall. On a solid body the pocket is a blind hole as deep as the LED.${project!.mirror ? ' Mirror is on: the other side gets one too.' : ''}</div>`,
     )}`;
 }
 
@@ -2831,15 +3266,15 @@ function panelLights(editing) {
 
 // To start with: between the arches (or the middle third), a third of the way up.
 function interiorDefaults() {
-  const b = result.stats.bounds;
+  const b = result!.stats.bounds;
   const a = lookups.arches.token === buildToken ? lookups.arches.value?.arches : null;
   const L = b.size[0], H = b.size[2];
-  const x0 = a?.length === 2 ? a[0].x + a[0].width / 2 + 2 : b.min[0] + L * 0.35;
-  const x1 = a?.length === 2 ? a[1].x - a[1].width / 2 - 2 : b.min[0] + L * 0.7;
+  const x0 = a?.length === 2 ? a[0]!.x + a[0]!.width / 2 + 2 : b.min[0] + L * 0.35;
+  const x1 = a?.length === 2 ? a[1]!.x - a[1]!.width / 2 - 2 : b.min[0] + L * 0.7;
   return { ...INTERIOR_DEFAULTS, x0: round(x0, 2), x1: round(x1, 2), z: round(b.min[2] + H * 0.3, 2), helmet: round(H * 0.22, 1), byArches: a?.length === 2 };
 }
 
-function interiorOptions(editing) {
+function interiorOptions(editing?: Step<InteriorUi>) {
   if (editing && ui.interiorFor !== editing.id) {
     ui.interiorFor = editing.id;
     ui.interior = { ...INTERIOR_DEFAULTS, ...structuredClone(editing.params) };
@@ -2848,41 +3283,42 @@ function interiorOptions(editing) {
   ui.interior ??= interiorDefaults();
   // Started before the arches were found, not changed since: start again between them.
   if (!editing && !ui.interiorTouched && !ui.interior.byArches && lookups.arches.token === buildToken && lookups.arches.value?.arches?.length === 2) ui.interior = interiorDefaults();
-  return ui.interior;
+  return ui.interior!;
 }
 
 // The interior about to be added, in place (for the amber preview).
-let interiorView = { key: null, value: null };
+let interiorView: { key: string | null; value: { pieces: ArrayMesh[]; warnings: string[]; error?: string } | null } = { key: null, value: null };
 function interiorNow() {
   const o = ui.interior;
   if (!o || !result) return null;
   const key = JSON.stringify([buildToken, o]);
   if (interiorView.key === key) return interiorView.value;
-  let value;
+  let value: { pieces: ArrayMesh[]; warnings: string[]; error?: string };
   try {
-    const p = interiorPieces({ positions: result.positions, indices: result.indices }, o);
+    const p = interiorPieces({ positions: result!.positions, indices: result!.indices }, o);
     value = { pieces: [...p.tray, ...p.ledges], warnings: p.warnings };
   } catch (e) {
-    value = { pieces: [], warnings: [], error: e.message };
+    value = { pieces: [], warnings: [], error: (e as Error).message };
   }
   interiorView = { key, value };
   return value;
 }
 
-function panelInterior(editing) {
+function panelInterior(editing?: Step<InteriorUi>) {
   if (!editing) ui.interiorFor = null;
   // The arches first: the tray starts between them.
   lookup('arches');
   const o = interiorOptions(editing),
-    u = project.units;
+    u = project!.units;
   const pv = editing ? null : interiorNow();
-  const nose = result.stats.bounds.min[0];
-  const f = (key, label, v = o[key], unit = u) => `<span class="fx">${label}${numField(`in-${key}`, unit === '%' ? Math.round(v * 100) : round(toUnits(v, u), 2), unit)}</span>`;
-  const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled) || lookup('check')?.kind === 'shell';
-  const sideName = { left: 'left', centre: 'middle', right: 'right' }[o.side] ?? '';
+  const nose = result!.stats.bounds.min[0];
+  const f = (key: 'x0' | 'x1' | 'z' | 'thick' | 'gap' | 'seat' | 'helmet', label: string, v: number = o[key]!, unit: string = u) => `<span class="fx">${label}${numField(`in-${key}`, unit === '%' ? Math.round(v * 100) : round(toUnits(v, u), 2), unit)}</span>`;
+  const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled) || lookup('check')?.kind === 'shell';
+  const sideName = ({ left: 'left', centre: 'middle', right: 'right' } as Record<string, string>)[o.side!] ?? '';
+
   return `${head(editing ? 'Change interior' : 'Interior', 'A flat tray in the cockpit, with a driver and steering wheel if you like.')}
     ${hollow ? '' : '<div class="note warn">The tray fits between the inside walls: run Shell › Hollow first.</div>'}
-    ${S('tray', 'Tray', `${fmtLen(o.x1 - o.x0, u, 1)} long · ${fmtLen(o.thick, u, 1)} thick`, `<div class="g2">${f('x0', 'Starts behind the nose', o.x0 - nose)}${f('x1', 'Ends behind the nose', o.x1 - nose)}${f('z', 'Height of the tray')}${f('thick', 'Thickness')}</div>`)}
+    ${S('tray', 'Tray', `${fmtLen(o.x1 - o.x0, u, 1)} long · ${fmtLen(o.thick!, u, 1)} thick`, `<div class="g2">${f('x0', 'Starts behind the nose', o.x0 - nose)}${f('x1', 'Ends behind the nose', o.x1 - nose)}${f('z', 'Height of the tray')}${f('thick', 'Thickness')}</div>`)}
     ${S('fit', 'Fitting', o.mount === 'ledges' ? 'clip-in' : 'joined', `<span class="seg"><button data-act="in-mount" data-v="ledges" class="${o.mount === 'ledges' ? 'on' : ''}">Clip-in, its own print</button><button data-act="in-mount" data-v="joined" class="${o.mount === 'joined' ? 'on' : ''}">Joined to the body</button></span>
       <div class="hint">${o.mount === 'ledges' ? 'Small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own.' : 'The tray reaches into the side walls and prints with the body.'}</div>
     ${o.mount === 'ledges' ? `<div class="g2">${f('gap', 'Gap to the walls')}</div>` : ''}`, { open: true })}
@@ -2900,21 +3336,21 @@ function panelInterior(editing) {
 // ------------------------------------------------------------ tabs
 
 function tabsStep() {
-  return project.steps.find((s) => s.type === 'mounts' && s.enabled) ?? null;
+  return (project!.steps.find((s) => s.type === 'mounts' && s.enabled) ?? null) as Step<MountsParams> | null;
 }
 // The Tabs step to change, even while it is switched off.
-const anyTabsStep = () => project.steps.find((s) => s.type === 'mounts') ?? null;
+const anyTabsStep = () => (project!.steps.find((s) => s.type === 'mounts') ?? null) as Step<MountsParams> | null;
 const currentTabs = () => anyTabsStep()?.params.tabs ?? [];
 
 // The chassis edge the clips hook under: just inside the tyres, and the
 // underside of the chassis plate. Typed over when the chassis differs.
 function tabDefaults() {
-  const c = project.chassis;
+  const c = project!.chassis;
   if (c) {
     const inner = Math.min(c.front.inOut - c.front.width / 2, c.rear.inOut - c.rear.width / 2);
     return { edge: round(inner - 1.5, 2), catchZ: round(groundZ() + c.deck - Math.max(c.deck * 0.15, 0.5) / 2, 2) };
   }
-  const b = result.stats.bounds;
+  const b = result!.stats.bounds;
   // No chassis: an AFX chassis tab reaches out nearly to the body's sides.
   const afx = ui.tabs?.kind === 'afx' || currentTabs().some((t) => t.kind === 'afx');
   return { edge: round(b.size[1] * (afx ? 0.35 : 0.3), 2), catchZ: round(postBase() - 1, 2) };
@@ -2929,50 +3365,50 @@ function tabOptions() {
     ui.tabsFor = key;
     Object.assign(ui.tabs, { screw: { ...TAB_DEFAULTS.screw, ...s.params.screw }, clip: { ...TAB_DEFAULTS.clip, ...s.params.clip }, afx: { ...TAB_DEFAULTS.afx, ...s.params.afx }, edge: s.params.edge, catchZ: s.params.catchZ });
   }
-  return ui.tabs;
+  return ui.tabs!;
 }
 
-function tabParams(tabs) {
+function tabParams(tabs: MountTab[]) {
   const o = tabOptions(),
     d = tabDefaults();
-  return { tabs, screw: { ...o.screw }, clip: { ...o.clip }, ...(tabs.some((t) => t.kind === 'afx') ? { afx: { ...o.afx } } : {}), base: postBase(), edge: o.edge ?? d.edge, catchZ: o.catchZ ?? d.catchZ, ground: project.chassis ? round(groundZ(), 3) : -1e9 };
+  return { tabs, screw: { ...o.screw }, clip: { ...o.clip }, ...(tabs.some((t) => t.kind === 'afx') ? { afx: { ...o.afx } } : {}), base: postBase(), edge: o.edge ?? d.edge, catchZ: o.catchZ ?? d.catchZ, ground: project!.chassis ? round(groundZ(), 3) : -1e9 };
 }
 
-function setTabs(tabs) {
+function setTabs(tabs: MountTab[]) {
   commit(() => {
     const step = anyTabsStep();
-    if (!tabs.length && step) project.steps = project.steps.filter((s) => s !== step);
+    if (!tabs.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
     else if (step) step.params = tabParams(tabs);
-    else if (tabs.length) project.steps.push({ id: newId(), type: 'mounts', enabled: true, params: tabParams(tabs) });
+    else if (tabs.length) project!.steps.push({ id: newId(), type: 'mounts', enabled: true, params: tabParams(tabs) });
   });
 }
 const refreshTabs = () => (anyTabsStep() ? setTabs(currentTabs()) : renderPanel());
 
-function placeTab(hit) {
+function placeTab(hit: PickHit) {
   const o = tabOptions();
   const x = round(hit.point.x, 2),
     side = hit.point.y >= 0 ? 1 : -1;
-  const add = [{ kind: o.kind, x, side }];
-  if (project.mirror) add.push({ kind: o.kind, x, side: -side });
+  const add: MountTab[] = [{ kind: o.kind, x, side }];
+  if (project!.mirror) add.push({ kind: o.kind, x, side: -side });
   const width = o.kind === 'afx' ? o.afx.width + 2 * (o.afx.gap + o.afx.cheek) : o[o.kind].width;
   const tabs = currentTabs();
   if (add.some((p) => tabs.some((q) => q.side === p.side && Math.abs(q.x - p.x) < width))) return toast('There is already a tab there.', 'bad');
   setTabs([...tabs, ...add]);
 }
 
-const TAB_NAMES = { screw: 'Screw tab', clip: 'Clip tab', afx: 'AFX mount' };
-function panelTabs(editing) {
+const TAB_NAMES: Record<string, string> = { screw: 'Screw tab', clip: 'Clip tab', afx: 'AFX mount' };
+function panelTabs(editing?: Step<MountsParams>) {
   const o = tabOptions(),
-    u = project.units,
+    u = project!.units,
     d = tabDefaults();
   const step = editing ?? anyTabsStep();
   const tabs = step?.params.tabs ?? [];
-  const info = step && result.results.find((r) => r.id === step.id);
-  const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
+  const info = step && result!.results.find((r) => r.id === step.id);
+  const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const placing = ui.pointer === 'tab';
-  const k = o[o.kind];
-  const f = (key, label) => `<span class="fx">${label}${numField(`tb-${o.kind}-${key}`, round(toUnits(k[key], u), 2), u)}</span>`;
-  const c = project.chassis;
+  const k: Record<string, number> & { width: number } = o[o.kind];
+  const f = (key: string, label: string) => `<span class="fx">${label}${numField(`tb-${o.kind}-${key}`, round(toUnits(k[key]!, u), 2), u)}</span>`;
+  const c = project!.chassis;
   return `${head('Tabs', 'Tabs on the inside of the side walls that hold the body on the chassis.')}
     ${hollow ? '' : '<div class="hint">Tabs hold on to the inside of the side wall. Run Shell › Hollow first.</div>'}
     <span class="seg"><button data-act="tab-kind" data-v="screw" class="${o.kind === 'screw' ? 'on' : ''}">Screw tab</button><button data-act="tab-kind" data-v="clip" class="${o.kind === 'clip' ? 'on' : ''}">Clip tab</button><button data-act="tab-kind" data-v="afx" class="${o.kind === 'afx' ? 'on' : ''}" title="For 1:64 (HO) AFX-style chassis, with a tab on each side">AFX mount</button></span>
@@ -2997,7 +3433,7 @@ function panelTabs(editing) {
         ? S('list', 'Placed', `${tabs.length} tab${tabs.length === 1 ? '' : 's'}`, `<div class="plist">${tabs
             .map(
               (t, i) =>
-                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${fmtLen(t.x - (c ? c.frontX : result.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
+                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${fmtLen(t.x - (c ? c.frontX : result!.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
             )
             .join('')}</div>
       <div class="row"><button class="btn sm ghost danger" data-act="tab-clear">Remove all</button></div>`, { open: true })
@@ -3016,25 +3452,26 @@ function panelTabs(editing) {
 // One Windows step, after Hollow (the cut goes through the finished wall)
 // and before the posts.
 function windowsStep() {
-  return project.steps.find((s) => s.type === 'windows' && s.enabled) ?? null;
+  return (project!.steps.find((s) => s.type === 'windows' && s.enabled) ?? null) as Step<WindowsParams> | null;
 }
 const allWindows = () => windowsStep()?.params.windows ?? [];
 function hollowWall() {
-  const h = project.steps.find((s) => s.type === 'hollow' && s.enabled);
-  return h ? Math.max(h.params.wall, Number.isFinite(h.params.top) ? h.params.top : 0) : null;
+  const h = project!.steps.find((s) => s.type === 'hollow' && s.enabled) as Step<HollowParams & { wall: number }> | undefined;
+  return h ? Math.max(h.params.wall, Number.isFinite(h.params.top) ? h.params.top! : 0) : null;
 }
 // How deep the cut reaches behind the outline: through the wall with room to spare.
 const cutDepth = () => round(Math.max(2.5, 2 * (hollowWall() ?? 1.5) + 1), 2);
 
-function setWindows(windows) {
-  commit(() => {
+function setWindows(windows: CarWindow[]) {
+  commit((): Step[] | void => {
     let step = windowsStep();
-    if (!windows.length && step) return (project.steps = project.steps.filter((s) => s !== step));
+    if (!windows.length && step) return (project!.steps = project!.steps.filter((s: Step<object>) => s !== step));
     if (!step) {
       step = { id: newId(), type: 'windows', enabled: true, params: {} };
-      const at = project.steps.findIndex((s) => s.type === 'posts');
-      if (at < 0) project.steps.push(step);
-      else project.steps.splice(at, 0, step);
+      const at = project!.steps.findIndex((s) => s.type === 'posts');
+      if (at < 0) project!.steps.push(step as Step<object> as Step);
+      else project!.steps.splice(at, 0, step as Step<object> as Step);
+
     }
     // A new step takes this print's glass settings, so the glass is cut as the panel shows it.
     step.params = { ...glassSettings(step), ...step.params, windows, depth: step.params.depth ?? cutDepth(), fine: true, pane: step.params.pane ?? round(hollowWall() ?? 1, 3), recess: step.params.recess ?? 0.3 };
@@ -3049,28 +3486,28 @@ const GLASS_NAMES = [
   ['setin', 'Set in', 'A stepped seat: the pane fills the opening and rests on the step, a press fit'],
 ];
 function glassSettings(step = windowsStep()) {
-  const p = step?.params ?? {};
+  const p: WindowsParams = step?.params ?? {};
   return {
     glassThick: p.glassThick ?? (printOf().process === 'resin' ? 0.6 : 1),
     overlap: p.overlap ?? GLASS_DEFAULTS.overlap,
     minWall: p.minWall ?? PRINT_WALLS[printOf().process].min,
   };
 }
-function setGlassSetting(key, value) {
+function setGlassSetting(key: string, value: number) {
   const step = windowsStep();
   if (step) commit(() => (step.params = { ...glassSettings(step), ...step.params, [key]: value }));
 }
-function setWindowGlass(id, change) {
+function setWindowGlass(id: string | undefined, change: Partial<CarWindow>) {
   const step = windowsStep();
   if (!step) return;
   commit(() => {
     // The step keeps the glass settings it was built with.
-    step.params = { ...glassSettings(step), ...step.params, windows: step.params.windows.map((w) => (w.id === id ? { ...w, ...change } : w)) };
+    step.params = { ...glassSettings(step), ...step.params, windows: step.params.windows!.map((w) => (w.id === id ? { ...w, ...change } : w)) };
   });
 }
 
 // light: a headlight or taillight (a window with a lens), named by its end.
-function windowName(normal, light = false, except = null) {
+function windowName(normal: Vec3, light = false, except: string | null = null) {
   const [x, y, z] = normal;
   const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
   const base = light ? (x < 0 ? 'Headlight' : 'Taillight') : ay >= ax && ay >= az ? 'Side window' : az >= ax ? (x < 0 ? 'Windscreen' : 'Rear window') : x < 0 ? 'Windscreen' : 'Rear window';
@@ -3078,28 +3515,28 @@ function windowName(normal, light = false, except = null) {
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
 }
-const meanNormal = (ns) => {
-  const s = ns.reduce((a, n) => [a[0] + n[0], a[1] + n[1], a[2] + n[2]], [0, 0, 0]);
+const meanNormal = (ns: Vec3[]) => {
+  const s = ns.reduce<Vec3>((a, n) => [a[0] + n[0], a[1] + n[1], a[2] + n[2]], [0, 0, 0]);
   const l = Math.hypot(...s) || 1;
-  return s.map((v) => round(v / l, 4));
+  return s.map((v) => round(v / l, 4)) as Vec3;
 };
 
 // The window being worked on (the draft, or a copy of the one being changed).
-function activeWindow() {
+function activeWindow(): CarWindow | null {
   if (ui.win.draft) return ui.win.draft;
   return ui.win.editing ? allWindows().find((w) => w.id === ui.win.editing) ?? null : null;
 }
 
 let windowsShown = false,
   doubtShown = false;
-function drawWindows(show) {
+function drawWindows(show: boolean) {
   if (!show || !result) {
     if (windowsShown) viewport.curves(null);
     windowsShown = false;
     return;
   }
   const act = activeWindow();
-  const list = [];
+  const list: CurveItem[] = [];
   for (const o of windowOutlines(allWindows(), 0.4)) {
     if (act && o.window.id === act.id && !o.mirrored) continue;
     list.push({ points: o.points, closed: true, color: { open: 0xf2b705, solid: 0x6fb6ff, fill: 0x5fd38d, recess: 0xc58cf2 }[windowState(o.window)] });
@@ -3110,7 +3547,7 @@ function drawWindows(show) {
   }
   // Found windows not added yet: chosen ones bright, the others dim.
   for (const [i, w] of (ui.trace?.found ?? []).entries()) {
-    const color = ui.trace.chosen.has(i) ? 0x3ddc84 : 0x56606b;
+    const color = ui.trace!.chosen.has(i) ? 0x3ddc84 : 0x56606b;
     list.push({ points: sampleClosedCurve(w.points, w.corners, 0.4), closed: true, color });
     if (w.mirror) list.push({ points: sampleClosedCurve(w.points.map(mirrorPoint).reverse(), [...w.corners].reverse(), 0.4), closed: true, color });
   }
@@ -3125,12 +3562,13 @@ function drawWindows(show) {
   }
 }
 
-function panelWindows(editing) {
-  const u = project.units;
+function panelWindows(editing?: Step<WindowsParams>) {
+
+  const u = project!.units;
   const step = editing ?? windowsStep();
   const wins = step?.params.windows ?? [];
-  const info = step && result.results.find((r) => r.id === step.id);
-  const hollow = project.steps.some((s) => s.type === 'hollow' && s.enabled);
+  const info = step && result!.results.find((r) => r.id === step.id);
+  const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const pillars = pillarWarnings(wins);
   const d = ui.win.draft;
   const drawing = ui.pointer === 'line';
@@ -3141,7 +3579,7 @@ function panelWindows(editing) {
     tool = `<div class="note">Click points round the window on the body; the line runs smoothly through them. Click the green first point (or Enter) to close it.<br><span class="muted">Ctrl-click a point for a sharp corner · drag a point to move it · Backspace takes the last one back · Esc stops.</span></div>
       <div class="row"><button class="btn primary sm" data-act="win-finish"${d.points.length >= 3 ? '' : ' disabled'}>Close the outline</button><button class="btn sm ghost" data-act="win-cancel">Cancel</button><span class="hint">${d.points.length} point${d.points.length === 1 ? '' : 's'}</span></div>`;
   else if (ui.win.editing && activeWindow())
-    tool = `<div class="note">Changing <b>${esc(activeWindow().name)}</b>: drag a point to move it, Shift-click on the body to add one, Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow().id] ?? []).length ? ' <b>Yellow spots</b>: the outline bends in sharply there, which a window seldom does: check them.' : ''}</div>
+    tool = `<div class="note">Changing <b>${esc(activeWindow()!.name)}</b>: drag a point to move it, Shift-click on the body to add one, Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow()!.id] ?? []).length ? ' <b>Yellow spots</b>: the outline bends in sharply there, which a window seldom does: check them.' : ''}</div>
       ${ui.win.smooth ? `<div class="note">Click the first and the last point of the stretch to smooth: the points between go, and the line runs smoothly from one to the other.${ui.win.smooth.length ? ' Now the last one.' : ''}</div>` : ''}
       <div class="row"><button class="btn sm" data-act="win-done">Done</button><button class="btn sm ghost${ui.win.smooth ? ' on' : ''}" data-act="win-smooth">Smooth a stretch</button></div>`;
   else if (ui.trace) tool = traceTool();
@@ -3168,12 +3606,12 @@ function panelWindows(editing) {
       <span class="hint">Set the thickness to the clear sheet or the printed glass you use.</span></div>`
     : '';
   const sizes = [
-    states.has('fill') ? `<span class="fx">Closed window's pane${numField('win-pane', round(toUnits(step.params.pane ?? hollowWall() ?? 1, u), 2), u)}</span>` : '',
-    states.has('recess') ? `<span class="fx">Recessed windows sink${numField('win-recess', round(toUnits(step.params.recess ?? 0.3, u), 2), u)}</span>` : '',
+    states.has('fill') ? `<span class="fx">Closed window's pane${numField('win-pane', round(toUnits(step!.params.pane ?? hollowWall() ?? 1, u), 2), u)}</span>` : '',
+    states.has('recess') ? `<span class="fx">Recessed windows sink${numField('win-recess', round(toUnits(step!.params.recess ?? 0.3, u), 2), u)}</span>` : '',
   ].join('');
   const depth = step ? step.params.depth ?? cutDepth() : 0;
-  const counts = ['open', 'solid', 'fill', 'recess'].map((k) => [k, wins.filter((w) => windowState(w) === k).length]).filter(([, n]) => n);
-  const stateName = { open: 'open', solid: 'solid', fill: 'closed', recess: 'recessed' };
+  const counts = ['open', 'solid', 'fill', 'recess'].map((k): [string, number] => [k, wins.filter((w) => windowState(w) === k).length]).filter(([, n]) => n);
+  const stateName: Record<string, string> = { open: 'open', solid: 'solid', fill: 'closed', recess: 'recessed' };
   return `${head('Windows', 'Outlines on the body that cut, mark or fill its windows and lights.')}
     ${hollow ? '' : '<div class="hint">Open windows cut through a shell wall. If the body is still solid, run Shell › Hollow first.</div>'}
     ${tool}
@@ -3204,11 +3642,11 @@ function panelWindows(editing) {
 
 // What Find windows found: each to add or not, and the glass for them all.
 function traceTool() {
-  const t = ui.trace;
+  const t = ui.trace!;
   if (t.busy) return '<div class="note">Looking for the windows…</div>';
   if (t.error) return `<div class="note bad">${esc(t.error)}</div><div class="row"><button class="btn sm" data-act="win-trace-cancel">Close</button></div>`;
-  const u = project.units;
-  const kind = { opening: 'an opening in the model', part: 'a glass part', recess: 'a pane in a frame' };
+  const u = project!.units;
+  const kind: Record<string, string> = { opening: 'an opening in the model', part: 'a glass part', recess: 'a pane in a frame' };
   const rows = t.found
     .map(
       (w, i) => `<label class="chk"><input type="checkbox" data-field="tr-pick" data-i="${i}" ${t.chosen.has(i) ? 'checked' : ''}><span>${esc(traceName(w, i))}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · ${kind[w.kind]}${w.kind === 'recess' && w.step > 0.02 ? `, ${fmtLen(w.step, u, 2)} below its frame` : ''} · ${w.points.length} points${w.doubt.length ? ` · ${w.doubt.length} spot${w.doubt.length === 1 ? '' : 's'} to check` : ''}</span></span></label>`,
@@ -3219,32 +3657,32 @@ function traceTool() {
       <span class="hint">Glass on the outside over an opening the model has gets an outline the overlap (${fmtLen(glassSettings().overlap, u, 2)}) larger, so it rests on the body round it.</span></div>` : ''}
     <div class="row">${t.found.length ? `<button class="btn primary sm" data-act="win-trace-add"${t.chosen.size ? '' : ' disabled'}>Add ${t.chosen.size} window${t.chosen.size === 1 ? '' : 's'}</button>` : ''}<button class="btn sm ghost" data-act="win-trace-cancel">Cancel</button></div>`;
 }
-function traceName(w, i) {
+function traceName(w: TracedWindow, i: number) {
   // By where it sits: a pair, or one facing the side, is a side window; the
   // rest a windscreen in the front half, a rear window behind. Low ones
   // facing an end are lights. Numbered when there are more of a kind.
-  const mid = result.stats.bounds.min[0] + result.stats.bounds.size[0] / 2;
-  const kindOf = (x) =>
+  const mid = result!.stats.bounds.min[0] + result!.stats.bounds.size[0] / 2;
+  const kindOf = (x: TracedWindow) =>
     !x.likely && Math.abs(x.normal[0]) > 0.6 ? (x.normal[0] < 0 ? 'Headlight' : 'Taillight') : x.mirror || Math.abs(x.normal[1]) > 0.55 ? 'Side window' : x.centre[0] < mid ? 'Windscreen' : 'Rear window';
   const base = kindOf(w);
-  const same = ui.trace.found.filter((x, j) => j < i && kindOf(x) === base).length;
+  const same = ui.trace!.found.filter((x, j) => j < i && kindOf(x) === base).length;
   return same ? `${base} ${same + 1}` : base;
 }
 
 // An open window's glass: where it sits, how far back, and its own thickness.
-function glassRow(w) {
-  const u = project.units;
+function glassRow(w: CarWindow) {
+  const u = project!.units;
   const kind = glassOf(w);
   return `<div class="row" style="gap:6px;flex-wrap:wrap;margin:2px 0 8px">
       <select data-field="wg-glass" data-win="${w.id}" title="Where the glass sits">${GLASS_NAMES.map(([k, n, t]) => `<option value="${k}" title="${t}"${k === kind ? ' selected' : ''}>${n}</option>`).join('')}</select>
       <span class="fx" title="How far the glass face sits back from the body's outside: 0 is flush">Set back${numField('wg-depth', round(toUnits(w.depth ?? 0, u), 2), u, 'any', `data-win="${w.id}"`)}</span>
-      <span class="fx" title="This window's own glass thickness; empty: the step's">Thickness${numField('wg-thick', w.thick > 0 ? round(toUnits(w.thick, u), 2) : '', u, 'any', `data-win="${w.id}" placeholder="${round(toUnits(glassSettings().glassThick, u), 2)}"`)}</span>
+      <span class="fx" title="This window's own glass thickness; empty: the step's">Thickness${numField('wg-thick', w.thick! > 0 ? round(toUnits(w.thick!, u), 2) : '', u, 'any', `data-win="${w.id}" placeholder="${round(toUnits(glassSettings().glassThick, u), 2)}"`)}</span>
     </div>`;
 }
 
 // The line tool on the body.
 const HANDLE_PX = 9;
-function handleAt(e) {
+function handleAt(e: MouseEvent) {
   const w = activeWindow();
   if (!w) return -1;
   let best = -1, bd = HANDLE_PX;
@@ -3256,11 +3694,11 @@ function handleAt(e) {
   return best;
 }
 // Changing a window that is already in the step: work on a copy, then save it.
-function editedCopy() {
+function editedCopy(): DraftWindow | null {
   const w = activeWindow();
-  return w && { ...w, points: w.points.map((p) => p.slice()), corners: [...(w.corners ?? w.points.map(() => false))], normals: (w.normals ?? w.points.map(() => w.normal)).map((n) => n.slice()) };
+  return w && { ...w, points: w.points.map((p) => p.slice() as Vec3), corners: [...(w.corners ?? w.points.map(() => false))], normals: (w.normals ?? w.points.map(() => w.normal)).map((n) => n.slice() as Vec3) };
 }
-function saveEdited(w) {
+function saveEdited(w: DraftWindow) {
   w.normal = meanNormal(w.normals);
   if (ui.win.draft) {
     ui.win.draft = w;
@@ -3269,24 +3707,24 @@ function saveEdited(w) {
   }
   setWindows(allWindows().map((x) => (x.id === w.id ? w : x)));
 }
-function lineDown(e) {
+function lineDown(e: PointerEvent) {
   const h = handleAt(e);
   if (h >= 0 && !e.ctrlKey && !e.altKey) {
-    ui.win.drag = { index: h, copy: editedCopy(), moved: false, x: e.clientX, y: e.clientY };
+    ui.win.drag = { index: h, copy: editedCopy()!, moved: false, x: e.clientX, y: e.clientY };
     return true;
   }
   return false;
 }
-function lineMove(e) {
+function lineMove(e: PointerEvent) {
   const d = ui.win.drag;
   if (!d || (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4)) return;
   const hit = viewport.pick(e);
   if (!hit) return;
   d.moved = true;
-  let at = hit.point.toArray();
+  let at: number[] = hit.point.toArray();
   // Onto the edge Find windows found, when it is close (Shift: free).
   if (ui.traceEdges && !e.shiftKey) {
-    let best = null, bd = Math.max(1, result.stats.bounds.size[0] * 0.006);
+    let best: Vec3 | null = null, bd = Math.max(1, result!.stats.bounds.size[0] * 0.006);
     for (const edge of ui.traceEdges)
       for (const q of edge) {
         const dd = Math.hypot(q[0] - at[0], q[1] - at[1], q[2] - at[2]);
@@ -3294,15 +3732,15 @@ function lineMove(e) {
       }
     if (best) at = best;
   }
-  d.copy.points[d.index] = at.map((x) => round(x, 3));
-  d.copy.normals[d.index] = hit.normal.toArray().map((x) => round(x, 4));
+  d.copy.points[d.index] = at.map((x) => round(x, 3)) as Vec3;
+  d.copy.normals[d.index] = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
   // Show the move straight away; the cut follows when the mouse is let go.
   const save = ui.win.draft;
   if (save) ui.win.draft = d.copy;
   const list = [{ points: d.copy.points.length >= 3 && !save ? sampleClosedCurve(d.copy.points, d.copy.corners, 0.4) : d.copy.points, closed: !save, color: 0xffffff, active: true, handles: d.copy.points, corners: d.copy.corners, first: !!save }];
   viewport.curves(list);
 }
-function lineUp(e) {
+function lineUp(e: PointerEvent): void {
   const d = ui.win.drag;
   ui.win.drag = null;
   // A point that was dragged; a point only clicked counts as a click.
@@ -3310,17 +3748,17 @@ function lineUp(e) {
   const h = handleAt(e);
   const w = editedCopy();
   if (ui.win.draft) {
-    if (h === 0 && w.points.length >= 3 && !e.ctrlKey) return actions['win-finish']();
+    if (h === 0 && w!.points.length >= 3 && !e.ctrlKey) return actions['win-finish']!() as void;
     if (h >= 0 && e.ctrlKey) {
-      w.corners[h] = !w.corners[h];
-      return saveEdited(w);
+      w!.corners[h] = !w!.corners[h];
+      return saveEdited(w!);
     }
     const hit = viewport.pick(e);
     if (!hit) return;
-    w.points.push(hit.point.toArray().map((x) => round(x, 3)));
-    w.corners.push(false);
-    w.normals.push(hit.normal.toArray().map((x) => round(x, 4)));
-    return saveEdited(w);
+    w!.points.push(hit.point.toArray().map((x) => round(x, 3)) as Vec3);
+    w!.corners.push(false);
+    w!.normals.push(hit.normal.toArray().map((x) => round(x, 4)) as Vec3);
+    return saveEdited(w!);
   }
   if (!w) return;
   if (ui.win.smooth && h >= 0 && !e.altKey && !e.ctrlKey && !e.shiftKey) {
@@ -3335,7 +3773,8 @@ function lineUp(e) {
     if (count < 1) return renderPanel();
     if (n - count < 3) return toast('A window needs at least three points.', 'bad');
     const drop = new Set(Array.from({ length: count }, (_, k) => (from + 1 + k) % n));
-    const keep = (arr) => arr.filter((_, i) => !drop.has(i));
+    const keep = <T,>(arr: T[]) => arr.filter((_, i) => !drop.has(i));
+
     w.points = keep(w.points);
     w.corners = keep(w.corners);
     w.normals = keep(w.normals);
@@ -3355,7 +3794,7 @@ function lineUp(e) {
   if (e.shiftKey) {
     const hit = viewport.pick(e);
     if (!hit) return;
-    const p = hit.point.toArray().map((x) => round(x, 3));
+    const p = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
     // In the side whose middle is nearest.
     let best = 0, bd = Infinity;
     for (let i = 0; i < w.points.length; i++) {
@@ -3365,7 +3804,7 @@ function lineUp(e) {
     }
     w.points.splice(best + 1, 0, p);
     w.corners.splice(best + 1, 0, false);
-    w.normals.splice(best + 1, 0, hit.normal.toArray().map((x) => round(x, 4)));
+    w.normals.splice(best + 1, 0, hit.normal.toArray().map((x) => round(x, 4)) as Vec3);
     saveEdited(w);
   }
 }
@@ -3373,41 +3812,41 @@ function lineUp(e) {
 // ------------------------------------------------------------ buck
 
 function buckSettings() {
-  const s = { ...BUCK_DEFAULTS, ...(project.buck ?? {}) };
+  const s = { ...BUCK_DEFAULTS, ...(project!.buck ?? {}) } as BuckSettings;
   s.wall ??= hollowWall() ?? 1;
   if (!Number.isFinite(s.trimFront) || !Number.isFinite(s.trimRear)) {
     // Default trim line: the glue margin below the lowest window, front and
     // back, measured on the buck (which sits wall + sheet + allowance further in).
-    const b = result.stats.bounds;
+    const b = result!.stats.bounds;
     const mid = b.min[0] + b.size[0] / 2;
     const pts = windowOutlines(cabinWindows(), 1).flatMap((o) => o.points);
-    const low = (front) => {
+    const low = (front: boolean) => {
       const zs = pts.filter((p) => (p[0] < mid) === front).map((p) => p[2]);
-      return zs.length ? Math.min(...zs) - s.margin - (s.wall + s.sheet + s.allowance) - 0.5 : b.min[2] + b.size[2] * 0.55;
+      return zs.length ? Math.min(...zs) - s.margin - (s.wall! + s.sheet + s.allowance) - 0.5 : b.min[2] + b.size[2] * 0.55;
     };
     s.trimFront = round(Number.isFinite(s.trimFront) ? s.trimFront : low(true), 2);
     s.trimRear = round(Number.isFinite(s.trimRear) ? s.trimRear : low(false), 2);
   }
   if (!Number.isFinite(s.cabinFrom) || !Number.isFinite(s.cabinTo)) {
     // Default cabin: the windows, plus room for the glue margin; else the middle of the car.
-    const b = result.stats.bounds;
+    const b = result!.stats.bounds;
     const xs = windowOutlines(cabinWindows(), 1).flatMap((o) => o.points.map((p) => p[0]));
     const nose = b.min[0];
     s.cabinFrom ??= round((xs.length ? Math.min(...xs) - s.margin - 2 : nose + b.size[0] * 0.25) - nose, 1);
     s.cabinTo ??= round((xs.length ? Math.max(...xs) + s.margin + 2 : nose + b.size[0] * 0.8) - nose, 1);
   }
-  return s;
+  return s as FilledBuck;
 }
 // The windows the one-piece insert is for: not the lights, nor glass on the outside.
 function cabinWindows() {
   return allWindows().filter((w) => !w.lens && !(windowState(w) === 'open' && glassOf(w) !== 'inside'));
 }
-function setBuckSetting(key, value) {
-  commit(() => (project.buck = { ...buckSettings(), [key]: value }), false);
+function setBuckSetting(key: string, value: unknown) {
+  commit(() => (project!.buck = { ...buckSettings(), [key]: value }), false);
 }
 
 // The last buck made: kept until the body or the settings change.
-const buck = { result: null, key: null, busy: false, error: null };
+const buck: { result: BuckAnswer | null; key: string | null; busy: boolean; error: string | null } = { result: null, key: null, busy: false, error: null };
 const buckKey = () => JSON.stringify([buildToken, buckSettings()]);
 async function makeBuckNow() {
   const s = buckSettings();
@@ -3415,8 +3854,8 @@ async function makeBuckNow() {
   buck.error = null;
   renderPanel();
   try {
-    const nose = result.stats.bounds.min[0];
-    const opts = { wall: s.wall, sheet: s.sheet, allowance: s.allowance, margin: s.margin, skirt: s.skirt, plinth: s.plinth, draft: s.draft, guide: s.guide };
+    const nose = result!.stats.bounds.min[0];
+    const opts = { wall: s.wall, sheet: s.sheet, allowance: s.allowance, margin: s.margin, skirt: s.skirt, plinth: s.plinth, draft: s.draft, guide: s.guide } as BuckRequest;
     opts.trim = { front: s.trimFront, rear: s.trimRear };
     opts.cabin = { from: nose + s.cabinFrom, to: nose + s.cabinTo };
     Object.assign(opts, { span: s.span, mode: s.mode, marks: s.marks, raise: s.raise, grooveWidth: s.grooveWidth, grooveDepth: s.grooveDepth, clearance: lensSettings().clearance });
@@ -3426,7 +3865,7 @@ async function makeBuckNow() {
     buck.result = out;
     buck.key = buckKey();
   } catch (e) {
-    buck.error = e.message;
+    buck.error = (e as Error).message;
     buck.result = null;
   }
   buck.busy = false;
@@ -3434,10 +3873,10 @@ async function makeBuckNow() {
 }
 
 let buckMarks = false,
-  buckShown = null;
+  buckShown: object | null = null;
 // other: something to show in the buck's place (the light lenses).
-function drawBuck(show, other = null) {
-  const r = (show && buck.result) || other || null;
+function drawBuck(show: boolean, other: Mesh | null = null) {
+  const r: (Mesh & { info?: BuckInfo | null; windows?: WindowBucksResult | null }) | null = (show && buck.result) || other || null;
   if (r !== buckShown) {
     // The cabin insert and the window bucks together.
     const list = r ? [{ positions: r.positions, indices: r.indices }, ...(r.windows ? [r.windows.car] : [])].filter((m) => m.indices.length) : [];
@@ -3447,10 +3886,10 @@ function drawBuck(show, other = null) {
   if (show && result) {
     viewport.clearOverlay();
     // The trim line, front to back, on both sides of the body.
-    const s = buckSettings(), b = result.stats.bounds;
+    const s = buckSettings(), b = result!.stats.bounds;
     for (const y of [b.min[1], b.max[1]]) viewport.segment({ x: b.min[0], y, z: s.trimFront }, { x: b.max[0], y, z: s.trimRear }, 0x3ddc84);
     // The ends of the cabin, across the car.
-    const zAt = (x) => s.trimFront + ((s.trimRear - s.trimFront) * (x - b.min[0])) / b.size[0];
+    const zAt = (x: number) => s.trimFront + ((s.trimRear - s.trimFront) * (x - b.min[0])) / b.size[0];
     for (const x of [b.min[0] + s.cabinFrom, b.min[0] + s.cabinTo])
       viewport.segment({ x, y: b.min[1], z: zAt(x) }, { x, y: b.max[1], z: zAt(x) }, 0x3ddc84);
     if (r?.info) {
@@ -3466,14 +3905,14 @@ function drawBuck(show, other = null) {
 
 function panelBuck() {
   const s = buckSettings(),
-    u = project.units;
+    u = project!.units;
   const r = buck.result,
     stale = r && buck.key !== buckKey();
-  const f = (k, label, digits = 2) => `<span class="fx">${label}${numField(`bk-${k}`, round(toUnits(s[k], u), digits), u)}</span>`;
+  const f = (k: string, label: string, digits = 2) => `<span class="fx">${label}${numField(`bk-${k}`, round(toUnits(s[k] as number, u), digits), u)}</span>`;
   const wins = allWindows();
   const each = s.mode === 'each';
   const own = wins.filter((w) => windowState(w) === 'open' && (glassOf(w) !== 'inside' || (each && !w.lens)));
-  const gname = (w) => GLASS_NAMES.find((g) => g[0] === glassOf(w))[1].toLowerCase();
+  const gname = (w: CarWindow) => GLASS_NAMES.find((g) => g[0] === glassOf(w))![1].toLowerCase();
   const marks = [['line', 'Line', 'A fine raised line along each outline'], ['raised', 'Raised', 'Each window stands proud, with a sharp edge: the formed sheet has a step to trim along'], ['groove', 'Groove', 'A V-groove along each outline, for the knife']];
   const cabinFields = each
     ? ''
@@ -3565,19 +4004,19 @@ function panelBuck() {
 // ------------------------------------------------------------ clear parts
 
 function lensSettings() {
-  const s = { ...LENS_DEFAULTS, ...(project.lenses ?? {}) };
+  const s = { ...LENS_DEFAULTS, ...(project!.lenses ?? {}) } as LensSettings;
   s.wall ??= hollowWall() ?? 1;
-  return s;
+  return s as LensSettings & { wall: number };
 }
-function setLensSetting(key, value) {
-  commit(() => (project.lenses = { ...lensSettings(), [key]: value }), false);
+function setLensSetting(key: string, value: unknown) {
+  commit(() => (project!.lenses = { ...lensSettings(), [key]: value }), false);
 }
 // The open windows marked Lens (the lights).
 const lensLights = () => allWindows().filter((w) => w.lens && windowState(w) === 'open');
 // The open windows that get a clear part (all, unless left out).
 const clearWindows = () => allWindows().filter((w) => windowState(w) === 'open');
 // The last lenses made: kept until the body or the settings change.
-const lensJob = { result: null, key: null, busy: false, error: null, show: 'lens' };
+const lensJob: { result: LensesResult | null; key: string | null; busy: boolean; error: string | null; show: string } = { result: null, key: null, busy: false, error: null, show: 'lens' };
 const lensKey = () => JSON.stringify([buildToken, lensSettings()]);
 async function makeLensesNow() {
   lensJob.busy = true;
@@ -3587,7 +4026,7 @@ async function makeLensesNow() {
     lensJob.result = await call('lenses', { opts: lensSettings() });
     lensJob.key = lensKey();
   } catch (e) {
-    lensJob.error = e.message;
+    lensJob.error = (e as Error).message;
     lensJob.result = null;
   }
   lensJob.busy = false;
@@ -3602,19 +4041,19 @@ function lensPreview() {
 
 function panelLenses() {
   const s = lensSettings(),
-    u = project.units;
+    u = project!.units;
   const r = lensJob.result,
     stale = r && lensJob.key !== lensKey();
-  const f = (k, label, digits = 2) => `<span class="fx">${label}${numField(`ln-${k}`, round(toUnits(s[k], u), digits), u)}</span>`;
+  const f = (k: string, label: string, digits = 2) => `<span class="fx">${label}${numField(`ln-${k}`, round(toUnits(s[k] as number, u), digits), u)}</span>`;
   const wins = clearWindows();
   const skip = new Set(s.skip ?? []);
   const chosen = wins.filter((w) => !skip.has(w.id));
   const kinds = new Set(chosen.map(glassOf));
   const gs = glassSettings();
-  const name = (k) => GLASS_NAMES.find((g) => g[0] === k)[1].toLowerCase();
+  const name = (k: string) => GLASS_NAMES.find((g) => g[0] === k)![1].toLowerCase();
   const list = wins
     .map(
-      (w) => `<label class="chk"><input type="checkbox" data-field="cp-include" data-win="${w.id}" ${skip.has(w.id) ? '' : 'checked'}>${esc(w.name)}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · glass ${name(glassOf(w))}${w.depth > 0 ? `, set back ${fmtLen(w.depth, u, 2)}` : ''}</span></label>`,
+      (w) => `<label class="chk"><input type="checkbox" data-field="cp-include" data-win="${w.id}" ${skip.has(w.id) ? '' : 'checked'}>${esc(w.name)}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · glass ${name(glassOf(w))}${w.depth! > 0 ? `, set back ${fmtLen(w.depth!, u, 2)}` : ''}</span></label>`,
     )
     .join('');
   const done = r && !stale;
@@ -3662,30 +4101,30 @@ function panelLenses() {
 // ------------------------------------------------------------ smooth
 
 function smoothOptions() {
-  const diag = Math.hypot(...result.stats.bounds.size);
+  const diag = Math.hypot(...result!.stats.bounds.size);
   ui.smooth ??= { radius: round(diag * 0.03, 1), strength: 3, keepEdges: true };
   return ui.smooth;
 }
 // Brush strokes go into the last step when it is a Smooth step with the
 // same settings; otherwise a new one is added at the end.
-function addSmooth({ strokes = [], faces = null }) {
+function addSmooth({ strokes = [], faces = null }: { strokes?: SmoothStroke[]; faces?: number[] | null }) {
   const o = smoothOptions();
   const params = { strength: o.strength, keepEdges: o.keepEdges, protect: protectActive() };
   commit(() => {
-    const last = project.steps.at(-1);
-    const same = last?.type === 'smooth' && last.enabled && !last.params.faces && !faces && ['strength', 'keepEdges', 'protect'].every((k) => last.params[k] === params[k]);
-    if (same) last.params = { ...last.params, strokes: [...last.params.strokes, ...strokes] };
-    else project.steps.push({ id: newId(), type: 'smooth', enabled: true, params: { ...params, strokes, faces } });
+    const last = project!.steps.at(-1) as Step<SmoothParams & { strokes: SmoothStroke[] }> | undefined;
+    const same = last?.type === 'smooth' && last.enabled && !last.params.faces && !faces && (['strength', 'keepEdges', 'protect'] as const).every((k) => last.params[k] === params[k]);
+    if (same) last!.params = { ...last!.params, strokes: [...last!.params.strokes, ...strokes] };
+    else project!.steps.push({ id: newId(), type: 'smooth', enabled: true, params: { ...params, strokes, faces } });
   });
 }
-function smoothAt(e, hit = viewport.pick(e)) {
+function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit || !drag) return;
   const r = smoothOptions().radius;
-  const last = drag.strokes.at(-1);
-  const at = hit.point.toArray().map((x) => round(x, 3));
-  if (last && Math.hypot(...last.at.map((x, k) => x - at[k])) < r * 0.4) return;
-  drag.strokes.push({ at, radius: r });
-  if (project.mirror && Math.abs(at[1]) > r * 0.25) drag.strokes.push({ at: [at[0], -at[1], at[2]], radius: r });
+  const last = drag.strokes!.at(-1);
+  const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+  if (last && Math.hypot(...last.at.map((x, k) => x - at[k]!)) < r * 0.4) return;
+  drag.strokes!.push({ at, radius: r });
+  if (project!.mirror && Math.abs(at[1]) > r * 0.25) drag.strokes!.push({ at: [at[0], -at[1], at[2]], radius: r });
   viewport.marker(hit.point, 0x3b9cff);
 }
 
@@ -3694,41 +4133,41 @@ function smoothAt(e, hit = viewport.pick(e)) {
 // The steps that leave what is taped alone (see TAPE_CUTS and TAPE_HOLDS in engine.js).
 const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer'];
 function tapeOptions() {
-  ui.tape ??= { mode: 'tape', radius: round(Math.hypot(...result.stats.bounds.size) * 0.02, 1) };
+  ui.tape ??= { mode: 'tape', radius: round(Math.hypot(...result!.stats.bounds.size) * 0.02, 1) };
   return ui.tape;
 }
-const tapeStep = () => project.steps.find((s) => s.type === 'tape' && s.enabled) ?? null;
+const tapeStep = () => (project!.steps.find((s) => s.type === 'tape' && s.enabled) ?? null) as Step<{ spots?: TapeSpot[] }> | null;
 
-function tapeAt(e, hit = viewport.pick(e)) {
+function tapeAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit || !drag) return;
   const r = tapeOptions().radius;
-  const at = hit.point.toArray().map((x) => round(x, 3));
-  const last = drag.spots.at(-1);
-  if (last && Math.hypot(...last.at.map((x, k) => x - at[k])) < r * 0.4) return;
-  drag.spots.push({ at, r });
-  if (project.mirror && Math.abs(at[1]) > r * 0.25) drag.spots.push({ at: [at[0], -at[1], at[2]], r });
+  const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+  const last = drag.spots!.at(-1);
+  if (last && Math.hypot(...last.at.map((x, k) => x - at[k]!)) < r * 0.4) return;
+  drag.spots!.push({ at, r });
+  if (project!.mirror && Math.abs(at[1]) > r * 0.25) drag.spots!.push({ at: [at[0], -at[1], at[2]], r });
   viewport.marker(hit.point, drag.peel ? 0xe5484d : 0xe9c46a);
 }
 
 // New tape goes into the Tape step, made if there is none: just before the
 // first step that cuts or smooths, so every one of those keeps it.
-function addTape(spots) {
-  commit(() => {
+function addTape(spots: TapeSpot[]) {
+  commit((): StepParams | void => {
     const step = tapeStep();
     if (step) return (step.params = { ...step.params, spots: [...(step.params.spots ?? []), ...spots] });
-    const at = project.steps.findIndex((s) => s.enabled && TAPE_AWARE.includes(s.type));
+    const at = project!.steps.findIndex((s) => s.enabled && TAPE_AWARE.includes(s.type));
     const fresh = { id: newId(), type: 'tape', enabled: true, params: { spots } };
-    if (at < 0) project.steps.push(fresh);
-    else project.steps.splice(at, 0, fresh);
+    if (at < 0) project!.steps.push(fresh);
+    else project!.steps.splice(at, 0, fresh);
   });
 }
 
 // Peeling: tape spots the brush passed over come off.
-function peelTape(points) {
+function peelTape(points: TapeSpot[]) {
   const step = tapeStep();
   if (!step) return;
   const keep = (step.params.spots ?? []).filter((t) => !points.some((p) => Math.hypot(...t.at.map((x, k) => x - p.at[k])) < p.r + t.r * 0.5));
-  if (keep.length === step.params.spots.length) return;
+  if (keep.length === step.params.spots!.length) return;
   commit(() => (step.params = { ...step.params, spots: keep }));
 }
 
@@ -3736,21 +4175,21 @@ function peelTape(points) {
 function tapePreview() {
   const spots = tapeStep()?.params.spots ?? [];
   if (!spots.length) return null;
-  const under = tapedCorners(result.positions, spots);
-  const faces = new Uint8Array(result.indices.length / 3);
-  for (let f = 0; f < faces.length; f++) if (under[result.indices[f * 3]] || under[result.indices[f * 3 + 1]] || under[result.indices[f * 3 + 2]]) faces[f] = 1;
-  return { faces, color: [0.91, 0.76, 0.42] };
+  const under = tapedCorners(result!.positions, spots);
+  const faces = new Uint8Array(result!.indices.length / 3);
+  for (let f = 0; f < faces.length; f++) if (under[result!.indices[f * 3]] || under[result!.indices[f * 3 + 1]] || under[result!.indices[f * 3 + 2]]) faces[f] = 1;
+  return { faces, color: [0.91, 0.76, 0.42] as number[] };
 }
 
-function panelTape(editing) {
+function panelTape(editing?: Step<{ spots?: TapeSpot[] }>) {
   const o = tapeOptions(),
-    u = project.units;
+    u = project!.units;
   const step = editing ?? tapeStep();
   const n = step?.params.spots?.length ?? 0;
-  const at = step ? project.steps.indexOf(step) : -1;
+  const at = step ? project!.steps.indexOf(step) : -1;
   // Steps that cut or smooth but come before the tape: they do not keep it.
-  const before = at < 0 ? [] : project.steps.slice(0, at).filter((s) => s.enabled && TAPE_AWARE.includes(s.type));
-  const diag = Math.hypot(...result.stats.bounds.size);
+  const before = at < 0 ? [] : project!.steps.slice(0, at).filter((s) => s.enabled && TAPE_AWARE.includes(s.type));
+  const diag = Math.hypot(...result!.stats.bounds.size);
   return `${head('Masking tape', 'Tape over parts the tools must leave alone, such as a mirror by a window, a spoiler or a fin.')}
     ${before.length ? `<div class="note warn">${before.map((s) => esc(stepName(s))).join(', ')} ${before.length === 1 ? 'comes' : 'come'} before the tape, so ${before.length === 1 ? 'it does' : 'they do'} not keep it.<button class="btn sm" data-act="tape-first">Put the tape first</button></div>` : ''}
     <span class="seg"><button data-act="tape-mode" data-v="tape" class="${o.mode === 'tape' ? 'on' : ''}">Tape</button><button data-act="tape-mode" data-v="peel" class="${o.mode === 'peel' ? 'on' : ''}" title="Or hold Alt while taping">Peel off</button></span>
@@ -3759,7 +4198,7 @@ function panelTape(editing) {
       'Tape width',
       fmtLen(o.radius * 2, u, 1),
       `<div class="f">Tape width<div class="row"><input type="range" data-field="tape-radius" min="0.5" max="${round(diag * 0.1, 0)}" step="0.5" value="${o.radius}"><span class="mono" id="tape-radius-val">${fmtLen(o.radius * 2, u, 1)}</span></div></div>
-    <div class="hint">Paint over the part with the left mouse button.${project.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>`,
+    <div class="hint">Paint over the part with the left mouse button.${project!.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>`,
     )}
     <div class="row"><span class="hint">${n} taped spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="tape-clear">Peel it all off</button>' : ''}</div>
     ${ui.pointer === 'tape' ? '<button class="btn sm" data-act="pointer" data-v="look">Done taping</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tape">${icon('tape')}Start taping</button>`}
@@ -3769,10 +4208,10 @@ function panelTape(editing) {
     )}`;
 }
 
-function panelSmooth(editing) {
+function panelSmooth(editing?: Step<SmoothParams & { strokes: SmoothStroke[] }>) {
   const o = smoothOptions(),
-    u = project.units;
-  const diag = Math.hypot(...result.stats.bounds.size);
+    u = project!.units;
+  const diag = Math.hypot(...result!.stats.bounds.size);
   const brushing = ui.pointer === 'smooth';
   if (editing)
     return `${head('Smooth', `This step smooths ${editing.params.faces ? `${runCount(editing.params.faces).toLocaleString()} selected triangles` : `${editing.params.strokes.length} brush spots`}, strength ${editing.params.strength}${editing.params.keepEdges ? ', sharp edges kept' : ''}${editing.params.protect ? ', outside protected' : ''}.`)}
@@ -3794,34 +4233,34 @@ function panelSmooth(editing) {
 
 // ------------------------------------------------------------ add a part
 
-const partMeshes = new Map(); // id → mesh read from the file (for showing and exporting)
-function partMesh(id) {
+const partMeshes = new Map<string, Mesh | null>(); // id → mesh read from the file (for showing and exporting)
+function partMesh(id: string) {
   if (!partMeshes.has(id)) {
-    const f = project.parts?.[id];
+    const f = project!.parts?.[id];
     partMeshes.set(id, f ? readSTLMesh(f.bytes) : null);
   }
   return partMeshes.get(id);
 }
-const partSteps = () => project.steps.filter((s) => s.type === 'addpart');
+const partSteps = () => project!.steps.filter((s) => s.type === 'addpart') as Step<object>[] as Step<PartParams>[];
 
-async function loadPart(file, name, bytes, place) {
+async function loadPart(file: string, name: string, bytes: ArrayBuffer, place?: PartPlace) {
   const id = newId();
   const mesh = readSTLMesh(bytes);
   partMeshes.set(id, mesh);
-  const b = result.stats.bounds;
+  const b = result!.stats.bounds;
   const pb = bounds(mesh.positions);
   // Put it on top of the body, in the middle, at its own size.
   place ??= { x: round((b.min[0] + b.max[0]) / 2, 2), y: 0, z: round(b.max[2], 2), rx: 0, ry: 0, rz: 0, scale: 1, pair: false };
-  project.parts = { ...(project.parts ?? {}), [id]: { fileName: file, bytes } };
-  commit(() => project.steps.push({ id: newId(), type: 'addpart', enabled: true, params: { part: id, name, place, join: true } }));
-  const size = pb.size.map((v) => fmtLen(v, project.units, 1)).join(' × ');
+  project!.parts = { ...(project!.parts ?? {}), [id]: { fileName: file, bytes } };
+  commit(() => project!.steps.push({ id: newId(), type: 'addpart', enabled: true, params: { part: id, name, place, join: true } }));
+  const size = pb.size.map((v) => fmtLen(v, project!.units, 1)).join(' × ');
   toast(`${name} added (${size}). Put it in place with the numbers.`);
 }
 
-let partsShown = null;
+let partsShown: string | null = null;
 function drawSeparateParts() {
   if (!result) return;
-  const meshes = [];
+  const meshes: Mesh[] = [];
   for (const s of partSteps()) {
     if (!s.enabled || s.params.join) continue;
     const m = partMesh(s.params.part);
@@ -3831,7 +4270,7 @@ function drawSeparateParts() {
   if (key === partsShown) return;
   partsShown = key;
   if (!meshes.length) return viewport.setExtras(null);
-  let pos = [], idx = [];
+  let pos: number[] = [], idx: number[] = [];
   for (const m of meshes) {
     const off = pos.length / 3;
     pos = pos.concat(Array.from(m.positions));
@@ -3840,13 +4279,13 @@ function drawSeparateParts() {
   viewport.setExtras({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx) });
 }
 
-const partLib = { list: null, busy: false, error: null };
+const partLib: { list: PartRow[] | null; busy: boolean; error: string | null } = { list: null, busy: false, error: null };
 function partLibrary() {
   if (partLib.list || partLib.busy || partLib.error) return partLib.list ?? [];
   partLib.busy = true;
   library()
     .then(readLibrary)
-    .catch((e) => (partLib.error = e.message))
+    .catch((e: Error) => (partLib.error = e.message))
     .finally(() => {
       partLib.busy = false;
       if (ui.panel === 'addpart') renderPanel();
@@ -3854,24 +4293,25 @@ function partLibrary() {
   return [];
 }
 
-function panelAddPart(editing) {
-  const u = project.units;
+function panelAddPart(editing?: Step<PartParams>) {
+  const u = project!.units;
   const steps = editing ? [editing] : partSteps();
-  const nose = result.stats.bounds.min[0];
+  const nose = result!.stats.bounds.min[0];
   const lib = partLibrary();
-  const field = (s, k, label, unit = u, value = s.params.place[k] ?? 0) =>
+  const field = (s: Step<PartParams>, k: keyof PartPlace, label: string, unit: string = u, value: number = (s.params.place[k] as number | undefined) ?? 0) =>
+
     `<span class="fx">${label}<span class="num"><input data-field="ap-${s.id}-${k}" type="number" step="any" value="${round(unit === u ? toUnits(value, u) : value, 3)}"><small>${unit}</small></span></span>`;
   // Each part its own section, open: its place, size and how it prints.
   const cards = steps
     .map((s) => {
       const p = s.params.place;
-      const info = result.results.find((r) => r.id === s.id);
+      const info = result!.results.find((r) => r.id === s.id);
       return S(
         `part-${s.id}`,
         esc(s.params.name),
         `${s.params.join ? 'joined' : 'own print'}${p.pair ? ' · pair' : ''}${s.enabled ? '' : ' · off'}`,
         `<span class="seg"><button data-act="ap-join" data-v="${s.id}|1" class="${s.params.join ? 'on' : ''}">Joined to the body</button><button data-act="ap-join" data-v="${s.id}|0" class="${s.params.join ? '' : 'on'}">Its own print</button></span>
-        <div class="g3">${field(s, 'x', 'Along (from the nose)', u, p.x - nose)}${field(s, 'y', 'Across')}${field(s, 'z', 'Height')}</div>
+        <div class="g3">${field(s, 'x', 'Along (from the nose)', u, p.x! - nose)}${field(s, 'y', 'Across')}${field(s, 'z', 'Height')}</div>
         <div class="g3">${field(s, 'rz', 'Turn (top view)', '°')}${field(s, 'ry', 'Tilt (side view)', '°')}${field(s, 'rx', 'Roll (front view)', '°')}</div>
         <div class="g3">${field(s, 'scale', 'Size ×', '×', p.scale ?? 1)}</div>
         <label class="chk"><input type="checkbox" data-field="ap-${s.id}-pair" ${p.pair ? 'checked' : ''}>A pair, mirrored on the other side (mirrors, scoops)</label>
@@ -3908,7 +4348,7 @@ function panelAddPart(editing) {
 
 // Centre of the solid (its weight centre), from the closed body.
 function centreOfMass() {
-  const p = result.positions, t = result.indices;
+  const p = result!.positions, t = result!.indices;
   let V = 0;
   const c = [0, 0, 0];
   for (let f = 0; f < t.length; f += 3) {
@@ -3921,20 +4361,20 @@ function centreOfMass() {
 }
 
 function panelFinal() {
-  const u = project.units,
-    s = result.stats,
+  const u = project!.units,
+    s = result!.stats,
     pr = printOf();
-  const rows = [];
+  const rows: { grp: string; state: string; title: string; text: string; tool?: string; label: string }[] = [];
   let grp = 'Printable';
-  const row = (state, title, text, tool, label = 'Fix') => rows.push({ grp, state, title, text, tool, label });
-  const postInfo = postsStep() && result.results.find((r) => r.id === postsStep().id)?.info;
+  const row = (state: string, title: string, text: string, tool?: string, label = 'Fix') => rows.push({ grp, state, title, text, tool, label });
+  const postInfo = postsStep() && result!.results.find((r) => r.id === postsStep()!.id)?.info;
   const joinedPieces = partSteps().reduce((n, x) => n + (x.enabled && x.params.join ? (x.params.place.pair ? 2 : 1) : 0), 0);
   const loose = s.parts - (postInfo?.made ?? 0) - joinedPieces;
   if (s.faultyEdges) row('bad', 'Closed solid', `${s.faultyEdges.toLocaleString()} faulty edges: the slicer may print it wrong.`, 'fix');
   else if (s.openEdges) row('warn', 'Closed solid', `${s.openEdges.toLocaleString()} open edges. Close them, or check the slicer is happy.`, 'openings');
   else row('ok', 'Closed solid', 'No open or faulty edges.');
   if (loose > 1) row('warn', 'Loose pieces', `${loose} pieces besides posts and parts: specks or broken bits?`, 'parts', 'Look');
-  const hollow = project.steps.some((x) => x.type === 'hollow' && x.enabled);
+  const hollow = project!.steps.some((x) => x.type === 'hollow' && x.enabled);
   const w = wallStats();
   const min = PRINT_WALLS[pr.process].min;
   if (!hollow) row('warn', 'Wall', 'The body is not hollowed: it will be heavy. Shell › Hollow.', 'hollow', 'Hollow');
@@ -3944,7 +4384,7 @@ function panelFinal() {
   } else if (w.thin < min) row('warn', 'Wall', `The thinnest 2% is ${fmtLen(w.thin, u)}, under the ${fmtLen(min, u)} that ${pr.process === 'fdm' ? 'FDM' : 'resin'} prints well. Thickness shows where.`, 'paint', 'Show me');
   else row('ok', 'Wall', `${fmtLen(w.median, u)}, thinnest ${fmtLen(w.thin, u)}.`);
   grp = 'Fit';
-  const c = project.chassis;
+  const c = project!.chassis;
   if (!c) row('warn', 'Chassis fit', 'No chassis set, so the fit is not checked.', 'chassis', 'Set up');
   else {
     const a = lookup('arches');
@@ -3962,10 +4402,10 @@ function panelFinal() {
   const ps = postsStep();
   if (!ps) row(c ? 'warn' : 'info', 'Posts', 'No body posts yet.', 'posts', 'Add posts');
   else if (postInfo?.warnings?.length) row('warn', 'Posts', postInfo.warnings.join('; '), 'posts', 'Look');
-  else row('ok', 'Posts', `${ps.params.posts.length} × ${esc(ps.params.type?.name ?? 'post')}.`);
+  else row('ok', 'Posts', `${ps.params.posts!.length} × ${esc(ps.params.type?.name ?? 'post')}.`);
   grp = 'Glazing';
   const win = windowsStep();
-  const winInfo = win && result.results.find((r) => r.id === win.id)?.info;
+  const winInfo = win && result!.results.find((r) => r.id === win.id)?.info;
   if (win) {
     const pill = pillarWarnings(allWindows());
     const warns = [...(winInfo?.warnings ?? []), ...pill.map((p) => p.text)];
@@ -3991,11 +4431,11 @@ function panelFinal() {
     if (cg && c) {
       const share = ((cg[0] - c.frontX) / c.wheelbase) * 100;
       where = ` Centre of weight ${Math.round(share)}% of the way from the front axle to the rear, ${fmtLen(cg[2] - groundZ(), u, 1)} above the track.`;
-    } else if (cg) where = ` Centre of weight ${fmtLen(cg[0] - result.stats.bounds.min[0], u, 1)} behind the nose.`;
+    } else if (cg) where = ` Centre of weight ${fmtLen(cg[0] - result!.stats.bounds.min[0], u, 1)} behind the nose.`;
     row('info', 'Weight', `${g.toFixed(1)} g in ${MATERIALS[pr.material].name}.${where}`);
   } else row('warn', 'Weight', 'Needs a closed body to work out.', 'openings', 'Close');
   const bad = rows.filter((r) => r.state === 'bad').length, warn = rows.filter((r) => r.state === 'warn').length;
-  const rowHtml = (r) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${r.title}</b><small>${r.text}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
+  const rowHtml = (r: (typeof rows)[number]) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${r.title}</b><small>${r.text}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
   // The checks in their groups: a group with something to look at starts open, one where all is well folded.
   const groups = [...new Set(rows.map((r) => r.grp))]
     .map((g) => {
@@ -4010,46 +4450,46 @@ function panelFinal() {
     <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export STL</button>${buck.result?.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export buck</button>` : ''}${buck.result?.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
 }
 
-const TOOL_MENU = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
+const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
 
 // A step's line in the list, and when it kept what is under masking tape, that too.
-function stepDetail(step, info) {
+function stepDetail(step: Step, info: StepInfo | undefined) {
   const line = stepLine(step, info);
   return info?.taped ? `${line} · tape kept` : line;
 }
 
-function stepLine(step, info) {
+function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'tape') {
-    const n = step.params.spots?.length ?? 0;
+    const n = (step.params as { spots?: TapeSpot[] }).spots?.length ?? 0;
     return `${n} taped spot${n === 1 ? '' : 's'}`;
   }
   if (step.type === 'bodyshape') {
-    const p = step.params,
-      pc = (v) => `${v > 0 ? '+' : ''}${v}%`;
-    return `width ${pc(p.front)} → ${pc(p.rear)}, height ${pc(p.height)}, X ${fmtLen(p.from, project.units, 1)} to ${fmtLen(p.to, project.units, 1)}`;
+    const p = step.params as object as BodyShapeParams,
+      pc = (v: number) => `${v > 0 ? '+' : ''}${v}%`;
+    return `width ${pc(p.front)} → ${pc(p.rear)}, height ${pc(p.height)}, X ${fmtLen(p.from, project!.units, 1)} to ${fmtLen(p.to, project!.units, 1)}`;
   }
-  const p = step.params,
-    u = project.units;
+  const p = step.params as object as StepLineParams,
+    u = project!.units;
   if (step.type === 'orient') return `front ${p.front}, roof ${p.up}${p.turn ? `, turned ${p.turn}°` : ''}${p.tilt ? `, tilted ${p.tilt}°` : ''}${p.lean ? `, leaned ${p.lean}°` : ''}${p.mirror ? ', mirrored' : ''}`;
-  if (step.type === 'scale') return `× ${round(p.factor, 4)}${p.along ? ` ${{ x: 'in length', y: 'in width', z: 'in height' }[p.along]} only` : ''}`;
+  if (step.type === 'scale') return `× ${round(p.factor, 4)}${p.along ? ` ${({ x: 'in length', y: 'in width', z: 'in height' } as Record<string, string>)[p.along!]} only` : ''}`;
   if (step.type === 'slice')
-    return `${AXIS_NAMES[p.axis].toLowerCase()} at ${fmtLen(p.at, u)}${p.tilt ? `, tilted ${p.tilt}° along the ${LEAN_NAMES[p.lean]}` : ''} · keep ${p.keep === 'both' ? 'both' : KEEP_NAMES[p.axis][p.keep].toLowerCase()}${p.cap ? ' · closed' : ''}${info?.glue ? ` · ${info.glue} glue tab${info.glue === 1 ? '' : 's'}` : ''}`;
+    return `${AXIS_NAMES[p.axis].toLowerCase()} at ${fmtLen(p.at, u)}${p.tilt ? `, tilted ${p.tilt}° along the ${LEAN_NAMES[p.lean as string]}` : ''} · keep ${p.keep === 'both' ? 'both' : KEEP_NAMES[p.axis][p.keep].toLowerCase()}${p.cap ? ' · closed' : ''}${info?.glue ? ` · ${info.glue} glue tab${info.glue === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'cutoff')
     return p.split
       ? `split off, ${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${info ? ` · ${info.pins} pin${info.pins === 1 ? '' : 's'}` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`
       : `${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${p.open ? ' · left open' : ''}${info?.changed ? ` · ${info.changed.toLocaleString()} triangles off` : ''}`;
   if (step.type === 'delete')
-    return p.label === 'parts' ? `${p.parts} part${p.parts === 1 ? '' : 's'} removed` : `${runCount(p.faces).toLocaleString()} triangles${p.patch === 'smooth' ? ' · patched' : ''}`;
+    return p.label === 'parts' ? `${p.parts} part${p.parts === 1 ? '' : 's'} removed` : `${runCount(p.faces!).toLocaleString()} triangles${p.patch === 'smooth' ? ' · patched' : ''}`;
   if (step.type === 'repair') {
     if (!info) return 'clean up faults';
     const bits = [
       [info.specks, 'specks removed'],
-      [info.collapsed + info.doubled, 'broken triangles removed'],
+      [info.collapsed! + info.doubled!, 'broken triangles removed'],
       [info.split, 'touching spots untangled'],
       [info.flipped, 'triangles turned round'],
       [info.holes, 'holes closed'],
     ].filter(([n]) => n);
-    return bits.length ? bits.map(([n, t]) => `${n.toLocaleString()} ${t}`).join(', ') : 'nothing needed fixing';
+    return bits.length ? bits.map(([n, t]) => `${n!.toLocaleString()} ${t}`).join(', ') : 'nothing needed fixing';
   }
   if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'hollow')
@@ -4060,7 +4500,7 @@ function stepLine(step, info) {
     return p.axis === 'x' ? `${p.amount >= 0 ? 'longer' : 'shorter'} by ${fmtLen(Math.abs(p.amount), u)} between the arches` : `${p.amount >= 0 ? 'wider' : 'narrower'} by ${fmtLen(Math.abs(p.amount), u)}`;
   if (step.type === 'arches') return `${(p.which ?? []).join(' and ')} cut round the tyres${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'mounts') {
-    const n = (k) => p.tabs.filter((t) => t.kind === k).length;
+    const n = (k: string) => p.tabs.filter((t) => t.kind === k).length;
     return [[n('screw'), 'screw tab'], [n('clip'), 'clip'], [n('afx'), 'AFX mount']].filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(', ') + (info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '');
   }
   if (step.type === 'guidecut') return `${fmtLen(p.r, u, 1)} round, ${fmtLen(p.top - groundZ(), u, 1)} high${info && !info.removed ? ' · nothing in the way' : ''}${info?.walls ? ' · wall closed' : ''}`;
@@ -4073,16 +4513,16 @@ function stepLine(step, info) {
     return `${p.posts.length} × ${p.type?.name ?? 'post'}${p.length > 0 ? `, ${fmtLen(p.length, u, 1)} long` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'lights') return `${p.lights.length} LED${p.lights.length === 1 ? '' : 's'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'interior') return `tray at ${fmtLen(p.z, u, 1)}${p.driver ? ' · driver' : ''} · ${p.mount === 'joined' ? 'joined' : 'clip-in'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
-  if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved.toLocaleString()} points` : ''}`;
+  if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
   if (step.type === 'text') return p.texts.map((t) => `${esc(t.label)}${t.mode === 'cut' ? ' cut in' : ' raised'}`).join(', ');
   if (step.type === 'symmetrize') return `${p.keep} side kept and mirrored${Math.abs(p.at) > 0.001 ? ` · line at ${fmtLen(p.at, u, 2)}` : ''}`;
-  if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${info ? ` · ${info.triangles.toLocaleString()} triangles` : ''}`;
+  if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${info ? ` · ${info.triangles!.toLocaleString()} triangles` : ''}`;
   if (step.type === 'solid')
-    return `${info ? `${info.removed.toLocaleString()} triangles of inner skin removed` : 'inner skin removed'}${p.bottom != null ? ` · flat bottom at ${fmtLen(p.bottom, u)}` : ''}`;
+    return `${info ? `${info.removed!.toLocaleString()} triangles of inner skin removed` : 'inner skin removed'}${p.bottom != null ? ` · flat bottom at ${fmtLen(p.bottom, u)}` : ''}`;
   if (step.type === 'fill') return `${p.loops.length} opening${p.loops.length === 1 ? '' : 's'} · ${p.mode}`;
   if (step.type === 'scansmooth') return `strength ${p.strength}, within ${fmtLen(p.tolerance, u, 3)}${p.edges ? `, rims within ${fmtLen(p.rim ?? p.tolerance * 4, u, 2)}` : ''}`;
   if (step.type === 'reduce')
-    return info ? `${info.after.toLocaleString()} of ${info.before.toLocaleString()} triangles · within ${fmtLen(info.moved, u, 3)}` : `keep ${Math.round(p.target * 100)}%`;
+    return info ? `${info.after!.toLocaleString()} of ${info.before!.toLocaleString()} triangles · within ${fmtLen(info.moved!, u, 3)}` : `keep ${Math.round(p.target * 100)}%`;
   return '';
 }
 
@@ -4094,8 +4534,8 @@ function renderSteps() {
   }
   const states = new Map((result?.results ?? []).map((r) => [r.id, r]));
   el.innerHTML =
-    `<div class="sp fixed"><span class="n">1</span><span class="t">Import<small>${esc(project.source.fileName)}</small></span></div>` +
-    project.steps
+    `<div class="sp fixed"><span class="n">1</span><span class="t">Import<small>${esc(project!.source.fileName)}</small></span></div>` +
+    project!.steps
       .map((s, i) => {
         if (!matchesStep(s, editor.search)) return '';
         const r = states.get(s.id);
@@ -4108,7 +4548,7 @@ function renderSteps() {
           <button data-act="remove-step" data-v="${s.id}" title="Remove this step">${icon('x')}</button></div>`;
       })
       .join('') +
-    (editor.search.trim() && !project.steps.some((s) => matchesStep(s, editor.search)) ? '<div class="muted" style="font-size:12px;padding:4px">No step matches.</div>' : '');
+    (editor.search.trim() && !project!.steps.some((s) => matchesStep(s, editor.search)) ? '<div class="muted" style="font-size:12px;padding:4px">No step matches.</div>' : '');
 }
 
 function renderStatus() {
@@ -4117,23 +4557,23 @@ function renderStatus() {
     el.innerHTML = `<span class="sb"><span class="dot no"></span><b>Model</b>none open</span><span class="sb end">Anvil ${__ANVIL_VERSION__}</span>${footBrand}`;
     return;
   }
-  const s = result.stats,
-    u = project.units,
+  const s = result!.stats,
+    u = project!.units,
     b = s.bounds.size;
-  const problems = [];
+  const problems: string[] = [];
   if (s.openEdges) problems.push(`${s.openEdges.toLocaleString()} open edges`);
   if (s.faultyEdges) problems.push(`${s.faultyEdges.toLocaleString()} edge faults`);
   // Posts are pieces of their own that overlap the body; the slicer joins them.
-  const postInfo = postsStep() && result.results.find((r) => r.id === postsStep().id)?.info;
+  const postInfo = postsStep() && result!.results.find((r) => r.id === postsStep()!.id)?.info;
   const joined = partSteps().reduce((n, x) => n + (x.enabled && x.params.join ? (x.params.place.pair ? 2 : 1) : 0), 0);
   const loose = s.parts - (postInfo?.made ?? 0) - joined;
   if (loose > 1) problems.push(`${loose} loose parts`);
-  const broken = result.results.filter((r) => r.state === 'error').length;
+  const broken = result!.results.filter((r) => r.state === 'error').length;
   el.innerHTML = `
     <span class="sb" title="${problems.join(', ') || 'One closed piece, no faults'}"><span class="dot ${problems.length ? 'w' : 'ok'}"></span><b>Model</b>${s.triangles.toLocaleString()} triangles${problems.length ? ' · ' + problems.join(' · ') : ' · clean'}</span>
     <span class="sb"><span class="dot ok"></span><b>Size</b>${fmtLen(b[0], u)} × ${fmtLen(b[1], u)} × ${fmtLen(b[2], u)}</span>
     <span class="sb"><span class="dot ${selectedCount ? 'w' : 'no'}"></span><b>Selected</b>${selectedCount ? selectedCount.toLocaleString() : 'nothing'}</span>
-    <span class="sb"><span class="dot ${broken ? 'bad' : 'ok'}"></span><b>Steps</b>${project.steps.length + 1}${broken ? ` · ${broken} could not be done` : ''}</span>
+    <span class="sb"><span class="dot ${broken ? 'bad' : 'ok'}"></span><b>Steps</b>${project!.steps.length + 1}${broken ? ` · ${broken} could not be done` : ''}</span>
     ${chassisStatus()}
     ${wallStatus()}
     <span class="sb end">Anvil ${__ANVIL_VERSION__}</span>${footBrand}`;
@@ -4146,11 +4586,11 @@ function applyGuide() {
   const slicing = result && ((ui.panel === 'slice' && !ui.editStep) || editing?.type === 'slice');
   if (slicing && ui.slice.at != null) {
     const s = ui.slice;
-    viewport.planeGuide(s.axis, s.at, undefined, s.tilt && s.lean !== s.axis ? { tilt: s.tilt, lean: s.lean, pivot: s.pivot ?? slicePivot(s.lean) } : null);
+    viewport.planeGuide(s.axis as Axis, s.at!, undefined, s.tilt && s.lean !== s.axis ? { tilt: s.tilt, lean: s.lean as Axis, pivot: s.pivot ?? slicePivot(s.lean) } : null);
   }
-  else if (result && ui.solid?.flat && (editing ? editing.type === 'solid' : ui.panel === 'solid')) viewport.planeGuide('z', ui.solid.bottom);
-  else if (result && ui.sym && (editing ? editing.type === 'symmetrize' : ui.panel === 'symmetry')) viewport.planeGuide('y', ui.sym.at);
-  else if (result && ui.interior && !editing && ui.panel === 'interior') viewport.planeGuide('z', ui.interior.z);
+  else if (result && ui.solid?.flat && (editing ? editing.type === 'solid' : ui.panel === 'solid')) viewport.planeGuide('z', ui.solid!.bottom);
+  else if (result && ui.sym && (editing ? editing.type === 'symmetrize' : ui.panel === 'symmetry')) viewport.planeGuide('y', ui.sym!.at);
+  else if (result && ui.interior && !editing && ui.panel === 'interior') viewport.planeGuide('z', ui.interior!.z);
   else viewport.planeGuide(null);
   // Glue tabs or the interior about to be made, in amber.
   const glueOwner = !editing && result ? (ui.panel === 'slice' ? 'slice' : ui.panel === 'cutoff' && ui.cutoff.split ? 'cut' : null) : null;
@@ -4158,12 +4598,12 @@ function applyGuide() {
   // Cut off: the planes with their handles, and the part that goes in red.
   const cutting = result && ((ui.panel === 'cutoff' && !ui.editStep) || editing?.type === 'cutoff');
   const s = ui.cutoff;
-  viewport.setCutter(cutting && s.cuts.length ? { cuts: s.cuts, active: s.active, mirror: s.mirror, mode: s.mode } : null, cutChanged);
-  let pv = cutting && !editing && s.cuts.length ? cutoffPreviewNow() : null;
+  viewport.setCutter(cutting && s.cuts.length ? { cuts: s.cuts as CutterPlane[], active: s.active, mirror: s.mirror, mode: s.mode } : null, cutChanged);
+  let pv: { faces?: Uint8Array | null; color?: number[] } | null = cutting && !editing && s.cuts.length ? cutoffPreviewNow() : null;
   // Make solid: the inner skin that goes, in red.
   if (!pv && result && ui.panel === 'solid' && !ui.editStep && lookups.solid.token === buildToken) pv = lookups.solid.value;
   // Clearance: where the body comes too close to the chassis, in red.
-  if (!pv && result && project.chassis && ui.panel === 'clearance' && !ui.editStep) pv = clearanceNow();
+  if (!pv && result && project!.chassis && ui.panel === 'clearance' && !ui.editStep) pv = clearanceNow();
   // Panel lines: the grooves found, in red.
   if (!pv && result && ui.panel === 'panellines' && !ui.editStep) pv = groovesNow();
   // Symmetrize: the side that goes, in red.
@@ -4181,11 +4621,11 @@ function applyGuide() {
 
 // ------------------------------------------------------------ selection
 
-function setPointer(tool) {
+function setPointer(tool: string) {
   if (ui.pointer !== tool) clearMeasure();
   ui.pointer = tool;
   viewport.setOrbitButton(tool === 'look' ? 'left' : 'right');
-  viewport.brushRing(null);
+  (viewport.brushRing as (hit: null) => void)(null);
   if (['brush', 'lasso', 'connected'].includes(tool)) {
     ui.panel = 'select';
     ui.editStep = null;
@@ -4205,23 +4645,23 @@ function setPointer(tool) {
 
 // Protect the outside: on by default, and only meaningful once the body has
 // an inside (after Hollow). Then selections and smoothing leave the outer skin alone.
-const protectActive = () => project.protect !== false && project.steps.some((s) => s.type === 'hollow' && s.enabled);
+const protectActive = () => project!.protect !== false && project!.steps.some((s) => s.type === 'hollow' && s.enabled);
 
-function applyFaces(faces, mode) {
+function applyFaces(faces: Iterable<number>, mode: string) {
   if (!selection) return;
-  let outer = null;
+  let outer: Int8Array | null = null;
   if (protectActive() && mode !== 'remove') {
     outer = lookup('skins');
     if (!outer) return toast('Finding the outside of the body… try again in a moment.');
   }
-  if (mode === 'replace') selection.fill(0);
+  if (mode === 'replace') selection!.fill(0);
   const v = mode === 'remove' ? 0 : 1;
   for (const f of faces) {
     if (outer && outer[f] === 1) continue;
-    selection[f] = v;
-    if (project.mirror) {
+    selection![f] = v;
+    if (project!.mirror) {
       const m = viewport.mirrorOf(f);
-      if (m >= 0 && !(outer && outer[m] === 1)) selection[m] = v;
+      if (m >= 0 && !(outer && outer[m] === 1)) selection![m] = v;
     }
   }
   selectionChanged();
@@ -4229,24 +4669,24 @@ function applyFaces(faces, mode) {
 
 function selectionChanged() {
   let n = 0;
-  for (let i = 0; i < selection.length; i++) n += selection[i];
+  for (let i = 0; i < selection!.length; i++) n += selection![i];
   selectedCount = n;
   viewport.paintSelection(selection);
   const count = $('#sel-count');
   if (count) count.textContent = n.toLocaleString();
-  for (const b of document.querySelectorAll('[data-act="sel-delete"], [data-act="smooth-sel"]')) b.disabled = !n;
-  for (const b of document.querySelectorAll('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
   renderStatus();
 }
 
-function connectedFaces(start) {
-  const twins = result.twins,
-    seen = new Uint8Array(selection.length),
+function connectedFaces(start: number) {
+  const twins = result!.twins,
+    seen = new Uint8Array(selection!.length),
     out = [start],
     stack = [start];
   seen[start] = 1;
   while (stack.length) {
-    const f = stack.pop();
+    const f = stack.pop()!;
     for (let e = f * 3; e < f * 3 + 3; e++) {
       const t = twins[e];
       if (t < 0) continue;
@@ -4261,12 +4701,12 @@ function connectedFaces(start) {
   return out;
 }
 
-function deleteSelected(patch) {
+function deleteSelected(patch?: string) {
   if (!selectedCount) return toast('Select something first.');
-  const faces = [];
-  for (let f = 0; f < selection.length; f++) if (selection[f]) faces.push(f);
+  const faces: number[] = [];
+  for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
   const params = { faces: encodeRuns(faces), ...(patch === 'smooth' ? { patch: 'smooth' } : {}) };
-  commit(() => project.steps.push({ id: newId(), type: 'delete', enabled: true, params }));
+  commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params }));
   toast(`Deleted ${faces.length.toLocaleString()} triangles${patch === 'smooth' ? ' and patched the hole' : ''}. Undo or switch the step off to bring them back.`);
 }
 
@@ -4277,8 +4717,8 @@ function clearMeasure() {
   viewport.clearOverlay();
 }
 
-function measureClick(hit) {
-  const u = project.units;
+function measureClick(hit: PickHit) {
+  const u = project!.units;
   if (ui.pointer === 'distance') {
     if (ui.measure.length >= 2) clearMeasure();
     ui.measure.push(hit);
@@ -4305,7 +4745,7 @@ function measureClick(hit) {
 // ------------------------------------------------------------ pointer on the car
 
 const canvas = viewport.canvas;
-let drag = null;
+let drag: Drag | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !result || ui.pointer === 'look' || ui.busy) return;
   canvas.setPointerCapture(e.pointerId);
@@ -4332,7 +4772,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (ui.pointer === 'brush') {
     drag.mode = e.altKey ? 'remove' : 'add';
-    if (!e.shiftKey && !e.altKey && selectedCount === 0) selection.fill(0);
+    if (!e.shiftKey && !e.altKey && selectedCount === 0) selection!.fill(0);
     brushAt(e);
   }
 });
@@ -4373,7 +4813,7 @@ canvas.addEventListener('pointermove', (e) => {
     $('#lasso polyline').setAttribute('points', drag.points.map(([x, y]) => `${x - r.left},${y - r.top}`).join(' '));
   }
 });
-canvas.addEventListener('pointerleave', () => viewport.brushRing(null));
+canvas.addEventListener('pointerleave', () => (viewport.brushRing as (hit: null) => void)(null));
 canvas.addEventListener('pointerup', (e) => {
   if (!drag) return;
   const d = drag;
@@ -4384,13 +4824,13 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
   if (ui.pointer === 'paint') {
-    viewport.brushRing(null);
-    if (d.strokes?.length) addStrokes(d.strokes);
+    (viewport.brushRing as (hit: null) => void)(null);
+    if (d.strokes?.length) addStrokes(d.strokes as WallStroke[]);
     return;
   }
   if (ui.pointer === 'hammer') {
-    viewport.brushRing(null);
-    if (d.blows?.length || d.dollies?.length) addBlows(d.blows, d.dollies);
+    (viewport.brushRing as (hit: null) => void)(null);
+    if (d.blows?.length || d.dollies?.length) addBlows(d.blows!, d.dollies!);
     return;
   }
   if (ui.pointer === 'line') {
@@ -4398,13 +4838,13 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
   if (ui.pointer === 'smooth') {
-    viewport.brushRing(null);
+    (viewport.brushRing as (hit: null) => void)(null);
     viewport.clearOverlay();
     if (d.strokes?.length) addSmooth({ strokes: d.strokes });
     return;
   }
   if (ui.pointer === 'tape') {
-    viewport.brushRing(null);
+    (viewport.brushRing as (hit: null) => void)(null);
     viewport.clearOverlay();
     if (d.spots?.length) (d.peel ? peelTape : addTape)(d.spots);
     return;
@@ -4422,10 +4862,10 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
 });
 
-function brushAt(e, hit = viewport.pick(e)) {
+function brushAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit) return;
-  const faces = viewport.facesInSphere(hit.point, ui.brush, ui.frontOnly.brush);
-  applyFaces(faces, drag.mode);
+  const faces = viewport.facesInSphere(hit.point, ui.brush, ui.frontOnly.brush!);
+  applyFaces(faces, drag!.mode);
 }
 
 // ------------------------------------------------------------ actions
@@ -4437,13 +4877,13 @@ const help = createHelp({
   top: () => $('.pb')?.getBoundingClientRect().bottom ?? 0,
   done: () => {
     if (!project) return null;
-    const has = (...types) => project.steps.some((st) => st.enabled !== false && types.includes(st.type));
-    return [true, has('scale'), has('hollow', 'solid'), !!project.chassis, false];
+    const has = (...types: string[]) => project!.steps.some((st) => st.enabled !== false && types.includes(st.type));
+    return [true, has('scale'), has('hollow', 'solid'), !!project!.chassis, false];
   },
 });
 const helpHere = () => (result ? topicOfTool(secPanel) : '') || 'first-body';
 
-const actions = {
+const actions: Record<string, Action> = {
   help() {
     help.open(help.drawerOpen ? '' : 'home', result ? topicOfTool(secPanel) : '');
   },
@@ -4451,8 +4891,8 @@ const actions = {
     help.openDrawer(helpHere());
   },
   // Open or fold a section of the panel, without drawing the panel again.
-  sec(key) {
-    const box = [...document.querySelectorAll('#panel [data-act="sec"]')].find((b) => b.dataset.v === key)?.closest('.sec');
+  sec(key: string) {
+    const box = [...document.querySelectorAll<HTMLElement>('#panel [data-act="sec"]')].find((b) => b.dataset.v === key)?.closest('.sec');
     if (!box) return;
     secOpen[key] = !box.classList.contains('open');
     box.classList.toggle('open', secOpen[key]);
@@ -4477,29 +4917,29 @@ const actions = {
   },
   export() {
     if (!result) return;
-    download(fileName('stl'), encodeSTL(result, `SlotForge Anvil · ${project.name}`), 'model/stl');
+    download(fileName('stl'), encodeSTL(result, `SlotForge Anvil · ${project!.name}`), 'model/stl');
   },
   undo() {
-    const snap = history.undo(snapshot(project));
+    const snap = history.undo(snapshot(project!));
     if (!snap) return;
-    project = restore(project, snap);
+    project = restore(project!, snap);
     ui.editStep = null;
     scheduleSave();
     rebuild();
   },
   redo() {
-    const snap = history.redo(snapshot(project));
+    const snap = history.redo(snapshot(project!));
     if (!snap) return;
-    project = restore(project, snap);
+    project = restore(project!, snap);
     ui.editStep = null;
     scheduleSave();
     rebuild();
   },
-  menu(v) {
+  menu(v: string) {
     ui.menu = v;
     renderSub();
   },
-  tool(v) {
+  tool(v: string) {
     editor.stopPreview();
     ui.panel = v;
     ui.editStep = null;
@@ -4508,7 +4948,7 @@ const actions = {
     if (v === 'openings') ui.closeLoops = new Set();
     if (v === 'fix') ui.fixOpts = null;
     if (v === 'solid') ui.solid = null;
-    if (['chassis', 'tyres', 'clearance', 'arches', 'stretch'].includes(v) && project.chassis) ui.look.chassis = true;
+    if (['chassis', 'tyres', 'clearance', 'arches', 'stretch'].includes(v) && project!.chassis) ui.look.chassis = true;
     if (v === 'select' && !['brush', 'lasso', 'connected'].includes(ui.pointer)) setPointer('brush');
     else if (v === 'hammer') setPointer('hammer');
     else if (v === 'tape') setPointer('tape');
@@ -4522,23 +4962,23 @@ const actions = {
     if (v === 'tabs' && ui.pointer !== 'tab') setPointer('look');
     if (v === 'cutoff' && !ui.cutoff.cuts.length) setPointer('cutplace');
     if ((v === 'select' || v === 'smooth') && protectActive()) lookup('skins');
-    if (v === 'posts' && project.chassis) ui.look.chassis = true;
+    if (v === 'posts' && project!.chassis) ui.look.chassis = true;
     applyGuide();
     renderAll();
   },
-  pointer(v) {
+  pointer(v: string): void {
     // The line tool draws windows: open the Windows panel with a new outline.
     if (v === 'line' && !ui.win.draft && !ui.win.editing) {
       ui.menu = 'windows';
       actions.tool('windows');
-      return actions['win-new']();
+      return actions['win-new']!() as void;
     }
     if (v !== 'line' && (ui.win.draft || ui.win.editing)) ui.win.draft = ui.win.editing = null;
     setPointer(v);
     applyGuide();
     renderAll();
   },
-  look(v) {
+  look(v: string) {
     ui.look[v] = !ui.look[v];
     if (v === 'original') viewport.setShowOriginal(ui.look.original);
     if (v === 'thickness') applyHeat();
@@ -4551,24 +4991,24 @@ const actions = {
     renderSectionBar();
   },
   mirror() {
-    commit(() => (project.mirror = !project.mirror), false);
-    viewport.setShowCentre(project.mirror);
+    commit(() => (project!.mirror = !project!.mirror), false);
+    viewport.setShowCentre(project!.mirror);
   },
-  units(v) {
-    commit(() => (project.units = v), false);
+  units(v: string) {
+    commit(() => (project!.units = v as Units), false);
   },
-  view(v) {
+  view(v: string) {
     ui.lastView = v;
     viewport.view(v);
     renderViewChrome();
   },
-  persp(v) {
+  persp(v: string) {
     ui.perspective = v === '1';
     viewport.setPerspective(ui.perspective);
     renderViewChrome();
   },
-  'section-axis'(v) {
-    ui.section.axis = v;
+  'section-axis'(v: string) {
+    ui.section.axis = v as Axis;
     const [lo, hi] = axisRange(v);
     ui.section.at = (lo + hi) / 2;
     applySection();
@@ -4579,10 +5019,10 @@ const actions = {
     applySection();
   },
   // Another axis for the front or roof: the fine angles belonged to the old one.
-  'orient-front'(v) {
+  'orient-front'(v: string) {
     setOrient({ front: v, turn: 0, tilt: 0, lean: 0 });
   },
-  'orient-up'(v) {
+  'orient-up'(v: string) {
     setOrient({ up: v, turn: 0, tilt: 0, lean: 0 });
   },
   // Turned round or rolled over, a car that was square stays square.
@@ -4597,11 +5037,11 @@ const actions = {
   'orient-mirror'() {
     setOrient({ mirror: !orientStep()?.params.mirror });
   },
-  'orient-angle'(v) {
+  'orient-angle'(v: string) {
     const [k, d] = v.split(':'),
-      p = orientStep()?.params ?? {};
-    const next = Math.round(((p[k] ?? 0) + Number(d)) * 10) / 10;
-    if (Math.abs(next) <= 180) setOrient({ [k]: next });
+      p: OrientParams | Record<string, never> = orientStep()?.params ?? {};
+    const next = Math.round((((p as Record<string, number | undefined>)[k!] ?? 0) + Number(d)) * 10) / 10;
+    if (Math.abs(next) <= 180) setOrient({ [k!]: next });
   },
   'orient-level'() {
     setOrient({ turn: 0, tilt: 0, lean: 0 });
@@ -4612,38 +5052,38 @@ const actions = {
       setOrient(a);
       toast(a.turn || a.tilt || a.lean ? `Squared up: turn ${a.turn}°, tilt ${a.tilt}°, lean ${a.lean}°.` : 'The car already sits square.');
     } catch (e) {
-      toast(e.message, 'bad');
+      toast((e as Error).message, 'bad');
     }
   },
-  'scale-mode'(v) {
+  'scale-mode'(v: string) {
     ui.scale.mode = v;
     if (v === 'length' && !ui.scale.length) ui.scale.length = scaleDimSize(ui.scale.dim ?? 0) || null;
     renderPanel();
   },
-  'scale-dim'(v) {
+  'scale-dim'(v: string) {
     ui.scale.dim = Number(v);
     ui.scale.length = scaleDimSize(ui.scale.dim) || null;
     renderPanel();
   },
-  'scale-real'(v) {
+  'scale-real'(v: string) {
     ui.scale.byReal = v === '1';
     renderPanel();
   },
-  'scale-real-at'(v) {
+  'scale-real-at'(v: string) {
     ui.scale.realAt = Number(v);
     renderPanel();
   },
-  'scale-to'(v) {
+  'scale-to'(v: string) {
     ui.scale.to = Number(v);
     renderPanel();
   },
-  'scale-one-dim'(v) {
+  'scale-one-dim'(v: string) {
     ui.scale.oneDim = Number(v);
     ui.scale.oneTo = null;
     renderPanel();
   },
   'scale-one-chassis'() {
-    ui.scale.oneTo = project.chassis.wheelbase;
+    ui.scale.oneTo = project!.chassis!.wheelbase;
     renderPanel();
   },
   'scale-one-apply'() {
@@ -4656,12 +5096,12 @@ const actions = {
   'scale-apply'() {
     const f = scaleFactor();
     if (!(f > 0)) return;
-    const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'scale');
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'scale');
     addOrUpdateStep('scale', editing?.params.along ? { factor: f, along: editing.params.along } : { factor: f });
     if (ui.scale.mode === 'length') ui.scale.length = null;
     ui.scale.wheelbase = null; // a wheelbase typed in was the old size's
   },
-  'slice-axis'(v) {
+  'slice-axis'(v: string) {
     ui.slice.axis = v;
     ui.slice.at = null;
     ui.slice.lean = SLICE_LEAN[v];
@@ -4669,13 +5109,13 @@ const actions = {
     renderPanel();
     applyGuide();
   },
-  'slice-tilt'(v) {
+  'slice-tilt'(v: string) {
     const d = Number(v);
     ui.slice.tilt = d === 0 ? 0 : Math.max(-80, Math.min(80, round((ui.slice.tilt ?? 0) + d, 2)));
     renderPanel();
     applyGuide();
   },
-  'slice-lean'(v) {
+  'slice-lean'(v: string) {
     ui.slice.lean = v;
     ui.slice.pivot = null;
     renderPanel();
@@ -4689,7 +5129,7 @@ const actions = {
     setPointer('look');
     renderPanel();
   },
-  'cut-pick'(v) {
+  'cut-pick'(v: string) {
     ui.cutoff.active = Number(v);
     renderPanel();
     applyGuide();
@@ -4699,13 +5139,13 @@ const actions = {
     ui.cutoff.cuts.splice(gone, 1);
     // Glue tabs on that plane go with it; those on later planes move up a number.
     const g = ui.cutoff.split?.glue;
-    if (g) g.tabs = g.tabs.filter((t) => (t.k ?? 0) !== gone).map((t) => ((t.k ?? 0) > gone ? { ...t, k: t.k - 1 } : t));
+    if (g) g.tabs = g.tabs!.filter((t) => (t.k ?? 0) !== gone).map((t) => ((t.k ?? 0) > gone ? { ...t, k: t.k! - 1 } : t));
     ui.cutoff.active = Math.max(0, ui.cutoff.active - 1);
     renderPanel();
     applyGuide();
   },
-  'cut-mode'(v) {
-    ui.cutoff.mode = v;
+  'cut-mode'(v: string) {
+    ui.cutoff.mode = v as CutoffUi['mode'];
     renderPanel();
     applyGuide();
   },
@@ -4715,20 +5155,20 @@ const actions = {
     renderPanel();
     applyGuide();
   },
-  'cut-push'(v) {
+  'cut-push'(v: string) {
     const c = ui.cutoff.cuts[ui.cutoff.active];
     const l = Math.hypot(...c.normal);
     c.at = c.at.map((x, i) => round(x + (Number(v) * c.normal[i]) / l, 4));
     renderPanel();
     applyGuide();
   },
-  'glue-side'(v) {
+  'glue-side'(v: string) {
     const [owner, side] = v.split('|');
     const g = glueOf(owner);
     if (g) g.on = side;
     renderPanel();
   },
-  'glue-spread'(owner) {
+  'glue-spread'(owner: string) {
     const g = glueOf(owner);
     if (!g) return;
     const n = Math.min(24, Math.max(1, Math.round(g.count ?? 4)));
@@ -4738,7 +5178,7 @@ const actions = {
     } else g.tabs = spreadTabs(n);
     renderPanel();
   },
-  'glue-add'(owner) {
+  'glue-add'(owner: string) {
     const g = glueOf(owner);
     if (!g) return;
     const k = owner === 'cut' ? ui.cutoff.active : undefined;
@@ -4755,13 +5195,13 @@ const actions = {
     g.tabs.push({ s: round(s, 4), ...(k != null ? { k } : {}) });
     renderPanel();
   },
-  'glue-remove'(v) {
+  'glue-remove'(v: string) {
     const [owner, i] = v.split('|');
     const g = glueOf(owner);
     if (g) g.tabs.splice(Number(i), 1);
     renderPanel();
   },
-  'cut-action'(v) {
+  'cut-action'(v: string) {
     const s = ui.cutoff;
     if (v === 'split') s.split = s.splitLast ?? { ...PIN_DEFAULTS };
     else {
@@ -4770,19 +5210,19 @@ const actions = {
     }
     renderPanel();
   },
-  'cut-pins'(v) {
+  'cut-pins'(v: string) {
     if (ui.cutoff.split) ui.cutoff.split.count = Number(v);
     renderPanel();
   },
-  'cut-pin-on'(v) {
-    if (ui.cutoff.split) ui.cutoff.split.on = v;
+  'cut-pin-on'(v: string) {
+    if (ui.cutoff.split) ui.cutoff.split.on = v as SplitOptions['on'];
     renderPanel();
   },
   'cut-apply'() {
     if (!ui.cutoff.cuts.length) return;
     addOrUpdateStep('cutoff', cutoffParams());
   },
-  'slice-keep'(v) {
+  'slice-keep'(v: string) {
     ui.slice.keep = v;
     renderPanel();
   },
@@ -4796,70 +5236,70 @@ const actions = {
     ui.editStep = null;
     addOrUpdateStep('repair', { clean: true, untangle: true, winding: true, specks: true, holes: true });
   },
-  'part-keep'(v) {
+  'part-keep'(v: string) {
     const id = Number(v);
-    if (ui.partsDrop.has(id)) ui.partsDrop.delete(id);
-    else ui.partsDrop.add(id);
+    if (ui.partsDrop!.has(id)) ui.partsDrop!.delete(id);
+    else ui.partsDrop!.add(id);
     renderPanel();
   },
   'parts-apply'() {
     const c = lookup('check');
     if (!c || !ui.partsDrop?.size) return;
-    const faces = [];
-    for (let f = 0; f < c.partOf.length; f++) if (ui.partsDrop.has(c.partOf[f])) faces.push(f);
-    const parts = ui.partsDrop.size;
+    const faces: number[] = [];
+    for (let f = 0; f < c.partOf.length; f++) if (ui.partsDrop!.has(c.partOf[f])) faces.push(f);
+    const parts = ui.partsDrop!.size;
     ui.editStep = null;
-    commit(() => project.steps.push({ id: newId(), type: 'delete', enabled: true, params: { faces: encodeRuns(faces), label: 'parts', parts } }));
+    commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params: { faces: encodeRuns(faces), label: 'parts', parts } }));
     ui.partsDrop = null;
   },
-  'loop-close'(v) {
+  'loop-close'(v: string) {
     const id = Number(v);
-    if (ui.closeLoops.has(id)) ui.closeLoops.delete(id);
-    else ui.closeLoops.add(id);
+    if (ui.closeLoops!.has(id)) ui.closeLoops!.delete(id);
+    else ui.closeLoops!.add(id);
     renderPanel();
   },
   'loops-small'() {
-    for (const o of lookup('openings') ?? []) if (o.small) ui.closeLoops.add(o.id);
+    for (const o of lookup('openings') ?? []) if (o.small) ui.closeLoops!.add(o.id);
     renderPanel();
   },
-  'fill-mode'(v) {
+  'fill-mode'(v: string) {
     ui.fillMode = v;
     renderPanel();
   },
   'fill-apply'() {
     const list = lookup('openings');
-    if (!list || !ui.closeLoops.size) return;
-    addOrUpdateStep('fill', { loops: [...ui.closeLoops].sort((a, b) => a - b), mode: ui.fillMode, count: list.length });
+    if (!list || !ui.closeLoops!.size) return;
+    addOrUpdateStep('fill', { loops: [...ui.closeLoops!].sort((a, b) => a - b), mode: ui.fillMode, count: list.length });
     ui.closeLoops = new Set();
   },
   'var-add'() {
-    const n = (project.variants ?? []).length + 1;
-    commit(() => (project.variants = [...(project.variants ?? []), { id: newId(), name: n === 1 ? '1-24' : `Variant ${n}`, from: n === 1 ? 32 : null, to: n === 1 ? 24 : null, off: [] }]), false);
+    const n = (project!.variants ?? []).length + 1;
+    commit(() => (project!.variants = [...(project!.variants ?? []), { id: newId(), name: n === 1 ? '1-24' : `Variant ${n}`, from: n === 1 ? 32 : null, to: n === 1 ? 24 : null, off: [] }]), false);
   },
-  'var-remove'(v) {
-    commit(() => (project.variants = (project.variants ?? []).filter((_, i) => i !== Number(v))), false);
+  'var-remove'(v: string) {
+    commit(() => (project!.variants = (project!.variants ?? []).filter((_, i) => i !== Number(v))), false);
   },
   'var-export': () => exportVariants(),
-  'lt-size'(v) {
+  'lt-size'(v: string) {
     const o = lightOptions();
     o.size = v;
     if (LED_SIZES[v]) Object.assign(o, { d: LED_SIZES[v].d, length: LED_SIZES[v].length });
     renderPanel();
   },
-  'lt-mode'(v) {
-    lightOptions().mode = v;
+  'lt-mode'(v: string) {
+    lightOptions().mode = v as LightUi['mode'];
     renderPanel();
   },
-  'lt-remove'(v) {
+  'lt-remove'(v: string) {
     setLights(currentLights().filter((_, i) => i !== Number(v)));
   },
-  'in-mount'(v) {
-    interiorOptions().mount = v;
+  'in-mount'(v: string) {
+    interiorOptions().mount = v as InteriorUi['mount'];
     ui.interiorTouched = true;
     renderPanel();
   },
-  'in-side'(v) {
-    interiorOptions().side = v;
+  'in-side'(v: string) {
+    interiorOptions().side = v as InteriorUi['side'];
     ui.interiorTouched = true;
     renderPanel();
   },
@@ -4870,21 +5310,21 @@ const actions = {
     const o = lineOptions();
     let faces = null;
     if (o.onlySel && selectedCount) {
-      const list = [];
-      for (let f = 0; f < selection.length; f++) if (selection[f]) list.push(f);
+      const list: number[] = [];
+      for (let f = 0; f < selection!.length; f++) if (selection![f]) list.push(f);
       faces = encodeRuns(list);
     }
     addBeforeHollow('panellines', { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...(faces ? { faces } : {}) });
   },
-  'tx-mode'(v) {
+  'tx-mode'(v: string) {
     textOptions().mode = v;
     renderPanel();
   },
-  'tx-remove'(v) {
+  'tx-remove'(v: string) {
     setTexts(currentTexts().filter((_, i) => i !== Number(v)));
   },
-  'sym-keep'(v) {
-    symOptions().keep = v;
+  'sym-keep'(v: string) {
+    symOptions().keep = v as SymmetrySide;
     renderPanel();
   },
   'sym-best'() {
@@ -4897,21 +5337,21 @@ const actions = {
     const o = symOptions();
     addOrUpdateStep('symmetrize', { keep: o.keep, at: round(o.at, 4) });
   },
-  'rebuild-detail'(v) {
-    ui.rebuild.detail = v;
+  'rebuild-detail'(v: string) {
+    ui.rebuild!.detail = v;
     renderPanel();
   },
   'rebuild-apply'() {
-    const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'rebuild');
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'rebuild');
     // The grid from the model's size where the step goes (before any shaping).
-    const cell = round(rebuildCell(result.stats.bounds, ui.rebuild.detail), 4);
+    const cell = round(rebuildCell(result!.stats.bounds, ui.rebuild!.detail), 4);
     if (editing) return addOrUpdateStep('rebuild', { cell });
     commit(() => {
       const early = ['orient', 'scale', 'repair', 'fill', 'delete', 'reduce'];
       let at = 0;
-      while (at < project.steps.length && early.includes(project.steps[at].type)) at++;
+      while (at < project!.steps.length && early.includes(project!.steps[at].type)) at++;
       const step = { id: newId(), type: 'rebuild', enabled: true, params: { cell } };
-      project.steps.splice(at, 0, step);
+      project!.steps.splice(at, 0, step);
       ui.editStep = step.id;
     });
     toast('Rebuilding the model… this can take a while on fine detail.');
@@ -4921,34 +5361,34 @@ const actions = {
     addOrUpdateStep('solid', { bottom: s?.flat ? round(s.bottom, 4) : null });
   },
   'scan-apply'() {
-    const o = ui.scan,
+    const o = ui.scan!,
       params = { strength: o.strength, tolerance: o.tolerance, rim: o.rim, edges: o.edges };
-    const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'scansmooth');
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'scansmooth');
     if (editing) return addOrUpdateStep('scansmooth', params);
     // After the early repairs, before anything is fitted to the body.
     commit(() => {
       const early = ['orient', 'scale', 'repair', 'fill', 'delete', 'reduce', 'rebuild', 'symmetrize', 'scansmooth'];
       let at = 0;
-      while (at < project.steps.length && early.includes(project.steps[at].type)) at++;
+      while (at < project!.steps.length && early.includes(project!.steps[at].type)) at++;
       const step = { id: newId(), type: 'scansmooth', enabled: true, params };
-      project.steps.splice(at, 0, step);
+      project!.steps.splice(at, 0, step);
       ui.editStep = step.id;
     });
   },
   'reduce-apply'() {
-    addOrUpdateStep('reduce', { target: ui.reduce.keep / 100, tolerance: reduceTolerance() });
+    addOrUpdateStep('reduce', { target: ui.reduce!.keep / 100, tolerance: reduceTolerance() });
   },
-  'floor-mode'(v) {
-    ui.floor.mode = v;
+  'floor-mode'(v: string) {
+    ui.floor!.mode = v;
     renderPanel();
   },
   'floor-apply'() {
-    const { mode, at, blend } = ui.floor;
+    const { mode, at, blend } = ui.floor!;
     addOrUpdateStep('floor', { mode, at: round(at, 4), blend });
   },
-  'print-process'(v) {
+  'print-process'(v: string) {
     const material = v === 'resin' ? 'resin' : 'pla';
-    commit(() => (project.print = { ...project.print, process: v, material }), false);
+    commit(() => (project!.print = { ...project!.print, process: v, material }), false);
     ui.hollow = null;
   },
   'top-toggle'() {
@@ -4962,20 +5402,20 @@ const actions = {
   },
   'hollow-apply'() {
     const o = hollowOptions();
-    const editing = project.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
     addOrUpdateStep('hollow', { wall: o.wall, top: o.lighten ? o.top : null, strokes: editing?.params.strokes ?? [], ...(o.clean ? { clean: true } : {}) });
     if (!ui.look.thickness) actions.look('thickness');
   },
   'chassis-new'() {
     const a = lookup('arches');
     if (!a) return;
-    commit(() => (project.chassis = suggestChassis(a)), false);
+    commit(() => (project!.chassis = suggestChassis(a)), false);
     ui.look.chassis = true;
     drawGhost();
     toast('A chassis that fits this body. Change any number to match yours.');
   },
   'chassis-remove'() {
-    commit(() => (project.chassis = null), false);
+    commit(() => (project!.chassis = null), false);
     ui.look.chassis = false;
     drawGhost();
   },
@@ -4983,44 +5423,44 @@ const actions = {
     const a = lookup('arches');
     if (!a || a.arches.length < 2) return;
     commit(() => {
-      project.chassis = { ...project.chassis, frontX: round(a.arches[0].x, 2), wheelbase: round(a.arches[1].x - a.arches[0].x, 2) };
+      project!.chassis = { ...project!.chassis!, frontX: round(a.arches[0].x, 2), wheelbase: round(a.arches[1].x - a.arches[0].x, 2) };
     }, false);
   },
   'fit-front'() {
     const a = lookup('arches');
     if (!a?.arches.length) return;
-    commit(() => (project.chassis = { ...project.chassis, frontX: round(a.arches[0].x, 2) }), false);
+    commit(() => (project!.chassis = { ...project!.chassis!, frontX: round(a.arches[0].x, 2) }), false);
   },
-  'fit-in'(v) {
+  'fit-in'(v: 'front' | 'rear') {
     commit(() => {
-      const t = project.chassis[v];
-      const r = fitReport(project.chassis, lookup('arches'));
-      project.chassis = { ...project.chassis, [v]: { ...t, inOut: round(t.inOut - r[v].stickOut - 0.1, 2) } };
+      const t = project!.chassis![v];
+      const r = fitReport(project!.chassis!, lookup('arches')!);
+      project!.chassis = { ...project!.chassis!, [v]: { ...t, inOut: round(t.inOut - r[v].stickOut - 0.1, 2) } };
     }, false);
   },
-  'fit-small'(v) {
+  'fit-small'(v: 'front' | 'rear') {
     commit(() => {
-      const a = lookup('arches');
+      const a = lookup('arches')!;
       const arch = a.arches[v === 'front' ? 0 : 1];
-      const ground = a.bounds.min[2] - project.chassis.clearance;
-      const t = project.chassis[v];
-      project.chassis = { ...project.chassis, [v]: { ...t, diameter: round(arch.top - ground - 0.4, 1) } };
+      const ground = a.bounds.min[2] - project!.chassis!.clearance;
+      const t = project!.chassis![v];
+      project!.chassis = { ...project!.chassis!, [v]: { ...t, diameter: round(arch.top - ground - 0.4, 1) } };
     }, false);
   },
   'lib-save'() {
-    const c = project.chassis;
+    const c = project!.chassis;
     if (!c) return;
-    libraryChange((db) => saveChassis(db, c, c.stl ? project.chassisMesh?.bytes : null, c.libId ?? null), c.libId ? 'Chassis updated in your library.' : 'Chassis saved to your library.').then((id) => {
-      if (id && id !== c.libId) commit(() => (project.chassis = { ...project.chassis, libId: id }), false);
+    libraryChange((db) => saveChassis(db, c, c.stl ? project!.chassisMesh?.bytes : null, c.libId ?? null), c.libId ? 'Chassis updated in your library.' : 'Chassis saved to your library.').then((id) => {
+      if (id && id !== c.libId) commit(() => (project!.chassis = { ...project!.chassis!, libId: id }), false);
     });
   },
   'lib-save-new'() {
-    const c = project.chassis;
-    libraryChange((db) => saveChassis(db, { ...c, name: `${c.name} (copy)` }, c.stl ? project.chassisMesh?.bytes : null), 'Saved as a new chassis.').then((id) => {
-      if (id) commit(() => (project.chassis = { ...project.chassis, name: `${c.name} (copy)`, libId: id }), false);
+    const c = project!.chassis!;
+    libraryChange((db) => saveChassis(db, { ...c, name: `${c.name} (copy)` }, c.stl ? project!.chassisMesh?.bytes : null), 'Saved as a new chassis.').then((id) => {
+      if (id) commit(() => (project!.chassis = { ...project!.chassis!, name: `${c.name} (copy)`, libId: id }), false);
     });
   },
-  async 'lib-use'(id) {
+  async 'lib-use'(id: string) {
     const db = await library();
     const row = listChassis(db).find((r) => r.id === id);
     if (!row) return;
@@ -5028,20 +5468,20 @@ const actions = {
     useChassis({ ...row.data, libId: id }, stl, row.stlName);
     toast(`Using ${row.name}.`);
   },
-  'lib-delete'(id) {
+  'lib-delete'(id: string) {
     const row = lib.list?.find((r) => r.id === id);
     if (!row || !confirm(`Remove "${row.name}" from your library? This cannot be undone.`)) return;
     libraryChange((db) => deleteChassis(db, id), 'Removed from your library.');
-    if (project.chassis?.libId === id) commit(() => (project.chassis = { ...project.chassis, libId: undefined }), false);
+    if (project!.chassis?.libId === id) commit(() => (project!.chassis = { ...project!.chassis!, libId: undefined }), false);
   },
-  async 'lib-share'(id) {
+  async 'lib-share'(id: string) {
     const db = await library();
     const row = listChassis(db).find((r) => r.id === id);
     if (row) download(`${row.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(row.data, readChassisStl(db, id)), 'application/json');
   },
   'chassis-share'() {
-    const c = project.chassis;
-    if (c) download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(c, c.stl ? project.chassisMesh?.bytes : null), 'application/json');
+    const c = project!.chassis;
+    if (c) download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(c, c.stl ? project!.chassisMesh?.bytes : null), 'application/json');
   },
   'chassis-import'() {
     $('#chassis-file').click();
@@ -5050,44 +5490,44 @@ const actions = {
     $('#chassis-stl').click();
   },
   'stl-flip'() {
-    commit(() => (project.chassis = { ...project.chassis, stl: { ...project.chassis.stl, flip: !project.chassis.stl.flip } }), false);
+    commit(() => (project!.chassis = { ...project!.chassis!, stl: { ...project!.chassis!.stl!, flip: !project!.chassis!.stl!.flip } }), false);
   },
-  'lib-fold'(key) {
+  'lib-fold'(key: string) {
     if (ui.libShut.has(key)) ui.libShut.delete(key);
     else ui.libShut.add(key);
     renderPanel();
   },
-  'lib-folder-new'(v) {
+  'lib-folder-new'(v: string) {
     const [kind, root, path] = v.split('|');
     ui.libEdit = { mode: 'new', kind, root, path };
     if (path) ui.libShut.delete(`${root}\n${path}`);
     renderPanel();
     $('[data-field="lib-folder-name"]')?.focus();
   },
-  'lib-folder-rename'(v) {
+  'lib-folder-rename'(v: string) {
     const [kind, root, path] = v.split('|');
     ui.libEdit = { mode: 'rename', kind, root, path };
     renderPanel();
-    $('[data-field="lib-folder-name"]')?.select();
+    $<HTMLInputElement>('[data-field="lib-folder-name"]')?.select();
   },
   'lib-folder-ok'() {
-    finishFolderEdit($('[data-field="lib-folder-name"]')?.value);
+    finishFolderEdit($<HTMLInputElement>('[data-field="lib-folder-name"]')?.value);
   },
   'lib-folder-cancel'() {
     ui.libEdit = null;
     renderPanel();
   },
-  'lib-folder-remove'(v) {
+  'lib-folder-remove'(v: string) {
     const [, root, path] = v.split('|');
     const name = path.slice(path.lastIndexOf('/') + 1);
     if (!confirm(`Remove the folder "${name}"? What is in it moves up one level; nothing is removed from the library.`)) return;
     libraryChange((db) => removeFolder(db, root, path), `Folder ${name} removed.`);
   },
-  'lib-move'(v) {
+  'lib-move'(v: string) {
     ui.libMove = ui.libMove === v ? null : v;
     renderPanel();
   },
-  async 'lib-disk'(v) {
+  async 'lib-disk'(v: string) {
     const [action, root] = v.split('|');
     try {
       const done = await changeLibraryFolders(action, root ? { root } : undefined);
@@ -5097,80 +5537,80 @@ const actions = {
         else toast(action === 'choose-main' ? 'Your library is kept in that folder now.' : action === 'inside' ? 'Your library is kept inside Anvil again. The files in the folder stay there.' : action === 'forget' ? 'That folder is no longer shown in the library. Its files stay where they are.' : 'The chassis and parts in that folder show in your library.');
       }
     } catch (e) {
-      toast(e.message, 'bad');
+      toast((e as Error).message, 'bad');
     }
     renderLibrarySettings();
     renderPanel();
   },
-  'tape-mode'(v) {
+  'tape-mode'(v: string) {
     tapeOptions().mode = v;
     if (ui.pointer !== 'tape') setPointer('tape');
     renderPanel();
   },
   'tape-clear'() {
     const step = tapeStep();
-    if (step) commit(() => (project.steps = project.steps.filter((s) => s !== step)));
+    if (step) commit(() => (project!.steps = project!.steps.filter((s: Step<object>) => s !== step)));
   },
   // The Tape step moved to just before the first step that cuts or smooths.
   'tape-first'() {
     const step = tapeStep();
     if (!step) return;
     commit(() => {
-      const rest = project.steps.filter((s) => s !== step);
+      const rest = project!.steps.filter((s: Step<object>) => s !== step);
       const at = rest.findIndex((s) => s.enabled && TAPE_AWARE.includes(s.type));
       rest.splice(at < 0 ? rest.length : at, 0, step);
-      project.steps = rest;
+      project!.steps = rest;
     });
   },
   'cpart-add'() {
     $('#chassis-part-file').click();
   },
-  'cpart-on'(id) {
-    commit(() => (project.chassis = { ...project.chassis, parts: project.chassis.parts.map((p) => (p.id === id ? { ...p, on: p.on === false } : p)) }), false);
+  'cpart-on'(id: string) {
+    commit(() => (project!.chassis = { ...project!.chassis!, parts: project!.chassis!.parts!.map((p) => (p.id === id ? { ...p, on: p.on === false } : p)) }), false);
   },
-  'cpart-mount'(v) {
+  'cpart-mount'(v: string) {
     const [id, m] = v.split(':');
-    commit(() => (project.chassis = { ...project.chassis, parts: project.chassis.parts.map((p) => (p.id === id ? { ...p, mount: m === '1' } : p)) }), false);
+    commit(() => (project!.chassis = { ...project!.chassis!, parts: project!.chassis!.parts!.map((p) => (p.id === id ? { ...p, mount: m === '1' } : p)) }), false);
   },
-  'cpart-next'(id) {
-    commit(() => (project.chassis = { ...project.chassis, parts: project.chassis.parts.map((p) => (p.id === id ? fitChassisPart(p, (p.fitNo ?? 0) + 1) : p)) }), false);
+  'cpart-next'(id: string) {
+    commit(() => (project!.chassis = { ...project!.chassis!, parts: project!.chassis!.parts!.map((p) => (p.id === id ? fitChassisPart(p, (p.fitNo ?? 0) + 1) : p)) }), false);
   },
-  'cpart-remove'(id) {
-    commit(() => (project.chassis = { ...project.chassis, parts: project.chassis.parts.filter((p) => p.id !== id) }), false);
+  'cpart-remove'(id: string) {
+    commit(() => (project!.chassis = { ...project!.chassis!, parts: project!.chassis!.parts!.filter((p) => p.id !== id) }), false);
   },
   'chassis-export'() {
-    const c = project.chassis;
-    if (!c?.stl || !project.chassisMesh) return;
+    const c = project!.chassis;
+    if (!c?.stl || !project!.chassisMesh) return;
     try {
-      const parts = (c.parts ?? []).filter((p) => p.on !== false).map((p) => chassisPartMesh(p)?.raw).filter(Boolean);
-      const mesh = joinMeshes(printLayout(readSTLMesh(project.chassisMesh.bytes), parts));
+      const parts = (c.parts ?? []).filter((p) => p.on !== false).map((p) => chassisPartMesh(p)?.raw).filter(Boolean) as Mesh[];
+      const mesh = joinMeshes(printLayout(readSTLMesh(project!.chassisMesh.bytes), parts));
       download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}${parts.length ? ' with parts' : ''}.stl`, encodeSTL(mesh), 'model/stl');
       toast(parts.length ? `Chassis exported with ${parts.length} part${parts.length === 1 ? '' : 's'} beside it, ready to print.` : 'Chassis exported.');
     } catch (e) {
-      toast(`The chassis could not be exported: ${e.message}`, 'bad');
+      toast(`The chassis could not be exported: ${(e as Error).message}`, 'bad');
     }
   },
   'stl-remove'() {
     commit(() => {
-      const { stl, parts, ...rest } = project.chassis;
-      project.chassis = rest;
-      project.chassisMesh = null;
+      const { stl, parts, ...rest } = project!.chassis!;
+      project!.chassis = rest;
+      project!.chassisMesh = null;
     }, false);
   },
   'stretch-match'() {
     const a = lookup('arches');
-    const r = a && fitReport(project.chassis, a);
+    const r = a && fitReport(project!.chassis!, a);
     if (!r?.bodyWheelbase) return toast('Both wheel arches are needed to stretch between them.', 'bad');
-    addBeforeHollow('stretch', { axis: 'x', amount: round(-r.wheelbaseOff, 3), ...stretchZone(a) });
+    addBeforeHollow('stretch', { axis: 'x', amount: round(-r.wheelbaseOff!, 3), ...stretchZone(a!) });
   },
   'widen-fit'() {
     const a = lookup('arches');
-    const r = a && fitReport(project.chassis, a);
+    const r = a && fitReport(project!.chassis!, a);
     if (!r) return;
     const out = Math.max(r.front.stickOut, r.rear.stickOut, 0);
     addBeforeHollow('stretch', { axis: 'y', amount: round(out * 2 + 0.2, 2) });
   },
-  'stretch-apply'(v) {
+  'stretch-apply'(v: string) {
     const a = lookup('arches');
     const o = stretchOptions();
     if (v === 'x') {
@@ -5178,40 +5618,40 @@ const actions = {
       addBeforeHollow('stretch', { axis: 'x', amount: o.length, ...stretchZone(a) });
     } else addBeforeHollow('stretch', { axis: 'y', amount: o.width });
   },
-  'stretch-fill'(v) {
+  'stretch-fill'(v: string) {
     const a = lookup('arches');
-    const r = a && project.chassis && fitReport(project.chassis, a);
+    const r = a && project!.chassis && fitReport(project!.chassis!, a);
     if (!r) return;
     const o = stretchOptions();
-    if (v === 'x' && r.bodyWheelbase) o.length = round(-r.wheelbaseOff, 2);
+    if (v === 'x' && r.bodyWheelbase!) o.length = round(-r.wheelbaseOff!, 2);
     if (v === 'y') o.width = round(Math.max(r.front.stickOut, r.rear.stickOut, 0) * 2 + 0.2, 2);
     renderPanel();
   },
-  'arch-pick'(v) {
+  'arch-pick'(v: 'front' | 'rear') {
     const o = archOptions();
     o[v] = !o[v];
     renderPanel();
   },
-  'arch-cut'(v) {
+  'arch-cut'(v?: 'front' | 'rear') {
     const o = archOptions();
-    const which = v ? [v] : ['front', 'rear'].filter((k) => o[k]);
+    const which = v ? [v] : (['front', 'rear'] as const).filter((k) => o[k]);
     if (!which.length) return;
     addBeforeHollow('arches', { cuts: which.map((k) => archCircle(k, o.gap)), which, fine: true });
   },
-  'clear-arch'(v) {
+  'clear-arch'(v: string) {
     ui.editStep = null;
-    actions['arch-cut'](v);
+    actions['arch-cut']!(v);
     // Stay on the check, to see the result.
     ui.editStep = null;
   },
   'clear-guide'() {
-    const c = project.chassis;
+    const c = project!.chassis;
     if (!c) return;
     const g = guideZone(c, groundZ()),
       gap = clearGap();
     const params = { x: round(g.x, 3), y: 0, r: round(g.r + gap, 3), top: round(g.top + gap, 3) };
     // One guide room: an existing step is updated, not joined by a second.
-    const existing = project.steps.find((s) => s.type === 'guidecut');
+    const existing = project!.steps.find((s) => s.type === 'guidecut');
     if (existing) commit(() => (existing.params = params));
     else {
       ui.editStep = null;
@@ -5220,33 +5660,33 @@ const actions = {
     ui.editStep = null;
     toast(existing ? 'Updated the room for the guide.' : 'Cut room for the guide.');
   },
-  'clear-thin'(key) {
+  'clear-thin'(key: string) {
     const p = clearanceNow().parts.find((x) => x.key === key);
     const step = hollowStep();
     if (!p || !step) return;
     const wall = thinTo(p);
     const spot = { at: p.at.map((x) => round(x, 3)), radius: round(p.radius * 1.5 + 1, 2), wall };
     const strokes = [spot];
-    if (project.mirror && Math.abs(spot.at[1]) > spot.radius * 0.25) strokes.push({ ...spot, at: [spot.at[0], -spot.at[1], spot.at[2]] });
+    if (project!.mirror && Math.abs(spot.at[1]) > spot.radius * 0.25) strokes.push({ ...spot, at: [spot.at[0], -spot.at[1], spot.at[2]] });
     addStrokes(strokes);
-    toast(`Thinned the wall to ${fmtLen(wall, project.units, 2)} where the chassis touches.`);
+    toast(`Thinned the wall to ${fmtLen(wall, project!.units, 2)} where the chassis touches.`);
   },
   'arch-flare'() {
     const o = archOptions();
     const a = lookup('arches');
     if (!a) return;
-    const blows = [];
-    for (const k of ['front', 'rear'].filter((k) => o[k])) {
+    const blows: HammerBlow[] = [];
+    for (const k of (['front', 'rear'] as const).filter((k) => o[k])) {
       const c = archCircle(k, o.gap);
-      const side = a.arches[k === 'front' ? 0 : 1]?.halfWidth ?? result.stats.bounds.size[1] / 2;
+      const side = a.arches[k === 'front' ? 0 : 1]?.halfWidth ?? result!.stats.bounds.size[1] / 2;
       blows.push(...flareBlows({ ...c, side, amount: o.flare, head: o.head }));
     }
     if (blows.length) addBlows(blows, []);
   },
   protect() {
-    commit(() => (project.protect = project.protect === false), false);
-    toast(project.protect !== false ? 'Protect the outside is on: after Hollow, selecting and smoothing only touch the inside.' : 'Protect the outside is off: tools can change the outside too.');
-    if (project.protect !== false) lookup('skins');
+    commit(() => (project!.protect = project!.protect === false), false);
+    toast(project!.protect !== false ? 'Protect the outside is on: after Hollow, selecting and smoothing only touch the inside.' : 'Protect the outside is off: tools can change the outside too.');
+    if (project!.protect !== false) lookup('skins');
     renderTools();
   },
   final() {
@@ -5257,64 +5697,64 @@ const actions = {
     const d = settingsDialog();
     if (!d.open) d.showModal();
   },
-  'final-go'(v) {
+  'final-go'(v: string) {
     if (TOOL_MENU[v]) ui.menu = TOOL_MENU[v];
     actions.tool(v);
   },
   'smooth-sel'() {
     if (!selectedCount) return;
-    const faces = [];
-    for (let f = 0; f < selection.length; f++) if (selection[f]) faces.push(f);
+    const faces: number[] = [];
+    for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
     addSmooth({ faces: encodeRuns(faces) });
     toast(`Smoothing ${faces.length.toLocaleString()} triangles…`);
   },
   'ap-load'() {
     $('#part-file').click();
   },
-  'ap-join'(v) {
+  'ap-join'(v: string) {
     const [id, j] = v.split('|');
-    const s = project.steps.find((x) => x.id === id);
+    const s = project!.steps.find((x) => x.id === id);
     if (s) commit(() => (s.params = { ...s.params, join: j === '1' }));
   },
-  'ap-export'(id) {
-    const s = project.steps.find((x) => x.id === id);
+  'ap-export'(id: string) {
+    const s = project!.steps.find((x) => x.id === id) as Step<PartParams> | undefined;
     const m = s && partMesh(s.params.part);
     if (!m) return toast('The file of this part is missing.', 'bad');
-    let pos = [], idx = [];
-    for (const p of partPieces(m, s.params.place)) {
+    let pos: number[] = [], idx: number[] = [];
+    for (const p of partPieces(m, s!.params.place)) {
       const off = pos.length / 3;
       pos = pos.concat(Array.from(p.positions));
       for (const v of p.indices) idx.push(v + off);
     }
-    download(`${s.params.name.replace(/[\\/:*?"<>|]+/g, '-')}.stl`, encodeSTL({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, `SlotForge Anvil · ${s.params.name}`), 'model/stl');
+    download(`${s!.params.name.replace(/[\\/:*?"<>|]+/g, '-')}.stl`, encodeSTL({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, `SlotForge Anvil · ${s!.params.name}`), 'model/stl');
   },
-  async 'ap-save'(id) {
-    const s = project.steps.find((x) => x.id === id);
-    const f = s && project.parts?.[s.params.part];
+  async 'ap-save'(id: string) {
+    const s = project!.steps.find((x) => x.id === id) as Step<PartParams> | undefined;
+    const f = s && project!.parts?.[s.params.part];
     if (!f) return;
-    await changeLibrary((db) => savePart(db, { name: s.params.name, fileName: f.fileName, bytes: f.bytes, place: s.params.place })).catch((e) => toast(e.message, 'bad'));
+    await changeLibrary((db) => savePart(db, { name: s!.params.name, fileName: f.fileName, bytes: f.bytes, place: s!.params.place as Record<string, unknown> })).catch((e: Error) => toast(e.message, 'bad'));
     readLibrary(await library());
     toast(`${s.params.name} is in your library.`);
     renderPanel();
   },
-  async 'ap-lib-use'(id) {
+  async 'ap-lib-use'(id: string) {
     const db = await library();
     const row = partLib.list?.find((r) => r.id === id);
     const stl = readPartStl(db, id);
     if (!row || !stl) return toast('That part could not be read from the library.', 'bad');
     loadPart(row.stlName, row.name, stl.slice().buffer, row.data.place);
   },
-  async 'ap-lib-delete'(id) {
+  async 'ap-lib-delete'(id: string) {
     const row = partLib.list?.find((r) => r.id === id);
     if (!row || !confirm(`Remove ${row.name} from your library? Bodies that use it keep their copy.`)) return;
-    await changeLibrary((db) => deletePart(db, id)).catch((e) => toast(e.message, 'bad'));
+    await changeLibrary((db) => deletePart(db, id)).catch((e: Error) => toast(e.message, 'bad'));
     readLibrary(await library());
     renderPanel();
   },
   'win-new'() {
     ui.win.editing = null;
     ui.win.smooth = null;
-    ui.win.draft = { id: newId(), name: '', points: [], corners: [], normals: [], normal: [0, -1, 0], mirror: project.mirror, open: true };
+    ui.win.draft = { id: newId(), name: '', points: [], corners: [], normals: [], normal: [0, -1, 0], mirror: project!.mirror, open: true };
     setPointer('line');
     renderAll();
   },
@@ -5325,7 +5765,7 @@ const actions = {
     const ys = d.points.map((p) => p[1]);
     // Mirrored only when it sits on one side of the centre line.
     const oneSide = Math.min(...ys) > 1 || Math.max(...ys) < -1;
-    const w = { ...d, normal, name: windowName(normal), mirror: project.mirror && oneSide };
+    const w = { ...d, normal, name: windowName(normal), mirror: project!.mirror && oneSide };
     ui.win.draft = null;
     setPointer('look');
     setWindows([...allWindows(), w]);
@@ -5336,7 +5776,7 @@ const actions = {
     setPointer('look');
     renderAll();
   },
-  'win-edit'(id) {
+  'win-edit'(id: string) {
     ui.win.draft = null;
     ui.win.smooth = null;
     ui.win.editing = ui.win.editing === id ? null : id;
@@ -5355,7 +5795,7 @@ const actions = {
       const r = await call('trace', { opts: {} });
       ui.trace = { busy: false, found: r.found, chosen: new Set(r.found.map((w, i) => (w.likely ? i : -1)).filter((i) => i >= 0)), glass: 'inside' };
     } catch (e) {
-      ui.trace = { busy: false, found: [], chosen: new Set(), glass: 'inside', error: e.message };
+      ui.trace = { busy: false, found: [], chosen: new Set(), glass: 'inside', error: (e as Error).message };
     }
     renderAll();
   },
@@ -5367,10 +5807,10 @@ const actions = {
     const t = ui.trace;
     if (!t?.chosen.size) return;
     const gs = glassSettings();
-    const added = [];
-    const edges = [];
+    const added: CarWindow[] = [];
+    const edges: Vec3[][] = [];
     for (const i of [...t.chosen].sort((x, y) => x - y)) {
-      const w = t.found[i];
+      const w = t.found[i]!;
       let points = w.points, corners = w.corners;
       // Glass on the outside over an opening: the outline the overlap larger.
       if (w.kind === 'opening' && t.glass !== 'inside') {
@@ -5395,53 +5835,53 @@ const actions = {
     setPointer('look');
     renderAll();
   },
-  'win-state'(v) {
+  'win-state'(v: string) {
     const [id, state] = v.split('|');
     // `open` is kept too, for anything that only knows open or not (the buck).
-    setWindows(allWindows().map((w) => (w.id === id ? { ...w, state, open: state === 'open' } : w)));
+    setWindows(allWindows().map((w) => (w.id === id ? { ...w, state: state as WindowState, open: state === 'open' } : w)));
   },
-  'win-lens'(id) {
+  'win-lens'(id: string) {
     // A name Anvil gave follows: Windscreen becomes Headlight, and back.
     const auto = /^(Windscreen|Rear window|Side window|Headlight|Taillight)( d+)?$/;
     setWindows(allWindows().map((w) => (w.id === id ? { ...w, lens: !w.lens, name: auto.test(w.name) ? windowName(w.normal, !w.lens, w.id) : w.name } : w)));
   },
-  'win-mirror'(id) {
+  'win-mirror'(id: string) {
     setWindows(allWindows().map((w) => (w.id === id ? { ...w, mirror: !w.mirror } : w)));
   },
-  'win-delete'(id) {
+  'win-delete'(id: string) {
     if (ui.win.editing === id) ui.win.editing = null;
     setWindows(allWindows().filter((w) => w.id !== id));
   },
   'buck-make': () => makeBuckNow(),
   'lens-make': () => makeLensesNow(),
-  'lens-show'(v) {
+  'lens-show'(v: string) {
     lensJob.show = v;
     renderPanel();
   },
-  'lens-export'(kind) {
+  'lens-export'(kind: string) {
     const r = lensJob.result;
     if (!r || lensJob.key !== lensKey()) return;
     const m = kind === 'buck' ? r.print.plugs : r.print.lenses;
     const what = kind === 'buck' ? 'lens bucks' : 'clear parts';
-    download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(m, `SlotForge Anvil · ${what} · ${project.name}`), 'model/stl');
+    download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(m, `SlotForge Anvil · ${what} · ${project!.name}`), 'model/stl');
     toast(kind === 'buck' ? 'Lens bucks exported. Print them solid and smooth them before forming.' : 'Clear parts exported, outside up. Print them in clear resin or clear filament.');
   },
-  'buck-export'(v) {
+  'buck-export'(v: string) {
     const r = buck.result;
     if (!r) return;
     if (v === 'each' && r.windows) {
       const what = r.windows.info.plate ? 'window buck plate' : 'window bucks';
-      download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(r.windows.print, `SlotForge Anvil · ${what} · ${project.name}`), 'model/stl');
+      download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(r.windows.print, `SlotForge Anvil · ${what} · ${project!.name}`), 'model/stl');
       return toast(r.windows.info.plate ? 'Window buck plate exported. Print it solid, keep the holes open, and smooth the bucks before forming.' : 'Window bucks exported. Print them solid and smooth them before forming.');
     }
     if (!r.info) return;
-    download(fileName('stl').replace(/\.stl$/, ' buck.stl'), encodeSTL({ positions: r.positions, indices: r.indices }, `SlotForge Anvil · buck · ${project.name}`), 'model/stl');
+    download(fileName('stl').replace(/\.stl$/, ' buck.stl'), encodeSTL({ positions: r.positions, indices: r.indices }, `SlotForge Anvil · buck · ${project!.name}`), 'model/stl');
     toast('Buck exported. Print it solid and smooth it before forming.');
   },
-  'buck-mode'(v) {
+  'buck-mode'(v: string) {
     setBuckSetting('mode', v);
   },
-  'buck-marks'(v) {
+  'buck-marks'(v: string) {
     setBuckSetting('marks', v);
   },
   'buck-span'() {
@@ -5453,23 +5893,23 @@ const actions = {
   'buck-plate'() {
     setBuckSetting('plate', !buckSettings().plate);
   },
-  'post-fixed'(v) {
+  'post-fixed'(v: string) {
     postOptions().fixed = v === '1';
     refreshPosts();
   },
   'post-follow': () => refreshPosts(),
-  'tab-kind'(v) {
-    tabOptions().kind = v;
+  'tab-kind'(v: string) {
+    tabOptions().kind = v as TabsUi['kind'];
     renderPanel();
   },
-  'tab-remove'(v) {
+  'tab-remove'(v: string) {
     setTabs(currentTabs().filter((_, i) => i !== Number(v)));
   },
   'tab-clear'() {
     setTabs([]);
   },
   'tab-follow': () => refreshTabs(),
-  'post-remove'(v) {
+  'post-remove'(v: string) {
     setPosts(currentPosts().filter((_, i) => i !== Number(v)));
   },
   'post-clear'() {
@@ -5483,27 +5923,27 @@ const actions = {
     setPosts([...posts, ...add]);
   },
   'post-save-spots'() {
-    const c = project.chassis;
-    const seen = new Map();
+    const c = project!.chassis!;
+    const seen = new Map<string, ChassisPostSpot>();
     for (const p of currentPosts()) {
       const s = { along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
       seen.set(`${s.along}|${s.side}`, s);
     }
-    commit(() => (project.chassis = { ...c, posts: [...seen.values()] }), false);
+    commit(() => (project!.chassis = { ...c, posts: [...seen.values()] } as BodyChassis), false);
     toast(`${seen.size} post spot${seen.size === 1 ? '' : 's'} kept with ${c.name}. Save it to the library to use them on your next body.`);
   },
-  'pe-kind'(v) {
-    postDraft().kind = v;
+  'pe-kind'(v: string) {
+    postDraft().kind = v as PostDraft['kind'];
     renderPanel();
   },
-  async 'pe-save'(asNew) {
+  async 'pe-save'(asNew?: string | boolean) {
     const d = postDraft();
     try {
       checkPostType(d);
     } catch (e) {
-      return toast(e.message, 'bad');
+      return toast((e as Error).message, 'bad');
     }
-    const id = await changeLibrary((db) => savePostType(db, d, asNew === true ? null : d.id)).catch((e) => toast(e.message, 'bad'));
+    const id = await changeLibrary((db) => savePostType(db, d, asNew === true ? null : d.id)).catch((e: Error) => toast(e.message, 'bad'));
     if (!id) return;
     postLib.list = listPostTypes(await library());
     d.id = id;
@@ -5512,12 +5952,12 @@ const actions = {
     refreshPosts();
   },
   'pe-save-new'() {
-    actions['pe-save'](true);
+    actions['pe-save']!(true);
   },
   async 'pe-delete'() {
     const d = postDraft();
     if (!d.id || !confirm(`Remove ${d.name} from your library? Posts already on a body keep their sizes.`)) return;
-    await changeLibrary((db) => deletePostType(db, d.id)).catch((e) => toast(e.message, 'bad'));
+    await changeLibrary((db) => deletePostType(db, d.id!)).catch((e: Error) => toast(e.message, 'bad'));
     postLib.list = listPostTypes(await library());
     if (postOptions().type === d.id) postOptions().type = 'screw';
     d.id = null;
@@ -5526,35 +5966,35 @@ const actions = {
   'pe-fit'() {
     const d = postDraft();
     try {
-      const m = fitTestPiece(d, ui.postTest.wall, ui.postTest.length);
+      const m = fitTestPiece(d, ui.postTest!.wall, ui.postTest!.length);
       download(`${d.name.replace(/[\\/:*?"<>|]+/g, '-')} fit test.stl`, encodeSTL(m, `SlotForge Anvil · fit test · ${d.name}`), 'model/stl');
     } catch (e) {
-      toast(e.message, 'bad');
+      toast((e as Error).message, 'bad');
     }
   },
   'pe-loose'() {
     const d = postDraft();
     try {
-      const m = loosePost(d, ui.postTest.length);
+      const m = loosePost(d, ui.postTest!.length);
       download(`${d.name.replace(/[\\/:*?"<>|]+/g, '-')} post.stl`, encodeSTL(m, `SlotForge Anvil · post · ${d.name}`), 'model/stl');
     } catch (e) {
-      toast(e.message, 'bad');
+      toast((e as Error).message, 'bad');
     }
   },
-  'hammer-mode'(v) {
+  'hammer-mode'(v: string) {
     hammerOptions().mode = v;
     renderPanel();
   },
-  'hammer-side'(v) {
+  'hammer-side'(v: string) {
     hammerOptions().side = v;
     renderPanel();
   },
   'dolly-clear'() {
-    const steps = project.steps.filter((s) => s.type === 'hammer' && s.params.dollies?.length);
+    const steps = (project!.steps as Step<object>[] as Step<HammerOptions>[]).filter((s) => s.type === 'hammer' && s.params.dollies?.length);
     if (steps.length) commit(() => steps.forEach((s) => (s.params = { ...s.params, dollies: [] })));
   },
-  'paint-dir'(v) {
-    ui.paint.dir = v;
+  'paint-dir'(v: string) {
+    ui.paint!.dir = v;
     renderPanel();
   },
   'paint-clear'() {
@@ -5567,13 +6007,13 @@ const actions = {
     selectionChanged();
   },
   'sel-invert'() {
-    for (let i = 0; i < selection.length; i++) selection[i] ^= 1;
+    for (let i = 0; i < selection!.length; i++) selection![i] ^= 1;
     selectionChanged();
   },
   'sel-delete': deleteSelected,
   'measure-scale'() {
-    const input = document.querySelector('[data-field="measure-real"]');
-    const real = fromUnits(Number(input?.value), project.units);
+    const input = document.querySelector<HTMLInputElement>('[data-field="measure-real"]');
+    const real = fromUnits(Number(input?.value), project!.units);
     const [a, b] = ui.measure;
     if (!(real > 0) || !a || !b) return toast('Enter how long this distance should be.', 'bad');
     const factor = real / a.point.distanceTo(b.point);
@@ -5581,9 +6021,9 @@ const actions = {
     addOrUpdateStep('scale', { factor });
     toast(`Scaled the body by ×${round(factor, 4)}.`);
   },
-  'edit-step'(v) {
+  'edit-step'(v: string) {
     editor.stopPreview();
-    const step = project.steps.find((s) => s.id === v);
+    const step = project!.steps.find((s) => s.id === v);
     if (!step) return;
     ui.editStep = ui.editStep === v ? null : v;
     if (ui.editStep && step.type === 'slice') ui.slice.editingId = null;
@@ -5600,26 +6040,26 @@ const actions = {
     applyGuide();
     renderAll();
   },
-  'toggle-step'(v) {
+  'toggle-step'(v: string) {
     commit(() => {
-      const s = project.steps.find((x) => x.id === v);
+      const s = project!.steps.find((x) => x.id === v);
       if (s) s.enabled = !s.enabled;
     });
   },
-  'remove-step'(v) {
+  'remove-step'(v: string) {
     commit(() => {
-      project.steps = project.steps.filter((x) => x.id !== v);
+      project!.steps = project!.steps.filter((x) => x.id !== v);
       if (ui.editStep === v) ui.editStep = null;
     });
   },
 };
 
-function setOrient(change) {
+function setOrient(change: Partial<OrientParams>) {
   commit(() => {
     let s = orientStep();
     if (!s) {
       s = { id: newId(), type: 'orient', enabled: true, params: { front: '+x', up: '+z' } };
-      project.steps.unshift(s);
+      project!.steps.unshift(s as Step<object> as Step);
     }
     const next = { ...s.params, ...change };
     if (next.front[1] === next.up[1]) {
@@ -5633,9 +6073,9 @@ function setOrient(change) {
 }
 
 document.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-act]');
+  const el = (e.target as Element).closest<HTMLButtonElement>('[data-act]');
   if (!el || el.disabled) return;
-  const act = actions[el.dataset.act];
+  const act = actions[el.dataset.act!];
   if (!act) return;
   e.stopPropagation();
   act(el.dataset.v);
@@ -5643,9 +6083,9 @@ document.addEventListener('click', (e) => {
 
 // Fields: range sliders update as they move, number fields when changed.
 document.addEventListener('input', (e) => {
-  const f = e.target.dataset?.field;
+  const f = (e.target as HTMLInputElement).dataset?.field;
   if (!f) return;
-  const v = Number(e.target.value);
+  const v = Number((e.target as HTMLInputElement).value);
   // Sliding a glue tab: it moves in the view as you go.
   if (/^glue-(slice|cut)-pos-\d+$/.test(f)) {
     const [, owner, , i] = f.split('-');
@@ -5655,158 +6095,158 @@ document.addEventListener('input', (e) => {
   }
   if (f === 'section-at') {
     ui.section.at = v;
-    $('#section-val').textContent = fmtLen(v, project.units);
+    $('#section-val').textContent = fmtLen(v, project!.units);
     applySection();
   } else if (f === 'slice-range') {
     ui.slice.at = v;
-    const num = document.querySelector('[data-field="slice-at"]');
-    if (num) num.value = round(toUnits(v, project.units));
+    const num = document.querySelector<HTMLInputElement>('[data-field="slice-at"]');
+    if (num) num.value = round(toUnits(v, project!.units)) as unknown as string; // the field shows it as text
     applyGuide();
   } else if (f === 'floor-range') {
-    ui.floor.at = v;
-    const num = document.querySelector('[data-field="floor-at"]');
-    if (num) num.value = round(toUnits(v, project.units));
+    ui.floor!.at = v;
+    const num = document.querySelector<HTMLInputElement>('[data-field="floor-at"]');
+    if (num) num.value = round(toUnits(v, project!.units)) as unknown as string;
     floorGuide();
   } else if (f.startsWith('ch-')) {
     return;
   } else if (f === 'hammer-radius') {
     hammerOptions().radius = v;
     const el = $('#hammer-radius-val');
-    if (el) el.textContent = fmtLen(v, project.units, 1);
+    if (el) el.textContent = fmtLen(v, project!.units, 1);
   } else if (f === 'hammer-force') {
     hammerOptions().force = v;
     const el = $('#hammer-force-val');
-    if (el) el.textContent = fmtLen(v, project.units, 2);
+    if (el) el.textContent = fmtLen(v, project!.units, 2);
   } else if (f === 'smooth-radius') {
     smoothOptions().radius = v;
     const el = $('#smooth-radius-val');
-    if (el) el.textContent = fmtLen(v, project.units, 1);
+    if (el) el.textContent = fmtLen(v, project!.units, 1);
   } else if (f === 'smooth-strength') {
     smoothOptions().strength = v;
     const el = $('#smooth-strength-val');
-    if (el) el.textContent = v;
+    if (el) el.textContent = v as unknown as string;
   } else if (f === 'tape-radius') {
     tapeOptions().radius = v;
     const el = $('#tape-radius-val');
-    if (el) el.textContent = fmtLen(v * 2, project.units, 1);
+    if (el) el.textContent = fmtLen(v * 2, project!.units, 1);
   } else if (f === 'paint-radius') {
-    ui.paint.radius = v;
+    ui.paint!.radius = v;
     const el = $('#paint-radius-val');
-    if (el) el.textContent = fmtLen(v, project.units, 1);
+    if (el) el.textContent = fmtLen(v, project!.units, 1);
   } else if (f === 'scan-strength') {
-    ui.scan.strength = v;
+    ui.scan!.strength = v;
     const el = $('#scan-strength-val');
-    if (el) el.textContent = v;
+    if (el) el.textContent = v as unknown as string;
   } else if (f === 'reduce-keep-range') {
-    ui.reduce.keep = v;
+    ui.reduce!.keep = v;
     const el = $('#reduce-keep-val');
-    const edited = result.results.find((r) => r.id === ui.editStep)?.info;
-    if (el) el.textContent = `${v}% · about ${Math.round(((edited?.before ?? result.stats.triangles) * v) / 100).toLocaleString()} triangles`;
+    const edited = result!.results.find((r) => r.id === ui.editStep)?.info;
+    if (el) el.textContent = `${v}% · about ${Math.round(((edited?.before ?? result!.stats.triangles) * v) / 100).toLocaleString()} triangles`;
   } else if (f === 'brush') {
     ui.brush = v;
-    $('#brush-val').textContent = fmtLen(v, project.units, 1);
+    $('#brush-val').textContent = fmtLen(v, project!.units, 1);
   }
 });
 document.addEventListener('change', (e) => {
-  const f = e.target.dataset?.field;
+  const f = (e.target as HTMLInputElement).dataset?.field;
   if (!f) return;
-  if (f === 'lib-folder-name') return finishFolderEdit(e.target.value);
+  if (f === 'lib-folder-name') return finishFolderEdit((e.target as HTMLInputElement).value);
   if (f === 'lib-move') {
-    const { kind, id } = e.target.dataset;
+    const { kind, id } = (e.target as HTMLInputElement).dataset;
     ui.libMove = null;
-    return libraryChange((db) => moveToFolder(db, kind, id, e.target.value));
+    return libraryChange((db) => moveToFolder(db, kind as ItemKind, id!, (e.target as HTMLInputElement).value));
   }
-  if (f.startsWith('ch-')) return setChassisField(f.slice(3), e.target.value);
+  if (f.startsWith('ch-')) return setChassisField(f.slice(3), (e.target as HTMLInputElement).value);
   if (f.startsWith('ap-')) {
-    const [, id, key] = f.split('-');
-    const s = project.steps.find((x) => x.id === id);
+    const [, id, key] = f.split('-') as [string, string, string];
+    const s = project!.steps.find((x) => x.id === id) as Step<PartParams> | undefined;
     if (!s) return;
     let v;
-    if (key === 'pair') v = e.target.checked;
+    if (key === 'pair') v = (e.target as HTMLInputElement).checked;
     else {
-      v = Number(e.target.value);
+      v = Number((e.target as HTMLInputElement).value);
       if (!Number.isFinite(v) || (key === 'scale' && !(v > 0))) return renderPanel();
-      if (['x', 'y', 'z'].includes(key)) v = fromUnits(v, project.units) + (key === 'x' ? result.stats.bounds.min[0] : 0);
+      if (['x', 'y', 'z'].includes(key)) v = fromUnits(v, project!.units) + (key === 'x' ? result!.stats.bounds.min[0] : 0);
       v = round(v, 4);
     }
     commit(() => (s.params = { ...s.params, place: { ...s.params.place, [key]: v } }));
     return;
   }
   if (f === 'win-depth') {
-    const v = fromUnits(Number(e.target.value), project.units);
+    const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
     const step = windowsStep();
     if (step && v > 0) commit(() => (step.params = { ...step.params, depth: round(v, 3) }));
     return;
   }
-  if (f === 'wg-glass') return setWindowGlass(e.target.dataset.win, { glass: e.target.value });
+  if (f === 'wg-glass') return setWindowGlass((e.target as HTMLInputElement).dataset.win, { glass: (e.target as HTMLInputElement).value });
   if (f === 'tr-pick' && ui.trace) {
-    const i = Number(e.target.dataset.i);
-    if (e.target.checked) ui.trace.chosen.add(i);
+    const i = Number((e.target as HTMLInputElement).dataset.i);
+    if ((e.target as HTMLInputElement).checked) ui.trace.chosen.add(i);
     else ui.trace.chosen.delete(i);
     return renderAll();
   }
   if (f === 'tr-glass' && ui.trace) {
-    ui.trace.glass = e.target.value;
+    ui.trace.glass = (e.target as HTMLInputElement).value;
     return;
   }
   if (f === 'wg-depth' || f === 'wg-thick') {
-    const raw = e.target.value.trim();
-    const v = fromUnits(Number(raw), project.units);
-    if (f === 'wg-thick' && raw === '') return setWindowGlass(e.target.dataset.win, { thick: undefined });
+    const raw = (e.target as HTMLInputElement).value.trim();
+    const v = fromUnits(Number(raw), project!.units);
+    if (f === 'wg-thick' && raw === '') return setWindowGlass((e.target as HTMLInputElement).dataset.win, { thick: undefined });
     if (!Number.isFinite(v) || v < 0 || (f === 'wg-thick' && v === 0)) return renderPanel();
-    return setWindowGlass(e.target.dataset.win, { [f === 'wg-depth' ? 'depth' : 'thick']: round(v, 3) });
+    return setWindowGlass((e.target as HTMLInputElement).dataset.win, { [f === 'wg-depth' ? 'depth' : 'thick']: round(v, 3) });
   }
   if (f === 'win-glass-thick' || f === 'win-overlap' || f === 'win-min-wall') {
-    const v = fromUnits(Number(e.target.value), project.units);
+    const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
     if (!(v > 0)) return renderPanel();
     return setGlassSetting({ 'win-glass-thick': 'glassThick', 'win-overlap': 'overlap', 'win-min-wall': 'minWall' }[f], round(v, 3));
   }
   if (f === 'win-pane' || f === 'win-recess') {
-    const v = fromUnits(Number(e.target.value), project.units);
+    const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
     const step = windowsStep();
     if (step && v > 0) commit(() => (step.params = { ...step.params, [f === 'win-pane' ? 'pane' : 'recess']: round(v, 3) }));
     return;
   }
   if (f === 'cp-include') {
     const skip = new Set(lensSettings().skip ?? []);
-    if (e.target.checked) skip.delete(e.target.dataset.win);
-    else skip.add(e.target.dataset.win);
+    if ((e.target as HTMLInputElement).checked) skip.delete((e.target as HTMLInputElement).dataset.win!);
+    else skip.add((e.target as HTMLInputElement).dataset.win!);
     return setLensSetting('skip', [...skip]);
   }
   if (f.startsWith('ln-')) {
     const key = f.slice(3);
-    const raw = Number(e.target.value);
-    const v = key === 'draft' ? raw : fromUnits(raw, project.units);
+    const raw = Number((e.target as HTMLInputElement).value);
+    const v = key === 'draft' ? raw : fromUnits(raw, project!.units);
     if (!Number.isFinite(v) || v < 0 || (key === 'wall' && v === 0)) return renderPanel();
     return setLensSetting(key, round(v, 3));
   }
   if (f.startsWith('bk-')) {
     const key = f.slice(3);
-    const raw = Number(e.target.value);
-    const v = key === 'draft' ? raw : fromUnits(raw, project.units);
+    const raw = Number((e.target as HTMLInputElement).value);
+    const v = key === 'draft' ? raw : fromUnits(raw, project!.units);
     if (!Number.isFinite(v) || (v < 0 && !key.startsWith('trim') && !key.startsWith('cabin'))) return renderPanel();
     return setBuckSetting(key, round(v, 3));
   }
   if (f === 'post-type') {
-    postOptions().type = e.target.value;
+    postOptions().type = (e.target as HTMLInputElement).value;
     return refreshPosts();
   }
   if (f === 'pe-from') {
-    const t = postTypeById(e.target.value);
+    const t = postTypeById((e.target as HTMLInputElement).value);
     ui.postDraft = { ...typeSizes(t), id: t.builtin ? null : t.id, name: t.builtin ? `My ${t.name}` : t.name };
     return renderPanel();
   }
   if (f === 'pe-name') {
-    postDraft().name = e.target.value.trim() || 'My post';
+    postDraft().name = (e.target as HTMLInputElement).value.trim() || 'My post';
     return;
   }
   if (f.startsWith('pe-') || f.startsWith('pt-') || ['post-length', 'post-float', 'post-base'].includes(f)) {
-    const v = fromUnits(Number(e.target.value), project.units);
+    const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
     if (!Number.isFinite(v) || v < 0) return renderPanel();
-    if (f.startsWith('pe-')) postDraft()[f.slice(3)] = v;
+    if (f.startsWith('pe-')) (postDraft() as object as Record<string, unknown>)[f.slice(3)] = v;
     else if (f.startsWith('pt-')) {
       postDraft();
-      if (v > 0) ui.postTest[f.slice(3)] = v;
+      if (v > 0) ui.postTest![f.slice(3)] = v;
     } else {
       const o = postOptions();
       if (f === 'post-length' && v > 0) o.length = v;
@@ -5817,13 +6257,13 @@ document.addEventListener('change', (e) => {
     return renderPanel();
   }
   if (f.startsWith('st-') || f.startsWith('ar-')) {
-    const v = Number(e.target.value);
+    const v = Number((e.target as HTMLInputElement).value);
     if (!Number.isFinite(v)) return;
-    (f.startsWith('st-') ? stretchOptions() : archOptions())[f.slice(3)] = fromUnits(v, project.units);
+    ((f.startsWith('st-') ? stretchOptions() : archOptions()) as object as Record<string, unknown>)[f.slice(3)] = fromUnits(v, project!.units);
     return renderPanel();
   }
-  const v = Number(e.target.value);
-  const u = project?.units;
+  const v = Number((e.target as HTMLInputElement).value);
+  const u = project?.units as Units; // every field below is on a panel, so there is a project
   if (f === 'scale-from') ui.scale.from = v;
   else if (f === 'scale-to') ui.scale.to = v;
   else if (f === 'scale-factor') ui.scale.factor = v;
@@ -5837,10 +6277,10 @@ document.addEventListener('change', (e) => {
     ui.slice.at = fromUnits(v, u);
     applyGuide();
   } else if (f === 'floor-at') {
-    ui.floor.at = fromUnits(v, u);
+    ui.floor!.at = fromUnits(v, u);
     return renderPanel();
   } else if (f === 'floor-blend') {
-    if (v > 0) ui.floor.blend = fromUnits(v, u);
+    if (v > 0) ui.floor!.blend = fromUnits(v, u);
     return renderPanel();
   } else if (f === 'hollow-wall') {
     if (v > 0) hollowOptions().wall = snapWall(fromUnits(v, u));
@@ -5849,38 +6289,38 @@ document.addEventListener('change', (e) => {
     if (v > 0) hollowOptions().top = snapWall(fromUnits(v, u));
     return renderPanel();
   } else if (f === 'paint-wall') {
-    if (v > 0) ui.paint.wall = snapWall(fromUnits(v, u));
+    if (v > 0) ui.paint!.wall = snapWall(fromUnits(v, u));
     return renderPanel();
   } else if (f === 'material') {
-    commit(() => (project.print = { ...project.print, material: e.target.value }), false);
+    commit(() => (project!.print = { ...project!.print, material: (e.target as HTMLInputElement).value }), false);
     return;
   } else if (f === 'nozzle') {
-    if (v > 0) commit(() => (project.print = { ...project.print, nozzle: v }), false);
+    if (v > 0) commit(() => (project!.print = { ...project!.print, nozzle: v }), false);
     ui.hollow = null;
     return;
   } else if (f.startsWith('fix-')) {
-    fixOptions()[f.slice(4)] = e.target.checked;
+    fixOptions()[f.slice(4)] = (e.target as HTMLInputElement).checked;
     return;
   } else if (f === 'reduce-keep') {
-    ui.reduce.keep = Math.min(95, Math.max(5, v));
+    ui.reduce!.keep = Math.min(95, Math.max(5, v));
     return renderPanel();
   } else if (f === 'scan-tol') {
-    if (v > 0) ui.scan.tolerance = round(fromUnits(v, u), 4);
+    if (v > 0) ui.scan!.tolerance = round(fromUnits(v, u), 4);
     return;
   } else if (f === 'scan-rim') {
-    if (v > 0) ui.scan.rim = round(fromUnits(v, u), 4);
+    if (v > 0) ui.scan!.rim = round(fromUnits(v, u), 4);
     return;
   } else if (f === 'scan-edges') {
-    ui.scan.edges = e.target.checked;
+    ui.scan!.edges = (e.target as HTMLInputElement).checked;
     return renderPanel();
   } else if (f === 'reduce-tol') {
-    if (v > 0) ui.reduce.tolerance = fromUnits(v, u);
+    if (v > 0) ui.reduce!.tolerance = fromUnits(v, u);
     return renderPanel();
   } else if (f === 'orient-turn' || f === 'orient-tilt' || f === 'orient-lean') {
     if (Number.isFinite(v) && Math.abs(v) <= 180) setOrient({ [f.slice(7)]: v });
     return;
   } else if (f === 'slice-cap') {
-    ui.slice.cap = e.target.checked;
+    ui.slice.cap = (e.target as HTMLInputElement).checked;
     return;
   } else if (f === 'slice-gap') {
     if (v >= 0) ui.slice.gap = fromUnits(v, u);
@@ -5892,52 +6332,52 @@ document.addEventListener('change', (e) => {
     return applyGuide();
   } else if (f.startsWith('var-')) {
     const [, i, key, id] = f.split('-');
-    const vs = structuredClone(project.variants ?? []);
+    const vs = structuredClone(project!.variants ?? []);
     const v = vs[Number(i)];
     if (!v) return;
-    if (key === 'name') v.name = e.target.value.trim() || v.name;
+    if (key === 'name') v.name = (e.target as HTMLInputElement).value.trim() || v.name;
     else if (key === 'from' || key === 'to') {
-      const n = parseFloat(e.target.value);
+      const n = parseFloat((e.target as HTMLInputElement).value);
       v[key] = n > 0 ? n : null;
     } else if (key === 'off') {
       const off = new Set(v.off ?? []);
-      if (e.target.checked) off.add(id);
+      if ((e.target as HTMLInputElement).checked) off.add(id);
       else off.delete(id);
       v.off = [...off];
     }
-    commit(() => (project.variants = vs), false);
+    commit(() => (project!.variants = vs), false);
     return;
   } else if (f.startsWith('lt-')) {
     const o = lightOptions();
     const key = f.slice(3);
-    const v = fromUnits(parseFloat(e.target.value), project.units);
+    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (!Number.isFinite(v) || v < 0 || (v === 0 && key !== 'clearance')) return;
-    o[key] = v;
+    (o as object as Record<string, unknown>)[key] = v;
     if (key === 'd' || key === 'length') o.size = 'own';
     return renderPanel();
   } else if (f.startsWith('in-')) {
     const o = interiorOptions();
     ui.interiorTouched = true;
     const key = f.slice(3);
-    if (key === 'driver' || key === 'wheel') o[key] = e.target.checked;
+    if (key === 'driver' || key === 'wheel') o[key] = (e.target as HTMLInputElement).checked;
     else {
-      const raw = parseFloat(e.target.value);
+      const raw = parseFloat((e.target as HTMLInputElement).value);
       if (!Number.isFinite(raw)) return;
-      const nose = result.stats.bounds.min[0];
+      const nose = result!.stats.bounds.min[0];
       if (key === 'seat') o.seat = Math.min(1, Math.max(0, raw / 100));
-      else if (key === 'x0' || key === 'x1') o[key] = round(nose + fromUnits(raw, project.units), 3);
+      else if (key === 'x0' || key === 'x1') o[key] = round(nose + fromUnits(raw, project!.units), 3);
       else {
-        const v = fromUnits(raw, project.units);
+        const v = fromUnits(raw, project!.units);
         if (key !== 'z' && !(v > 0) && !(key === 'gap' && v === 0)) return;
-        o[key] = v;
+        (o as object as Record<string, unknown>)[key] = v;
       }
     }
     return renderPanel();
   } else if (f.startsWith('pl-')) {
     const o = lineOptions();
-    if (f === 'pl-sel') o.onlySel = e.target.checked;
+    if (f === 'pl-sel') o.onlySel = (e.target as HTMLInputElement).checked;
     else {
-      const v = fromUnits(parseFloat(e.target.value), project.units);
+      const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
       if (!(v > 0)) return;
       if (f === 'pl-depth') o.depth = v;
       if (f === 'pl-width') o.radius = v / 2;
@@ -5946,13 +6386,13 @@ document.addEventListener('change', (e) => {
     return renderPanel();
   } else if (f.startsWith('tx-')) {
     const o = textOptions();
-    if (f === 'tx-value') o.value = e.target.value;
-    else if (f === 'tx-font') o.font = e.target.value;
+    if (f === 'tx-value') o.value = (e.target as HTMLInputElement).value;
+    else if (f === 'tx-font') o.font = (e.target as HTMLInputElement).value;
     else if (f === 'tx-angle') {
-      const v = Number(e.target.value);
+      const v = Number((e.target as HTMLInputElement).value);
       if (Number.isFinite(v)) o.angle = v;
     } else {
-      const v = fromUnits(parseFloat(e.target.value), project.units);
+      const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
       if (!(v > 0)) return;
       if (f === 'tx-height') o.height = v;
       if (f === 'tx-depth') o.depth = v;
@@ -5961,52 +6401,52 @@ document.addEventListener('change', (e) => {
   } else if (f.startsWith('glue-')) {
     const [, owner, key, i] = f.split('-');
     if (key === 'on') {
-      setGlue(owner, e.target.checked ? { on: owner === 'slice' ? 'below' : 'body', ...GLUE_DEFAULTS, count: 4, tabs: spreadTabs(4).map((t) => (owner === 'cut' ? { ...t, k: ui.cutoff.active } : t)) } : null);
+      setGlue(owner, (e.target as HTMLInputElement).checked ? { on: owner === 'slice' ? 'below' : 'body', ...GLUE_DEFAULTS, count: 4, tabs: spreadTabs(4).map((t) => (owner === 'cut' ? { ...t, k: ui.cutoff.active } : t)) } : null);
       return renderPanel();
     }
     const g = glueOf(owner);
     if (!g) return;
     if (key === 'pos') {
-      g.tabs[Number(i)].s = Number(e.target.value) / 1000;
+      g.tabs[Number(i)].s = Number((e.target as HTMLInputElement).value) / 1000;
       return renderPanel();
     }
-    const v = key === 'count' ? Number(e.target.value) : fromUnits(parseFloat(e.target.value), project.units);
+    const v = key === 'count' ? Number((e.target as HTMLInputElement).value) : fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (!Number.isFinite(v) || v < 0 || (v === 0 && key !== 'clearance')) return;
-    g[key] = v;
+    (g as object as Record<string, unknown>)[key!] = v;
     return renderPanel();
   } else if (f.startsWith('cut-pin-')) {
-    const v = fromUnits(parseFloat(e.target.value), project.units);
+    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     const key = f.slice(8);
     if (!ui.cutoff.split || !Number.isFinite(v) || v < 0 || (v === 0 && key !== 'clearance' && key !== 'gap')) return;
-    ui.cutoff.split[key] = v;
+    (ui.cutoff.split as object as Record<string, unknown>)[key] = v;
     return;
   } else if (f === 'sym-at') {
-    const v = fromUnits(parseFloat(e.target.value), project.units);
+    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (Number.isFinite(v)) symOptions().at = v;
     return applyGuide();
   } else if (f.startsWith('tb-')) {
     const o = tabOptions();
-    const v = fromUnits(parseFloat(e.target.value), project.units);
+    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (!Number.isFinite(v)) return;
     if (f === 'tb-edge') o.edge = v;
     else if (f === 'tb-catch') o.catchZ = v;
     else {
       const [, kind, key] = f.split('-');
       if (v < 0 || (v === 0 && key !== 'rib' && key !== 'hole' && key !== 'gap')) return;
-      o[kind][key] = v;
+      (o[kind as keyof TabSizes] as object as Record<string, unknown>)[key!] = v;
     }
     // Tabs already placed follow the new sizes.
     return refreshTabs();
   } else if (f === 'solid-flat') {
-    ui.solid.flat = e.target.checked;
+    ui.solid!.flat = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
   } else if (f === 'solid-bottom') {
-    const v = fromUnits(parseFloat(e.target.value), project.units);
-    if (Number.isFinite(v)) ui.solid.bottom = v;
+    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
+    if (Number.isFinite(v)) ui.solid!.bottom = v;
     return applyGuide();
   } else if (f === 'cut-mirror' || f === 'cut-open') {
-    ui.cutoff[f === 'cut-mirror' ? 'mirror' : 'open'] = e.target.checked;
+    ui.cutoff[f === 'cut-mirror' ? 'mirror' : 'open'] = (e.target as HTMLInputElement).checked;
     renderPanel();
     return applyGuide();
   } else if (f === 'slice-tilt') {
@@ -6014,17 +6454,17 @@ document.addEventListener('change', (e) => {
     renderPanel();
     return applyGuide();
   } else if (f === 'smooth-edges') {
-    smoothOptions().keepEdges = e.target.checked;
+    smoothOptions().keepEdges = (e.target as HTMLInputElement).checked;
     return;
-  } else if (f === 'front-only') ui.frontOnly[ui.pointer] = e.target.checked;
+  } else if (f === 'front-only') ui.frontOnly[ui.pointer] = (e.target as HTMLInputElement).checked;
   else return;
   if (f.startsWith('scale') || f === 'slice-at') renderPanel();
 });
 
 // Pointing at a part or an opening in a list shows it on the car.
 document.addEventListener('mouseover', (e) => {
-  const partRow = e.target.closest?.('[data-part]');
-  const loopRow = e.target.closest?.('[data-loop]');
+  const partRow = (e.target as Element).closest?.<HTMLElement>('[data-part]');
+  const loopRow = (e.target as Element).closest?.<HTMLElement>('[data-loop]');
   if (partRow) {
     const c = lookups.check.value;
     if (!c || lookups.check.token !== buildToken) return;
@@ -6038,74 +6478,75 @@ document.addEventListener('mouseover', (e) => {
   }
 });
 document.addEventListener('mouseout', (e) => {
-  if (e.target.closest?.('[data-part]') && !e.relatedTarget?.closest?.('[data-part]')) viewport.paintSelection(selection);
-  if (e.target.closest?.('[data-loop]') && !e.relatedTarget?.closest?.('[data-loop]')) {
+  if ((e.target as Element).closest?.('[data-part]') && !(e.relatedTarget as Element | null)?.closest?.('[data-part]')) viewport.paintSelection(selection);
+  if ((e.target as Element).closest?.('[data-loop]') && !(e.relatedTarget as Element | null)?.closest?.('[data-loop]')) {
     hoverLoop = null;
     drawOpenings(ui.panel === 'openings' && !ui.editStep);
   }
 });
 
 // Put a chassis (from the library or a file) on this body.
-function useChassis(data, stlBytes, stlName) {
+function useChassis(data: Chassis, stlBytes: Uint8Array | ArrayBuffer | null, stlName?: string | null) {
   commit(() => {
     const c = { ...data };
     // Keep the axles where the arches are, if the chassis's own position is off this body.
     const a = lookups.arches.token === buildToken ? lookups.arches.value : null;
-    if (a?.arches.length) c.frontX = round(a.arches[0].x, 2);
+    if (a?.arches.length) c.frontX = round(a.arches[0]!.x, 2);
     if (stlBytes) {
       c.stl = { fileName: stlName ?? data.stl?.fileName ?? 'chassis.stl', flip: !!data.stl?.flip, along: data.stl?.along ?? 0, height: data.stl?.height ?? 0.5 };
-      project.chassisMesh = { fileName: c.stl.fileName, bytes: stlBytes.buffer ? stlBytes.buffer.slice(stlBytes.byteOffset, stlBytes.byteOffset + stlBytes.byteLength) : stlBytes };
+      // A Uint8Array from the library (copied out of its buffer), or a file's ArrayBuffer.
+      project!.chassisMesh = { fileName: c.stl.fileName, bytes: ((stlBytes as Uint8Array).buffer ? (stlBytes as Uint8Array).buffer.slice((stlBytes as Uint8Array).byteOffset, (stlBytes as Uint8Array).byteOffset + (stlBytes as Uint8Array).byteLength) : stlBytes) as ArrayBuffer };
     } else {
       delete c.stl;
-      project.chassisMesh = null;
+      project!.chassisMesh = null;
     }
-    project.chassis = c;
+    project!.chassis = c;
   }, false);
   ui.look.chassis = true;
   drawGhost();
 }
 
 $('#chassis-file').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
+  const file = (e.target as HTMLInputElement).files![0];
+  (e.target as HTMLInputElement).value = '';
   if (!file) return;
   try {
     const { chassis, stl } = decodeChassisFile(await file.text());
     useChassis(chassis, stl, chassis.stl?.fileName);
     const id = await libraryChange((db) => saveChassis(db, chassis, stl), `${chassis.name} added to your library.`);
-    if (id) commit(() => (project.chassis = { ...project.chassis, libId: id }), false);
+    if (id) commit(() => (project!.chassis = { ...project!.chassis!, libId: id }), false);
   } catch (err) {
-    toast(err.message, 'bad');
+    toast((err as Error).message, 'bad');
   }
 });
 
 $('#chassis-stl').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
+  const file = (e.target as HTMLInputElement).files![0];
+  (e.target as HTMLInputElement).value = '';
   if (!file) return;
   try {
     const bytes = await file.arrayBuffer();
     readSTLMesh(bytes); // refuse a broken file before keeping it
     commit(() => {
-      if (!project.chassis) project.chassis = suggestChassis(lookups.arches.value);
-      project.chassis = { ...project.chassis, stl: { fileName: file.name, flip: false, along: 0, height: 0.5 } };
-      project.chassisMesh = { fileName: file.name, bytes };
+      if (!project!.chassis) project!.chassis = suggestChassis(lookups.arches.value!);
+      project!.chassis = { ...project!.chassis!, stl: { fileName: file.name, flip: false, along: 0, height: 0.5 } };
+      project!.chassisMesh = { fileName: file.name, bytes };
       // Parts kept from before are fitted to this chassis afresh.
-      if (project.chassis.parts?.length) project.chassis = { ...project.chassis, parts: project.chassis.parts.map((p) => fitChassisPart(p)) };
+      if (project!.chassis!.parts?.length) project!.chassis = { ...project!.chassis!, parts: project!.chassis!.parts!.map((p) => fitChassisPart(p)) };
     }, false);
     ui.look.chassis = true;
     drawGhost();
     toast('Chassis STL loaded. If it faces the wrong way, use "Turn it around".');
   } catch (err) {
-    toast(`That chassis file could not be read: ${err.message}`, 'bad');
+    toast(`That chassis file could not be read: ${(err as Error).message}`, 'bad');
   }
 });
 
 $('#chassis-part-file').addEventListener('change', async (e) => {
-  const files = [...e.target.files];
-  e.target.value = '';
+  const files = [...(e.target as HTMLInputElement).files!];
+  (e.target as HTMLInputElement).value = '';
   if (!files.length || !chassisBase()) return;
-  const added = [];
+  const added: ChassisPart[] = [];
   for (const file of files) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -6113,11 +6554,11 @@ $('#chassis-part-file').addEventListener('change', async (e) => {
       const name = file.name.replace(/\.stl$/i, '');
       added.push(fitChassisPart({ id: newId(), name, fileName: file.name, stl: bytesBase64(bytes), on: true, mount: /post|pillar|mount|body/i.test(name) }));
     } catch (err) {
-      toast(`${file.name} could not be read: ${err.message}`, 'bad');
+      toast(`${file.name} could not be read: ${(err as Error).message}`, 'bad');
     }
   }
   if (!added.length) return;
-  commit(() => (project.chassis = { ...project.chassis, parts: [...(project.chassis.parts ?? []), ...added] }), false);
+  commit(() => (project!.chassis = { ...project!.chassis!, parts: [...(project!.chassis!.parts ?? []), ...added] }), false);
   const loose = added.filter((p) => !p.fit).length;
   toast(
     loose
@@ -6128,27 +6569,27 @@ $('#chassis-part-file').addEventListener('change', async (e) => {
 });
 
 $('#name').addEventListener('change', (e) => {
-  const name = e.target.value.trim() || 'Body';
-  if (name !== project.name) commit(() => (project.name = name), false);
+  const name = (e.target as HTMLInputElement).value.trim() || 'Body';
+  if (name !== project!.name) commit(() => (project!.name = name), false);
 });
 $('#name').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') e.target.blur();
+  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
 });
 
 $('#part-file').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
+  const file = (e.target as HTMLInputElement).files![0];
+  (e.target as HTMLInputElement).value = '';
   if (!file || !project) return;
   try {
     await loadPart(file.name, file.name.replace(/\.stl$/i, ''), await file.arrayBuffer());
   } catch (err) {
-    toast(err.message, 'bad');
+    toast((err as Error).message, 'bad');
   }
 });
 
 $('#file').addEventListener('change', (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
+  const file = (e.target as HTMLInputElement).files![0];
+  (e.target as HTMLInputElement).value = '';
   if (file) openFile(file);
 });
 
@@ -6171,7 +6612,7 @@ window.addEventListener('drop', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName as string);
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (e.key === 'F1') return e.preventDefault(), help.windowOpen || help.toggleDrawer(helpHere());
@@ -6204,7 +6645,7 @@ document.addEventListener('keydown', (e) => {
 
 // ------------------------------------------------------------ messages
 
-function toast(text, kind = '') {
+function toast(text: string, kind = '') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = text;
@@ -6220,10 +6661,10 @@ let themeState = loadTheme();
 function syncTheme() {
   applyThemeState(themeState);
   for (const b of document.querySelectorAll('[data-act^="theme-"]'))
-    b.setAttribute('aria-pressed', String(b.dataset.act === 'theme-' + themeState.theme));
+    b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.act === 'theme-' + themeState.theme));
   viewport.retheme();
 }
-function chooseTheme(theme) {
+function chooseTheme(theme: ThemeKey) {
   themeState = { ...themeState, theme };
   saveTheme(themeState);
   syncTheme();
@@ -6242,7 +6683,7 @@ actions['theme-dark'] = () => chooseTheme('dark');
 
 // Settings (desktop app): Updates, the shared SlotForge update card (update-ui.js).
 // The update window itself opens by itself when a newer version is published.
-let settingsBox = null;
+let settingsBox: HTMLDialogElement | null = null;
 function settingsDialog() {
   if (settingsBox) return settingsBox;
   settingsBox = document.createElement('dialog');
@@ -6250,9 +6691,9 @@ function settingsDialog() {
   settingsBox.setAttribute('aria-labelledby', 'settings-title');
   settingsBox.innerHTML = `<div class="dialog-heading"><div><p class="help-crumb">SlotForge Anvil</p><h2 id="settings-title">Settings</h2></div>
     <button type="button" class="btn quiet" aria-label="Close">✕</button></div><div class="settings-body"></div>`;
-  settingsBox.querySelector('.btn.quiet').onclick = () => settingsBox.close();
-  settingsBox.querySelector('.settings-body').append(updatesHolder);
-  if (libraryOnDisk) settingsBox.querySelector('.settings-body').append(librarySettings);
+  settingsBox.querySelector<HTMLButtonElement>('.btn.quiet')!.onclick = () => settingsBox!.close();
+  settingsBox.querySelector('.settings-body')!.append(updatesHolder);
+  if (libraryOnDisk) settingsBox.querySelector('.settings-body')!.append(librarySettings);
   library()
     .then(() => renderLibrarySettings())
     .catch(() => {});
@@ -6265,7 +6706,7 @@ librarySettings.className = 'update-card ss-section';
 function renderLibrarySettings() {
   if (!libraryOnDisk) return;
   const f = libraryFolders() ?? { main: null, extra: [] };
-  const row = (name, desc, controls) => `<div class="ss-row"><div class="ss-t"><b>${name}</b>${desc ? `<span class="ss-desc">${desc}</span>` : ''}</div><div class="ss-ctl">${controls}</div></div>`;
+  const row = (name: string, desc: string, controls: string) => `<div class="ss-row"><div class="ss-t"><b>${name}</b>${desc ? `<span class="ss-desc">${desc}</span>` : ''}</div><div class="ss-ctl">${controls}</div></div>`;
   const extra = f.extra
     .map((d) => row(esc(rootLabel(d)), esc(d), `<button type="button" class="btn ghost" data-act="lib-disk" data-v="show|${esc(d)}">Show</button><button type="button" class="btn ghost" data-act="lib-disk" data-v="forget|${esc(d)}">Remove</button>`))
     .join('');
@@ -6292,7 +6733,7 @@ window.addEventListener('focus', () => {
 
 const updatesHolder = document.createElement('div');
 updatesHolder.className = 'st-updates';
-globalThis.UpdateUI?.start({
+(globalThis as { UpdateUI?: UpdateUIApi }).UpdateUI?.start({
   settings: updatesHolder,
   say: (message, bad) => toast(message, bad ? 'bad' : ''),
   appName: 'Anvil',
@@ -6307,6 +6748,6 @@ if (devOpen) {
   // Development only: open a test model by URL (see vite.config.js).
   fetch(devOpen)
     .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(Error(`Could not fetch ${devOpen}`))))
-    .then((b) => openFile(new File([b], decodeURIComponent(devOpen.split('/').pop()))))
-    .catch((e) => toast(e.message, 'bad'));
+    .then((b) => openFile(new File([b], decodeURIComponent(devOpen.split('/').pop()!))))
+    .catch((e: Error) => toast(e.message, 'bad'));
 } else showHome();
