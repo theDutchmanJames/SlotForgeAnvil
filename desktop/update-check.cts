@@ -106,6 +106,7 @@ function whatsNew(body: unknown): ReleaseNote[] {
 }
 
 /** Keeps only well-formed, short notes (also for notes read back from the settings file). */
+// untrusted: from GitHub or the settings file, checked here.
 function clean(notes: any): ReleaseNote[] {
   if (!Array.isArray(notes)) return [];
   const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
@@ -120,6 +121,7 @@ function clean(notes: any): ReleaseNote[] {
 }
 
 /** The release's downloads for this version: a safe name, a size and (when GitHub has one) a SHA-256. */
+// untrusted: GitHub's list, checked here.
 function assets(list: any, version: string, prefix = PREFIX): ReleaseAsset[] {
   if (!Array.isArray(list)) return [];
   const named = new RegExp(`^${prefix}-${version.replace(/\./g, '\\.')}-[A-Za-z0-9_-]+\\.[A-Za-z0-9.]+$`);
@@ -132,6 +134,7 @@ function assets(list: any, version: string, prefix = PREFIX): ReleaseAsset[] {
 }
 
 /** Validates GitHub's "latest release" answer and keeps only what the app shows. */
+// untrusted: GitHub's answer, checked here.
 function release(json: any, prefix = PREFIX): Release {
   if (!json || typeof json !== 'object') throw fault('GitHub sent an unexpected answer.', 'BAD_RESPONSE');
   if (json.draft || json.prerelease) throw fault('GitHub sent an unpublished release.', 'BAD_RESPONSE');
@@ -239,7 +242,7 @@ class UpdateCheck {
   }
 
   load() {
-    let saved: any = null;
+    let saved: any = null; // untrusted: the settings file, checked below
     try {
       saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
     } catch {

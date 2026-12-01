@@ -52,6 +52,7 @@
       "!desktop/smoke.cts",
       "!desktop/make-icons.cts",
       "!desktop/build-preload.cts",
+      "!desktop/preload.cts",
       "desktop/preload.cjs",
       "desktop/build/icon.*",
       "dist/index.html",

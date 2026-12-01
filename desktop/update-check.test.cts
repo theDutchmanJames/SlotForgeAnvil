@@ -8,6 +8,7 @@ const U = require('./update-check.cts');
 type TestContext = import('node:test').TestContext;
 
 // A request the fake fetch saw (init: the options update-check passed to fetch).
+// untrusted: the fake fetch's options and answers stand in for fetch's and GitHub's.
 type FetchCall = { url: string; init: any };
 
 const HOME = 'https://github.com/theDutchmanJames/SlotForgeCircuit';
@@ -46,9 +47,9 @@ function fixture(
     edition = { platform: 'win32', arch: 'x64' },
   }: {
     current?: string;
-    reply?: (url?: string, init?: any) => any;
+    reply?: (url?: string, init?: any) => any; // untrusted: stands in for GitHub's answers
     automatic?: boolean;
-    edition?: Record<string, any>;
+    edition?: Record<string, unknown>;
   } = {}
 ) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'circuit-update-'));

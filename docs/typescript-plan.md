@@ -1,6 +1,6 @@
 # TypeScript
 
-Anvil moves from JavaScript to TypeScript in phases, like Livery, Circuit, Telemetry and Decals. The app keeps
+Anvil moved from JavaScript to TypeScript in phases (all done), like Livery, Circuit, Telemetry and Decals. The app keeps
 working, and `npm test` and `npm run test:desktop` pass, after every batch. Each batch is committed locally.
 
 The end state: TypeScript 7.0.2 (exact). `"strict": true` in every config, with nothing switched off, plus
@@ -19,7 +19,8 @@ The end state: TypeScript 7.0.2 (exact). `"strict": true` in every config, with 
   `desktop/preload.cjs` from `desktop/preload.cts` (generated, not in git).
 - **Tests and scripts** (`tests/*.cts`, `desktop/*.test.cts`, `desktop/smoke.cts`, `desktop/make-icons.cts`):
   run by Node 24 directly. They load the page modules with
-  `require('../src/….ts') as typeof import('../src/….ts')`, so they see the real types.
+  `const { x }: typeof import('../src/….ts') = require('../src/….ts')`, so they see the real types
+  (their own helpers export a module type, such as `ShapesModule`, as Circuit's do).
 - **Class fields** that are only types are written `declare x: T;`, so no field set to `undefined` appears
   at run time.
 
@@ -27,10 +28,11 @@ The end state: TypeScript 7.0.2 (exact). `"strict": true` in every config, with 
 
 | Config                 | Checks                                              |
 | ---------------------- | --------------------------------------------------- |
+| `tsconfig.base.json`   | shared: strict mode, the four extra checks, erasable syntax only |
 | `tsconfig.json`        | the page: `src/**/*.ts` (not the worker)            |
 | `tsconfig.worker.json` | the geometry worker and the modules it loads        |
-| `tsconfig.desktop.json`| `desktop/*.cts` (main, preload, update check, library folders); writes the preload |
-| `tsconfig.tools.json`  | the tests and scripts                               |
+| `tsconfig.desktop.json`| `desktop/*.cts` (main, preload, update check, library folders) |
+| `tsconfig.tools.json`  | the tests, the start-up check, the scripts and `vite.config.ts` |
 
 `npm run typecheck` runs all four.
 
@@ -46,6 +48,21 @@ The end state: TypeScript 7.0.2 (exact). `"strict": true` in every config, with 
 | 6     | The tests and scripts to `.cts`, checked by `tsconfig.tools.json`                                  |
 | 7     | No `@ts-nocheck` and no `allowJs` left; the JavaScript that stays is listed below with its reason  |
 
+Every phase is done: `npm run typecheck` reports 0 errors. Each typed file was checked with
+`node scripts/same-code.cts <file>`, which strips the types and compares what is left with the JavaScript
+it came from: only types, casts and non-null assertions were added, apart from a few unused names that
+`noUnusedLocals` / `noUnusedParameters` flag (removed, or renamed with a leading `_`), none with a side effect.
+
+Shared shapes: `src/geometry/types.ts` (Vec2, Vec3, Mesh), `src/project.ts` (Project, Step), the
+geometry modules' own params and results, `src/geometry/engine-messages.ts` (page and worker), and
+`src/desktop-bridge.ts` (`window.slotforgeDesktop`). `any` is used only for untrusted input (project,
+chassis and settings files, what is kept on the device, GitHub's answers, the page's requests to the
+desktop side, a step's params), each with an `untrusted:` comment.
+
 ## JavaScript that stays
 
-Filled in at the end of phase 7.
+- `tests/editor-browser.mjs`: an optional browser test run by hand. It needs `playwright-core`, which
+  Anvil does not install (it is not added without asking), so it cannot be type-checked. It moves to
+  `.cts` if that package is added.
+- Generated, not in git: `desktop/preload.cjs` (from `preload.cts`, by `npm run build`) and the build in
+  `dist/`.

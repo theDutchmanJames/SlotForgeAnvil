@@ -2,7 +2,7 @@
 
 ## Run it
 
-Needs Node.js 22 or newer (the release builds use Node.js 24). Install once; this also fetches the Electron desktop runtime:
+Needs Node.js 24 or newer: it runs Anvil's TypeScript directly. Install once; this also fetches the Electron desktop runtime:
 
 ```
 npm install
@@ -11,7 +11,8 @@ npm install
 - `npm start` builds the page and opens the Anvil window.
 - `npm run dev` serves the page in a browser while you work on the code (http://127.0.0.1:5180 with the project's launch settings, or the address Vite prints).
 - `npm test` runs the unit tests, including the update check's.
-- `npm run test:desktop` starts the built desktop app twice on a throwaway data folder and checks that it opens with its top bar, menus, 3D view and update check.
+- `npm run typecheck` checks every TypeScript file (see `docs/typescript-plan.md`); it reports 0 errors.
+- `npm run test:desktop` starts the built desktop app twice on a throwaway data folder and checks that it opens on Home with its top bar, menus, 3D view, update check and library, and that nothing outside the app (a browser, folder, file or dialog) was opened.
 
 ## Downloads and builds
 
@@ -37,7 +38,7 @@ Release notes need a `## What's new` section with `- **Title:** text` lines: the
 
 Updates work as in the other SlotForge apps: `desktop/update-check.cts` and `src/update-ui.ts` work as Circuit's (the same code, typed). An installed or portable copy asks GitHub for the newest release a few seconds after it starts; a development copy only checks when asked in Settings.
 
-The Light / Dark theme is `src/app-theme.js`, also from Foundry. It is saved under the shared SlotForge key, so the apps on one computer follow the same choice.
+The Light / Dark theme is `src/app-theme.ts`, also from Foundry. It is saved under the shared SlotForge key, so the apps on one computer follow the same choice.
 
 ## Test models
 
