@@ -425,7 +425,9 @@ class UpdateCheck {
   /** The release page: built from the repository and the validated version tag only. */
   releaseUrl() {
     if (!this.status().latest) throw fault('There is no newer version to download.');
-    return pageUrl(this.repo!, this.state.latest!.tag); // a release is only kept with a repository
+    // A release saved earlier, with no usable repository now: no address to send anyone to.
+    if (!this.repo) throw fault(this.unavailable!, 'NO_REPOSITORY');
+    return pageUrl(this.repo, this.state.latest!.tag);
   }
 
   setDownload(next: Download) {
@@ -444,7 +446,8 @@ class UpdateCheck {
     const file = s.latest?.file;
     if (!file) throw fault(`There is no download for this copy of ${this.app} in the newest release.`, 'NO_FILE');
     if (!this.downloads) throw fault(`${this.app} does not know where to save downloads.`, 'NO_FOLDER');
-    const repo = this.repo!; // a release is only kept with a repository
+    if (!this.repo) throw fault(this.unavailable!, 'NO_REPOSITORY');
+    const repo = this.repo;
     const target = path.join(this.downloads, file.name);
     const part = target + '.part';
     const controller = new AbortController();

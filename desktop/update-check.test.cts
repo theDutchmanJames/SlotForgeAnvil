@@ -99,6 +99,30 @@ test('finds a newer release and asks GitHub only for the latest release', async 
   assert.equal(f.make().status().latest.version, '1.7.0');
 });
 
+test('a remembered release gives no links when the homepage is no usable repository', async t => {
+  const f = fixture(t);
+  await f.u.check();
+  // The same profile, opened by a copy whose package.json homepage is not a GitHub repository.
+  const other = new U.UpdateCheck({
+    profile: f.profile,
+    current: '1.6.0',
+    homepage: 'https://example.com/x/y',
+    edition: { platform: 'win32', arch: 'x64' },
+    downloads: path.join(f.profile, 'Downloads'),
+    now: () => f.clock.now,
+    fetch: async () => {
+      throw Error('no request expected');
+    },
+  });
+  assert.equal(other.status().latest.version, '1.7.0', 'the remembered release is still shown');
+  assert.throws(
+    () => other.releaseUrl(),
+    (e: Error & { code?: string }) => e.code === 'NO_REPOSITORY'
+  );
+  await assert.rejects(other.startDownload(), (e: Error & { code?: string }) => e.code === 'NO_REPOSITORY');
+  assert.equal(other.status().download.state, 'idle', 'no download was started');
+});
+
 test('same or older release: up to date, no notice', async t => {
   for (const tag of ['v1.6.0', 'v1.5.9']) {
     const f = fixture(t, { reply: () => answer(latest(tag)) });
