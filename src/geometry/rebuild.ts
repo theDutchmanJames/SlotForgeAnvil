@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Rebuild: a broken or overlapping model made again as one clean, closed
 // surface. Nothing of the old triangles is kept: Anvil works out what space
 // the model fills on a fine grid, wraps a new surface round that, puts the new
@@ -10,12 +9,37 @@
 // that pass through it. A grid point is inside when most guesses say so.
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import type { HitPointInfo } from 'three-mesh-bvh';
 import { bounds } from './bounds.ts';
+import type { Bounds } from './bounds.ts';
 import { applyReduce } from './reduce.ts';
 import { pairEdges, partsOf } from './topology.ts';
+import type { Mesh } from './types.ts';
+
+/** The grid: origin o, points per axis n, spacing h. */
+export interface RebuildGrid {
+  o: number[];
+  n: number[];
+  h: number;
+}
+export type RebuildDetail = 'coarse' | 'normal' | 'fine';
+/** params: the grid size in mm. */
+export interface RebuildParams {
+  cell: number;
+}
+/** What a rebuild did: the grid size, triangles made before thinning out, triangles kept, specks dropped. */
+export interface RebuildInfo {
+  cell: number;
+  made: number;
+  triangles: number;
+  specks: number;
+}
+export interface RebuildResult extends Mesh {
+  info: RebuildInfo;
+}
 
 // The grid: points o + i·h, padded so the surface never touches the edge.
-export function rebuildGrid(b, h) {
+export function rebuildGrid(b: Bounds, h: number): RebuildGrid {
   const pad = 2;
   const o = b.min.map((v) => v - pad * h);
   const n = b.size.map((s) => Math.ceil(s / h) + 2 * pad + 1);
@@ -23,16 +47,15 @@ export function rebuildGrid(b, h) {
 }
 
 // Grid size for a detail level: a share of the model's diagonal.
-export const REBUILD_DETAIL = { coarse: 220, normal: 340, fine: 500 };
-export const rebuildCell = (b, detail = 'normal') => Math.hypot(...b.size) / (REBUILD_DETAIL[detail] ?? REBUILD_DETAIL.normal);
+export const REBUILD_DETAIL: Record<RebuildDetail, number> = { coarse: 220, normal: 340, fine: 500 };
+export const rebuildCell = (b: Bounds, detail: string = 'normal') => Math.hypot(...b.size) / ((REBUILD_DETAIL as Partial<Record<string, number>>)[detail] ?? REBUILD_DETAIL.normal);
 
 // params: { cell } the grid size in mm (from the detail level, kept in the step).
-export function applyRebuild(mesh, { cell }) {
+export function applyRebuild(mesh: Mesh, { cell }: RebuildParams): RebuildResult {
   if (!(cell > 0)) throw Error('Choose a detail level.');
   const b = bounds(mesh.positions);
   const grid = rebuildGrid(b, cell);
   const votes = insideVotes(mesh, grid);
-  const [nx, ny, nz] = grid.n;
   // Inside: most of the six guesses agree.
   const s = votes;
   let inside = 0;
@@ -59,13 +82,13 @@ export function applyRebuild(mesh, { cell }) {
 // triangles) or two opposite corners of the cell (a pinch). Such cells are
 // filled in (the space only grows, so this ends). SPLIT[mask] says which
 // corner patterns do that.
-const CELL_EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+const CELL_EDGES: [number, number][] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
 const SPLIT = (() => {
-  const groups = (mask, want) => {
+  const groups = (mask: number, want: number) => {
     const root = [0, 1, 2, 3, 4, 5, 6, 7];
-    const find = (a) => (root[a] === a ? a : (root[a] = find(root[a])));
+    const find = (a: number): number => (root[a] === a ? a : (root[a] = find(root[a])));
     for (const [a, b] of CELL_EDGES) if (((mask >> a) & 1) === want && ((mask >> b) & 1) === want) root[find(a)] = find(b);
-    const set = new Set();
+    const set = new Set<number>();
     for (let k = 0; k < 8; k++) if (((mask >> k) & 1) === want) set.add(find(k));
     return set.size;
   };
@@ -74,7 +97,7 @@ const SPLIT = (() => {
   return t;
 })();
 
-function wellComposed(s, [nx, ny, nz]) {
+function wellComposed(s: Uint8Array, [nx, ny, nz]: number[]): void {
   const sx = 1, sy = nx, sz = nx * ny;
   const offs = [0, sx, sy, sx + sy, sz, sx + sz, sy + sz, sx + sy + sz];
   for (let round = 0; round < 30; round++) {
@@ -96,16 +119,16 @@ function wellComposed(s, [nx, ny, nz]) {
 // One new corner in every grid cell the surface passes through, in the middle
 // of where it crosses the cell's edges; four of them round every grid edge
 // that goes from inside to outside make a square of the new surface.
-function surfaceNets(s, { o, n: [nx, ny, nz], h }) {
-  const pos = [], idx = [];
+function surfaceNets(s: Uint8Array, { o, n: [nx, ny, nz], h }: RebuildGrid): Mesh {
+  const pos: number[] = [], idx: number[] = [];
   const cx = nx - 1, cy = ny - 1;
   let prev = new Int32Array(cx * cy).fill(-1), cur = new Int32Array(cx * cy).fill(-1);
-  const at = (x, y, z) => s[x + nx * (y + ny * z)];
-  const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
-  const corner = (k) => [k & 1, (k >> 1) & 1, (k >> 2) & 1];
-  const quad = (a, b, c, d) => {
+  const at = (x: number, y: number, z: number) => s[x + nx * (y + ny * z)];
+  const EDGES: [number, number][] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+  const corner = (k: number) => [k & 1, (k >> 1) & 1, (k >> 2) & 1];
+  const quad = (a: number, b: number, c: number, d: number) => {
     // Split along the shorter diagonal.
-    const dist = (u, v) => (pos[u * 3] - pos[v * 3]) ** 2 + (pos[u * 3 + 1] - pos[v * 3 + 1]) ** 2 + (pos[u * 3 + 2] - pos[v * 3 + 2]) ** 2;
+    const dist = (u: number, v: number) => (pos[u * 3] - pos[v * 3]) ** 2 + (pos[u * 3 + 1] - pos[v * 3 + 1]) ** 2 + (pos[u * 3 + 2] - pos[v * 3 + 2]) ** 2;
     if (dist(a, c) <= dist(b, d)) idx.push(a, b, c, a, c, d);
     else idx.push(a, b, d, b, c, d);
   };
@@ -163,12 +186,12 @@ function surfaceNets(s, { o, n: [nx, ny, nz], h }) {
 
 // Each new corner moves to the nearest point of the old surface, when that is
 // within a grid cell: the detail comes back, the grid steps go.
-function snapTo(out, mesh, h) {
+function snapTo(out: Mesh, mesh: Mesh, h: number): void {
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(mesh.positions, 3));
   geo.setIndex(new BufferAttribute(Uint32Array.from(mesh.indices), 1));
   const bvh = new MeshBVH(geo);
-  const p = new Vector3(), target = {};
+  const p = new Vector3(), target = {} as HitPointInfo;
   const P = out.positions;
   for (let v = 0; v < P.length; v += 3) {
     const hit = bvh.closestPointToPoint(p.set(P[v], P[v + 1], P[v + 2]), target, 0, h * 1.2);
@@ -179,14 +202,14 @@ function snapTo(out, mesh, h) {
   }
 }
 
-function dropSpecks(mesh) {
+function dropSpecks(mesh: Mesh): Mesh & { specks: number } {
   const { twins } = pairEdges(mesh.indices, mesh.positions.length / 3, mesh.positions);
   const { part, sizes } = partsOf(mesh.indices.length / 3, twins);
   const big = Math.max(...sizes);
   const keepPart = sizes.map((n) => n >= Math.max(24, big * 0.002));
   const specks = keepPart.filter((k) => !k).length;
   if (!specks) return { ...mesh, specks };
-  const keep = [];
+  const keep: number[] = [];
   for (let f = 0; f < part.length; f++) if (keepPart[part[f]]) keep.push(mesh.indices[f * 3], mesh.indices[f * 3 + 1], mesh.indices[f * 3 + 2]);
   // Corners no triangle uses any more go too.
   const map = new Int32Array(mesh.positions.length / 3).fill(-1);
@@ -198,7 +221,7 @@ function dropSpecks(mesh) {
 }
 
 // How many of the six guesses say inside, per grid point (0..6).
-export function insideVotes(mesh, grid) {
+export function insideVotes(mesh: Mesh, grid: RebuildGrid): Uint8Array {
   const { o, n, h } = grid;
   const P = mesh.positions, T = mesh.indices;
   const total = n[0] * n[1] * n[2];
@@ -213,7 +236,7 @@ export function insideVotes(mesh, grid) {
     const lines = nb * nc;
     const count = new Int32Array(lines + 1);
     // Two passes over the triangles: count the hits per ray, then store them.
-    const visit = (store, at, sign) => {
+    const visit = (store: boolean, at?: Float64Array, sign?: Int8Array) => {
       for (let f = 0; f < T.length; f += 3) {
         const i0 = T[f] * 3, i1 = T[f + 1] * 3, i2 = T[f + 2] * 3;
         const ab = P[i0 + b], ac = P[i0 + c], bb = P[i1 + b], bc = P[i1 + c], cb = P[i2 + b], cc = P[i2 + c];
@@ -238,9 +261,9 @@ export function insideVotes(mesh, grid) {
             if (!store) count[line + 1]++;
             else {
               const slot = fill[line]++;
-              at[slot] = (w0 * P[i0 + a] + w1 * P[i1 + a] + w2 * P[i2 + a]) / na;
+              at![slot] = (w0 * P[i0 + a] + w1 * P[i1 + a] + w2 * P[i2 + a]) / na;
               // Walking along +a: a face looking back (-a) is a way in.
-              sign[slot] = na > 0 ? 1 : -1;
+              sign![slot] = na > 0 ? 1 : -1;
             }
           }
         }
@@ -254,7 +277,7 @@ export function insideVotes(mesh, grid) {
     const fill = count.slice(0, lines);
     visit(true, at, sign);
     // Walk each ray: the winding before each grid point (from -a), and after it (from +a).
-    const order = [];
+    const order: number[] = [];
     for (let l = 0; l < lines; l++) {
       const s = count[l], e = count[l + 1];
       const j = l % nb, k = (l - j) / nb;

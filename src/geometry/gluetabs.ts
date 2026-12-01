@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Glue tabs: small strips on the inside of the wall at a cut, fused to one
 // piece and sticking out past the cut, so the other piece's wall slides over
 // them when the two are glued back together. They line the pieces up and give
@@ -9,31 +8,84 @@
 import { Vector2 } from 'three';
 import { rayCaster } from './rays.ts';
 import { boundaryLoops, pairEdges } from './topology.ts';
+import type { Mesh, Vec3 } from './types.ts';
 
-export const GLUE_DEFAULTS = { width: 6, reach: 4, thick: 0.8, clearance: 0.15 };
+/** A tab's shape in mm: width along the edge, reach past the cut, strip thickness, and the gap to the other wall. */
+export interface GlueShape {
+  width: number;
+  reach: number;
+  thick: number;
+  clearance: number;
+}
+/** A cut: c a point on the plane, n its normal from this piece to the other, u and v along the plane. */
+export interface CutFrame {
+  c: readonly number[];
+  n: readonly number[];
+  u: readonly number[];
+  v: readonly number[];
+}
+/** A tab, at s (0..1) along all of the cut's inside edge. */
+export interface GlueTab {
+  s: number;
+}
+/** A run of the inside edge, in the plane's (u, v): its points, the side away from the wall per edge and per point. */
+export interface EdgeRun {
+  pts: Vector2[];
+  ms: Vector2[];
+  len: number;
+  closed: boolean;
+  normals: Vector2[];
+}
+/** A run while it is being found: the point normals come last. */
+type RunDraft = Omit<EdgeRun, 'normals'> & { normals?: Vector2[] };
+/** The inside edge of a cut, and the way from the plane's (u, v) back to the model's space. */
+export interface InsideEdge {
+  runs: EdgeRun[];
+  total: number;
+  to3: (p: Vector2) => Vec3;
+  dir3: (m: Vector2) => Vec3;
+}
+/** A point along a run, and which way is the hollow there. */
+interface Sample {
+  p: Vector2;
+  m: Vector2;
+}
+/** A closed block of a tab, as plain lists. */
+export interface TabBlock {
+  positions: number[];
+  indices: number[];
+}
+export interface GlueTabsResult {
+  pieces: TabBlock[];
+  placed: { at: Vec3; s: number }[];
+  warnings: string[];
+  edge: InsideEdge;
+}
+
+export const GLUE_DEFAULTS: GlueShape = { width: 6, reach: 4, thick: 0.8, clearance: 0.15 };
 
 // How far the tab runs back into its own piece, and into its wall.
 const ANCHOR = 3, EMBED = 0.4;
 
-const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const dot3 = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 // The inside edge of the cut: where the wall's cut faces the hollow of the
 // body, as runs of points along it. piece: this piece, cut and still open at
 // the plane. model: the whole model before the cut (to tell inside from out).
-export function insideEdges(piece, model, frame) {
+export function insideEdges(piece: Mesh, model: Mesh, frame: CutFrame): InsideEdge {
   const P = piece.positions;
   const { c, n, u, v } = frame;
   const tol = 1e-4 * Math.max(1, Math.hypot(...c)) + 1e-5;
-  const on = (i) => Math.abs((P[i * 3] - c[0]) * n[0] + (P[i * 3 + 1] - c[1]) * n[1] + (P[i * 3 + 2] - c[2]) * n[2]) < tol;
+  const on = (i: number) => Math.abs((P[i * 3] - c[0]) * n[0] + (P[i * 3 + 1] - c[1]) * n[1] + (P[i * 3 + 2] - c[2]) * n[2]) < tol;
   const { twins } = pairEdges(piece.indices, P.length / 3, P);
   const loops = boundaryLoops(piece.indices, twins).filter((l) => l.every(on));
-  const flat = (i) => {
+  const flat = (i: number) => {
     const r = [P[i * 3] - c[0], P[i * 3 + 1] - c[1], P[i * 3 + 2] - c[2]];
     return new Vector2(dot3(r, u), dot3(r, v));
   };
   const polys = loops.map((l) => l.map(flat));
   // Inside the wall's cut (an odd number of outlines round the point)?
-  const material = (p) => {
+  const material = (p: Vector2) => {
     let odd = false;
     for (const ring of polys)
       for (let a = 0, b = ring.length - 1; a < ring.length; b = a++)
@@ -41,9 +93,9 @@ export function insideEdges(piece, model, frame) {
     return odd;
   };
   const cast = rayCaster(model.positions, model.indices);
-  const to3 = (p) => [c[0] + p.x * u[0] + p.y * v[0], c[1] + p.x * u[1] + p.y * v[1], c[2] + p.x * u[2] + p.y * v[2]];
-  const dir3 = (m) => [m.x * u[0] + m.y * v[0], m.x * u[1] + m.y * v[1], m.x * u[2] + m.y * v[2]];
-  const runs = [];
+  const to3 = (p: Vector2): Vec3 => [c[0] + p.x * u[0] + p.y * v[0], c[1] + p.x * u[1] + p.y * v[1], c[2] + p.x * u[2] + p.y * v[2]];
+  const dir3 = (m: Vector2): Vec3 => [m.x * u[0] + m.y * v[0], m.x * u[1] + m.y * v[1], m.x * u[2] + m.y * v[2]];
+  const runs: RunDraft[] = [];
   for (const ring of polys) {
     const N = ring.length;
     // Each edge: the side away from the wall, and whether that is the hollow.
@@ -71,7 +123,7 @@ export function insideEdges(piece, model, frame) {
     // Runs of inside edges, started just after an outside one (if any).
     const start = Math.max(0, edges.findIndex((e) => !e.inside));
     const all = edges.every((e) => e.inside);
-    let cur = null;
+    let cur: RunDraft | null = null;
     for (let s = 0; s < N; s++) {
       const i = (start + s) % N;
       const e = edges[i];
@@ -95,11 +147,11 @@ export function insideEdges(piece, model, frame) {
       return s.lengthSq() > 1e-12 ? s.normalize() : b.clone();
     });
   }
-  return { runs: runs.filter((r) => r.len > 1e-6), total: runs.reduce((s, r) => s + r.len, 0), to3, dir3 };
+  return { runs: runs.filter((r) => r.len > 1e-6) as EdgeRun[], total: runs.reduce((s, r) => s + r.len, 0), to3, dir3 };
 }
 
 // A point along a run, `at` from its start: where, and which way is the hollow.
-function along(run, at) {
+function along(run: EdgeRun, at: number): Sample {
   let s = 0;
   for (let i = 0; i + 1 < run.pts.length; i++) {
     const a = run.pts[i], b = run.pts[i + 1];
@@ -116,8 +168,8 @@ function along(run, at) {
 
 // A closed block swept along a path: at each sample point p with hollow
 // direction m, the rectangle [m0, m1] (out from the wall) × [n0, n1] (along n).
-function sweep(samples, [m0, m1], [n0, n1], edge, n) {
-  const pos = [], idx = [];
+function sweep(samples: Sample[], [m0, m1]: number[], [n0, n1]: number[], edge: InsideEdge, n: readonly number[]): TabBlock {
+  const pos: number[] = [], idx: number[] = [];
   for (const { p, m } of samples) {
     const base = edge.to3(p), dm = edge.dir3(m);
     for (const [a, b] of [[m0, n0], [m1, n0], [m1, n1], [m0, n1]]) pos.push(...[0, 1, 2].map((k) => base[k] + dm[k] * a + n[k] * b));
@@ -144,11 +196,11 @@ function sweep(samples, [m0, m1], [n0, n1], edge, n) {
 // Tabs at positions s (0..1 along all of the cut's inside edge). Each tab is
 // two closed blocks: one fused into this piece's wall, and the strip that
 // sticks out past the cut, a clearance away from where the other wall goes.
-export function glueTabs(piece, model, frame, tabs, shape = {}) {
+export function glueTabs(piece: Mesh, model: Mesh, frame: CutFrame, tabs: readonly GlueTab[], shape: Partial<GlueShape> = {}): GlueTabsResult {
   const o = { ...GLUE_DEFAULTS, ...shape };
   const edge = insideEdges(piece, model, frame);
-  const warnings = [];
-  const pieces = [], placed = [];
+  const warnings: string[] = [];
+  const pieces: TabBlock[] = [], placed: GlueTabsResult['placed'] = [];
   if (!tabs.length) return { pieces, placed, warnings, edge };
   if (!edge.runs.length) {
     warnings.push('No inside edge on this cut for glue tabs: they go on the inside of a hollow body.');
@@ -171,7 +223,7 @@ export function glueTabs(piece, model, frame, tabs, shape = {}) {
     // Keep the tab on its run (a closed run may wrap round).
     if (!run.closed) at = Math.min(Math.max(at, w / 2), run.len - w / 2);
     const steps = Math.max(2, Math.ceil(w / 0.4));
-    const samples = [];
+    const samples: Sample[] = [];
     for (let k = 0; k <= steps; k++) {
       let a = at - w / 2 + (w * k) / steps;
       if (run.closed) a = ((a % run.len) + run.len) % run.len;
@@ -188,4 +240,4 @@ export function glueTabs(piece, model, frame, tabs, shape = {}) {
 }
 
 // n tabs spread evenly along the inside edge.
-export const spreadTabs = (n) => Array.from({ length: n }, (_, i) => ({ s: Math.round(((i + 0.5) / n) * 1e4) / 1e4 }));
+export const spreadTabs = (n: number): GlueTab[] => Array.from({ length: n }, (_, i) => ({ s: Math.round(((i + 0.5) / n) * 1e4) / 1e4 }));
