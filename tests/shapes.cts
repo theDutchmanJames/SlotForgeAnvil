@@ -1,21 +1,22 @@
 'use strict';
-﻿// Test shapes shared by several test files.
+// Test shapes shared by several test files.
+import type { Mesh, Vec3 } from '../src/geometry/types.ts';
 const { applyFloor, applyHollow }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 
-function box(sx, sy, sz, n = 8) {
-  const pos = [], idx = [], key = new Map();
-  const vert = (x, y, z) => {
+function box(sx: number, sy: number, sz: number, n = 8): Mesh {
+  const pos: number[] = [], idx: number[] = [], key = new Map<string, number>();
+  const vert = (x: number, y: number, z: number) => {
     const k = `${x},${y},${z}`;
     if (!key.has(k)) {
       key.set(k, pos.length / 3);
       pos.push(x, y, z);
     }
-    return key.get(k);
+    return key.get(k)!;
   };
-  const face = (o, u, v) => {
+  const face = (o: Vec3, u: Vec3, v: Vec3) => {
     for (let j = 0; j < n; j++)
       for (let i = 0; i < n; i++) {
-        const p = (a, b) => vert(...o.map((x, k) => x + (u[k] * a) / n + (v[k] * b) / n));
+        const p = (a: number, b: number) => vert(...(o.map((x, k) => x + (u[k] * a) / n + (v[k] * b) / n) as Vec3));
         const a = p(i, j), b = p(i + 1, j), c = p(i + 1, j + 1), d = p(i, j + 1);
         idx.push(a, b, c, a, c, d);
       }
