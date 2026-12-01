@@ -252,7 +252,7 @@ const methods = {
     if (!current) throw Error('No model is built yet.');
     solidView ??= solidPreview(current);
     const v = solidView;
-    return v.faces ? { value: { ...v, faces: copy(v.faces) }, transfer: (x: { faces: Uint8Array }) => [x.faces.buffer] } : { value: v };
+    return v.faces ? { value: { ...v, faces: copy(v.faces) }, transfer: (x: { faces: Uint8Array }) => [x.faces.buffer] } : v;
   },
   openings() {
     if (!current) throw Error('No model is built yet.');
