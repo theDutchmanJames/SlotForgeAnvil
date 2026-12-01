@@ -5,46 +5,11 @@
 // Settings → Updates shows the versions, has Check now and turns the check at start off.
 // The browser edition has no update check, so this does nothing there.
 
-/** What the desktop side reports (status() in desktop/update-check.cjs). */
-export interface UpdateStatus {
-  enabled: boolean;
-  automatic: boolean;
-  current: string;
-  kind: 'setup' | 'portable' | 'mac' | 'appimage' | 'deb' | null;
-  kindLabel: string | null;
-  latest: {
-    version: string;
-    publishedAt: number | null;
-    notes: { title?: string; text: string }[];
-    file: { name: string; size: number } | null;
-  } | null;
-  upToDate: boolean;
-  notify: boolean;
-  lastCheck: number | null;
-  lastError: string | null;
-  checking: boolean;
-  download: {
-    state: 'idle' | 'downloading' | 'done' | 'failed';
-    name?: string;
-    received?: number;
-    total?: number;
-    error?: string | null;
-  };
-}
-/** An answer from the desktop app: { ok, value } or { error }. */
-export interface DesktopAnswer<T> {
-  ok?: boolean;
-  value: T;
-  error?: string;
-}
-/** The desktop bridge, window.slotforgeDesktop (desktop/preload.cjs); not there in the browser edition. */
-export interface SlotforgeDesktop {
-  desktop: true;
-  platform: string;
-  updateCheck(action: string, payload?: unknown): Promise<DesktopAnswer<UpdateStatus> | undefined>;
-  onUpdateChange(callback: () => void): void;
-  library(action: string, payload?: unknown): Promise<DesktopAnswer<unknown> | undefined>;
-}
+import type { BridgeAnswer, DesktopBridge, UpdateStatus } from './desktop-bridge.ts';
+export type { UpdateStatus };
+/** An answer from the desktop app, and the desktop bridge (src/desktop-bridge.ts). */
+export type DesktopAnswer<T> = BridgeAnswer<T>;
+export type SlotforgeDesktop = DesktopBridge;
 /** UpdateUI.start's options. */
 export interface UpdateUIStartOptions {
   settings?: HTMLElement; // Settings: where the Updates card goes
