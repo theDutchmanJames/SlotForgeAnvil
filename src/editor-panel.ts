@@ -1,26 +1,68 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Panels for Body shaping, Feature layout, step names and notes, and the
 // build sheet. main.js hands in what they need through `api`; nothing here
 // changes the project except through api.commit, so undo always works.
 import { arrangeFeatures, layoutItems, shapeSteps, stepMetadata, stepName, supportsLayout } from './editor-operations.ts';
+import type { FeatureItem } from './editor-operations.ts';
 import { buildSheet, escapeHTML as esc } from './build-sheet.ts';
 import { fromUnits, toUnits, snapshot } from './project.ts';
+import type { BuildResult } from './build-sheet.ts';
+import type { BodyShapeParams } from './geometry/bodyshape.ts';
+import type { Project, Step } from './project.ts';
 
-const round = (v, d = 3) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : v);
+/** What main.ts hands the editor tools. */
+export interface EditorToolsApi {
+  /** The open project, or null on Home. */
+  project(): Project | null;
+  /** The last build, or null while there is none. */
+  result(): BuildResult | null;
+  /** The step being changed, if any. */
+  editing(): Step | undefined;
+  busy(): boolean;
+  /** Make a change as one undo; rebuildAfter false: no rebuild needed. */
+  commit(change: () => unknown, rebuildAfter?: boolean): void;
+  render(): void;
+  renderSteps(): void;
+  selectStep(id: string): unknown;
+  /** The panel's heading. */
+  head(title: string, text: string): string;
+  /** A folding section of the panel. */
+  S(id: string, title: string, summary: string, body: string, options?: { open?: boolean }): string;
+  /** The panel's How it works section. */
+  about(...notes: string[]): string;
+  icon(id: string): string;
+  /** Build these steps without keeping them. */
+  preview(steps: Step[]): Promise<BuildResult>;
+  showPreview(result: BuildResult): void;
+  /** Show the committed build again. */
+  restoreView(): unknown;
+  download(html: string): void;
+  error(message: string): void;
+}
+/** Feature layout's fields as typed. item: 'all' or an index. */
+interface LayoutFields {
+  step: string;
+  item: string;
+  x: number;
+  y: number;
+  z: number;
+  count: number;
+}
 
-export function createEditorTools(api) {
+const round = (v: number, d = 3) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : v);
+
+export function createEditorTools(api: EditorToolsApi) {
   // shape: the shaping fields being typed (mm and %), for the step in shapeKey.
   // generation: bumped whenever a preview stops; a late preview reply then knows it is stale.
-  let shape = null,
-    shapeKey = null,
+  let shape: BodyShapeParams | null = null,
+    shapeKey: string | null = null,
     generation = 0,
     previewing = false;
-  let layout = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1 };
+  let layout: LayoutFields = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1 };
   let search = '';
 
-  const field = (key, label, value, unit = '') =>
+  const field = (key: string, label: string, value: unknown, unit = '') =>
     `<span class="fx">${label}<span class="num"><input type="number" step="any" data-editor="${key}" value="${esc(value)}" aria-label="${esc(label)}">${unit ? `<small>${esc(unit)}</small>` : ''}</span></span>`;
-  const status = (text) => {
+  const status = (text: string) => {
     const el = document.querySelector('#editor-preview-status');
     if (el) el.textContent = text;
   };
@@ -37,24 +79,24 @@ export function createEditorTools(api) {
     stopPreview();
     shape = shapeKey = null;
     search = '';
-    const input = document.querySelector('[data-editor="search"]');
+    const input = document.querySelector<HTMLInputElement>('[data-editor="search"]');
     if (input) input.value = '';
     layout = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1 };
   }
 
-  function shapePanel(editing) {
-    const p = api.project(),
+  function shapePanel(editing?: Step | null) {
+    const p = api.project()!,
       r = api.result(),
       key = editing?.id ?? 'new',
       u = p.units;
     if (!r) return `${api.head('Body shaping', 'Waiting for the model…')}`;
     if (!shape || key !== shapeKey) {
       const b = r.stats.bounds;
-      shape = editing ? { ...editing.params } : { from: round(b.min[0]), to: round(b.max[0]), blend: round(Math.max(0.05, b.size[0] * 0.15)), base: round(b.min[2]), front: 0, rear: 0, height: 0 };
+      shape = editing ? ({ ...editing.params } as unknown as BodyShapeParams) : { from: round(b.min[0]), to: round(b.max[0]), blend: round(Math.max(0.05, b.size[0] * 0.15)), base: round(b.min[2]), front: 0, rear: 0, height: 0 };
       shapeKey = key;
     }
-    const len = (k, label) => field(`shape-${k}`, label, round(toUnits(shape[k], u), u === 'in' ? 4 : 2), u);
-    const pct = (k, label) => field(`shape-${k}`, label, shape[k], '%');
+    const len = (k: keyof BodyShapeParams, label: string) => field(`shape-${k}`, label, round(toUnits(shape![k], u), u === 'in' ? 4 : 2), u);
+    const pct = (k: keyof BodyShapeParams, label: string) => field(`shape-${k}`, label, shape![k], '%');
     // The fields change without drawing the panel again, so the folded lines carry no values.
     return `${api.head(editing ? 'Change body shaping' : 'Body shaping', 'Taper or widen a stretch of the body, and raise or lower it above a chosen height.')}
     ${api.S('region', 'Region', '', `<div class="g2">${len('from', 'Starts at X')}${len('to', 'Ends at X')}${len('blend', 'Blend at each end')}</div><div class="hint">X runs from the nose back. Both ends fade smoothly to no change.</div>`)}
@@ -69,7 +111,7 @@ export function createEditorTools(api) {
   }
 
   function layoutPanel() {
-    const p = api.project(),
+    const p = api.project()!,
       steps = p.steps.filter(supportsLayout),
       u = p.units;
     if (!steps.some((s) => s.id === layout.step)) {
@@ -81,8 +123,8 @@ export function createEditorTools(api) {
     if (layout.item !== 'all' && Number(layout.item) >= items.length) layout.item = 'all';
     const head = api.head('Feature layout', 'Move posts, lights, windows, text or an added part by an exact amount, or repeat them in a row.');
     if (!step) return `${head}<div class="hint">Place posts, lights, windows, text or an added part first.</div>`;
-    const len = (k, label) => field(`layout-${k}`, label, round(toUnits(layout[k], u), u === 'in' ? 4 : 2), u);
-    const itemName = (item, i) => item.name || item.label || (step.type === 'addpart' ? stepName(step) : `${stepName(step)} ${i + 1}`);
+    const len = (k: 'x' | 'y' | 'z', label: string) => field(`layout-${k}`, label, round(toUnits(layout[k], u), u === 'in' ? 4 : 2), u);
+    const itemName = (item: FeatureItem, i: number) => item.name || item.label || (step.type === 'addpart' ? stepName(step) : `${stepName(step)} ${i + 1}`);
     const what = `<div class="f">Placement step<select class="num" style="width:100%" data-editor="layout-step">${steps.map((s) => `<option value="${esc(s.id)}"${s.id === layout.step ? ' selected' : ''}>${esc(stepName(s))}${s.enabled ? '' : ' (off)'}</option>`).join('')}</select></div>
     ${step.type === 'addpart' ? '' : `<div class="f">Feature<select class="num" style="width:100%" data-editor="layout-item"><option value="all">All ${items.length} in this step</option>${items.map((item, i) => `<option value="${i}"${String(i) === layout.item ? ' selected' : ''}>${i + 1}: ${esc(itemName(item, i))}</option>`).join('')}</select></div>`}`;
     const picked = step.type === 'addpart' || layout.item === 'all' ? `${esc(stepName(step))}${step.type === 'addpart' ? '' : ` · all ${items.length}`}` : esc(itemName(items[Number(layout.item)], Number(layout.item)));
@@ -97,7 +139,7 @@ export function createEditorTools(api) {
     ${api.about('<div class="hint">Positions are measured as they are at this step. Lights, text and window outlines keep the direction they face and are not laid onto another panel: check them on curved panels. Copies are separate features, not linked.</div>')}`;
   }
 
-  function metadataPanel(step) {
+  function metadataPanel(step: Step) {
     const open = step.editor?.name || step.editor?.notes ? ' open' : '';
     return `<details class="editor-metadata"${open}><summary>Step name and notes</summary>
       <div class="f">Name<input type="text" maxlength="80" data-editor="step-name" value="${esc(step.editor?.name || '')}" placeholder="${esc(stepName({ type: step.type }))}"></div>
@@ -106,47 +148,48 @@ export function createEditorTools(api) {
   }
 
   document.addEventListener('input', (e) => {
-    const key = e.target.dataset?.editor;
+    const key = (e.target as HTMLElement).dataset?.editor;
     if (key === 'search') {
-      search = e.target.value;
+      search = (e.target as HTMLInputElement).value;
       api.renderSteps();
     }
     if (key?.startsWith('shape-')) stopPreview();
   });
   // Every other tool works on the committed body, never on the preview.
-  document.addEventListener('click', (e) => e.target.closest?.('[data-act]') && stopPreview(), true);
-  document.addEventListener('change', (e) => e.target.dataset?.field && stopPreview(), true);
+  document.addEventListener('click', (e) => (e.target as Element).closest?.('[data-act]') && stopPreview(), true);
+  document.addEventListener('change', (e) => (e.target as HTMLElement).dataset?.field && stopPreview(), true);
   document.addEventListener('change', (e) => {
-    const key = e.target.dataset?.editor;
+    const key = (e.target as HTMLElement).dataset?.editor;
     if (!key || !api.project()) return;
-    const raw = String(e.target.value).trim(),
+    const raw = String((e.target as HTMLInputElement).value).trim(),
       v = raw === '' ? NaN : Number(raw);
     if (key.startsWith('shape-')) {
       stopPreview();
       const k = key.slice(6);
-      shape[k] = ['front', 'rear', 'height'].includes(k) ? v : round(fromUnits(v, api.project().units), 4);
+      shape![k as keyof BodyShapeParams] = ['front', 'rear', 'height'].includes(k) ? v : round(fromUnits(v, api.project()!.units), 4);
     } else if (key === 'layout-step' || key === 'layout-item') {
-      layout[key.slice(7)] = e.target.value;
+      layout[key.slice(7) as 'step' | 'item'] = (e.target as HTMLSelectElement).value;
       if (key === 'layout-step') layout.item = 'all';
       api.render();
     } else if (key.startsWith('layout-')) {
       const k = key.slice(7);
-      layout[k] = k === 'count' ? v : round(fromUnits(v, api.project().units), 4);
+      layout[k as 'x' | 'y' | 'z' | 'count'] = k === 'count' ? v : round(fromUnits(v, api.project()!.units), 4);
     }
   });
   document.addEventListener('click', async (e) => {
-    const button = e.target.closest?.('[data-editor-act]');
+    const button = (e.target as Element).closest?.<HTMLElement>('[data-editor-act]');
     if (!button || !api.project() || api.busy()) return;
-    const act = button.dataset.editorAct;
+    const act = button.dataset.editorAct!;
     try {
       if (act === 'shape-cancel') return stopPreview();
       if (act === 'shape-preview' || act === 'shape-apply') {
-        const p = api.project(),
+        const p = api.project()!,
           editing = api.editing(),
-          steps = shapeSteps(p.steps, shape, editing?.id);
+          // An empty form is null here: shapeSteps checks it and says what is missing.
+          steps = shapeSteps(p.steps, shape as BodyShapeParams, editing?.id);
         stopPreview();
         if (act === 'shape-apply') {
-          const id = editing?.type === 'bodyshape' ? editing.id : steps.find((s) => !p.steps.some((old) => old.id === s.id)).id;
+          const id = editing?.type === 'bodyshape' ? editing.id : steps.find((s) => !p.steps.some((old) => old.id === s.id))!.id;
           api.commit(() => {
             p.steps = steps;
             api.selectStep(id);
@@ -165,7 +208,7 @@ export function createEditorTools(api) {
         previewing = true;
         status('Preview only: Apply shaping keeps it, Cancel preview goes back.');
       } else if (act === 'layout-move' || act === 'layout-copy') {
-        const p = api.project(),
+        const p = api.project()!,
           source = p.steps.find((s) => s.id === layout.step);
         const steps = arrangeFeatures(p.steps, layout.step, {
           item: layout.item,
@@ -178,7 +221,7 @@ export function createEditorTools(api) {
       } else if (act === 'step-save') {
         const step = api.editing();
         if (!step) return;
-        const m = stepMetadata(document.querySelector('[data-editor="step-name"]')?.value, document.querySelector('[data-editor="step-notes"]')?.value);
+        const m = stepMetadata(document.querySelector<HTMLInputElement>('[data-editor="step-name"]')?.value, document.querySelector<HTMLTextAreaElement>('[data-editor="step-notes"]')?.value);
         api.commit(() => {
           if (m.name || m.notes) step.editor = { ...step.editor, ...m };
           else delete step.editor;
@@ -186,11 +229,11 @@ export function createEditorTools(api) {
       } else if (act === 'build-sheet') {
         const r = api.result();
         if (!r) return;
-        api.download(buildSheet(api.project(), r));
+        api.download(buildSheet(api.project()!, r));
       }
     } catch (error) {
       status('');
-      api.error(error.message);
+      api.error((error as Error).message);
     }
   });
 

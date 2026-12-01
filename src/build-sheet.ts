@@ -1,21 +1,44 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Build sheet: a standalone HTML page with the recipe and the current mesh,
 // to keep with the print or print out. Everything from the project is escaped;
 // no STL is embedded.
 import { MATERIALS, fmtLen, STEP_NAMES } from './project.ts';
 import { stepName } from './editor-operations.ts';
+import type { Project } from './project.ts';
+import type { Bounds } from './geometry/bounds.ts';
 
-export const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+/** The built mesh's numbers, as the build sheet and the editor tools read them. */
+export interface BuildStats {
+  triangles: number;
+  bounds: Bounds;
+  openEdges: number;
+  faultyEdges: number;
+  /** Set when the mesh is closed. */
+  volume?: number;
+}
+/** How one step went in a build. */
+export interface StepOutcome {
+  id: string;
+  state: string;
+  error?: string;
+  info?: { warnings?: string[]; [key: string]: unknown };
+}
+/** A build of the project, as the build sheet and the editor tools read it. */
+export interface BuildResult {
+  stats: BuildStats;
+  results: StepOutcome[];
+}
 
-export function buildSheet(project, result, now = new Date()) {
+export const escapeHTML = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]!);
+
+export function buildSheet(project: Project, result: BuildResult, now = new Date()) {
   const esc = escapeHTML,
     stats = result.stats,
     units = project.units;
-  const len = (v) => fmtLen(v, units);
+  const len = (v: number) => fmtLen(v, units);
   const material = MATERIALS[project.print?.material];
   const mass =
-    stats.openEdges === 0 && stats.faultyEdges === 0 && Number.isFinite(stats.volume) && stats.volume > 0 && material
-      ? `${((stats.volume / 1000) * material.density).toFixed(2)} g (estimated from the mesh volume)`
+    stats.openEdges === 0 && stats.faultyEdges === 0 && Number.isFinite(stats.volume) && stats.volume! > 0 && material
+      ? `${((stats.volume! / 1000) * material.density).toFixed(2)} g (estimated from the mesh volume)`
       : 'Not available: needs a closed mesh and a known material';
   const states = new Map(result.results.map((r) => [r.id, r]));
   const c = project.chassis;
