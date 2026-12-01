@@ -1,12 +1,46 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Body posts: round posts that hang from the inside of the body down to the
 // chassis, with a screw hole or a socket for a brass tube or threaded insert.
 // Each post is its own closed piece overlapping the body (slicers merge
 // overlapping pieces). Car frame: Z up, front at low X.
 import { rayCaster } from './rays.ts';
+import type { Mesh, Vec2, Vec3 } from './types.ts';
+
+/** A kind of body post (mm): a screw post has a blind hole from below, a socket a deep one for a tube or insert. */
+export interface PostType {
+  name: string;
+  kind: 'screw' | 'socket';
+  outer: number;
+  hole: number;
+  /** Screw hole depth (0: as deep as it goes). */
+  depth: number;
+  /** The flare where the post meets the body. */
+  fillet?: number;
+}
+/** One post: where it stands, and its own base height and fixed length if it has them. */
+export interface PostSpot {
+  x: number;
+  y: number;
+  base?: number;
+  length?: number;
+  /** false: no cut mark on a fixed-length post. */
+  cutMark?: boolean;
+}
+/** The posts step's settings. */
+export interface PostsParams {
+  posts?: PostSpot[];
+  type: PostType;
+  base?: number;
+  length?: number;
+  segments?: number;
+}
+/** A mesh built of plain arrays, as revolve makes it. */
+export interface ArrayMesh {
+  positions: number[];
+  indices: number[];
+}
 
 // Ready-made post types. Sizes in mm.
-export const POST_TYPES = {
+export const POST_TYPES: { screw: PostType; socket: PostType; tjet: PostType } = {
   screw: { name: 'M2 screw post', kind: 'screw', outer: 4.0, hole: 1.6, depth: 6, fillet: 1.2 },
   socket: { name: 'Brass tube / insert socket', kind: 'socket', outer: 4.6, hole: 3.1, depth: 0, fillet: 1.2 },
   // 1:64 (HO) T-Jet chassis: two posts on the centre line, front and rear, for the small
@@ -14,19 +48,20 @@ export const POST_TYPES = {
   tjet: { name: 'T-Jet post (1-72 / 2-56 screw)', kind: 'screw', outer: 3.2, hole: 1.5, depth: 4.5, fillet: 0.8 },
 };
 
-export function checkPostType(t) {
+// untrusted: a post type typed in, or read from a project file or the library.
+export function checkPostType(t: any): PostType {
   if (!(t?.outer > 0) || !(t.hole >= 0) || t.hole >= t.outer) throw Error('A post needs a hole smaller than the post.');
   return t;
 }
 // How thick the wall of the post is round its hole.
-export const postWall = (t) => (t.outer - t.hole) / 2;
+export const postWall = (t: Pick<PostType, 'outer' | 'hole'>) => (t.outer - t.hole) / 2;
 
 // A closed solid made by turning a profile [[r, z], ...] round the Z axis
 // at (cx, cy). Points with r = 0 become a single point on the axis.
-export function revolve(profile, cx, cy, segments = 32) {
-  const pos = [],
-    idx = [];
-  const ring = profile.map(([r, z]) => {
+export function revolve(profile: readonly Vec2[], cx: number, cy: number, segments = 32): ArrayMesh {
+  const pos: number[] = [],
+    idx: number[] = [];
+  const ring = profile.map(([r, z]): { pole?: number; start?: number } => {
     if (r <= 1e-9) {
       pos.push(cx, cy, z);
       return { pole: pos.length / 3 - 1 };
@@ -38,7 +73,7 @@ export function revolve(profile, cx, cy, segments = 32) {
     }
     return { start };
   });
-  const at = (p, k) => (p.pole !== undefined ? p.pole : p.start + (k % segments));
+  const at = (p: { pole?: number; start?: number }, k: number) => (p.pole !== undefined ? p.pole : p.start! + (k % segments));
   for (let i = 0; i < profile.length; i++) {
     const a = ring[i], b = ring[(i + 1) % profile.length];
     if (a.pole !== undefined && b.pole !== undefined) continue; // along the axis: no surface
@@ -65,7 +100,7 @@ export function revolve(profile, cx, cy, segments = 32) {
 // The profile of one post, bottom (zb) to top (zt). The top flares out so
 // it holds on to the body. Optional V-groove at zCut marks where to cut it.
 // The screw hole is measured from holeFrom (the cut mark on a fixed-length post).
-export function postProfile(t, zb, zt, zCut = null, holeFrom = zb) {
+export function postProfile(t: PostType, zb: number, zt: number, zCut: number | null = null, holeFrom = zb): Vec2[] {
   const R = t.outer / 2,
     rh = t.hole / 2;
   const f = Math.min(t.fillet ?? 0, (zt - zb) * 0.3);
@@ -73,7 +108,7 @@ export function postProfile(t, zb, zt, zCut = null, holeFrom = zb) {
   // Screw post: blind hole from the bottom. Socket: deep hole, top closed by 0.8 mm.
   const depth =
     t.kind === 'socket' || !(t.depth > 0) ? Math.max(0, zt - zb - 0.8) : Math.min(t.depth + Math.max(0, holeFrom - zb), zt - zb - 0.6);
-  const p = [];
+  const p: Vec2[] = [];
   if (rh > 0 && depth > 0) p.push([rh, zb]);
   else p.push([0, zb]);
   p.push([R, zb]);
@@ -92,7 +127,7 @@ export function postProfile(t, zb, zt, zCut = null, holeFrom = zb) {
 //   base:   height of the posts' bottom (chassis deck + float gap)
 //   length: fixed length (hangs from the body; cut to fit), else automatic
 // A post's own base / length win over the shared ones.
-export function applyPosts(mesh, { posts: list = [], type, base = 0, length = 0, segments = 32 }) {
+export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, length = 0, segments = 32 }: PostsParams): Mesh & { info: { made: number; bodyBottom: number; warnings: string[] } } {
   const t = checkPostType(type);
   const posts = list.map((p) => ({ ...p, base: p.base ?? base, length: p.length ?? length }));
   const zs = mesh.positions.filter((_, i) => i % 3 === 2);
@@ -100,21 +135,21 @@ export function applyPosts(mesh, { posts: list = [], type, base = 0, length = 0,
   const cast = rayCaster(mesh.positions, mesh.indices);
   const pos = Array.from(mesh.positions),
     idx = Array.from(mesh.indices);
-  const warnings = [];
+  const warnings: { post?: PostSpot & { base: number; length: number }; text: string }[] = [];
   const reach = t.outer / 2 + (t.fillet ?? 0);
-  const up = [0, 0, 1];
+  const up: Vec3 = [0, 0, 1];
   let made = 0;
   for (const post of posts) {
     // The underside of the body across the whole (flared) top of the post.
     // The flat top goes as far into the wall as it can everywhere while
     // leaving at least 40% of the wall untouched, so it never shows outside.
-    const ring = (r, n) => Array.from({ length: n }, (_, k) => [r * Math.cos((2 * k * Math.PI) / n), r * Math.sin((2 * k * Math.PI) / n)]);
+    const ring = (r: number, n: number) => Array.from({ length: n }, (_, k): Vec2 => [r * Math.cos((2 * k * Math.PI) / n), r * Math.sin((2 * k * Math.PI) / n)]);
     const samples = [[0, 0], ...ring(reach * 0.5, 6), ...ring(reach, 12)];
     let low = Infinity,
       top = Infinity,
       hits = 0;
     for (const [dx, dy] of samples) {
-      const o = [post.x + dx, post.y + dy, post.base];
+      const o: Vec3 = [post.x + dx, post.y + dy, post.base];
       const d = cast(o, up);
       if (d === Infinity) continue;
       hits++;
@@ -152,7 +187,7 @@ export function applyPosts(mesh, { posts: list = [], type, base = 0, length = 0,
 }
 
 // A single loose post, standing on Z = 0, to print separately.
-export function loosePost(type, length) {
+export function loosePost(type: unknown, length: number): Mesh {
   const t = checkPostType(type);
   const m = revolve(postProfile({ ...t, fillet: 0 }, 0, length), 0, 0, 48);
   return { positions: Float32Array.from(m.positions), indices: Uint32Array.from(m.indices) };
@@ -160,7 +195,7 @@ export function loosePost(type, length) {
 
 // A fit test piece: one post hanging under a small square of wall. Printed
 // upside down it needs no supports.
-export function fitTestPiece(type, wall = 1, length = 8) {
+export function fitTestPiece(type: unknown, wall = 1, length = 8): Mesh {
   const t = checkPostType(type);
   const s = Math.max(t.outer * 3, 12) / 2;
   const box = {

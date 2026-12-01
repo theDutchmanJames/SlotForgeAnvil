@@ -1,14 +1,60 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Parts screwed to a chassis: body posts, a motor bracket. A part is fitted
 // by its screw holes: it is turned in quarter turns and moved until its holes
 // sit over the chassis's holes, resting on the chassis there. Both meshes
 // come in turned the same way, Z up.
 import { bounds } from './bounds.ts';
+import type { Vec2, Vec3 } from './types.ts';
+
+/** A mesh as these functions read it. */
+export interface PartMesh {
+  positions: ArrayLike<number>;
+  indices: ArrayLike<number>;
+}
+/** A round hole seen from above: its middle and its width (mm). */
+export interface Hole {
+  x: number;
+  y: number;
+  d: number;
+}
+/** Where a part goes: turned in quarter turns about Z, then moved. */
+export interface PartPlacement {
+  turn: number;
+  x: number;
+  y: number;
+  z: number;
+}
+/** One way a part's holes sit over the chassis's: matched of its holes. */
+export interface PartFit extends PartPlacement {
+  matched: number;
+  of: number;
+}
+/** The ways a part fits, best first, and how many holes each has. */
+export interface PartFits {
+  fits: PartFit[];
+  holes: number;
+  chassisHoles: number;
+}
+/** A part kept with a chassis: its STL (base64) and how it is fitted. */
+export interface ChassisPart {
+  id: string;
+  name: string;
+  fileName: string;
+  /** The part's STL file, base64. */
+  stl: string;
+  /** Shown and checked (false: switched off). */
+  on?: boolean;
+  /** A body mount: meant to touch the body, so left out of the clearance check. */
+  mount?: boolean;
+  fit?: PartFit | null;
+  /** How many equal fits there are, and which one is used. */
+  fits?: number;
+  fitNo?: number;
+}
 
 // Round holes straight down through a mesh, seen from above: the spots no
 // ray from above hits, closed in all round by the mesh. Each comes back
 // with its middle and its width. cell: the size of the grid looked through.
-export function roundHoles({ positions: p, indices: I }, { cell = 0.1, min = 1, max = 8 } = {}) {
+export function roundHoles({ positions: p, indices: I }: PartMesh, { cell = 0.1, min = 1, max = 8 }: { cell?: number; min?: number; max?: number } = {}): Hole[] {
   const b = bounds(p);
   const W = Math.ceil(b.size[0] / cell) + 2, H = Math.ceil(b.size[1] / cell) + 2;
   if (W * H > 4e7) return [];
@@ -29,11 +75,11 @@ export function roundHoles({ positions: p, indices: I }, { cell = 0.1, min = 1, 
       }
   }
   // 0 open, 1 solid, 2 outside (reached from the edge), 3 looked at.
-  const stack = [];
+  const stack: number[] = [];
   for (let i = 0; i < W; i++) stack.push(i, i + (H - 1) * W);
   for (let j = 0; j < H; j++) stack.push(j * W, W - 1 + j * W);
   while (stack.length) {
-    const k = stack.pop();
+    const k = stack.pop()!;
     if (solid[k]) continue;
     solid[k] = 2;
     const i = k % W;
@@ -42,13 +88,13 @@ export function roundHoles({ positions: p, indices: I }, { cell = 0.1, min = 1, 
     if (k >= W) stack.push(k - W);
     if (k < W * (H - 1)) stack.push(k + W);
   }
-  const holes = [];
+  const holes: Hole[] = [];
   for (let k0 = 0; k0 < W * H; k0++) {
     if (solid[k0]) continue;
     let sx = 0, sy = 0, n = 0, i0 = W, i1 = 0, j0 = H, j1 = 0;
     stack.push(k0);
     while (stack.length) {
-      const k = stack.pop();
+      const k = stack.pop()!;
       if (solid[k]) continue;
       solid[k] = 3;
       const i = k % W, j = (k - i) / W;
@@ -70,9 +116,9 @@ export function roundHoles({ positions: p, indices: I }, { cell = 0.1, min = 1, 
 }
 
 // The highest (or lowest) surface straight above points round (x, y), r out.
-function ring({ positions: p, indices: I }, x, y, r, top) {
+function ring({ positions: p, indices: I }: PartMesh, x: number, y: number, r: number, top: boolean): number {
   let best = top ? -Infinity : Infinity;
-  const pts = Array.from({ length: 8 }, (_, k) => [x + r * Math.cos((k * Math.PI) / 4), y + r * Math.sin((k * Math.PI) / 4)]);
+  const pts = Array.from({ length: 8 }, (_, k): Vec2 => [x + r * Math.cos((k * Math.PI) / 4), y + r * Math.sin((k * Math.PI) / 4)]);
   for (let f = 0; f < I.length; f += 3) {
     const a = I[f] * 3, b = I[f + 1] * 3, c = I[f + 2] * 3;
     const ax = p[a], ay = p[a + 1], bx = p[b], by = p[b + 1], cx = p[c], cy = p[c + 1];
@@ -90,10 +136,10 @@ function ring({ positions: p, indices: I }, x, y, r, top) {
 }
 
 // A quarter turn about Z, q times.
-const turnXY = (x, y, q) => [[x, y], [-y, x], [-x, -y], [y, -x]][((q % 4) + 4) % 4];
+const turnXY = (x: number, y: number, q: number): Vec2 => ([[x, y], [-y, x], [-x, -y], [y, -x]] as Vec2[])[((q % 4) + 4) % 4];
 
 // The part moved by a fit: { turn (quarter turns), x, y, z }.
-export function placePart({ positions: p, indices }, fit) {
+export function placePart<I extends ArrayLike<number>>({ positions: p, indices }: { positions: ArrayLike<number>; indices: I }, fit: PartPlacement): { positions: Float32Array; indices: I } {
   const out = new Float32Array(p.length);
   for (let i = 0; i < p.length; i += 3) {
     const [x, y] = turnXY(p[i], p[i + 1], fit.turn);
@@ -109,17 +155,17 @@ export function placePart({ positions: p, indices }, fit) {
 // chassis and its parts usually come drawn the same way round), then
 // sitting highest (on the raised bosses meant for it, not the deck).
 // Each: { turn, x, y, z, matched, of }.
-export function fitPart(chassis, part, { tol = 0.4 } = {}) {
+export function fitPart(chassis: PartMesh, part: PartMesh, { tol = 0.4 }: { tol?: number } = {}): PartFits {
   const ch = roundHoles(chassis), ph = roundHoles(part);
   if (!ph.length || !ch.length) return { fits: [], holes: ph.length, chassisHoles: ch.length };
-  const found = new Map();
+  const found = new Map<string, PartFit & { seat: number }>();
   for (let q = 0; q < 4; q++) {
     const turned = ph.map((h) => ({ ...h, at: turnXY(h.x, h.y, q) }));
     const [first] = turned;
     for (const c of ch) {
       if (Math.abs(c.d - first.d) > 0.5) continue;
       const dx = c.x - first.at[0], dy = c.y - first.at[1];
-      const pairs = [];
+      const pairs: [Hole, Hole][] = [];
       for (const h of turned) {
         const m = ch.find((o) => Math.hypot(o.x - h.at[0] - dx, o.y - h.at[1] - dy) < tol && Math.abs(o.d - h.d) < 0.5);
         if (m) pairs.push([h, m]);
@@ -141,16 +187,16 @@ export function fitPart(chassis, part, { tol = 0.4 } = {}) {
     }
   }
   const most = Math.max(0, ...[...found.values()].map((f) => f.matched));
-  const fits = [...found.values()].filter((f) => f.matched === most).sort((a, b) => b.matched - a.matched || (b.turn === 0) - (a.turn === 0) || b.seat - a.seat || a.turn - b.turn);
+  const fits = [...found.values()].filter((f) => f.matched === most).sort((a, b) => b.matched - a.matched || ((b.turn === 0) as unknown as number) - ((a.turn === 0) as unknown as number) || b.seat - a.seat || a.turn - b.turn);
   // Rounded: the numbers are kept in the chassis file.
-  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
   return { fits: fits.map(({ seat, ...f }) => ({ ...f, x: r3(f.x), y: r3(f.y), z: r3(f.z) })), holes: ph.length, chassisHoles: ch.length };
 }
 
 // The chassis and its parts laid out to print, as they come in their files
 // (each drawn the way it prints): the parts in rows along the chassis's long
 // side, each standing on the same plate, gap apart.
-export function printLayout(chassis, parts, gap = 4) {
+export function printLayout(chassis: PartMesh, parts: readonly PartMesh[], gap = 4): { positions: Float32Array; indices: ArrayLike<number> }[] {
   const cb = bounds(chassis.positions);
   // L: along the chassis's length, S: across it, where the rows go.
   const L = cb.size[0] >= cb.size[1] ? 0 : 1, S = 1 - L;
@@ -163,7 +209,7 @@ export function printLayout(chassis, parts, gap = 4) {
       across += row + gap;
       row = 0;
     }
-    const d = [0, 0, cb.min[2] - b.min[2]];
+    const d: Vec3 = [0, 0, cb.min[2] - b.min[2]];
     d[L] = along - b.min[L];
     d[S] = across - b.min[S];
     const pos = Float32Array.from(part.positions);

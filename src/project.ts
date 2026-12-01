@@ -2,6 +2,7 @@
 // Everything else (the shape you see) is rebuilt from these.
 
 import type { Variant } from './variants.ts';
+import type { Chassis } from './geometry/chassis.ts';
 
 /** Lengths are kept in mm; this is only how they are shown and typed in. */
 export type Units = 'mm' | 'in';
@@ -39,34 +40,8 @@ export interface PrintSettings {
   nozzle: number;
 }
 
-/** One axle's wheels. */
-export interface Wheels {
-  diameter: number;
-  width: number;
-  inOut: number;
-}
-/** The chassis the body fits (numbers typed in, or from the library). */
-export interface Chassis {
-  name: string;
-  frontX: number;
-  wheelbase: number;
-  wheelbaseMin?: number | null;
-  wheelbaseMax?: number | null;
-  clearance: number;
-  deck: number;
-  guideAhead: number;
-  front: Wheels;
-  rear: Wheels;
-  /** Its own STL, shown as the ghost (the bytes are the project's chassisMesh). */
-  stl?: { fileName: string; flip?: boolean; along?: number; height?: number };
-  /** Where it is in the library, when it came from there or was saved to it. */
-  libId?: string | null;
-  libRoot?: string;
-  libFolder?: string;
-  /** The chassis's parts (motor, guide and the like), as the chassis parts module places them. */
-  parts?: Record<string, unknown>[];
-  [key: string]: unknown;
-}
+// The chassis the body fits: its type lives with the chassis geometry.
+export type { Chassis, Wheels } from './geometry/chassis.ts';
 
 /** Buck and light lens settings: their modules define them (the buck and lenses are made on request, never stored). */
 export type BuckSettings = Record<string, unknown>;

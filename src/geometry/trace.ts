@@ -1,4 +1,3 @@
-// @ts-nocheck (typed in a later phase, see docs/typescript-plan.md)
 // Finding the windows on a body, for the Windows step to start from. Three
 // kinds of edge tell where the glass goes:
 //   opening: a hole the model came with (the rim where its outer skin ends);
@@ -13,24 +12,64 @@
 import { bounds } from './bounds.ts';
 import { sampleClosedCurve } from './curve.ts';
 import { rayCaster } from './rays.ts';
-import { boundaryLoops, next, pairEdges, partsOf } from './topology.ts';
+import type { RayCast } from './rays.ts';
+import { boundaryLoops, pairEdges, partsOf } from './topology.ts';
+import type { Mesh, Vec2, Vec3 } from './types.ts';
 
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const norm = (a) => {
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: ArrayLike<number>, b: ArrayLike<number>): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const sub = (a: ArrayLike<number>, b: ArrayLike<number>): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const norm = (a: Vec3): Vec3 => {
   const l = Math.hypot(...a);
-  return l ? a.map((x) => x / l) : a;
+  return l ? (a.map((x) => x / l) as Vec3) : a;
 };
 
-export const TRACE_DEFAULTS = { crease: 25, tolerance: 0.3, minSize: 4, minPart: 8 };
+/** How a window was found: a hole in the model, a glass part of its own, or a pane set into a frame. */
+export type WindowKind = 'opening' | 'part' | 'recess';
+/** How the windows are looked for: crease angle (degrees), outline tolerance and smallest sizes (mm). */
+export interface TraceOptions {
+  crease: number;
+  tolerance: number;
+  minSize: number;
+  minPart: number;
+}
+/** A found edge before it becomes a window outline. */
+interface FoundEdge {
+  kind: WindowKind;
+  loop: Vec3[];
+  normal: Vec3;
+  step?: number;
+  centre: Vec3;
+}
+/** A window found on the body, ready for the Windows step to start from. */
+export interface TracedWindow {
+  kind: WindowKind;
+  points: Vec3[];
+  corners: boolean[];
+  doubt: Vec3[];
+  normal: Vec3;
+  mirror: boolean;
+  centre: Vec3;
+  size: number;
+  step: number;
+  edge: Vec3[][];
+  likely: boolean;
+}
+/** A found edge as a window outline: its points, which are corners, and spots that look wrong. */
+export interface SimplifiedOutline {
+  points: Vec3[];
+  corners: boolean[];
+  doubt: Vec3[];
+}
+
+export const TRACE_DEFAULTS: TraceOptions = { crease: 25, tolerance: 0.3, minSize: 4, minPart: 8 };
 
 // mesh: the body before its windows are cut. Returns { found: [{ kind,
 // points, corners, normal, mirror, centre, size, doubt, edge, step }] }:
 // points and corners as a window has them; edge, the found edge itself
 // (dense, both sides when mirrored) to snap to; step, how far a recessed
 // pane sits below its frame.
-export function traceWindows(mesh, opts = {}) {
+export function traceWindows(mesh: Mesh, opts: Partial<TraceOptions> = {}): { found: TracedWindow[] } {
   const o = { ...TRACE_DEFAULTS, ...opts };
   const P = mesh.positions, T = mesh.indices;
   const F = T.length / 3, V = P.length / 3;
@@ -49,9 +88,9 @@ export function traceWindows(mesh, opts = {}) {
       C[f * 3 + k] = (P[a + k] + P[b2 + k] + P[c + k]) / 3;
     }
   }
-  const nOf = (f) => [N[f * 3], N[f * 3 + 1], N[f * 3 + 2]];
-  const cOf = (f) => [C[f * 3], C[f * 3 + 1], C[f * 3 + 2]];
-  const pt = (v) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+  const nOf = (f: number): Vec3 => [N[f * 3], N[f * 3 + 1], N[f * 3 + 2]];
+  const cOf = (f: number): Vec3 => [C[f * 3], C[f * 3 + 1], C[f * 3 + 2]];
+  const pt = (v: number): Vec3 => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
 
   // The body is its biggest part; smaller parts may be glass.
   const { part, sizes } = partsOf(F, twins);
@@ -68,7 +107,7 @@ export function traceWindows(mesh, opts = {}) {
     const cast0 = rayCaster(P, T);
     const mid = b.min.map((v, k) => (v + b.max[k]) / 2);
     const half = b.size.map((x) => Math.max(x / 2, 1e-6));
-    const reach = (p) => Math.hypot(...p.map((x, k) => (x - mid[k]) / half[k]));
+    const reach = (p: readonly number[]) => Math.hypot(...p.map((x, k) => (x - mid[k]) / half[k]));
     const gap = Math.hypot(...b.size) * 2e-4;
     const lab = new Uint8Array(F);
     for (let f = 0; f < F; f++) {
@@ -94,12 +133,12 @@ export function traceWindows(mesh, opts = {}) {
     for (let f = 0; f < F; f++) outer[f] = lab[f];
   } else for (let f = 0; f < F; f++) outer[f] = part[f] === main ? 1 : 0;
 
-  const found = [];
+  const found: FoundEdge[] = [];
   const cast = rayCaster(P, T);
   // A loop of corners as points, if it is a candidate: closed, big enough,
   // clear of the floor and the wheel arches (low on the body).
   const low = b.min[2] + height * 0.22;
-  const accept = (pts) => {
+  const accept = (pts: Vec3[]) => {
     if (pts.length < 8) return false;
     let len = 0, zmin = Infinity;
     for (let i = 0; i < pts.length; i++) {
@@ -111,7 +150,7 @@ export function traceWindows(mesh, opts = {}) {
 
   // ---- openings: where the outside ends (the rims of the outer skin)
   {
-    const sub3 = [];
+    const sub3: number[] = [];
     for (let f = 0; f < F; f++) if (outer[f]) sub3.push(T[f * 3], T[f * 3 + 1], T[f * 3 + 2]);
     const idx = Uint32Array.from(sub3);
     const tw = pairEdges(idx, V, P).twins;
@@ -124,24 +163,24 @@ export function traceWindows(mesh, opts = {}) {
       // Really a hole: seen along its facing, rays through it go on past
       // where glass would be (a seam in the skin's labels is not).
       if (lookThrough(cast, pts, n) < 0.7) continue;
-      found.push({ kind: 'opening', loop: pts, normal: n });
+      found.push({ kind: 'opening', loop: pts, normal: n } as FoundEdge);
     }
   }
 
   // ---- glass parts: thin plates of their own
   for (let p = 0; p < sizes.length; p++) {
     if (p === main || sizes[p] < 8) continue;
-    const partSize = (pts) => perimeter(pts) / Math.PI;
-    const faces = [];
+    const partSize = (pts: Vec3[]) => perimeter(pts) / Math.PI;
+    const faces: number[] = [];
     for (let f = 0; f < F; f++) if (part[f] === p) faces.push(f);
     // Thin: its area-weighted normal spread is small, and its faces lie close to one curved sheet.
-    let n = [0, 0, 0], c = [0, 0, 0], area = 0;
+    let n: Vec3 = [0, 0, 0], c: Vec3 = [0, 0, 0], area = 0;
     for (const f of faces) {
       const s = A[f];
       area += s;
       for (let k = 0; k < 3; k++) c[k] += C[f * 3 + k] * s;
     }
-    c = c.map((x) => x / area);
+    c = c.map((x) => x / area) as Vec3;
     // Facing out from the middle of the car.
     const mid = b.min.map((v, k) => (v + b.max[k]) / 2);
     const away = norm(sub(c, mid));
@@ -171,14 +210,14 @@ export function traceWindows(mesh, opts = {}) {
     const loops = boundaryLoops(idx, pairEdges(idx, V, P).twins).map((l) => l.map(pt));
     if (!loops.length) continue;
     const loop = loops.reduce((x, y) => (perimeter(y) > perimeter(x) ? y : x));
-    if (accept(loop) && partSize(loop) >= o.minPart) found.push({ kind: 'part', loop, normal: n });
+    if (accept(loop) && partSize(loop) >= o.minPart) found.push({ kind: 'part', loop, normal: n } as FoundEdge);
   }
 
   // ---- recessed panes: patches of the outside with a step up all round
   {
     const cosCrease = Math.cos((o.crease * Math.PI) / 180);
     const region = new Int32Array(F).fill(-1);
-    const regions = [];
+    const regions: number[][] = [];
     for (let f0 = 0; f0 < F; f0++) {
       if (!outer[f0] || region[f0] >= 0) continue;
       const id = regions.length;
@@ -206,11 +245,11 @@ export function traceWindows(mesh, opts = {}) {
       if (area < o.minSize * o.minSize || area > outerArea * 0.2) continue;
       // Its edge: every crease edge to another part of the outside steps up
       // (the neighbour lies above the patch's plane there).
-      let n = [0, 0, 0];
+      let n: Vec3 = [0, 0, 0];
       for (const f of list) for (let k = 0; k < 3; k++) n[k] += N[f * 3 + k] * A[f];
       n = norm(n);
       const id = region[list[0]];
-      let edges = 0, up = 0, open = 0, rise = [];
+      let edges = 0, up = 0, open = 0, rise: number[] = [];
       for (const f of list)
         for (let e = f * 3; e < f * 3 + 3; e++) {
           const t2 = twins[e];
@@ -235,13 +274,13 @@ export function traceWindows(mesh, opts = {}) {
       if (!accept(loop)) continue;
       // There is glass there: rays find the surface about at the edge's plane.
       if (lookThrough(cast, loop, n) > 0.3) continue;
-      found.push({ kind: 'recess', loop, normal: n, step: stepOf(cast, loop, n) });
+      found.push({ kind: 'recess', loop, normal: n, step: stepOf(cast, loop, n) } as FoundEdge);
     }
   }
 
   // ---- one window per glass: an opening inside a recessed frame is that
   // pane's (the frame's edge is where the glass goes)
-  const centreOf = (pts) => pts.reduce((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / pts.length);
+  const centreOf = (pts: Vec3[]) => pts.reduce<Vec3>((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / pts.length) as Vec3;
   for (const w of found) w.centre = centreOf(w.loop);
   // A shell's opening has two rims, the outer skin's and the inner's a wall
   // in: the outer one counts.
@@ -258,13 +297,13 @@ export function traceWindows(mesh, opts = {}) {
   });
 
   // ---- left and right become one mirrored window
-  const used = new Set();
-  const out = [];
+  const used = new Set<FoundEdge>();
+  const out: TracedWindow[] = [];
   for (const w of keep) {
     if (used.has(w)) continue;
     used.add(w);
     const size = perimeter(w.loop) / Math.PI;
-    let twin = null;
+    let twin: FoundEdge | null | undefined = null;
     if (Math.abs(w.centre[1]) > Math.max(2, size * 0.1))
       twin = keep.find((x) => !used.has(x) && x.kind === w.kind && Math.hypot(x.centre[0] - w.centre[0], x.centre[1] + w.centre[1], x.centre[2] - w.centre[2]) < Math.max(2, size * 0.1));
     if (twin) used.add(twin);
@@ -277,7 +316,7 @@ export function traceWindows(mesh, opts = {}) {
       points: shape.points,
       corners: shape.corners,
       doubt: shape.doubt,
-      normal: base.normal.map((x) => Math.round(x * 1e4) / 1e4),
+      normal: base.normal.map((x) => Math.round(x * 1e4) / 1e4) as Vec3,
       mirror: !!twin,
       centre: base.centre,
       size,
@@ -294,16 +333,16 @@ export function traceWindows(mesh, opts = {}) {
 
 // Seen along a closed edge's facing, the share of rays through its middle
 // that pass the edge's plane by more than a wall (nothing there: a hole).
-function lookThrough(cast, loop, normal) {
+function lookThrough(cast: RayCast, loop: Vec3[], normal: Vec3): number {
   const n = norm(normal);
   const u = norm(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n)), v = cross(n, u);
-  const poly = loop.map((q) => [dot(q, u), dot(q, v)]);
+  const poly = loop.map((q): Vec2 => [dot(q, u), dot(q, v)]);
   const s = loop.map((q) => dot(q, n));
   const s0 = s.reduce((a, b) => a + b, 0) / s.length;
   const sag = Math.max(...s.map((x) => Math.abs(x - s0)));
-  let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+  let lo: Vec2 = [Infinity, Infinity], hi: Vec2 = [-Infinity, -Infinity];
   for (const [x, y] of poly) (lo = [Math.min(lo[0], x), Math.min(lo[1], y)]), (hi = [Math.max(hi[0], x), Math.max(hi[1], y)]);
-  const inside = (x, y) => {
+  const inside = (x: number, y: number) => {
     let odd = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
       const [xi, yi] = poly[i], [xj, yj] = poly[j];
@@ -328,10 +367,10 @@ function lookThrough(cast, loop, normal) {
 
 // How far a pane sits below its frame: the outside a little outside its
 // edge against a little inside, seen along its facing, round the edge.
-function stepOf(cast, loop, normal) {
+function stepOf(cast: RayCast, loop: Vec3[], normal: Vec3): number {
   const n = norm(normal);
-  const c = loop.reduce((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / loop.length);
-  const steps = [];
+  const c = loop.reduce<Vec3>((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map((x) => x / loop.length);
+  const steps: number[] = [];
   const every = Math.max(1, Math.floor(loop.length / 40));
   for (let i = 0; i < loop.length; i += every) {
     const p = loop[i];
@@ -340,8 +379,8 @@ function stepOf(cast, loop, normal) {
     w = sub(w, n.map((x) => x * dot(w, n)));
     const l = Math.hypot(...w);
     if (l < 1e-6) continue;
-    w = w.map((x) => x / l);
-    const at = (d) => {
+    w = w.map((x) => x / l) as Vec3;
+    const at = (d: number) => {
       const q = p.map((x, k) => x + w[k] * d + n[k] * 5);
       const t = cast(q, n.map((x) => -x));
       return t < 15 ? 5 - t : NaN;
@@ -357,23 +396,23 @@ function stepOf(cast, loop, normal) {
 // Where a closed edge comes back to within `gap` of itself from far along
 // it, it is two loops joined by a narrow neck: split it there, and again in
 // each half. Far: more than `far` along the edge either way.
-export function splitPinches(pts, gap = 1.2, far = 12) {
+export function splitPinches(pts: Vec3[], gap = 1.2, far = 12): Vec3[][] {
   if (pts.length < 16) return [pts];
   // Distance along the edge at each point.
   const at = [0];
   for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + Math.hypot(...sub(pts[i], pts[i - 1])));
-  const L = at.at(-1) + Math.hypot(...sub(pts[0], pts.at(-1)));
+  const L = at.at(-1)! + Math.hypot(...sub(pts[0], pts.at(-1)!));
   if (L < far * 2.5) return [pts];
   // Look only every so often, then on a grid of cells, for speed.
   const step = Math.max(1, Math.floor(pts.length / 4000));
-  const cells = new Map();
-  const key = (p) => p.map((x) => Math.floor(x / gap)).join(',');
+  const cells = new Map<string, number[]>();
+  const key = (p: Vec3) => p.map((x) => Math.floor(x / gap)).join(',');
   for (let i = 0; i < pts.length; i += step) {
     const k = key(pts[i]);
     if (!cells.has(k)) cells.set(k, []);
-    cells.get(k).push(i);
+    cells.get(k)!.push(i);
   }
-  let best = null;
+  let best: { i: number; j: number; score: number } | null = null;
   for (let i = 0; i < pts.length; i += step) {
     const p = pts[i];
     const c = p.map((x) => Math.floor(x / gap));
@@ -396,17 +435,17 @@ export function splitPinches(pts, gap = 1.2, far = 12) {
   return [...splitPinches(a, gap, far), ...splitPinches(b, gap, far)];
 }
 
-function perimeter(pts) {
+function perimeter(pts: Vec3[]): number {
   let l = 0;
   for (let i = 0; i < pts.length; i++) l += Math.hypot(...sub(pts[(i + 1) % pts.length], pts[i]));
   return l;
 }
 
 // Is a point inside a found outline, seen along its facing?
-function inside2(w, p) {
+function inside2(w: { normal: Vec3; loop: Vec3[] }, p: Vec3): boolean {
   const n = w.normal;
   const u = norm(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n)), v = cross(n, u);
-  const poly = w.loop.map((q) => [dot(q, u), dot(q, v)]);
+  const poly = w.loop.map((q): Vec2 => [dot(q, u), dot(q, v)]);
   const x = dot(p, u), y = dot(p, v);
   let odd = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -418,12 +457,12 @@ function inside2(w, p) {
 
 // The mean facing of the outside round a rim: the faces of the outer skin
 // within a few millimetres of it.
-function normalNear(pts, outer, nOf, cOf, A, F) {
-  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+function normalNear(pts: Vec3[], outer: Uint8Array, nOf: (f: number) => Vec3, cOf: (f: number) => Vec3, A: Float32Array, F: number): Vec3 {
+  const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (const p of pts) for (let k = 0; k < 3; k++) (lo[k] = Math.min(lo[k], p[k])), (hi[k] = Math.max(hi[k], p[k]));
   const reach = 3;
   const sample = pts.filter((_, i) => i % Math.max(1, Math.floor(pts.length / 60)) === 0);
-  let n = [0, 0, 0];
+  let n: Vec3 = [0, 0, 0];
   for (let f = 0; f < F; f++) {
     if (!outer[f]) continue;
     const c = cOf(f);
@@ -439,7 +478,7 @@ function normalNear(pts, outer, nOf, cOf, A, F) {
 // points between, more only where the smooth line through them strays from
 // the edge by more than \`tol\`. doubt: spots where the outline bends inward
 // sharply (a dent), which a window seldom does.
-export function simplify(loop, normal, tol = 0.15) {
+export function simplify(loop: Vec3[], normal: Vec3, tol = 0.15): SimplifiedOutline | null {
   const n = norm(normal);
   const u = norm(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n)), v = cross(n, u);
   // Evenly spaced, about every half millimetre, without spurs (where the
@@ -469,7 +508,7 @@ export function simplify(loop, normal, tol = 0.15) {
   });
   // Corners: a sharp turn, the sharpest round it.
   const isCorner = turn.map((t, i) => Math.abs(t) > (40 * Math.PI) / 180 && [1, 2, 3].every((d) => Math.abs(t) >= Math.abs(turn[(i + d) % m]) && Math.abs(t) >= Math.abs(turn[(i - d + m) % m])));
-  let picks = [];
+  let picks: number[] = [];
   isCorner.forEach((c, i) => c && picks.push(i));
   // Between corners (or round a smooth loop), points every few millimetres.
   const len = m * 0.5;
@@ -489,7 +528,7 @@ export function simplify(loop, normal, tol = 0.15) {
     const cn = picks.map((i) => isCorner[i]);
     const curve = sampleClosedCurve(pts, cn, 0.25);
     let added = 0;
-    const extra = [];
+    const extra: number[] = [];
     for (let s = 0; s < picks.length; s++) {
       const a = picks[s], b2 = picks[(s + 1) % picks.length];
       const span = (b2 - a + m) % m || m;
@@ -507,9 +546,9 @@ export function simplify(loop, normal, tol = 0.15) {
   }
   // A corner where the edge itself turns sharpest (the even spacing may
   // have stepped over it): the original point nearby that turns most.
-  const turnAt = (j) => {
+  const turnAt = (j: number) => {
     const L = loop.length;
-    const walk = (dir) => {
+    const walk = (dir: number) => {
       let d = 0, k2 = j;
       while (d < 1 && Math.abs(k2 - j) < L) {
         const n2 = (k2 + dir + L) % L;
@@ -530,11 +569,11 @@ export function simplify(loop, normal, tol = 0.15) {
       const t = turnAt(j);
       if (t > bt) (bt = t), (best = j);
     });
-    if (best >= 0) dense[i] = loop[best].slice();
+    if (best >= 0) dense[i] = loop[best].slice() as Vec3;
     // A corner the mesh cut off (a chamfer): where the straight runs either
     // side of it meet, if that is close by.
-    const run = (dir) => {
-      const pts = [];
+    const run = (dir: number) => {
+      const pts: number[][] = [];
       for (let j = 4; j <= 14; j++) pts.push(flat[(i + dir * j + m * 4) % m]);
       const c0 = pts.reduce((q, p) => [q[0] + p[0], q[1] + p[1]], [0, 0]).map((x) => x / pts.length);
       let sxx = 0, sxy = 0, syy = 0;
@@ -555,18 +594,18 @@ export function simplify(loop, normal, tol = 0.15) {
       const q = [A1.c[0] + A1.d[0] * t, A1.c[1] + A1.d[1] * t];
       const p = dense[i];
       const px = dot(p, u), py = dot(p, v);
-      if (Math.hypot(q[0] - px, q[1] - py) < 3) dense[i] = [0, 1, 2].map((k) => p[k] + (q[0] - px) * u[k] + (q[1] - py) * v[k]);
+      if (Math.hypot(q[0] - px, q[1] - py) < 3) dense[i] = [0, 1, 2].map((k) => p[k] + (q[0] - px) * u[k] + (q[1] - py) * v[k]) as Vec3;
     }
   }
-  const points = picks.map((i) => dense[i].map((x) => Math.round(x * 1000) / 1000));
+  const points = picks.map((i) => dense[i].map((x) => Math.round(x * 1000) / 1000) as Vec3);
   const corners = picks.map((i) => isCorner[i]);
   // Dents: the outline turning inward, sharply and over a short stretch.
   // Bridged notches are pointed out too, to check the glass should run across.
-  const doubt = bridged.at.map((p) => p.map((x) => Math.round(x * 1000) / 1000));
+  const doubt = bridged.at.map((p) => p.map((x) => Math.round(x * 1000) / 1000) as Vec3);
   for (let i = 0; i < m; i++)
     if (turn[i] < (-20 * Math.PI) / 180 && turn[i] <= turn[(i + 1) % m] && turn[i] <= turn[(i - 1 + m) % m]) {
       const p = dense[i];
-      if (!doubt.some((q) => Math.hypot(...sub(p, q)) < 3)) doubt.push(p.map((x) => Math.round(x * 1000) / 1000));
+      if (!doubt.some((q) => Math.hypot(...sub(p, q)) < 3)) doubt.push(p.map((x) => Math.round(x * 1000) / 1000) as Vec3);
     }
   return { points, corners, doubt };
 }
@@ -577,10 +616,10 @@ export function simplify(loop, normal, tol = 0.15) {
 // quarter of the outline's size and 15 mm (wide: 45% and 30 mm), the way
 // round at least twice the mouth (wide: 1.25 times, and in by an eighth of it), reaching at least 0.8 mm in. Returns the points and the middles of
 // the mouths bridged.
-function bridgeNotches(pts, u, v, wide = false) {
-  const flat = (p) => [dot(p, u), dot(p, v)];
+function bridgeNotches(pts: Vec3[], u: Vec3, v: Vec3, wide = false): { pts: Vec3[]; at: Vec3[] } {
+  const flat = (p: Vec3): Vec2 => [dot(p, u), dot(p, v)];
   let p = pts;
-  const at = [];
+  const at: Vec3[] = [];
   for (let round = 0; round < 6; round++) {
     const m = p.length;
     const F = p.map(flat);
@@ -594,7 +633,7 @@ function bridgeNotches(pts, u, v, wide = false) {
     const size = Math.max(hi[0] - lo[0], hi[1] - lo[1]);
     const maxMouth = wide ? Math.min(30, size * 0.45) : Math.min(15, size / 4);
     const maxSpan = Math.round((size * 0.6) / 0.5);
-    let best = null;
+    let best: { i: number; k: number; score: number } | null = null;
     for (let i = 0; i < m; i++) {
       let arc = 0;
       for (let k = 1; k < Math.min(maxSpan, m / 3); k++) {
@@ -622,10 +661,10 @@ function bridgeNotches(pts, u, v, wide = false) {
     const { i, k } = best;
     const a = p[i], b = p[(i + k) % m];
     const n = Math.max(1, Math.round(Math.hypot(...sub(b, a)) / 0.5));
-    const across = [];
-    for (let q = 1; q < n; q++) across.push(a.map((x, c) => x + ((b[c] - x) * q) / n));
-    at.push(a.map((x, c) => (x + b[c]) / 2));
-    const next = [];
+    const across: Vec3[] = [];
+    for (let q = 1; q < n; q++) across.push(a.map((x, c) => x + ((b[c] - x) * q) / n) as Vec3);
+    at.push(a.map((x, c) => (x + b[c]) / 2) as Vec3);
+    const next: Vec3[] = [];
     for (let q = 0; q < m; q++) {
       const d = (q - i + m) % m;
       if (d === 0) next.push(p[q], ...across);
@@ -636,21 +675,21 @@ function bridgeNotches(pts, u, v, wide = false) {
   return { pts: p, at };
 }
 
-function smoothLoop(pts, rounds) {
+function smoothLoop(pts: Vec3[], rounds: number): Vec3[] {
   let p = pts;
   const m = p.length;
   for (let r = 0; r < rounds; r++)
     for (const w of [0.5, -0.53]) {
       p = p.map((q, i) => {
         const a = p[(i - 1 + m) % m], b = p[(i + 1) % m];
-        return q.map((x, k) => x + w * ((a[k] + b[k]) / 2 - x));
+        return q.map((x, k) => x + w * ((a[k] + b[k]) / 2 - x)) as Vec3;
       });
     }
   return p;
 }
 
 // Out and straight back again: a spur. Its points go, its ends stay.
-function despur(pts) {
+function despur(pts: Vec3[]): Vec3[] {
   let p = pts;
   for (let k = 20; k >= 2; k--) {
     let changed = true;
@@ -662,7 +701,7 @@ function despur(pts) {
         const across = Math.hypot(...sub(a, b)), out = Math.hypot(...sub(tip, a));
         if (out > 0.8 && across < out * 0.35) {
           // Take out the points between a and b.
-          const keep = [];
+          const keep: Vec3[] = [];
           for (let j = 0; j < m; j++) {
             const d = (j - i + m) % m;
             if (d === 0 || d >= 2 * k) keep.push(p[j]);
@@ -677,12 +716,12 @@ function despur(pts) {
   return p;
 }
 
-function resample(loop, step) {
+function resample(loop: Vec3[], step: number): Vec3[] {
   const L = perimeter(loop);
   const n = Math.max(12, Math.round(L / step));
-  const out = [];
+  const out: Vec3[] = [];
   let i = 0, t = 0;
-  const seg = (j) => Math.hypot(...sub(loop[(j + 1) % loop.length], loop[j]));
+  const seg = (j: number) => Math.hypot(...sub(loop[(j + 1) % loop.length], loop[j]));
   let acc = 0;
   for (let k = 0; k < n; k++) {
     const want = (k * L) / n;
