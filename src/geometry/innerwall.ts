@@ -285,16 +285,32 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
   // ...and it is at least a wall wide: a narrower one would only be a deep,
   // narrow slot, so it is closed (with a full wall behind its patch).
   const opens = (j: number) => j >= 0 && (reach.get(j) ?? 0) >= 3 && (closed.flatBottom[j] || width[j] >= wallAt(Array.from(S.subarray(closed.loops[j][0] * 3, closed.loops[j][0] * 3 + 3))));
+  // Which opening each triangle of the inside goes for (-1: it stays).
+  // Behind two different windows at once, a triangle stays, as a divider, so
+  // the holes of two windows never become one; and so does every triangle
+  // round a corner where triangles going for different windows meet (behind
+  // a narrow pillar they can touch along an edge, or at one corner, that is
+  // behind neither).
+  const HF = hollow.indices.length / 3;
+  const goes = new Int32Array(HF).fill(-1);
+  for (let f = 0; f < HF; f++) {
+    const tags = [behind[hollow.indices[f * 3]], behind[hollow.indices[f * 3 + 1]], behind[hollow.indices[f * 3 + 2]]].filter(opens);
+    if (tags.length && tags.every((x) => x === tags[0])) goes[f] = tags[0];
+  }
+  {
+    const at = new Int32Array(HV).fill(-1); // the window a corner's triangles go for; -2 for several
+    for (let f = 0; f < HF; f++) {
+      if (goes[f] < 0) continue;
+      for (let q = 0; q < 3; q++) {
+        const v = hollow.indices[f * 3 + q];
+        at[v] = at[v] === -1 || at[v] === goes[f] ? goes[f] : -2;
+      }
+    }
+    for (let f = 0; f < HF; f++) for (let q = 0; q < 3; q++) if (at[hollow.indices[f * 3 + q]] === -2) goes[f] = -1;
+  }
   // The inside faces into the hollow: the other way round from the wrapped space.
   const kept: number[] = [];
-  for (let f = 0; f < hollow.indices.length; f += 3) {
-    const a = hollow.indices[f], c = hollow.indices[f + 1], d = hollow.indices[f + 2];
-    const tags = [behind[a], behind[c], behind[d]].filter(opens);
-    // Behind two different windows at once: that triangle stays, as a divider,
-    // so the holes of two windows never become one.
-    if (tags.length && tags.every((x) => x === tags[0])) continue;
-    kept.push(a, d, c);
-  }
+  for (let f = 0; f < HF; f++) if (goes[f] < 0) kept.push(hollow.indices[f * 3], hollow.indices[f * 3 + 2], hollow.indices[f * 3 + 1]);
   let inner: Mesh = { positions: HP, indices: Uint32Array.from(kept) };
   inner = splitTouching(inner.positions, inner.indices, pairEdges(inner.indices, HV, inner.positions).twins);
 
@@ -459,6 +475,14 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
       const g = Math.max(gap(cl, loop), gap(loop, cl));
       if (g < bd) (bd = g), (bestK = k);
     });
+    // Failing that, an edge the whole cut runs close along, even if that edge
+    // goes on round another opening too (behind a pillar the holes of two
+    // windows merge): the two cuts then share it.
+    if (bestK < 0 || bd > limitOf(j))
+      innerLoops.forEach((loop, k) => {
+        const g = gap(cl, loop);
+        if (g <= limitOf(j) && g < bd) (bd = g), (bestK = k);
+      });
     if (bestK < 0 || bd > limitOf(j)) return fan(cl); // no inside to meet: the cut ends in a floor at its inner edge
     cutsOf.set(bestK, [...(cutsOf.get(bestK) ?? []), j]);
   });

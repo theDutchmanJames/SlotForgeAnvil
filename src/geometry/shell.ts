@@ -286,9 +286,11 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
   }
 
   // Where the square cut round each opening meets the inside: each corner of
-  // an opening's edge straight in by the wall, but never past half the space
-  // to the other side of the body, never out through the skin and never
-  // below the bottom of the car.
+  // an opening's edge straight in by the wall, never out through the skin and
+  // never below the bottom of the car. Where the body is thinner than two
+  // walls there (an exhaust, the lip of an arch) it stays solid, and the cut
+  // only just goes in: cut to half its depth, the cuts of the corners round
+  // a thin part would cross each other.
   const b = bounds(positions);
   const inset = new Float32Array(V * 3);
   let thinned = 0;
@@ -313,7 +315,7 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
       wallHere[v] = t;
       const room = cast(p.map((x, c) => x - n[c] * eps), n.map((x) => -x));
       if (room !== Infinity && room < t * 2.1) {
-        t = room * 0.5;
+        t = room * 0.05;
         thinned++;
       }
       let x = p.map((q, c) => q - n[c] * t);
