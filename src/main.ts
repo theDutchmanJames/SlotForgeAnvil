@@ -3576,10 +3576,10 @@ function panelWindows(editing?: Step<WindowsParams>) {
   // to start one go at the end.
   let tool = '';
   if (d)
-    tool = `<div class="note">Click points round the window on the body; the line runs smoothly through them. Click the green first point (or Enter) to close it.<br><span class="muted">Ctrl-click a point for a sharp corner · drag a point to move it · Backspace takes the last one back · Esc stops.</span></div>
+    tool = `<div class="note">Click points round the window on the body; the line runs smoothly through them. Click the green first point (or Enter) to close it.<br><span class="muted">Ctrl-click to place a sharp corner, or Ctrl-click a point to make it one · drag a point to move it · Backspace takes the last one back · Esc stops.</span></div>
       <div class="row"><button class="btn primary sm" data-act="win-finish"${d.points.length >= 3 ? '' : ' disabled'}>Close the outline</button><button class="btn sm ghost" data-act="win-cancel">Cancel</button><span class="hint">${d.points.length} point${d.points.length === 1 ? '' : 's'}</span></div>`;
   else if (ui.win.editing && activeWindow())
-    tool = `<div class="note">Changing <b>${esc(activeWindow()!.name)}</b>: drag a point to move it, Shift-click on the body to add one, Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow()!.id] ?? []).length ? ' <b>Yellow spots</b>: the outline bends in sharply there, which a window seldom does: check them.' : ''}</div>
+    tool = `<div class="note">Changing <b>${esc(activeWindow()!.name)}</b>: drag a point to move it, Shift-click on the body to add one (Ctrl-Shift for a corner), Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow()!.id] ?? []).length ? ' <b>Yellow spots</b>: the outline bends in sharply there, which a window seldom does: check them.' : ''}</div>
       ${ui.win.smooth ? `<div class="note">Click the first and the last point of the stretch to smooth: the points between go, and the line runs smoothly from one to the other.${ui.win.smooth.length ? ' Now the last one.' : ''}</div>` : ''}
       <div class="row"><button class="btn sm" data-act="win-done">Done</button><button class="btn sm ghost${ui.win.smooth ? ' on' : ''}" data-act="win-smooth">Smooth a stretch</button></div>`;
   else if (ui.trace) tool = traceTool();
@@ -3756,7 +3756,8 @@ function lineUp(e: PointerEvent): void {
     const hit = viewport.pick(e);
     if (!hit) return;
     w!.points.push(hit.point.toArray().map((x) => round(x, 3)) as Vec3);
-    w!.corners.push(false);
+    // Ctrl held while placing a point makes it a sharp corner straight away.
+    w!.corners.push(e.ctrlKey);
     w!.normals.push(hit.normal.toArray().map((x) => round(x, 4)) as Vec3);
     return saveEdited(w!);
   }
@@ -3803,7 +3804,7 @@ function lineUp(e: PointerEvent): void {
       if (dd < bd) (bd = dd), (best = i);
     }
     w.points.splice(best + 1, 0, p);
-    w.corners.splice(best + 1, 0, false);
+    w.corners.splice(best + 1, 0, e.ctrlKey); // Ctrl held as well: a sharp corner
     w.normals.splice(best + 1, 0, hit.normal.toArray().map((x) => round(x, 4)) as Vec3);
     saveEdited(w);
   }

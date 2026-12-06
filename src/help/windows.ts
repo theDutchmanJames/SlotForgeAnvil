@@ -16,7 +16,7 @@ export default [
       <li>Click the green first point, press Enter or choose <b>Close the outline</b> to finish it.</li>
     </ol>
     <ul class="help-list">
-      <li><b>Ctrl-click</b> a point to make it a sharp corner.</li>
+      <li><b>Ctrl-click</b> to place a point as a sharp corner, or Ctrl-click a point already there to make it one.</li>
       <li><b>Drag</b> a point to move it.</li>
       <li><b>Backspace</b> takes the last point back, and <b>Esc</b> stops.</li>
     </ul>
@@ -40,7 +40,7 @@ export default [
     </ul>
     <h4>Changing an outline</h4>
     <ul class="help-list">
-      <li><b>Drag</b> a point to move it, <b>Shift-click</b> on the body to add one, <b>Ctrl-click</b> a point for a corner, <b>Alt-click</b> to remove one.</li>
+      <li><b>Drag</b> a point to move it, <b>Shift-click</b> on the body to add one (<b>Ctrl-Shift-click</b> adds a corner), <b>Ctrl-click</b> a point for a corner, <b>Alt-click</b> to remove one.</li>
       <li>On a window Find windows traced, a dragged point snaps to the edge that was found. Hold Shift while dragging to place it freely.</li>
       <li><b>Yellow spots</b> are where the outline bends in sharply, which a window seldom does. Check them.</li>
       <li><b>Smooth a stretch</b>: click the first and the last point of a stretch, and the points between go.</li>
