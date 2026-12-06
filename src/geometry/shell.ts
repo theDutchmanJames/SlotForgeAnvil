@@ -5,7 +5,7 @@
 import { bounds } from './bounds.ts';
 import { cleanOut } from './cleanout.ts';
 import { applySlice } from './engine.ts';
-import { faceFrame, rayCaster, rayCasterFacing, sampleFaces } from './rays.ts';
+import { faceFrame, nearestPoint, rayCaster, rayCasterFacing, sampleFaces } from './rays.ts';
 import { next, pairEdges, partsOf, splitTouching } from './topology.ts';
 import type { RayCast } from './rays.ts';
 import type { Tape } from './tape.ts';
@@ -283,11 +283,37 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
   }
 
   // Inner points: straight in by the wall, but never past half the space
-  // to the other side of the body.
+  // to the other side of the body. Then, where the point is still closer than
+  // the wall to some other part of the outside (a pillar, a lip, a bumper
+  // beside it, the inside of a tight curve), it is moved away from that until
+  // it is a wall away. A point is only ever put where the straight line from
+  // its own outer corner reaches without passing through the skin, and never
+  // below the bottom of the car, so the inner skin cannot come out on the
+  // outside (through a window, under a sill or into an arch).
   const b = bounds(positions);
   const inner = new Float32Array(V * 3);
+  const want = new Float32Array(V);
+  const rimCorner = new Uint8Array(V);
+  for (let e = 0; e < indices.length; e++) if (twins[e] < 0) rimCorner[indices[e]] = rimCorner[indices[next(e)]] = 1;
+  const meets = new Uint8Array(V); // thinner than two walls: the inner walls meet in the middle
   let thinned = 0;
   const eps = Math.hypot(...b.size) * 1e-5;
+  const nearest = nearestPoint(positions, indices);
+  const reaches = (p: readonly number[], x: readonly number[]) => {
+    const d = x.map((q, c) => q - p[c]);
+    const l = Math.hypot(...d);
+    if (l < eps) return true;
+    const u = d.map((q) => q / l);
+    return cast(p.map((q, c) => q + u[c] * eps), u) >= l - eps;
+  };
+  // Inside the body and above its lowest point; else as far along the way there as it can go.
+  const allowed = (p: readonly number[], x: number[]) => {
+    if (x[2] < b.min[2]) {
+      const k = p[2] > b.min[2] ? (p[2] - b.min[2]) / (p[2] - x[2]) : 0;
+      x = p.map((q, c) => q + (x[c] - q) * k);
+    }
+    return reaches(p, x) ? x : null;
+  };
   for (let v = 0; v < V; v++) {
     const p = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
     const n = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
@@ -298,11 +324,33 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
     if (room !== Infinity && room < t * 2.1) {
       t = room * 0.5;
       thinned++;
+      meets[v] = 1;
     }
-    for (let c = 0; c < 3; c++) inner[v * 3 + c] = p[c] - n[c] * t;
+    want[v] = t;
+    let x = allowed(p, p.map((q, c) => q - n[c] * t)) ?? [...p];
+    // A corner on the edge of an opening goes straight in, so the band across
+    // the wall there stays square to it.
+    for (let i = 0; i < 6 && !rimCorner[v]; i++) {
+      const near = nearest(x);
+      if (!near || near.d >= t * 0.97) break;
+      // Close to the edge of an opening is not close to another part of the skin.
+      if (rimCorner[near.tri[0]] || rimCorner[near.tri[1]] || rimCorner[near.tri[2]]) break;
+      let dir = x.map((q, c) => q - near.at[c]);
+      const dl = Math.hypot(...dir);
+      if (dl < eps) break;
+      dir = dir.map((q) => q / dl);
+      // On the outer side of that part of the skin: leave it where it is.
+      if (dir[0] * near.n[0] + dir[1] * near.n[1] + dir[2] * near.n[2] > 0) break;
+      const y = allowed(p, near.at.map((q, c) => q + dir[c] * t));
+      if (!y) break;
+      x = y;
+    }
+    for (let c = 0; c < 3; c++) inner[v * 3 + c] = x[c];
   }
   // Even out the inner skin where offsetting bunched it up, but keep each
-  // corner's own wall: only the direction is shared with the neighbours.
+  // corner's own wall: only the direction is shared with the neighbours. A
+  // point that would come closer to the skin than its wall, out through it or
+  // below the car stays where it was.
   for (let it = 0; it < 2; it++) {
     const copy = inner.slice();
     for (let v = 0; v < V; v++) {
@@ -314,7 +362,51 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
       const avg = s.map((x) => x / nb[v].length);
       const dir = own.map((x, c) => x + avg[c]);
       const dl = Math.hypot(...dir) || 1;
-      for (let c = 0; c < 3; c++) inner[v * 3 + c] = positions[v * 3 + c] + (dir[c] / dl) * len;
+      const p = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
+      const y = p.map((q, c) => q + (dir[c] / dl) * len);
+      if (y[2] < b.min[2] || !reaches(p, y)) continue;
+      const before = nearest([copy[v * 3], copy[v * 3 + 1], copy[v * 3 + 2]])?.d ?? 0;
+      if ((nearest(y)?.d ?? 0) < Math.min(before, want[v] * 0.97)) continue;
+      for (let c = 0; c < 3; c++) inner[v * 3 + c] = y[c];
+    }
+  }
+  // Where the inner skin still folds over itself (the outside curves in
+  // tighter than the wall, or has fine detail), first slide those corners
+  // sideways towards the middle of their neighbours, then bring any still
+  // folded a little way back towards their outer corner. Along that line the
+  // point cannot leave the body; the wall there is thinner, and the thickness
+  // view shows it.
+  const turnedAt = (f: number) => {
+    const a = indices[f * 3], bb = indices[f * 3 + 1], c = indices[f * 3 + 2];
+    const fo = faceFrame(positions, indices, f).normal;
+    if (!fo) return false;
+    const u = [0, 1, 2].map((k) => inner[bb * 3 + k] - inner[a * 3 + k]);
+    const w = [0, 1, 2].map((k) => inner[c * 3 + k] - inner[a * 3 + k]);
+    return (u[1] * w[2] - u[2] * w[1]) * fo[0] + (u[2] * w[0] - u[0] * w[2]) * fo[1] + (u[0] * w[1] - u[1] * w[0]) * fo[2] < 0;
+  };
+  // Ten sideways passes, then up to eight steps back of a tenth each.
+  const SLIDES = 10, BACKS = 8, BACKF = 0.9;
+  for (let it = 0; it < SLIDES + BACKS; it++) {
+    const folded = new Uint8Array(V);
+    let any = false;
+    for (let f = 0; f < F; f++) if (turnedAt(f)) for (let k = 0; k < 3; k++) (folded[indices[f * 3 + k]] = 1), (any = true);
+    if (!any) break;
+    const copy = inner.slice();
+    for (let v = 0; v < V; v++) {
+      // Where the walls meet in the middle of a thin part, the fold is meant: leave it.
+      if (!folded[v] || meets[v]) continue;
+      const p = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
+      if (it < SLIDES) {
+        const n = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
+        const x = [copy[v * 3], copy[v * 3 + 1], copy[v * 3 + 2]];
+        const d = [0, 0, 0];
+        for (const w of nb[v]) for (let c = 0; c < 3; c++) d[c] += copy[w * 3 + c] / nb[v].length;
+        for (let c = 0; c < 3; c++) d[c] -= x[c];
+        const along = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+        const y = x.map((q, c) => q + d[c] - along * n[c]);
+        if (y[2] < b.min[2] || !reaches(p, y)) continue;
+        for (let c = 0; c < 3; c++) inner[v * 3 + c] = y[c];
+      } else for (let c = 0; c < 3; c++) inner[v * 3 + c] = p[c] + (copy[v * 3 + c] - p[c]) * BACKF;
     }
   }
   // Outer skin, inner skin (turned inside out) and a band along every opening.

@@ -140,3 +140,19 @@ test('parts thinner than two walls stay solid', () => {
   const median = onWing[Math.floor(onWing.length / 2)];
   assert.ok(Math.abs(median - 1.5) < 0.1, `wing measures ${median}`);
 });
+
+const DATSUN = model('datsun.stl');
+test('test car Datsun: a 5 mm wall stays inside the car, nothing under the sills or in the arches', { skip: !existsSync(DATSUN) }, () => {
+  const src = readSTLMesh(readFileSync(DATSUN));
+  const orient = { id: 'o', type: 'orient', enabled: true, params: { front: '-y', up: '+z' } };
+  const before = replay(src, [orient]).mesh;
+  const { mesh, results } = replay(src, [orient, { id: 'h', type: 'hollow', enabled: true, params: { wall: 5, clean: true } }]);
+  assert.equal(results[1].state, 'ok', JSON.stringify(results[1]));
+  const b0 = bounds(before.positions), b1 = bounds(mesh.positions);
+  // The inner skin used to come out under the sills and through the arches, making the car taller and longer.
+  for (let c = 0; c < 3; c++) {
+    assert.ok(b1.min[c] >= b0.min[c] - 1e-3, `below or beside the car along ${'xyz'[c]}: ${b1.min[c]} < ${b0.min[c]}`);
+    assert.ok(b1.max[c] <= b0.max[c] + 1e-3, `beyond the car along ${'xyz'[c]}: ${b1.max[c]} > ${b0.max[c]}`);
+  }
+  assert.equal(meshStats(mesh).openEdges, 0);
+});

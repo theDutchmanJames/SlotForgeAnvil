@@ -66,6 +66,34 @@ export function rayCounter(positions: Float32Array, indices: ArrayLike<number>):
   };
 }
 
+/** The nearest point of the surface to a point: how far, where, and the facing of its triangle as wound. */
+export interface Nearest {
+  d: number;
+  at: Vec3;
+  n: Vec3;
+  /** The corners of the triangle it is on. */
+  tri: [number, number, number];
+}
+/** The nearest point, or null when there is none within max (if given). */
+export type NearestPoint = (point: ArrayLike<number>, max?: number) => Nearest | null;
+
+export function nearestPoint(positions: Float32Array, indices: ArrayLike<number>): NearestPoint {
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(positions, 3));
+  geo.setIndex(new BufferAttribute(Uint32Array.from(indices), 1));
+  const bvh = new MeshBVH(geo);
+  const index = geo.index!.array;
+  const q = new Vector3();
+  const target = { point: new Vector3(), distance: 0, faceIndex: 0 };
+  return (point, max = Infinity) => {
+    q.set(point[0], point[1], point[2]);
+    if (!bvh.closestPointToPoint(q, target, 0, max)) return null;
+    const f = target.faceIndex;
+    const { normal } = faceFrame(positions, index, f);
+    return { d: target.distance, at: [target.point.x, target.point.y, target.point.z], n: normal ?? [0, 0, 0], tri: [index[f * 3], index[f * 3 + 1], index[f * 3 + 2]] };
+  };
+}
+
 export function faceFrame(positions: ArrayLike<number>, indices: ArrayLike<number>, f: number): FaceFrame {
   const a = indices[f * 3] * 3, b = indices[f * 3 + 1] * 3, c = indices[f * 3 + 2] * 3;
   const centre = [0, 1, 2].map((k) => (positions[a + k] + positions[b + k] + positions[c + k]) / 3) as Vec3;
