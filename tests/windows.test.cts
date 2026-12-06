@@ -135,15 +135,23 @@ test('test car Datsun: an open window on the headlight in its bowl closes', { sk
   const { guessOrient } = await import('../src/geometry/engine.ts');
   const src = readSTLMesh(readFileSync(model('datsun.stl')));
   const g = guessOrient(src);
+  // Each lens of this scan is a solid slab with a hairline slit round it.
+  // Hollow keeps a slit open only if it is at least a wall wide: on the right
+  // it is (1.23 mm), so that lens is hollow behind and its window cuts
+  // cleanly; on the left it is 0.94 mm, closed at a 1 mm wall, and that lens
+  // stays solid (the cut there rightly says the wall is too thick).
   const body = replay(src, [
     { id: 'o', type: 'orient', enabled: true, params: { front: g.front, up: g.up, turn: 0 } },
     { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
   ]).mesh;
+  const hollowed = meshStats(body);
+  assert.equal(hollowed.openEdges, 0);
+  assert.equal(hollowed.faultyEdges, 0);
   const points: Vec3[] = [[-38.921, -17.966, 13.776], [-39.175, -17.37, 12.359], [-39.242, -15.953, 11.763], [-39.125, -14.537, 12.359], [-38.921, -13.941, 13.776], [-39.001, -14.537, 15.193], [-39.182, -15.953, 15.789], [-38.984, -17.37, 15.193]];
-  const win: CarWindow = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: true, state: 'open', lens: true };
+  const win: CarWindow = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: false, state: 'open', lens: true };
   const out = applyWindows(body, { windows: [win], depth: 3, fine: true });
   assert.deepEqual(out.info.warnings, []);
-  assert.equal(out.info.cut, 2);
+  assert.equal(out.info.cut, 1);
   const s = meshStats(out);
   assert.equal(s.openEdges, 0);
   assert.equal(s.faultyEdges, 0);

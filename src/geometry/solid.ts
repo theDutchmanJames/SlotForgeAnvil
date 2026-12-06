@@ -61,7 +61,14 @@ export function solidPlan(mesh: Mesh): SolidPlan {
 export function solidPreview(mesh: Mesh): SolidPreview {
   try {
     const { faces, wall, gone } = solidPlan(mesh);
-    return { faces, wall, gone, share: gone / faces.length };
+    // The share by area: the inner skin may be made of many more, smaller triangles than the outside.
+    let all = 0, inner = 0;
+    for (let f = 0; f < faces.length; f++) {
+      const a = faceFrame(mesh.positions, mesh.indices, f).area;
+      all += a;
+      if (faces[f]) inner += a;
+    }
+    return { faces, wall, gone, share: all ? inner / all : gone / faces.length };
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -149,7 +156,7 @@ const edgeKey = (a: number, b: number) => (a < b ? a * 4194304 + b : b * 4194304
 // Close one opening without laying a patch edge on top of an edge the model
 // already has (a narrow slit would otherwise get a third triangle on an
 // edge). If that happens, fan out from the middle of the opening instead.
-function patch(pos: number[], loop: number[], edges: Set<number>, big: boolean): number[][] {
+function patch(pos: number[], loop: number[], edges: Set<number>, big: boolean, style: 'smooth' | 'flat' = 'smooth'): number[][] {
   const rim = new Set(loop.map((v, i) => edgeKey(v, loop[(i + 1) % loop.length])));
   const clashes = (faces: number[][]) =>
     faces.some((f) => [0, 1, 2].some((k) => {
@@ -157,7 +164,7 @@ function patch(pos: number[], loop: number[], edges: Set<number>, big: boolean):
       return !rim.has(e) && edges.has(e);
     }));
   let faces: number[][] | null = big && facesDown(pos, loop) ? plinth(pos, loop) : null;
-  if (!faces || clashes(faces)) faces = fillLoop(pos, loop, loop.length > 8 ? 'smooth' : 'flat');
+  if (!faces || clashes(faces)) faces = fillLoop(pos, loop, loop.length > 8 ? style : 'flat');
   if (clashes(faces)) {
     const c = [0, 0, 0];
     for (const v of loop) for (let k = 0; k < 3; k++) c[k] += pos[v * 3 + k] / loop.length;
@@ -167,6 +174,127 @@ function patch(pos: number[], loop: number[], edges: Set<number>, big: boolean):
   }
   for (const f of faces) for (let k = 0; k < 3; k++) edges.add(edgeKey(f[k], f[(k + 1) % 3]));
   return faces;
+}
+
+/**
+ * Every opening closed, as Make solid closes them (the underside with walls
+ * straight down to a flat bottom, each other opening with a patch that
+ * carries the skin across it). The triangles come back in order: the
+ * model's own, then each patch; lidOf gives, per triangle, the opening it
+ * closes (its corner loop in loops), or -1 for the model's own; a small gap
+ * closed afterwards belongs to the opening whose patch it touches (-2 if none).
+ */
+export function closeOpenings(mesh: Mesh): Mesh & { lidOf: Int32Array; loops: number[][]; flatBottom: boolean[] } {
+  let positions = mesh.positions;
+  const base = Array.from(mesh.indices);
+  const diag = Math.hypot(...bounds(positions).size);
+  const { twins } = pairEdges(base, positions.length / 3, positions);
+  const loops = boundaryLoops(base, twins).filter((l) => loopArea(positions, l) > diag * diag * 1e-9);
+  const edges = new Set<number>();
+  for (let f = 0; f < base.length; f += 3) for (let k = 0; k < 3; k++) edges.add(edgeKey(base[f + k], base[f + ((k + 1) % 3)]));
+  const pos = Array.from(positions);
+  const tri = [...base];
+  const lid: number[] = new Array(base.length / 3).fill(-1);
+  const zmin = bounds(positions).min[2];
+  const underside = (loop: number[]) => loopLength(positions, loop) > diag * 0.04 && loop.some((v) => positions[v * 3 + 2] - zmin < diag * 1e-4);
+  // Which openings get walls down to a flat bottom (the underside).
+  const flatBottom = loops.map((loop) => underside(loop) && facesDown(pos, loop));
+  loops.forEach((loop, j) => {
+    for (const f of patch(pos, loop, edges, underside(loop), 'flat')) {
+      tri.push(...f);
+      lid.push(j);
+    }
+  });
+  for (let round = 0; round < 2; round++) {
+    const t2 = pairEdges(tri, pos.length / 3, pos).twins;
+    const rest = boundaryLoops(tri, t2);
+    if (!rest.length) break;
+    for (const loop of rest)
+      for (const f of patch(pos, loop, edges, false, 'flat')) {
+        tri.push(...f);
+        lid.push(-2);
+      }
+  }
+  // An opening whose edge is wound both ways (a triangle of the scan turned
+  // over on it) is not found above; closed here all the same, its way round
+  // taken from most of its edges.
+  for (const loop of unevenLoops(tri))
+    for (const f of patch(pos, loop, edges, false, 'flat')) {
+      tri.push(...f);
+      lid.push(-2);
+    }
+  // A small gap's patch belongs to the opening whose patch it touches.
+  for (let round = 0; round < 8; round++) {
+    const owner = new Map<number, number>();
+    lid.forEach((j, f) => {
+      if (j < 0) return;
+      for (let k = 0; k < 3; k++) owner.set(edgeKey(tri[f * 3 + k], tri[f * 3 + ((k + 1) % 3)]), j);
+    });
+    let changed = false;
+    lid.forEach((j, f) => {
+      if (j !== -2) return;
+      for (let k = 0; k < 3 && lid[f] === -2; k++) {
+        const o = owner.get(edgeKey(tri[f * 3 + k], tri[f * 3 + ((k + 1) % 3)]));
+        if (o !== undefined) ((lid[f] = o), (changed = true));
+      }
+    });
+    if (!changed) break;
+  }
+  positions = Float32Array.from(pos);
+  return { positions, indices: Uint32Array.from(tri), lidOf: Int32Array.from(lid), loops, flatBottom };
+}
+
+// Every edge used by only one triangle, followed round into closed loops
+// whichever way each triangle is wound; each loop runs the way most of its
+// triangles want a patch to run (against their own edge).
+function unevenLoops(tri: number[]): number[][] {
+  const count = new Map<number, number>();
+  const directed = new Set<string>();
+  for (let f = 0; f < tri.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = tri[f + k], b = tri[f + ((k + 1) % 3)];
+      const key = edgeKey(a, b);
+      count.set(key, (count.get(key) ?? 0) + 1);
+      directed.add(a + '>' + b);
+    }
+  const next = new Map<number, number[]>();
+  const link = (a: number, b: number) => {
+    const l = next.get(a);
+    if (l) l.push(b);
+    else next.set(a, [b]);
+  };
+  for (let f = 0; f < tri.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = tri[f + k], b = tri[f + ((k + 1) % 3)];
+      if (count.get(edgeKey(a, b)) !== 1) continue;
+      link(a, b);
+      link(b, a);
+    }
+  const used = new Set<number>();
+  const loops: number[][] = [];
+  for (const v0 of next.keys()) {
+    for (const first of next.get(v0)!) {
+      if (used.has(edgeKey(v0, first))) continue;
+      used.add(edgeKey(v0, first));
+      const loop = [v0];
+      let v = first, ok = true;
+      while (v !== v0) {
+        loop.push(v);
+        const w = (next.get(v) ?? []).find((x) => !used.has(edgeKey(v, x)));
+        if (w === undefined || loop.length > tri.length) {
+          ok = false;
+          break;
+        }
+        used.add(edgeKey(v, w));
+        v = w;
+      }
+      if (!ok || loop.length < 3) continue;
+      let along = 0;
+      for (let i = 0; i < loop.length; i++) along += directed.has(loop[(i + 1) % loop.length] + '>' + loop[i]) ? 1 : -1;
+      loops.push(along >= 0 ? loop : loop.reverse());
+    }
+  }
+  return loops;
 }
 
 // Does the patch for this opening face down (the underside of the car)?

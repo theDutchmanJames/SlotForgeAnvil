@@ -97,7 +97,7 @@ const SPLIT = (() => {
   return t;
 })();
 
-function wellComposed(s: Uint8Array, [nx, ny, nz]: number[]): void {
+export function wellComposed(s: Uint8Array, [nx, ny, nz]: number[]): void {
   const sx = 1, sy = nx, sz = nx * ny;
   const offs = [0, sx, sy, sx + sy, sz, sx + sz, sy + sz, sx + sy + sz];
   for (let round = 0; round < 30; round++) {
@@ -119,7 +119,7 @@ function wellComposed(s: Uint8Array, [nx, ny, nz]: number[]): void {
 // One new corner in every grid cell the surface passes through, in the middle
 // of where it crosses the cell's edges; four of them round every grid edge
 // that goes from inside to outside make a square of the new surface.
-function surfaceNets(s: Uint8Array, { o, n: [nx, ny, nz], h }: RebuildGrid): Mesh {
+export function surfaceNets(s: Uint8Array, { o, n: [nx, ny, nz], h }: RebuildGrid): Mesh {
   const pos: number[] = [], idx: number[] = [];
   const cx = nx - 1, cy = ny - 1;
   let prev = new Int32Array(cx * cy).fill(-1), cur = new Int32Array(cx * cy).fill(-1);
