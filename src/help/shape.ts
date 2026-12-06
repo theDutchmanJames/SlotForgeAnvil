@@ -11,7 +11,7 @@ export default [
     body: `<p>Use it to taper a nose, widen the rear over the wheels or chop the roof a little. Do it early: a new shaping step goes before <b>Hollow</b> and the fitted details, so the walls are made on the shaped body.</p>
 <h4>Region</h4>
 <ul class="help-list">
-<li><b>Starts at X</b> and <b>Ends at X</b> the stretch of the body that changes. X runs from the nose back.</li>
+<li><b>Starts behind the nose</b> and <b>Ends behind the nose</b> the stretch of the body that changes, measured from the front of the body back.</li>
 <li><b>Blend at each end</b> how far the change fades out at each end, so there is no step in the surface. It can be no more than half the region.</li>
 </ul>
 <h4>Width and height</h4>

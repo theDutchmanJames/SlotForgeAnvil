@@ -84,6 +84,9 @@ export function createEditorTools(api: EditorToolsApi) {
     layout = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1 };
   }
 
+  // The nose: the front of the body as it is now (X grows toward the rear).
+  const noseX = () => api.result()?.stats.bounds.min[0] ?? 0;
+
   function shapePanel(editing?: Step | null) {
     const p = api.project()!,
       r = api.result(),
@@ -95,11 +98,13 @@ export function createEditorTools(api: EditorToolsApi) {
       shape = editing ? ({ ...editing.params } as unknown as BodyShapeParams) : { from: round(b.min[0]), to: round(b.max[0]), blend: round(Math.max(0.05, b.size[0] * 0.15)), base: round(b.min[2]), front: 0, rear: 0, height: 0 };
       shapeKey = key;
     }
-    const len = (k: keyof BodyShapeParams, label: string) => field(`shape-${k}`, label, round(toUnits(shape![k], u), u === 'in' ? 4 : 2), u);
+    // The region's ends are kept as model X, and shown and typed as the distance behind the nose.
+    const shown = (k: keyof BodyShapeParams) => (k === 'from' || k === 'to' ? shape![k] - noseX() : shape![k]);
+    const len = (k: keyof BodyShapeParams, label: string) => field(`shape-${k}`, label, round(toUnits(shown(k), u), u === 'in' ? 4 : 2), u);
     const pct = (k: keyof BodyShapeParams, label: string) => field(`shape-${k}`, label, shape![k], '%');
     // The fields change without drawing the panel again, so the folded lines carry no values.
     return `${api.head(editing ? 'Change body shaping' : 'Body shaping', 'Taper or widen a stretch of the body, and raise or lower it above a chosen height.')}
-    ${api.S('region', 'Region', '', `<div class="g2">${len('from', 'Starts at X')}${len('to', 'Ends at X')}${len('blend', 'Blend at each end')}</div><div class="hint">X runs from the nose back. Both ends fade smoothly to no change.</div>`)}
+    ${api.S('region', 'Region', '', `<div class="g2">${len('from', 'Starts behind the nose')}${len('to', 'Ends behind the nose')}${len('blend', 'Blend at each end')}</div><div class="hint">Measured from the nose back. Both ends fade smoothly to no change.</div>`)}
     ${api.S('width', 'Width', '', `<div class="g2">${pct('front', 'Change at the front')}${pct('rear', 'Change at the rear')}</div><div class="hint">Plus makes it bigger, minus smaller. Width changes the same on both sides.</div>`, { open: true })}
     ${api.S('height', 'Height', '', `<div class="g2">${len('base', 'Base height (Z)')}${pct('height', 'Change above the base')}</div><div class="hint">Below the base nothing moves, so the sills and the floor stay put.</div>`, { open: true })}
     <div class="hint" id="editor-preview-status" role="status"></div>
@@ -166,7 +171,8 @@ export function createEditorTools(api: EditorToolsApi) {
     if (key.startsWith('shape-')) {
       stopPreview();
       const k = key.slice(6);
-      shape![k as keyof BodyShapeParams] = ['front', 'rear', 'height'].includes(k) ? v : round(fromUnits(v, api.project()!.units), 4);
+      const mm = round(fromUnits(v, api.project()!.units), 4);
+      shape![k as keyof BodyShapeParams] = ['front', 'rear', 'height'].includes(k) ? v : k === 'from' || k === 'to' ? round(noseX() + mm, 4) : mm;
     } else if (key === 'layout-step' || key === 'layout-item') {
       layout[key.slice(7) as 'step' | 'item'] = (e.target as HTMLSelectElement).value;
       if (key === 'layout-step') layout.item = 'all';
