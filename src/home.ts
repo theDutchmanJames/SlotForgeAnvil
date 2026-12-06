@@ -7,7 +7,8 @@ import type { BodyListing } from './project.ts';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
 const icon = (id: string) => `<svg class="ico"><use href="#i-${id}"/></svg>`;
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+// "1 step", "3 steps"; a word with its own plural gives it ("2 bodies").
+const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
 // When a body was last changed, in words.
 export function when(ms: number | null | undefined, now = Date.now()) {
@@ -112,7 +113,7 @@ export function renderHome({ bodies = [], query = '', error = '', storage = null
   </section>
   <section class="home-card">
     <h2 class="eyebrow">This device</h2>
-    <p>${bodies.length ? `${plural(bodies.length, 'body')} · ${megabytes(total)}` : 'Nothing kept yet'}${storage ? ` · ${megabytes(storage.usage!)} of ${megabytes(storage.quota!)} used` : ''}</p>
+    <p>${bodies.length ? `${plural(bodies.length, 'body', 'bodies')} · ${megabytes(total)}` : 'Nothing kept yet'}${storage ? ` · ${megabytes(storage.usage!)} of ${megabytes(storage.quota!)} used` : ''}</p>
     <p class="home-note">Bodies here stay on this computer only. <b>Save project</b> (Ctrl+S) writes a file to keep a copy or move a body to another computer.</p>
   </section>
 </aside>

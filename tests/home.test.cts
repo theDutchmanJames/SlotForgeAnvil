@@ -23,6 +23,8 @@ test('Home: the bodies, the last one to carry on with, and finding one', () => {
   assert.ok(html.includes('Porsche &lt;917&gt;'), 'names are escaped');
   assert.match(html, /Carry on where you left off[\s\S]*Porsche/, 'the body opened last is offered first');
   assert.ok(!html.includes('<script'), 'nothing runs');
+  assert.ok(html.includes('2 bodies'), 'the count of bodies reads right');
+  assert.ok(!html.includes('bodys'));
   const found = renderHome({ bodies: [b, a, b, a, b], query: 'datsun' });
   assert.ok(!found.match(/home-body"[^>]*data-id="a"/), 'the search leaves the others out');
   assert.ok(renderHome({ bodies: [] }).includes('No bodies yet'));
