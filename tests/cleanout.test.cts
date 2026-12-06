@@ -85,3 +85,26 @@ test('test car Porsche (a scan with closed arches): an empty shell, the arches o
       assert.ok(Math.abs(t0 - t1) < 0.05, `door at ${dx}, ${z}: ${t0} before, ${t1} after`);
     }
 });
+
+const DATSUN = model('datsun.stl');
+test('test car Datsun: the panels set back behind the grille stay', { skip: !existsSync(DATSUN) }, () => {
+  const src = readSTLMesh(readFileSync(DATSUN));
+  const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) as unknown as StepParams }]).mesh;
+  const out = cleanOut(car, { wall: 2 }).mesh;
+  // Straight lines at the front, over the grille and the lower bumper: each
+  // meets the same surface as before (the old Clean out took the grille's
+  // back panels for an inside part, and 159 of these went through).
+  const b = bounds(car.positions);
+  const before = rayCaster(car.positions, car.indices), after = rayCaster(out.positions, out.indices);
+  let lines = 0, moved2 = 0;
+  for (let y = -18; y <= 18; y += 1)
+    for (let z = 1; z <= 16; z += 0.5) {
+      const p = [b.min[0] - 5, y, z];
+      const t0 = before(p, [1, 0, 0]);
+      if (t0 === Infinity) continue;
+      lines++;
+      if (Math.abs(after(p, [1, 0, 0]) - t0) >= 0.05) moved2++;
+    }
+  assert.ok(lines > 1000, `lines ${lines}`);
+  assert.equal(moved2, 0);
+});

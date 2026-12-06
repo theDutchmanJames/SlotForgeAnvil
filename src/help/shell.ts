@@ -56,7 +56,7 @@ export default [
 <h4>Wall</h4>
 <ul class="help-list">
   <li><b>Wall</b> how thick the shell is. It starts at 1 mm for resin and 1.2 mm for FDM. Anvil warns below 0.6 mm for resin or 0.8 mm for FDM: thinner may not print or survive a crash.</li>
-  <li><b>Clean out the inside</b> on for a new step. Everything that is not the outside goes: seats, a dashboard, an old inner wall, closed wheel arches, a floor. You get an empty shell, open underneath.</li>
+  <li><b>Clean out the inside</b> on for a new step. Everything that is not the outside goes: seats, a dashboard, an old inner wall, closed wheel arches, a floor. Panels set back in the nose or the tail, behind a grille, a number plate or a light, are outside and stay. You get an empty shell, open underneath.</li>
   <li><b>Lighten the top</b> switch it on and set <b>Wall at the roof</b>. The wall thins evenly from the sills up to the roof, for less weight up high.</li>
   <li><b>Hollow</b> adds the step and switches on <b>Thickness</b>, so you can see the wall in colour.</li>
 </ul>

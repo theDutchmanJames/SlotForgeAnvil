@@ -244,9 +244,91 @@ export function cleanOut(mesh: Mesh, { wall, cell = null, tape = null }: CleanOu
     keepIf(okXHi, xHi, kk * ny + jj, xHi[kk * ny + jj] - p[0]);
     return go;
   };
+  // A panel set back in the nose or the tail (behind a grille, a number
+  // plate, a light) is outside too: looking out from it towards the front or
+  // the back, roughly the way it faces, nothing is in the way, the line
+  // leaves the car at its end, and the panel sits no more than a shallow
+  // recess behind the car's front (or back) right round it. The inside of the
+  // car (an old inner wall, a seat) lies far behind the nose or the tail, or
+  // is only seen out through a window or an arch at the side. Kept: those
+  // triangles, and a thin layer round them.
+  const recess = 6; // mm: a grille or a light set back in a model car's nose
+  const held = new Uint8Array(N);
+  {
+    // The car's front and back right round each spot: the furthest out the
+    // first meetings from that end reach within a recess's reach.
+    const reach = Math.ceil(recess / h);
+    const around = (src: Float32Array, out: number) => {
+      const res = new Float32Array(ny * nz);
+      for (let k = 0; k < nz; k++)
+        for (let j = 0; j < ny; j++) {
+          let best = out < 0 ? Infinity : -Infinity;
+          for (let kk = Math.max(0, k - reach); kk <= Math.min(nz - 1, k + reach); kk++)
+            for (let jj = Math.max(0, j - reach); jj <= Math.min(ny - 1, j + reach); jj++) {
+              const v = src[kk * ny + jj];
+              if (Number.isFinite(v)) best = out < 0 ? Math.min(best, v) : Math.max(best, v);
+            }
+          res[k * ny + j] = best;
+        }
+      return res;
+    };
+    const front = around(xLo, -1), back = around(xHi, 1);
+    // Lines to look along: within 45° of straight forward or back.
+    const looks: number[][] = [];
+    for (let i = 0; i < 160; i++) {
+      const z = 1 - (2 * (i + 0.5)) / 160, r = Math.sqrt(1 - z * z), a = i * 2.39996;
+      const d = [r * Math.cos(a), r * Math.sin(a), z];
+      if (Math.abs(d[0]) >= Math.SQRT1_2) looks.push(d);
+    }
+    const A = [0, 0, 0], B = [0, 0, 0], C = [0, 0, 0];
+    for (let t = 0; t < T.length / 3; t++) {
+      for (let c = 0; c < 3; c++) {
+        A[c] = P[T[t * 3] * 3 + c];
+        B[c] = P[T[t * 3 + 1] * 3 + c];
+        C[c] = P[T[t * 3 + 2] * 3 + c];
+      }
+      const m = [0, 1, 2].map((c) => (A[c] + B[c] + C[c]) / 3);
+      if (f(m) <= 0) continue; // not going anyway
+      const j = Math.round((m[1] - o[1]) / h), k = Math.round((m[2] - o[2]) / h);
+      if (j < 0 || k < 0 || j >= ny || k >= nz) continue;
+      const behindFront = m[0] - front[k * ny + j], behindBack = back[k * ny + j] - m[0];
+      if (!(behindFront <= recess) && !(behindBack <= recess)) continue;
+      const n = [(B[1] - A[1]) * (C[2] - A[2]) - (B[2] - A[2]) * (C[1] - A[1]), (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]), (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])];
+      const nl = Math.hypot(n[0], n[1], n[2]);
+      if (!nl) continue;
+      for (let c = 0; c < 3; c++) n[c] /= nl;
+      let seen = false;
+      for (const d of looks) {
+        // Towards the end it is shallowly behind, roughly the way it faces
+        // (within 65°), and not down into the open underside.
+        if (!((d[0] < 0 ? behindFront : behindBack) <= recess)) continue;
+        if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] < 0.42 || d[2] < -0.2) continue;
+        const s = [m[0] + d[0] * 0.01 * h, m[1] + d[1] * 0.01 * h, m[2] + d[2] * 0.01 * h];
+        // Out at the end: it leaves the car's box there, not at a side or the
+        // top (that would be out through a window or an arch).
+        const toEnd = ((d[0] > 0 ? b.max[0] : b.min[0]) - s[0]) / d[0];
+        const toSide = d[1] ? Math.max(((d[1] > 0 ? b.max[1] : b.min[1]) - s[1]) / d[1], 0) : Infinity;
+        const toTop = d[2] > 0 ? (b.max[2] - s[2]) / d[2] : Infinity;
+        if (toEnd > toSide || toEnd > toTop) continue;
+        if (cast(s, d) === Infinity) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) continue;
+      const lo = [0, 1, 2].map((c) => Math.max(0, Math.floor((Math.min(A[c], B[c], C[c]) - o[c]) / h) - 1));
+      const hi = [0, 1, 2].map((c) => Math.min([nx, ny, nz][c] - 1, Math.ceil((Math.max(A[c], B[c], C[c]) - o[c]) / h) + 1));
+      for (let kk = lo[2]; kk <= hi[2]; kk++) for (let jj = lo[1]; jj <= hi[1]; jj++) for (let ii = lo[0]; ii <= hi[0]; ii++) held[at(ii, jj, kk)] = 1;
+    }
+  }
+  const fHeld = (p: ArrayLike<number>) => {
+    const i = Math.round((p[0] - o[0]) / h), j = Math.round((p[1] - o[1]) / h), k = Math.round((p[2] - o[2]) / h);
+    const go = f(p);
+    return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && held[at(i, j, k)] ? Math.min(go, -band) : go;
+  };
   // Every corner kept at its own number (the new ones after), so each
   // piece left can tell which part of the model it came from.
-  const cut = clip(mesh, keepTaped(f, tape), false, false);
+  const cut = clip(mesh, keepTaped(fHeld, tape), false, false);
   const V0 = P.length / 3;
   // Bits left floating once their surroundings went: a piece cut off the
   // body itself (a scrap of a sill, a flare's lip) goes; parts the model
