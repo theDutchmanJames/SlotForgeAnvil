@@ -217,9 +217,11 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
       if (j !== undefined && lidNear) onLid = lidNear.at;
     }
     // Behind a patch, and not right at its edge: each window's hole stays a
-    // little inside the window, so the holes of two windows never merge behind
-    // a narrow pillar (the join carries the inside out to the cut).
-    if (j !== undefined && (closed.flatBottom[j] || fromEdge(j, onLid) >= Math.max(2 * h, 0.5 * wallAt(onLid)))) behind[v] = j;
+    // grid step inside the window, so the holes of two windows do not run
+    // together behind a narrow pillar (the dividers below see to the rest).
+    // Further in, and a window would end in a funnel: its cut runs a wall
+    // straight in, and the inside's hole should start right there.
+    if (j !== undefined && (closed.flatBottom[j] || fromEdge(j, onLid) >= h)) behind[v] = j;
     const t = wallAt(near.at);
     const d = p.map((q, c) => q - near.at[c]);
     const l = Math.hypot(...d);

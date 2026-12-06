@@ -61,6 +61,7 @@ export default [
   <li><b>Hollow</b> adds the step and switches on <b>Thickness</b>, so you can see the wall in colour.</li>
 </ul>
 <p>If the model is already hollow, its old inside wall is replaced by the new one. Parts thinner than two walls, such as a wing or a mirror, stay solid.</p>
+<p>Windows and other openings stay open, cut straight through the wall. An opening narrower than the wall, such as a thin slot, is closed instead: at a thick wall, small side windows can close too.</p>
 <p class="help-tip"><b>Tip:</b> scale before you hollow. A Scale step added after Hollow makes the wall thicker or thinner along with the body.</p>
 <details class="help-more"><summary>How does Clean out work?</summary><p>The car is shrunk by the wall, and everything inside that, and straight below it, is cut away. That leaves just the outside skin at the wall you chose.</p></details>`,
   },

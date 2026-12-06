@@ -5,9 +5,10 @@
 import { bounds } from './bounds.ts';
 import { cleanOut } from './cleanout.ts';
 import { wallBody } from './innerwall.ts';
+import { closeOpenings } from './solid.ts';
 import { applySlice } from './engine.ts';
 import { faceFrame, rayCaster, rayCasterFacing, sampleFaces } from './rays.ts';
-import { next, pairEdges, partsOf, splitTouching } from './topology.ts';
+import { boundaryLoops, next, pairEdges, partsOf, splitTouching } from './topology.ts';
 import type { RayCast } from './rays.ts';
 import type { Tape } from './tape.ts';
 import type { Mesh, Vec3 } from './types.ts';
@@ -295,13 +296,50 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
   const inset = new Float32Array(V * 3);
   let thinned = 0;
   const eps = Math.hypot(...b.size) * 1e-5;
+  // Measured inside the body with its openings closed, so a cut cannot leave
+  // through a neighbouring opening either (a side window's cut along the
+  // pillar into the windscreen's).
+  const inside = closeOpenings({ positions, indices });
+  const castIn = rayCaster(inside.positions, inside.indices);
   const reaches = (p: readonly number[], x: readonly number[]) => {
     const d = x.map((q, c) => q - p[c]);
     const l = Math.hypot(...d);
     if (l < eps) return true;
     const u = d.map((q) => q / l);
-    return cast(p.map((q, c) => q + u[c] * eps), u) >= l - eps;
+    return castIn(p.map((q, c) => q + u[c] * eps), u) >= l - eps;
   };
+  // A window's cut goes straight in along the window's own facing (the way
+  // the light goes through it), not along the skin at its edge: a window
+  // set in a frame has an edge that faces sideways, and cut along that, the
+  // cut would run into the pillar and the inside behind the window would be
+  // a wall deeper still. The underside is cut along the skin.
+  const straightIn = new Float32Array(V * 3);
+  const hasStraightIn = new Uint8Array(V);
+  {
+    const diag = Math.hypot(...b.size);
+    const mid = [0, 1, 2].map((c) => (b.min[c] + b.max[c]) / 2);
+    for (const loop of boundaryLoops(indices, twins)) {
+      let edge = 0;
+      const nw = [0, 0, 0], m = [0, 0, 0];
+      for (let i = 0; i < loop.length; i++) {
+        const u = loop[i] * 3, w = loop[(i + 1) % loop.length] * 3;
+        nw[0] += (positions[u + 1] - positions[w + 1]) * (positions[u + 2] + positions[w + 2]);
+        nw[1] += (positions[u + 2] - positions[w + 2]) * (positions[u] + positions[w]);
+        nw[2] += (positions[u] - positions[w]) * (positions[u + 1] + positions[w + 1]);
+        edge += Math.hypot(positions[w] - positions[u], positions[w + 1] - positions[u + 1], positions[w + 2] - positions[u + 2]);
+        for (let c = 0; c < 3; c++) m[c] += positions[u + c] / loop.length;
+      }
+      const underside = edge > diag * 0.04 && loop.some((v) => positions[v * 3 + 2] - b.min[2] < diag * 1e-4);
+      const nl = Math.hypot(...nw);
+      if (underside || !nl) continue;
+      // Pointing out through the opening: away from the body's middle.
+      const sign = (m[0] - mid[0]) * nw[0] + (m[1] - mid[1]) * nw[1] + (m[2] - mid[2]) * nw[2] < 0 ? -1 : 1;
+      for (const v of loop) {
+        for (let c = 0; c < 3; c++) straightIn[v * 3 + c] = (sign * nw[c]) / nl;
+        hasStraightIn[v] = 1;
+      }
+    }
+  }
   const done = new Uint8Array(V);
   const wallHere = new Float32Array(V);
   for (let e = 0; e < indices.length; e++) {
@@ -310,10 +348,10 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
       if (done[v]) continue;
       done[v] = 1;
       const p = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
-      const n = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
+      const n = hasStraightIn[v] ? [straightIn[v * 3], straightIn[v * 3 + 1], straightIn[v * 3 + 2]] : [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
       let t = thicknessAt(p, o, b.min[2], b.max[2]);
       wallHere[v] = t;
-      const room = cast(p.map((x, c) => x - n[c] * eps), n.map((x) => -x));
+      const room = castIn(p.map((x, c) => x - n[c] * eps), n.map((x) => -x));
       if (room !== Infinity && room < t * 2.1) {
         t = room * 0.05;
         thinned++;
