@@ -145,6 +145,16 @@ export function applySolid(mesh: Mesh, { bottom = null }: SolidParams = {}): Sol
         positions = Float32Array.from(pos2);
         indices = detachCrowded(positions, Uint32Array.from([...indices, ...more])).indices;
       }
+      // A gap whose edge is wound both ways (a triangle turned over on it).
+      {
+        const pos3 = Array.from(positions);
+        const more: number[] = [];
+        for (const loop of unevenLoops(Array.from(indices))) for (const f of patch(pos3, loop, edges, false)) more.push(...f);
+        if (more.length) {
+          positions = Float32Array.from(pos3);
+          indices = detachCrowded(positions, Uint32Array.from([...indices, ...more])).indices;
+        }
+      }
     }
   }
   ({ indices } = dropInside(positions, indices, info));

@@ -366,12 +366,67 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
       for (let i = 1; i <= loop.length; i++) out.push((total += dist(loop[i - 1], loop[i % loop.length])));
       return out.map((x) => (total ? x / total : 0));
     };
-    const sa = share(A), sb = share(Bs);
     const n = A.length, m = Bs.length;
-    let i = 0, k = 0;
-    while (i < n || k < m) {
-      if (i < n && (k >= m || sa[i + 1] <= sb[k + 1])) {
-        tri.push(A[(i + 1) % n], A[i], Bs[k % m]);
+    // Two ways to walk the edges together, as steps along A (1) or along B (2):
+    // by share of length, and the strip with the shortest lines across it
+    // (every corner meets the nearest part of the other edge, however
+    // different the two edges' lengths). The second is taken where it is
+    // clearly better (a cut round wheel arches meeting a much shorter edge of
+    // the inside); elsewhere the walk by share, whose even strip Make solid
+    // also reads cleanly.
+    const sa = share(A), sb = share(Bs);
+    const even: number[] = [];
+    for (let i = 0, k = 0; i < n || k < m; ) {
+      if (i < n && (k >= m || sa[i + 1] <= sb[k + 1])) (even.push(1), i++);
+      else (even.push(2), k++);
+    }
+    const cost = (moves: number[]) => {
+      let c = 0;
+      for (let q = 0, i = 0, k = 0; q < moves.length; q++) {
+        if (moves[q] === 1) i++;
+        else k++;
+        c += dist(A[i % n], Bs[k % m]);
+      }
+      return c;
+    };
+    let moves = even;
+    if (n * m <= 25e6) {
+      const step = new Uint8Array((n + 1) * (m + 1));
+      let row = new Float64Array(m + 1), prev = new Float64Array(m + 1);
+      for (let i = 0; i <= n; i++) {
+        [row, prev] = [prev, row];
+        for (let k = 0; k <= m; k++) {
+          if (!i && !k) {
+            row[0] = 0;
+            continue;
+          }
+          const viaA = i ? prev[k] + dist(A[i % n], Bs[k % m]) : Infinity;
+          const viaB = k ? row[k - 1] + dist(A[i % n], Bs[k % m]) : Infinity;
+          if (viaA <= viaB) (row[k] = viaA), (step[i * (m + 1) + k] = 1);
+          else (row[k] = viaB), (step[i * (m + 1) + k] = 2);
+        }
+      }
+      const short: number[] = [];
+      for (let i = n, k = m; i || k; ) {
+        const s2 = step[i * (m + 1) + k];
+        short.push(s2);
+        if (s2 === 1) i--;
+        else k--;
+      }
+      short.reverse();
+      // All of one edge from a single corner of the other (a tiny edge): that
+      // corner would meet the same point twice, so not that one.
+      const longest = [0, 0, 0];
+      for (let q = 0, run = 0; q < 2 * short.length; q++) {
+        const s2 = short[q % short.length];
+        run = q && s2 === short[(q - 1) % short.length] ? run + 1 : 1;
+        longest[s2] = Math.max(longest[s2], run);
+      }
+      if (longest[1] < n && longest[2] < m && cost(short) < 0.8 * cost(even)) moves = short;
+    }
+    for (let q = 0, i = 0, k = 0; q < moves.length; q++) {
+      if (moves[q] === 1) {
+        tri.push(A[(i + 1) % n], A[i % n], Bs[k % m]);
         i++;
       } else {
         tri.push(A[i % n], Bs[k % m], Bs[(k + 1) % m]);
@@ -488,6 +543,39 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
     const { twins: it } = pairEdges(inner.indices, inner.positions.length / 3, inner.positions);
     const { part } = partsOf(inner.indices.length / 3, it);
     for (let f = 0; f < part.length; f++) for (let k = 0; k < 3; k++) piece[inner.indices[f * 3 + k]] = part[f];
+  }
+  // The inside's edges round the openings evened out a little along their
+  // length: they come from the grid in steps, and a stepped edge folds the
+  // strip that joins it to the cut. A point is not moved where that would
+  // turn over a triangle of the inside next to it.
+  {
+    const Pb = P.slice();
+    const facesAt = new Map<number, number[]>();
+    for (const k of cutsOf.keys()) for (const v of innerLoops[k]) facesAt.set(v, []);
+    for (let f = 0; f < inner.indices.length; f += 3)
+      for (let q = 0; q < 3; q++) facesAt.get(inner.indices[f + q] + IV)?.push(f);
+    const normal = (Q: Float32Array, f: number) => {
+      const a = inner.indices[f] + IV, c = inner.indices[f + 1] + IV, d = inner.indices[f + 2] + IV;
+      const u = [0, 1, 2].map((z) => Q[c * 3 + z] - Q[a * 3 + z]), w = [0, 1, 2].map((z) => Q[d * 3 + z] - Q[a * 3 + z]);
+      return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    };
+    const keepsFacing = (v: number) =>
+      facesAt.get(v)!.every((f) => {
+        const x = normal(Pb, f), y = normal(P, f);
+        return x[0] * y[0] + x[1] * y[1] + x[2] * y[2] > 0;
+      });
+    for (const k of cutsOf.keys()) {
+      const loop = innerLoops[k];
+      for (let it = 0; it < 3; it++) {
+        const copy = loop.map((v) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]);
+        loop.forEach((v, i) => {
+          const a = copy[(i + loop.length - 1) % loop.length], c = copy[(i + 1) % loop.length], x = copy[i];
+          const was = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+          for (let q = 0; q < 3; q++) P[v * 3 + q] = (2 * x[q] + a[q] + c[q]) / 4;
+          if (!keepsFacing(v)) for (let q = 0; q < 3; q++) P[v * 3 + q] = was[q];
+        });
+      }
+    }
   }
   const reached = new Set<number>();
   for (const k of cutsOf.keys()) reached.add(piece[innerLoops[k][0] - IV]);

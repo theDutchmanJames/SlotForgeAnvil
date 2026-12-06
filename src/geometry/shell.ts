@@ -301,6 +301,7 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
     return cast(p.map((q, c) => q + u[c] * eps), u) >= l - eps;
   };
   const done = new Uint8Array(V);
+  const wallHere = new Float32Array(V);
   for (let e = 0; e < indices.length; e++) {
     if (twins[e] >= 0) continue;
     for (const v of [indices[e], indices[next(e)]]) {
@@ -309,6 +310,7 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
       const p = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
       const n = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
       let t = thicknessAt(p, o, b.min[2], b.max[2]);
+      wallHere[v] = t;
       const room = cast(p.map((x, c) => x - n[c] * eps), n.map((x) => -x));
       if (room !== Infinity && room < t * 2.1) {
         t = room * 0.5;
@@ -321,6 +323,42 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
       }
       if (!reaches(p, x)) x = p.map((q, c) => q - n[c] * t * 0.05);
       for (let c = 0; c < 3; c++) inset[v * 3 + c] = x[c];
+    }
+  }
+  // The cut's inner edge evened out along each opening: a scan's edge
+  // zigzags, and where the wall is cut short (a thin part, the bottom of the
+  // car) the depth jumps from corner to corner. Each inner corner moves part
+  // way to the middle of its two neighbours, so the inner edge runs smoothly
+  // and the strip joining it to the inside lies flat. The cut still starts
+  // on the outline itself. An evened point below the car is lifted to its
+  // bottom; one that would come out through the skin is not taken (that
+  // corner keeps its own).
+  {
+    const along: number[][] = Array.from({ length: V }, () => []);
+    for (let e = 0; e < indices.length; e++) {
+      if (twins[e] >= 0) continue;
+      const a = indices[e], c = indices[next(e)];
+      along[a].push(c);
+      along[c].push(a);
+    }
+    const own = inset.slice();
+    for (let it = 0; it < 6; it++) {
+      const copy = inset.slice();
+      for (let v = 0; v < V; v++) {
+        if (!done[v] || !along[v].length) continue;
+        const p = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
+        const x = [0, 1, 2].map((c) => copy[v * 3 + c] * 2);
+        for (const w of along[v]) for (let c = 0; c < 3; c++) x[c] += copy[w * 3 + c];
+        for (let c = 0; c < 3; c++) x[c] /= 2 + along[v].length;
+        // Never more than half a wall from its own point (a long edge of a
+        // plain shape would otherwise pull a corner far along it).
+        const away = [0, 1, 2].map((c) => x[c] - own[v * 3 + c]);
+        const al = Math.hypot(...away), most = wallHere[v] * 0.5;
+        if (al > most) for (let c = 0; c < 3; c++) x[c] = own[v * 3 + c] + (away[c] * most) / al;
+        x[2] = Math.max(x[2], b.min[2]);
+        if (!reaches(p, x)) continue;
+        for (let c = 0; c < 3; c++) inset[v * 3 + c] = x[c];
+      }
     }
   }
 
