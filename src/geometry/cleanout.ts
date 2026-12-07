@@ -321,15 +321,39 @@ export function cleanOut(mesh: Mesh, { wall, cell = null, tape = null }: CleanOu
       for (let kk = lo[2]; kk <= hi[2]; kk++) for (let jj = lo[1]; jj <= hi[1]; jj++) for (let ii = lo[0]; ii <= hi[0]; ii++) held[at(ii, jj, kk)] = 1;
     }
   }
-  const fHeld = (p: ArrayLike<number>) => {
+  const isHeld = (p: ArrayLike<number>) => {
     const i = Math.round((p[0] - o[0]) / h), j = Math.round((p[1] - o[1]) / h), k = Math.round((p[2] - o[2]) / h);
-    const go = f(p);
-    return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && held[at(i, j, k)] ? Math.min(go, -band) : go;
+    return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && held[at(i, j, k)] === 1;
   };
+  const fHeld = (p: ArrayLike<number>) => (isHeld(p) ? Math.min(f(p), -band) : f(p));
   // Every corner kept at its own number (the new ones after), so each
   // piece left can tell which part of the model it came from.
   const cut = clip(mesh, keepTaped(fHeld, tape), false, false);
   const V0 = P.length / 3;
+  // An old inner skin thinner than the layer kept under the outside (a body
+  // modelled as a thin shell): a face looking into the cut-away space with the
+  // outside only that thin layer behind it goes too, so the shell's outer
+  // face is all that is left and Hollow can build a full wall in from it.
+  const thinInner = new Uint8Array(cut.indices.length / 3);
+  {
+    const taped = keepTaped(() => Infinity, tape);
+    const CP = cut.positions, CI = cut.indices;
+    for (let t = 0; t < thinInner.length; t++) {
+      const a = CI[t * 3] * 3, b2 = CI[t * 3 + 1] * 3, c = CI[t * 3 + 2] * 3;
+      const u = [CP[b2] - CP[a], CP[b2 + 1] - CP[a + 1], CP[b2 + 2] - CP[a + 2]], w = [CP[c] - CP[a], CP[c + 1] - CP[a + 1], CP[c + 2] - CP[a + 2]];
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      const nl = Math.hypot(n[0], n[1], n[2]);
+      if (!nl) continue;
+      for (let k = 0; k < 3; k++) n[k] /= nl;
+      const m = [0, 1, 2].map((k) => (CP[a + k] + CP[b2 + k] + CP[c + k]) / 3);
+      if (taped(m) <= 0 || isHeld(m)) continue;
+      if (!(f(m.map((x, k) => x + n[k] * (keep + h))) > 0)) continue;
+      const back = cast(m.map((x, k) => x - n[k] * 1e-3 * h), n.map((x) => -x));
+      // ...and past that layer is the outside, not more of the cut-away space
+      // (a slat in a grille, with the inside of the car behind it).
+      if (back <= keep + h && !(f(m.map((x, k) => x - n[k] * (back + keep + h))) > 0)) thinInner[t] = 1;
+    }
+  }
   // Bits left floating once their surroundings went: a piece cut off the
   // body itself (a scrap of a sill, a flare's lip) goes; parts the model
   // had on their own (glass, a mirror) stay unless tiny.
@@ -338,15 +362,21 @@ export function cleanOut(mesh: Mesh, { wall, cell = null, tape = null }: CleanOu
   orig.sizes.forEach((x, i) => x > orig.sizes[mainOrig] && (mainOrig = i));
   const partOfVertex = new Int32Array(V0).fill(-1);
   for (let t = 0; t < T.length / 3; t++) for (let k = 0; k < 3; k++) partOfVertex[T[t * 3 + k]] = orig.part[t];
-  const { twins } = pairEdges(cut.indices, cut.positions.length / 3, cut.positions);
-  const { part, sizes } = partsOf(cut.indices.length / 3, twins);
+  // The pieces as they are once a thin inner skin has gone, so scraps it
+  // leaves behind are loose bits like any other.
+  const live: number[] = [];
+  for (let t = 0; t < thinInner.length; t++) if (!thinInner[t]) live.push(t);
+  const liveIdx = new Uint32Array(live.length * 3);
+  live.forEach((t, i) => liveIdx.set(cut.indices.subarray(t * 3, t * 3 + 3), i * 3));
+  const { twins } = pairEdges(liveIdx, cut.positions.length / 3, cut.positions);
+  const { part, sizes } = partsOf(live.length, twins);
   let biggest = 0;
   sizes.forEach((x, i) => x > sizes[biggest] && (biggest = i));
   const from = new Int32Array(sizes.length).fill(-1);
   for (let t = 0; t < part.length; t++) {
     if (from[part[t]] >= 0) continue;
     for (let k = 0; k < 3; k++) {
-      const v = cut.indices[t * 3 + k];
+      const v = liveIdx[t * 3 + k];
       if (v < V0 && partOfVertex[v] >= 0) {
         from[part[t]] = partOfVertex[v];
         break;
@@ -357,7 +387,7 @@ export function cleanOut(mesh: Mesh, { wall, cell = null, tape = null }: CleanOu
   for (let t = 0; t < part.length; t++) {
     const p = part[t];
     const offBody = p !== biggest && from[p] === mainOrig;
-    if (!offBody && sizes[p] >= Math.max(8, sizes[biggest] * 0.002)) kept.push(cut.indices[t * 3], cut.indices[t * 3 + 1], cut.indices[t * 3 + 2]);
+    if (!offBody && sizes[p] >= Math.max(8, sizes[biggest] * 0.002)) kept.push(liveIdx[t * 3], liveIdx[t * 3 + 1], liveIdx[t * 3 + 2]);
   }
   const map = new Int32Array(cut.positions.length / 3).fill(-1);
   let n = 0;
