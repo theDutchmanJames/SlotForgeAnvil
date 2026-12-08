@@ -12,6 +12,9 @@ import { applyFill, applyRepair } from './repair.ts';
 import { applyReduce } from './reduce.ts';
 import { applyScanSmooth } from './denoise.ts';
 import { applyFloor, applyHollow } from './shell.ts';
+import { applySteppedHollow } from './shellwall.ts';
+import type { SteppedHollowParams } from './shellwall.ts';
+import type { HollowParams } from './shell.ts';
 import { applyHammer } from './hammer.ts';
 import { applyArchCut, applyGuideCut, applyStretch } from './arches.ts';
 import { applyPosts } from './posts.ts';
@@ -648,7 +651,8 @@ const OPS: Record<string, StepOp> = {
   reduce: applyReduce,
   scansmooth: applyScanSmooth,
   floor: applyFloor,
-  hollow: applyHollow,
+  // method 'stepped': the stepped Hollow (shellwall.ts); without: the Hollow as it was.
+  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams) : applyHollow(mesh, params, ctx ?? {})),
   hammer: applyHammer,
   stretch: applyStretch,
   arches: applyArchCut,

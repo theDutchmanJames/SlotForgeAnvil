@@ -43,27 +43,32 @@ export default [
     id: 'hollow',
     tool: 'hollow',
     title: 'Hollow',
-    note: 'Turns the car into a light shell with an even wall, built inwards so the outside of the car does not move.',
-    words: 'shell wall thickness lighten weight resin fdm filament nozzle clean out empty inside',
+    note: 'Turns the car into a clean, light shell for a slot car, in four steps. The outside of the car does not move.',
+    words: 'shell wall thickness lighten weight resin fdm filament nozzle clean out empty inside openings wheel arch window underside steps',
     related: ['paint', 'floor', 'check', 'first-body'],
     body: `<p>Hollow the car once it is the right size and shape: after Scale, and after anything that changes the outside. Steps that change the outside, such as Stretch, Wheel arches and Hammer, go before Hollow by themselves, so the wall is built on the finished shape.</p>
-<h4>Printing</h4>
+<p>Hollow works in four steps. Click a step's name at the top of the panel to go back to it.</p>
+<h4>1 Outside</h4>
+<p><b>Find the outside</b> fills the space round the car with air, with every opening closed so the air cannot get in, and gaps narrower than about a millimetre (a shut line cut through the wall) closed too. All the air touches is the outside: it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor. <b>Show what goes</b> draws it in orange, seen through the body.</p>
+<h4>2 Openings</h4>
+<p>Each opening Anvil found, with its size. Each is cut straight through, at 90° to it, and nothing may stay in the way:</p>
 <ul class="help-list">
-  <li><b>Resin</b> or <b>FDM (filament)</b> how you will print. It sets the starting wall and the thinnest wall Anvil is happy with.</li>
-  <li><b>Printing in</b> also has a list of materials; the one you pick is used for the weight.</li>
-  <li><b>Nozzle</b> with FDM, your nozzle size. The wall is set to whole lines of it, and the panel shows how many.</li>
+  <li><b>Wheel arches</b> and <b>side windows</b> from the true side of the car, looking straight at the wheel.</li>
+  <li><b>The windscreen, the rear window</b> and openings at the front, the rear or on top square to their own facing (snapped straight when they are within 10°).</li>
+  <li><b>The underside</b> is cut open straight up, inside the wall, so the wall stays full down to the floor line.</li>
 </ul>
-<h4>Wall</h4>
+<p>For each opening choose how far the cut goes in: <b>To the centre line</b> (the other side's cut does the other half), <b>Right across</b> the car, or <b>Through the wall</b>. Untick one that is not an opening: it is not cut (a hole the model has there stays as it is). Each block shows in the view in its own colour.</p>
+<h4>3 Wall</h4>
 <ul class="help-list">
-  <li><b>Wall</b> how thick the shell is. It starts at 1 mm for resin and 1.2 mm for FDM. Anvil warns below 0.6 mm for resin or 0.8 mm for FDM: thinner may not print or survive a crash.</li>
-  <li><b>Clean out the inside</b> on for a new step. Everything that is not the outside goes: seats, a dashboard, an old inner wall, closed wheel arches, a floor. Panels set back in the nose or the tail, behind a grille, a number plate or a light, are outside and stay. You get an empty shell, open underneath.</li>
-  <li><b>Lighten the top</b> switch it on and set <b>Wall at the roof</b>. The wall thins evenly from the sills up to the roof, for less weight up high.</li>
-  <li><b>Hollow</b> adds the step and switches on <b>Thickness</b>, so you can see the wall in colour.</li>
+  <li><b>Resin</b> or <b>FDM (filament)</b> how you will print. It sets the starting wall and the thinnest wall Anvil is happy with; <b>Printing in</b> picks the material for the weight, <b>Nozzle</b> with FDM sets the wall to whole lines.</li>
+  <li><b>Wall</b> how thick the shell is: 1 mm for resin, 1.2 mm for FDM to start with. Anvil warns below 0.6 mm for resin or 0.8 mm for FDM.</li>
+  <li><b>Hollow</b> builds it and switches on <b>Thickness</b>, so you see the wall in colour. On a dense model this takes a minute.</li>
 </ul>
-<p>If the model is already hollow, its old inside wall is replaced by the new one. Parts thinner than two walls, such as a wing or a mirror, stay solid.</p>
-<p>Windows and other openings stay open, cut straight through the wall. An opening narrower than the wall, such as a thin slot, is closed instead: at a thick wall, small side windows can close too.</p>
+<p>The inside is smoothed: in a tight corner the wall may come out thicker, never thinner. Parts thinner than two walls, such as a spoiler or a mirror, stay solid. Where a cut runs close under the outside (the roof just above the side windows) the wall there can be no thicker than the room the cut leaves.</p>
+<h4>4 Check</h4>
+<p>Anvil tests that every opening is empty and shows how much of the outer skin is exactly as it was: what changed is at the edges of the openings, where the straight cut replaces the old faces.</p>
 <p class="help-tip"><b>Tip:</b> scale before you hollow. A Scale step added after Hollow makes the wall thicker or thinner along with the body.</p>
-<details class="help-more"><summary>How does Clean out work?</summary><p>The car is shrunk by the wall, and everything inside that, and straight below it, is cut away. That leaves just the outside skin at the wall you chose.</p></details>`,
+<details class="help-more"><summary>The classic Hollow</summary><p>Under <b>How it works</b> in the panel, <b>Use the classic Hollow</b> gives the Hollow of earlier versions: one step, with <b>Clean out the inside</b> and <b>Lighten the top</b>. Bodies hollowed with it before keep it.</p></details>`,
   },
   {
     id: 'paint',

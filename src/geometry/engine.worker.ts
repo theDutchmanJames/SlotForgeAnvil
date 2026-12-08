@@ -13,6 +13,10 @@ import { glassFor, windowOutlines, windowState } from './windows.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
+import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
+import type { SteppedHollowPreview } from './shellwall.ts';
+import Module from 'manifold-3d';
+import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
 import type { ModelCheck, Opening } from './repair.ts';
 import type { BuckParams } from './buck.ts';
@@ -46,6 +50,19 @@ let checked: ModelCheck | null = null,
   walls: Float32Array | null = null;
 
 const copy = <T extends { slice(): T }>(a: T) => a.slice();
+
+// The geometry library, for the stepped Hollow: loaded once, before any job runs.
+const ready = (async () => {
+  try {
+    const wasmBinary = await (await fetch(wasmURL)).arrayBuffer();
+    // (manifold-3d's types leave out the Emscripten options, such as wasmBinary.)
+    const wasm = await Module({ wasmBinary, locateFile: () => wasmURL } as Parameters<typeof Module>[0]);
+    wasm.setup();
+    setSolidLibrary(wasm);
+  } catch {
+    // Without it, only the stepped Hollow is missing: it says so when it is used.
+  }
+})();
 
 const methods = {
   // A preview of steps not yet committed: replayed with a cache of its own, so
@@ -254,6 +271,15 @@ const methods = {
     const v = solidView;
     return v.faces ? { value: { ...v, faces: copy(v.faces) }, transfer: (x: { faces: Uint8Array }) => [x.faces.buffer] } : v;
   },
+  // The stepped Hollow's preview: its openings and what of the body goes, for
+  // the body as it is before the Hollow step (steps: the ones before it).
+  hollowPreview({ steps, wall, openings: choices }) {
+    if (!source) throw Error('No model is loaded.');
+    const { mesh } = replay(source, steps, cache, ctx);
+    const pv = steppedHollowPreview(mesh, { wall, openings: choices });
+    const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
+    return { value: pv, transfer: buffers };
+  },
   openings() {
     if (!current) throw Error('No model is built yet.');
     openings ??= listOpenings(current);
@@ -264,8 +290,9 @@ const methods = {
 // One method's answer: a value, or a value with buffers to hand over (Sent).
 type MethodOut = Partial<Sent<unknown>> | null | undefined;
 
-onmessage = ({ data }: MessageEvent<WorkerRequest>) => {
+onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   const { id, method, args } = data;
+  await ready;
   try {
     const out = (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut)(args);
     if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);

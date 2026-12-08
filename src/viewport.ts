@@ -158,6 +158,7 @@ export class Viewport {
   declare curveGroup: THREE.Group | null;
   declare extras: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null;
   declare buck: THREE.Group | null;
+  declare hollowGroup: THREE.Group | null;
   declare ring: THREE.Mesh;
 
   constructor(host: HTMLElement) {
@@ -1165,6 +1166,33 @@ export class Viewport {
       this.extras.renderOrder = 17;
       this.scene.add(this.extras);
     }
+    this.render();
+  }
+
+  // The stepped Hollow's preview: what of the body goes (orange, seen through
+  // the outside), and each opening's block (see-through, in its own colour).
+  showHollow(goes: Mesh | null, blocks: { mesh: Mesh; color: number }[] | null) {
+    if (!this.hollowGroup) {
+      this.hollowGroup = new THREE.Group();
+      this.scene.add(this.hollowGroup);
+    }
+    for (const o of this.hollowGroup.children as Disposable[]) {
+      o.geometry?.dispose();
+      o.material?.dispose();
+    }
+    this.hollowGroup.clear();
+    const add = (m: Mesh, material: THREE.Material, order: number) => {
+      if (!m.indices.length) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
+      geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.renderOrder = order;
+      this.hollowGroup!.add(mesh);
+    };
+    if (goes) add(goes, new THREE.MeshBasicMaterial({ color: 0xf08a2c, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), 21);
+    for (const b of blocks ?? []) add(b.mesh, new THREE.MeshStandardMaterial({ color: b.color, transparent: true, opacity: 0.45, roughness: 0.7, depthWrite: false, side: THREE.DoubleSide }), 18);
     this.render();
   }
 

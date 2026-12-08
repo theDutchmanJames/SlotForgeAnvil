@@ -1,0 +1,84 @@
+'use strict';
+// The stepped Hollow (shellwall.ts) on a simple body: a box with a wall, open
+// underneath, with a window tunnel straight through both sides.
+import type { Mesh, Vec3 } from '../src/geometry/types.ts';
+const { test, before }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applySteppedHollow, setSolidLibrary, steppedHollowPreview }: typeof import('../src/geometry/shellwall.ts') = require('../src/geometry/shellwall.ts');
+const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/geometry/bounds.ts');
+const { rayCasterFacing }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+
+let body: Mesh;
+
+before(async () => {
+  const Module = (await import('manifold-3d')).default;
+  const wasm = await Module();
+  wasm.setup();
+  setSolidLibrary(wasm);
+  // 60 long, 30 wide, 20 high, a 1 mm wall, open underneath; a window 16 × 6 through both sides.
+  const cube = (x: number, y: number, z: number, at: Vec3) => wasm.Manifold.cube([x, y, z]).translate(at);
+  const shell = cube(60, 30, 20, [-30, -15, 0]).subtract(cube(58, 28, 20, [-29, -14, -1])).subtract(cube(16, 40, 6, [-8, -20, 11]));
+  const raw = shell.getMesh();
+  const positions = new Float32Array(raw.numVert * 3);
+  for (let i = 0; i < raw.numVert; i++) positions.set(raw.vertProperties.subarray(i * raw.numProp, i * raw.numProp + 3), i * 3);
+  body = { positions, indices: new Uint32Array(raw.triVerts) };
+});
+
+// The surfaces a ray passes, as depths along it.
+function along(mesh: Mesh, from: number[], dir: number[]) {
+  const cast = rayCasterFacing(mesh.positions, mesh.indices);
+  const out: number[] = [];
+  let p = from.slice(),
+    t = 0;
+  for (let k = 0; k < 10; k++) {
+    const hit = cast(p, dir);
+    if (!hit) break;
+    t += hit.t;
+    out.push(+t.toFixed(2));
+    p = p.map((v, c) => v + dir[c] * (hit.t + 1e-4));
+  }
+  return out;
+}
+
+test('the preview finds the window on both sides and the open underside', () => {
+  const pv = steppedHollowPreview(body, { wall: 2 });
+  const kinds = pv.openings.map((o) => o.kind).sort();
+  assert.deepEqual(kinds.filter((k) => k === 'side window').length, 2);
+  assert.ok(kinds.includes('underside'));
+  // The old inside (the inner faces of the wall) goes; the outside stays.
+  assert.ok(pv.removed > 0 && pv.kept > 0);
+});
+
+test('the wall is built inwards, the outside stays, the openings stay open', () => {
+  const r = applySteppedHollow(body, { method: 'stepped', wall: 2 });
+  const b0 = bounds(body.positions),
+    b = bounds(r.positions);
+  // Nothing outside the body's own box.
+  for (let k = 0; k < 3; k++) {
+    assert.ok(b.min[k] >= b0.min[k] - 0.05, `min ${k}`);
+    assert.ok(b.max[k] <= b0.max[k] + 0.05, `max ${k}`);
+  }
+  // The roof: from the top, the wall is 2 mm (it was 1).
+  const roof = along(r, [20, 0, 25], [0, 0, -1]);
+  assert.ok(Math.abs(roof[0] - 5) < 0.05, `roof at ${roof[0]}`);
+  assert.ok(roof[1] - roof[0] > 1.9 && roof[1] - roof[0] < 2.6, `roof wall ${roof[1] - roof[0]}`);
+  // Straight through the window from the true side: nothing at all.
+  assert.deepEqual(along(r, [0, -25, 14], [0, 1, 0]), []);
+  // From below, straight up into the cavity: the first thing met is the roof's inside.
+  const up = along(r, [20, 0, -5], [0, 0, 1]);
+  assert.ok(up[0] > 20 && up[0] < 23.5, `first met at ${up[0]}`);
+  // The checks.
+  assert.equal(r.info.blockLeft, 0);
+  assert.ok(r.info.blockPoints > 100);
+  assert.ok(r.info.skinKept > 0.95, `skin kept ${r.info.skinKept}`);
+});
+
+test('an opening left out is not cut', () => {
+  const pv = steppedHollowPreview(body, { wall: 2 });
+  const left = pv.openings.find((o) => o.kind === 'side window' && o.view === 'left')!;
+  const r = applySteppedHollow(body, { method: 'stepped', wall: 2, openings: { [left.key]: { off: true } } });
+  assert.equal(r.info.leftOut, 1);
+  assert.equal(r.info.openings['side window'], 1);
+  // The window that is cut is still clear from its side to the middle.
+  assert.deepEqual(along(r, [0, 25, 14], [0, -1, 0]).filter((t) => t < 25), []);
+});
