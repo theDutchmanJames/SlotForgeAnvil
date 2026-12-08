@@ -1,11 +1,15 @@
 {
   "name": "slotforge-anvil",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "productName": "SlotForge Anvil",
   "description": "SlotForge Anvil: turn any car model into a light, printable slotcar body",
   "author": "theDutchmanJames",
   "homepage": "https://github.com/theDutchmanJames/SlotForgeAnvil",
   "license": "SEE LICENSE IN LICENSE",
+  "slotforgeFrame": {
+    "repository": "https://github.com/theDutchmanJames/SlotForgeFrame.git",
+    "commit": "194a55575ea30c434493902de12a64076713b9c7"
+  },
   "private": true,
   "type": "module",
   "main": "desktop/main.cts",
@@ -58,12 +62,17 @@
       "desktop/build/icon.*",
       "dist/index.html",
       "LICENSE",
+      "THIRD-PARTY-NOTICES.txt",
       "!node_modules/**/*"
     ],
     "extraResources": [
       {
         "from": "LICENSE",
         "to": "SlotForge-Anvil-LICENSE.txt"
+      },
+      {
+        "from": "THIRD-PARTY-NOTICES.txt",
+        "to": "SlotForge-Anvil-THIRD-PARTY-NOTICES.txt"
       }
     ],
     "win": {

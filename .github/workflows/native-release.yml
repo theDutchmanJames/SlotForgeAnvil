@@ -75,6 +75,14 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      # Anvil builds SlotForge Frame's chassis builder from Frame's source,
+      # beside Anvil (src/frame-builder.ts), at the commit package.json pins.
+      - name: Fetch SlotForge Frame's chassis builder
+        run: |
+          repo=$(node -p 'require("./package.json").slotforgeFrame.repository')
+          commit=$(node -p 'require("./package.json").slotforgeFrame.commit')
+          git clone --quiet --filter=blob:none "$repo" ../Chassis
+          git -C ../Chassis checkout --quiet "$commit"
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
