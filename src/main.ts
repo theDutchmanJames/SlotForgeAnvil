@@ -441,6 +441,7 @@ interface Ui {
   menu: string | null;
   panel: string;
   editStep: string | null;
+  side: 'tool' | 'steps';
   libShut: Set<string>;
   libEdit: LibEdit | null;
   libMove: string | null;
@@ -514,6 +515,7 @@ const ui: Ui = {
   menu: 'scale',
   panel: 'home', // home | orient | scale | slice | select | measure | stepinfo
   editStep: null,
+  side: 'tool',
   // The library's folder tree: folders shut, a folder being named, a row being moved.
   libShut: new Set(),
   libEdit: null,
@@ -555,37 +557,46 @@ $('#app').innerHTML = `
 <header class="pb">
   <div class="brand" role="img" aria-label="SlotForge Anvil"><img class="brand-icon" src="${brandIcon}" width="42" height="42" alt=""><span class="brand-copy"><span class="brand-wordmark"><img class="wm-dark" src="${wordmarkDark}" width="408" height="87" alt=""><img class="wm-light" src="${wordmarkLight}" width="408" height="87" alt=""></span><small>${BRAND_SLOGAN}</small></span></div><span class="vline"></span>
   <div class="who"><input class="name" id="name" spellcheck="false" placeholder="Body name" disabled><span class="note" id="note">No model open</span></div>
+  <div class="stages" id="stages" aria-label="Your body, stage by stage"></div>
   <div class="end">
     <span class="state" id="state"></span>
     <button class="btn ghost sm" data-act="home" title="Back to Home: your bodies, and a new one. This body stays kept on this device">${icon('home')}Home</button>
-    <button class="btn ghost sm" data-act="open" title="Open an STL or an Anvil project (Ctrl+O)">${icon('open')}Open</button>
-    <button class="btn ghost sm" data-act="save" title="Save the project as a file (Ctrl+S)">${icon('save')}Save project</button>
     <span class="vline"></span>
     <button class="btn icon ghost" data-act="undo" title="Undo (Ctrl+Z)">${icon('undo')}</button>
     <button class="btn icon ghost" data-act="redo" title="Redo (Ctrl+Y)">${icon('redo')}</button>
-    <button class="btn ghost sm" data-act="final" title="Everything checked before you print">${icon('final')}Final check</button>
-    <span class="vline"></span>
-    <div class="tone-switch" role="group" aria-label="Theme"><button type="button" data-act="theme-light" aria-pressed="false" title="Light theme">☼<span>Light</span></button><button type="button" data-act="theme-dark" aria-pressed="true" title="Dark theme">☾<span>Dark</span></button></div>
-    <button class="btn ghost sm help-btn" data-act="help" title="Help &amp; Guides"><span class="help-q">?</span>Help</button>
-    <button class="btn icon ghost" data-act="settings" title="Settings"${desktopUpdates ? '' : ' hidden'}>${icon('settings')}</button>
+    <button class="btn ghost sm vbtn" data-act="final" id="verdict" title="Everything checked before you print">${icon('final')}Final check</button>
+    <button class="btn ghost sm help-btn" data-act="help" title="Help &amp; Guides (F1 for the tool in use)"><span class="help-q">?</span>Help</button>
     <button class="btn primary" data-act="export" title="Export the body as an STL">${icon('export')}Export STL</button>
+    <div class="filemenu">
+      <button class="btn icon ghost" data-act="filemenu" title="File: open, save, settings, light or dark" aria-haspopup="menu" aria-expanded="false">${icon('more')}</button>
+      <div class="popmenu" id="filemenu" role="menu" hidden>
+        <button role="menuitem" data-act="open">${icon('open')}Open…<kbd>Ctrl+O</kbd></button>
+        <button role="menuitem" data-act="save">${icon('save')}Save project…<kbd>Ctrl+S</kbd></button>
+        <button role="menuitem" data-act="settings"${desktopUpdates ? '' : ' hidden'}>${icon('settings')}Settings</button>
+        <div class="popsep"></div>
+        <div class="poprow"><span>Theme</span><div class="tone-switch" role="group" aria-label="Theme"><button type="button" data-act="theme-light" aria-pressed="false" title="Light theme">☼<span>Light</span></button><button type="button" data-act="theme-dark" aria-pressed="true" title="Dark theme">☾<span>Dark</span></button></div></div>
+      </div>
+    </div>
   </div>
 </header>
 <nav class="tools" id="tools"></nav>
-<div class="sub" id="sub"></div>
 <div class="ws">
   <div class="view" id="view">
     <div class="float views" id="views"></div>
+    <div class="float looks" id="looks"></div>
     <div class="strip" id="strip"></div>
+    <div class="float toolchip" id="toolchip" hidden></div>
+    <div class="float selbar" id="selbar" hidden></div>
     <svg class="lasso" id="lasso"><polyline points=""/></svg>
     <div class="float sectionbar" id="sectionbar" hidden></div>
     <div class="float busy-pill" id="busy" hidden>Working…</div>
     <div class="float legend" id="legend" hidden></div>
     <div class="float fitbar" id="fitbar" hidden></div>
   </div>
-  <aside class="side">
+  <aside class="side" id="side">
+    <div class="sidetabs" role="tablist"><button role="tab" data-act="side" data-v="tool" id="tab-tool">Tool</button><button role="tab" data-act="side" data-v="steps" id="tab-steps">Steps <span class="c" id="stepcount"></span></button></div>
     <div class="panel" id="panel"></div>
-    <div class="stepsbox"><div class="top"><span class="eyebrow">Steps</span><span>click one to change it</span></div><input class="editor-search" data-editor="search" type="search" aria-label="Search steps" placeholder="Search steps and notes"><div class="steps" id="steps"></div></div>
+    <div class="stepsbox" hidden><input class="editor-search" data-editor="search" type="search" aria-label="Search steps" placeholder="Search steps and notes"><div class="steps" id="steps"></div><div class="hint steps-hint">Click a step to change it in Tool. The eye switches a step off without removing it.</div></div>
   </aside>
 </div>
 <main id="home" hidden></main>
@@ -939,52 +950,100 @@ function addOrUpdateStep(type: string, params: ParamsOf) {
 
 // ------------------------------------------------------------ rendering
 
-/** A menu of the tool bar: its tools as [id, icon, name], and tools still to come as [name, why]. */
+/** A menu of the tool bar: its tools as [id, icon, name, group], and tools still to come as [name, why]. */
 interface Menu {
   id: string;
   name: string;
-  tools: [string, string, string][];
+  tools: [string, string, string, string?][];
   later?: [string, string][];
 }
+// In the order a body is made (keys 1–8), each menu's tools in small groups.
 const MENUS: Menu[] = [
   {
     id: 'repair',
     name: 'Repair',
-    tools: [['check', 'checklist', 'Check'], ['fix', 'wrench', 'Light fix'], ['parts', 'parts', 'Parts'], ['openings', 'fill', 'Close openings'], ['rebuild', 'rebuild', 'Rebuild'], ['symmetry', 'mirror', 'Symmetrize'], ['solid', 'solid', 'Make solid'], ['reduce', 'reduce', 'Reduce'], ['scansmooth', 'smooth', 'Smooth scan']],
+    tools: [['check', 'checklist', 'Check', 'Check'], ['fix', 'wrench', 'Light fix', 'Check'], ['parts', 'parts', 'Parts', 'Check'], ['openings', 'fill', 'Close openings', 'Fix'], ['rebuild', 'rebuild', 'Rebuild', 'Fix'], ['symmetry', 'mirror', 'Symmetrize', 'Fix'], ['solid', 'solid', 'Make solid', 'Fix'], ['reduce', 'reduce', 'Reduce', 'Lighten'], ['scansmooth', 'smooth', 'Smooth scan', 'Lighten']],
   },
   { id: 'scale', name: 'Scale', tools: [['orient', 'orient', 'Orient'], ['scale', 'scale', 'Scale']] },
   {
+    id: 'shape',
+    name: 'Shape',
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+  },
+  {
     id: 'chassis',
     name: 'Chassis',
-    tools: [['chassis', 'ghost', 'Chassis'], ['tyres', 'tyre', 'Tyres'], ['clearance', 'clear', 'Clearance'], ['arches', 'arch', 'Wheel arches'], ['stretch', 'stretch', 'Stretch']],
+    tools: [['chassis', 'ghost', 'Chassis', 'Fit'], ['tyres', 'tyre', 'Tyres', 'Fit'], ['clearance', 'clear', 'Clearance', 'Fit'], ['arches', 'arch', 'Wheel arches', 'Change the body'], ['stretch', 'stretch', 'Stretch', 'Change the body']],
   },
   {
     id: 'shell',
     name: 'Shell',
-    tools: [['floor', 'floor', 'Floor line'], ['hammer', 'hammer', 'Hammer'], ['hollow', 'shell', 'Hollow'], ['paint', 'brush', 'Paint thickness'], ['interior', 'seat', 'Interior']],
-  },
-  {
-    id: 'shape',
-    name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping'], ['featurelayout', 'move', 'Feature layout'], ['slice', 'slice', 'Slice'], ['cutoff', 'cutoff', 'Cut off'], ['select', 'trash', 'Delete selection'], ['tape', 'tape', 'Masking tape'], ['smooth', 'smooth', 'Smooth'], ['panellines', 'detail', 'Panel lines'], ['text', 'text', 'Text'], ['addpart', 'plus', 'Add part']],
+    tools: [['hollow', 'shell', 'Hollow', 'Wall'], ['paint', 'brush', 'Paint thickness', 'Wall'], ['floor', 'floor', 'Floor line', 'Before the wall'], ['hammer', 'hammer', 'Hammer', 'Before the wall'], ['interior', 'seat', 'Interior', 'Inside']],
   },
   {
     id: 'windows',
     name: 'Windows',
     tools: [['windows', 'window', 'Windows'], ['lights', 'bulb', 'LED lights']],
   },
-  { id: 'posts', name: 'Posts', tools: [['posts', 'post', 'Posts'], ['tabs', 'tab', 'Tabs'], ['posteditor', 'wrench', 'Post editor']] },
+  { id: 'posts', name: 'Posts', tools: [['posts', 'post', 'Posts', 'Place'], ['tabs', 'tab', 'Tabs', 'Place'], ['posteditor', 'wrench', 'Post editor', 'Your own']] },
   { id: 'buck', name: 'Glass', tools: [['buck', 'buck', 'Glazing buck'], ['lenses', 'bulb', 'Clear parts']] },
 ];
+
+// The rail on the view: the pointer's tools in groups, each with its key.
+// [pointer, icon, name, key, what to do]
+const RAIL: [string, [string, string, string, string, string?][]][] = [
+  ['Look', [['look', 'look', 'Turn and look', 'V', 'left button turns, right moves, wheel zooms']]],
+  ['Select', [['brush', 'brush', 'Brush select', 'B', 'drag over the body'], ['lasso', 'lasso', 'Lasso select', 'L', 'draw round an area'], ['connected', 'connected', 'Select a connected part', 'C', 'click a part']]],
+  ['Measure', [['distance', 'ruler', 'Measure a distance', 'D', 'click two points'], ['wall', 'wall', 'Measure wall thickness', 'W', 'click the body']]],
+  ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
+];
+// What the pointer does when it is not one of the rail's tools.
+const POINTER_NAMES: Record<string, string> = { post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut' };
+const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
   renderHeader();
   renderTools();
-  renderSub();
   renderViewChrome();
   renderPanel();
   renderSteps();
+  renderSide();
   renderStatus();
+}
+
+// The right column shows one thing at a time: the tool in use, or the steps.
+function renderSide() {
+  const steps = ui.side === 'steps' && !!project;
+  $('#panel').hidden = steps;
+  document.querySelector<HTMLElement>('.stepsbox')!.hidden = !steps;
+  for (const [id, on] of [['#tab-tool', !steps], ['#tab-steps', steps]] as const) {
+    const b = $(id);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  $<HTMLButtonElement>('#tab-steps').disabled = !project;
+  $('#stepcount').textContent = project ? String(project.steps.length + 1) : '';
+}
+
+// The five stages a body goes through, done in green, the next one outlined.
+const STAGES: [string, string, string][] = [
+  ['open', 'Open', 'The car model is open'],
+  ['scale', 'Size', 'Scale it to the size you print'],
+  ['hollow', 'Shell', 'Hollow it into a shell'],
+  ['chassis', 'Fit', 'Fit it to a chassis'],
+  ['final', 'Check', 'Final check before you print'],
+];
+
+function stagesDone(verdict: ReturnType<typeof finalVerdict>) {
+  if (!project) return [false, false, false, false, false];
+  const has = (...types: string[]) => project!.steps.some((st) => st.enabled !== false && types.includes(st.type));
+  return [!!result, has('scale'), has('hollow', 'solid'), !!project.chassis, !!verdict && !verdict.bad && !verdict.warn];
+}
+
+function setFileMenu(open: boolean) {
+  const m = $('#filemenu');
+  m.hidden = !open;
+  document.querySelector('[data-act="filemenu"]')!.setAttribute('aria-expanded', String(open));
 }
 
 function renderHeader() {
@@ -997,7 +1056,28 @@ function renderHeader() {
   document.querySelector<HTMLButtonElement>('[data-act="undo"]')!.disabled = !history.canUndo;
   document.querySelector<HTMLButtonElement>('[data-act="redo"]')!.disabled = !history.canRedo;
   for (const a of ['save', 'export', 'final']) document.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!.disabled = !result;
+  renderProgress();
   renderState();
+}
+
+// The stage strip and the verdict: they follow the build, so the status bar redraws them too.
+function renderProgress() {
+  const verdict = result ? finalVerdict() : null;
+  const done = stagesDone(verdict);
+  const next = done.indexOf(false);
+  $('#stages').innerHTML = project
+    ? STAGES.map(([id, name, tip], i) => {
+        const cls = done[i] ? ' done' : i === next ? ' next' : '';
+        return `${i ? '<i></i>' : ''}<button class="stage${cls}" ${id === 'open' ? 'disabled' : `data-act="stage" data-v="${id}"`}${result ? '' : ' disabled'} title="${tip}${done[i] ? ': done' : ''}">${done[i] ? icon('check') : `<span class="n">${i + 1}</span>`}${name}</button>`;
+      }).join('')
+    : '';
+  // The verdict: Final check in a word, red for something to fix, amber to look at, green when ready.
+  const v = $('#verdict');
+  v.classList.remove('bad', 'warn', 'ok');
+  if (!verdict) v.innerHTML = `${icon('final')}Final check`;
+  else if (verdict.bad) (v.classList.add('bad'), (v.innerHTML = `${icon('warn')}${verdict.bad} to fix`));
+  else if (verdict.warn) (v.classList.add('warn'), (v.innerHTML = `${icon('warn')}${verdict.warn} to look at`));
+  else (v.classList.add('ok'), (v.innerHTML = `${icon('check')}Ready`));
 }
 
 function renderState() {
@@ -1013,39 +1093,29 @@ function renderState() {
 
 function renderTools() {
   const has = !!result;
-  const menus = MENUS.map((m) =>
-    m.tools
-      ? `<button class="tbtn${ui.menu === m.id ? ' on' : ''}" data-act="menu" data-v="${m.id}"${has ? '' : ' disabled'}>${m.name}<span class="chev"></span></button>`
-      : `<button class="tbtn" disabled title="Comes in a later version">${m.name}<span class="chev"></span></button>`,
-  ).join('');
-  $('#tools').innerHTML = `
-    <div class="grp">${menus}</div>
-    <span class="vline"></span>
-    <div class="grp"><span class="gl">Look</span>
-      <button class="tbtn${ui.look.thickness ? ' on' : ''}" data-act="look" data-v="thickness"${has ? '' : ' disabled'} title="Colour the body by wall thickness">${icon('heat')}Thickness</button>
-      <button class="tbtn${ui.look.section ? ' on' : ''}" data-act="look" data-v="section"${has ? '' : ' disabled'}>${icon('section')}Section</button>
-      <button class="tbtn${ui.look.chassis ? ' on' : ''}" data-act="look" data-v="chassis"${project?.chassis ? '' : ' disabled'} title="Show the chassis as a ghost">${icon('ghost')}Chassis</button>
-      <button class="tbtn${ui.look.original ? ' on' : ''}" data-act="look" data-v="original"${has ? '' : ' disabled'}>${icon('compare')}Original</button>
-    </div>
-    <div class="grp" style="margin-left:auto">
-      <button class="tbtn${project && project!.protect !== false ? ' on' : ''}" data-act="protect"${project ? '' : ' disabled'} title="Protect the outside: once the body is hollowed, selecting and smoothing only touch the inside">${icon('lock')}Protect outside</button>
-      <button class="tbtn${project?.mirror ? ' on' : ''}" data-act="mirror"${project ? '' : ' disabled'} title="Selections work on both sides of the centre line">${icon('mirror')}Mirror</button>
-      <span class="seg"><button data-act="units" data-v="mm" class="${(project?.units ?? 'mm') === 'mm' ? 'on' : ''}"${project ? '' : ' disabled'}>mm</button><button data-act="units" data-v="in" class="${project?.units === 'in' ? 'on' : ''}"${project ? '' : ' disabled'}>in</button></span>
-    </div>`;
+  $('#tools').innerHTML = `<div class="tabs">${MENUS.map(
+    (m, i) => `<button class="tab${ui.menu === m.id ? ' on' : ''}" data-act="menu" data-v="${m.id}"${has ? '' : ' disabled'} title="${m.name} (key ${i + 1})">${m.name}<kbd>${i + 1}</kbd></button>`,
+  ).join('')}</div><span class="vline"></span><div class="sub" id="sub"></div>`;
+  renderSub();
 }
 
 function renderSub() {
+  const el = document.getElementById('sub');
+  if (!el) return;
   const menu = MENUS.find((m) => m.id === ui.menu);
   if (!result || !menu?.tools) {
-    $('#sub').innerHTML = `<span class="hint">${result ? '' : 'Open a car model to start.'}</span>`;
+    el.innerHTML = `<span class="hint">${result ? 'Pick a menu: they go in the order a body is made.' : 'Open a car model to start.'}</span>`;
     return;
   }
-  $('#sub').innerHTML =
-    `<span class="gl">${menu.name}</span>` +
+  let group: string | undefined;
+  el.innerHTML =
     menu.tools
-      .map(([id, ic, name]) => `<button class="tbtn${ui.panel === id ? ' on' : ''}" data-act="tool" data-v="${id}">${icon(ic)}${name}</button>`)
-      .join('') +
-    (menu.later ?? []).map(([name, why]) => `<button class="tbtn" disabled title="${why}">${name}</button>`).join('');
+      .map(([id, ic, name, g]) => {
+        const label = g && g !== group ? `<span class="gl">${g}</span>` : '';
+        group = g;
+        return `${label}<button class="tbtn${ui.panel === id ? ' on' : ''}" data-act="tool" data-v="${id}">${icon(ic)}${name}</button>`;
+      })
+      .join('') + (menu.later ?? []).map(([name, why]) => `<button class="tbtn" disabled title="${why}">${name}</button>`).join('');
 }
 
 function renderViewChrome() {
@@ -1055,28 +1125,50 @@ function renderViewChrome() {
     ? `<span class="seg">${views.map(([v, n]) => `<button data-act="view" data-v="${v}" class="${ui.lastView === v ? 'on' : ''}">${n}</button>`).join('')}</span>
        <span class="seg"><button data-act="persp" data-v="0" class="${ui.perspective ? '' : 'on'}">Flat</button><button data-act="persp" data-v="1" class="${ui.perspective ? 'on' : ''}">Perspective</button></span>`
     : '';
-  const strip = [
-    ['look', 'look', 'Turn and look (left mouse button)'],
-    ['brush', 'brush', 'Brush select'],
-    ['lasso', 'lasso', 'Lasso select'],
-    ['connected', 'connected', 'Select a connected part'],
-    null,
-    ['distance', 'ruler', 'Measure a distance'],
-    ['wall', 'wall', 'Measure wall thickness'],
-    ['hammer', 'hammer', 'Hammer'],
-    ['paint', 'heat', 'Paint wall thickness'],
-    ['line', 'line', 'Line tool: draw a window'],
+  // How the body looks: on the view, beside the views.
+  const looks: [string, string, string, string][] = [
+    ['thickness', 'heat', 'Thickness', 'Colour the body by wall thickness'],
+    ['section', 'section', 'Section', 'Cut through the body to look inside'],
+    ['chassis', 'ghost', 'Chassis', 'Show the chassis as a ghost'],
+    ['original', 'compare', 'Original', 'Show the model as it came in'],
   ];
+  $('#looks').innerHTML = has
+    ? `<span class="seg">${looks.map(([v, ic, n, t]) => `<button data-act="look" data-v="${v}" class="${ui.look[v] ? 'on' : ''}" title="${t}"${v === 'chassis' && !project?.chassis ? ' disabled' : ''}>${icon(ic)}${n}</button>`).join('')}</span>`
+    : '';
+  // The rail: grouped, each tool named with its key on hover; Protect and Mirror with the selection tools.
   $('#strip').hidden = !has;
-  $('#strip').innerHTML = strip
-    .map((s) =>
-      !s
-        ? '<i></i>'
-        : `<button data-act="pointer" data-v="${s[0]}" title="${s[2]}" class="${ui.pointer === s[0] ? 'on' : ''}">${icon(s[1])}</button>`,
-    )
-    .join('');
+  const btn = ([id, ic, name, key, what]: [string, string, string, string, string?]) =>
+    `<button data-act="pointer" data-v="${id}" class="${ui.pointer === id ? 'on' : ''}" aria-label="${name} (${key})">${icon(ic)}<span class="fly">${name}<kbd>${key}</kbd>${what ? `<small>${what}</small>` : ''}</span></button>`;
+  const toggle = (act: string, ic: string, name: string, on: boolean, what: string) =>
+    `<button data-act="${act}" class="mode${on ? ' on' : ''}" aria-pressed="${on}" aria-label="${name}">${icon(ic)}<span class="fly">${name}: ${on ? 'on' : 'off'}<small>${what}</small></span></button>`;
+  $('#strip').innerHTML = RAIL.map(
+    ([g, tools]) =>
+      `<span class="rg">${g}</span>${tools.map(btn).join('')}${
+        g === 'Select' && project
+          ? toggle('protect', 'lock', 'Protect outside', project.protect !== false, 'after Hollow, selecting and smoothing only touch the inside') +
+            toggle('mirror', 'mirror', 'Mirror', !!project.mirror, 'selections work on both sides of the centre line')
+          : ''
+      }`,
+  ).join('<i></i>');
   $('#view').classList.toggle('tool', ui.pointer !== 'look');
+  // The tool that is on, so a stray drag never surprises.
+  const chip = $('#toolchip');
+  chip.hidden = !has || ui.pointer === 'look';
+  if (!chip.hidden)
+    chip.innerHTML = `<b>${esc(pointerName(ui.pointer))}</b> is on${project?.mirror && ['brush', 'lasso', 'connected', 'hammer', 'paint', 'tape', 'post', 'tab'].includes(ui.pointer) ? ' · Mirror on' : ''}<button class="btn sm ghost" data-act="pointer" data-v="look" title="Back to Turn and look (Esc)">Stop<kbd>Esc</kbd></button>`;
+  renderSelBar();
   renderSectionBar();
+}
+
+// What is selected, with what you do to a selection.
+function renderSelBar() {
+  const bar = $('#selbar');
+  bar.hidden = !result || !selectedCount;
+  if (bar.hidden) return;
+  bar.innerHTML = `<b class="mono">${selectedCount.toLocaleString()}</b> triangles selected${project?.mirror ? ' (mirrored)' : ''}
+    <button class="btn sm" data-act="sel-delete" title="Delete the selected triangles (Delete)">${icon('trash')}Delete</button>
+    <button class="btn sm" data-act="tool" data-v="smooth">${icon('smooth')}Smooth…</button>
+    <button class="btn sm ghost" data-act="sel-clear" title="Clear the selection (Esc)">Clear</button>`;
 }
 
 function axisRange(axis: string) {
@@ -1219,13 +1311,17 @@ function renderPanel() {
   if (panel === 'floor') floorGuide();
   drawGhost();
   renderFitBar(['chassis', 'tyres', 'arches', 'stretch'].includes(panel));
+  // The tool's main button stays in sight at the foot of the column while the panel scrolls.
+  const rows = [...el.children].filter((c) => c.classList.contains('row') && c.querySelector('.btn.primary'));
+  const foot = rows.at(-1);
+  if (foot) foot.classList.add('foot'), el.append(foot);
 }
 
 function panelHome() {
   const b = result!.stats.bounds.size,
     u = project!.units;
   return `${head('Your body', 'Pick a tool from the menus above, or use the tools on the left of the car.')}
-    ${S('size', 'Size', `${fmtLen(b[0], u)} × ${fmtLen(b[1], u)} × ${fmtLen(b[2], u)}`, `<div class="kv"><span>Length</span><b>${fmtLen(b[0], u)}</b><span>Width</span><b>${fmtLen(b[1], u)}</b><span>Height</span><b>${fmtLen(b[2], u)}</b></div>`)}
+    ${S('size', 'Size', `${fmtLen(b[0], u)} × ${fmtLen(b[1], u)} × ${fmtLen(b[2], u)}`, `<div class="kv">${(['Length', 'Width', 'Height'] as const).map((n, i) => `<div><span>${n}</span><b>${fmtLen(b[i], u)}</b></div>`).join('')}</div>`)}
     ${about('<div class="hint">Right mouse button turns the view while a tool is active, the middle button moves it, the wheel zooms.</div>')}`;
 }
 
@@ -2212,13 +2308,13 @@ function wallStatus() {
   const min = PRINT_WALLS[p.process].min;
   let dot = 'no';
   if (w) {
-    parts.push(`<span class="sb"><span class="dot ${w.thin < min ? 'w' : 'ok'}"></span><b>Wall</b>${fmtLen(w.median, u)} · thinnest ${fmtLen(w.thin, u)}</span>`);
-  } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'turn on Thickness to measure' : 'not hollowed yet'}</span>`);
+    parts.push(`<span class="sb"><span class="dot ${w.thin < min ? 'w' : 'ok'}"></span><b>Wall</b>${fmtLen(w.median, u)} · min ${fmtLen(w.thin, u)}</span>`);
+  } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'not measured' : 'not hollowed'}</span>`);
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[p.material].density;
     dot = 'ok';
     parts.push(`<span class="sb" title="${MATERIALS[p.material].name}, solid print"><span class="dot ${dot}"></span><b>Weight</b>${g.toFixed(1)} g</span>`);
-  } else parts.push('<span class="sb"><span class="dot no"></span><b>Weight</b>needs a closed body</span>');
+  } else parts.push('<span class="sb" title="Weight needs a closed body"><span class="dot no"></span><b>Weight</b>–</span>');
   return parts.join('');
 }
 
@@ -3286,14 +3382,14 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
       ${c ? `<div class="f">Gap above the chassis deck<div class="row">${numField('post-float', round(toUnits(o.float, u), 2), u)}</div></div>` : `<div class="f">Bottom of the posts (height)<div class="row">${numField('post-base', round(toUnits(postBase(), u), 2), u)}</div><span class="hint">Set up a chassis and the posts stand on its deck.</span></div>`}`, { open: true })}
     ${
       posts.length
-        ? S('list', 'Placed', `${posts.length} post${posts.length === 1 ? '' : 's'}`, `<div class="plist">${posts
+        ? S('list', 'Placed', `${posts.length} post${posts.length === 1 ? '' : 's'}`, `<div class="plist flat">${posts
             .map(
               (p, i) => {
                 const on = spots.some((s) => Math.hypot(p.x - s.x, p.y - s.y) < 0.05);
                 const tip = on ? ' with its mount on the chassis' : '';
                 const mv = (dx: number, dy: number, sign: string, way: string) => `<button class="btn sm icon ghost" data-act="post-move" data-v="${i}|${dx}|${dy}" title="${way} 0.5 mm${tip}">${sign}</button>`;
                 return `<div class="prow" style="flex-wrap:wrap"><span style="flex:1 1 100%"><b>Post ${i + 1}</b><small>${aheadBehind(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}${on ? ' · on its mount' : ''}</small></span>
-                  <span class="row" style="gap:2px;flex-wrap:nowrap">${mv(-0.5, 0, '◀', 'Forward')}${mv(0.5, 0, '▶', 'Back')}${p.y !== 0 ? `${mv(0, -0.5, '⇤', 'In')}${mv(0, 0.5, '⇥', 'Out')}` : ''}<button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="${on && c?.frame ? 'Remove this post and its mount on the chassis' : 'Remove this post'}">${icon('trash')}</button></span></div>`;
+                  <span class="movepad"><span class="mv"><span>Along</span>${mv(-0.5, 0, '−', 'Forward')}${mv(0.5, 0, '+', 'Back')}</span>${p.y !== 0 ? `<span class="mv"><span>Out</span>${mv(0, -0.5, '−', 'In')}${mv(0, 0.5, '+', 'Out')}</span>` : ''}<span class="step">0.5 mm</span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="${on && c?.frame ? 'Remove this post and its mount on the chassis' : 'Remove this post'}">${icon('trash')}</button></span></div>`;
               },
             )
             .join('')}</div>
@@ -4653,11 +4749,14 @@ function centreOfMass() {
   return V ? c.map((x) => x / V) : null;
 }
 
-function panelFinal() {
+// The checks before printing, in their groups. Final check shows them; the top
+// bar's Final check button shows the verdict (what is left to fix, to look at).
+type FinalRow = { grp: string; state: string; title: string; text: string; tool?: string; label: string };
+function finalRows(): FinalRow[] {
   const u = project!.units,
     s = result!.stats,
     pr = printOf();
-  const rows: { grp: string; state: string; title: string; text: string; tool?: string; label: string }[] = [];
+  const rows: FinalRow[] = [];
   let grp = 'Printable';
   const row = (state: string, title: string, text: string, tool?: string, label = 'Fix') => rows.push({ grp, state, title, text, tool, label });
   const postInfo = postsStep() && result!.results.find((r) => r.id === postsStep()!.id)?.info;
@@ -4727,6 +4826,18 @@ function panelFinal() {
     } else if (cg) where = ` Centre of weight ${fmtLen(cg[0] - result!.stats.bounds.min[0], u, 1)} behind the nose.`;
     row('info', 'Weight', `${g.toFixed(1)} g in ${MATERIALS[pr.material].name}.${where}`);
   } else row('warn', 'Weight', 'Needs a closed body to work out.', 'openings', 'Close');
+  return rows;
+}
+// What is left: [to fix, to look at], or null while a check is still running.
+function finalVerdict() {
+  if (!result || !project) return null;
+  const rows = finalRows();
+  if (rows.some((r) => r.state === 'wait')) return null;
+  return { bad: rows.filter((r) => r.state === 'bad').length, warn: rows.filter((r) => r.state === 'warn').length };
+}
+
+function panelFinal() {
+  const rows = finalRows();
   const bad = rows.filter((r) => r.state === 'bad').length, warn = rows.filter((r) => r.state === 'warn').length;
   const rowHtml = (r: (typeof rows)[number]) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${r.title}</b><small>${r.text}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
   // The checks in their groups: a group with something to look at starts open, one where all is well folded.
@@ -4862,14 +4973,25 @@ function renderStatus() {
   const loose = s.parts - (postInfo?.made ?? 0) - joined;
   if (loose > 1) problems.push(`${loose} loose parts`);
   const broken = result!.results.filter((r) => r.state === 'error').length;
+  if (broken) problems.push(`${broken} step${broken > 1 ? 's' : ''} could not be done`);
+  // One line for what is wrong, and it opens Final check; the facts beside it stay plain.
+  const verdict = finalVerdict();
+  const alert = problems.length || verdict?.bad
+    ? `<button class="sb alert bad" data-act="final" title="Open Final check">${icon('warn')}${problems[0] ?? `${verdict!.bad} to fix`}${problems.length > 1 ? ` · ${problems.length - 1} more` : ''}</button>`
+    : verdict?.warn
+      ? `<button class="sb alert warn" data-act="final" title="Open Final check">${icon('warn')}${verdict.warn} to look at</button>`
+      : '';
   el.innerHTML = `
-    <span class="sb" title="${problems.join(', ') || 'One closed piece, no faults'}"><span class="dot ${problems.length ? 'w' : 'ok'}"></span><b>Model</b>${s.triangles.toLocaleString()} triangles${problems.length ? ' · ' + problems.join(' · ') : ' · clean'}</span>
-    <span class="sb"><span class="dot ok"></span><b>Size</b>${fmtLen(b[0], u)} × ${fmtLen(b[1], u)} × ${fmtLen(b[2], u)}</span>
-    <span class="sb"><span class="dot ${selectedCount ? 'w' : 'no'}"></span><b>Selected</b>${selectedCount ? selectedCount.toLocaleString() : 'nothing'}</span>
-    <span class="sb"><span class="dot ${broken ? 'bad' : 'ok'}"></span><b>Steps</b>${project!.steps.length + 1}${broken ? ` · ${broken} could not be done` : ''}</span>
+    <span class="sb" title="${problems.join(', ') || 'One closed piece, no faults'}"><span class="dot ${problems.length ? 'w' : 'ok'}"></span><b>Model</b>${s.triangles.toLocaleString()} triangles</span>
+    <span class="sb" title="Length × width × height"><b>Size</b>${b.map((x) => fmtLen(x, u).replace(/ (mm|in)$/, '')).join(' × ')} ${u}</span>
+    ${selectedCount ? `<span class="sb"><span class="dot sel"></span><b>Selected</b>${selectedCount.toLocaleString()}</span>` : ''}
     ${chassisStatus()}
     ${wallStatus()}
-    <span class="sb end">Anvil ${__ANVIL_VERSION__}</span>${footBrand}`;
+    ${alert}
+    <span class="sb end units" role="group" aria-label="Units">${(['mm', 'in'] as const).map((x) => `<button data-act="units" data-v="${x}" class="${u === x ? 'on' : ''}" aria-pressed="${u === x}">${x}</button>`).join('')}</span>
+    <span class="sb ver">Anvil ${__ANVIL_VERSION__}</span>${footBrand}`;
+  renderSelBar();
+  renderProgress();
 }
 
 // ------------------------------------------------------------ guides on the car
@@ -5230,8 +5352,25 @@ const actions: Record<string, Action> = {
   },
   menu(v: string) {
     ui.menu = v;
-    renderSub();
+    renderTools();
   },
+  // The File menu under the three dots: closes on Escape or a click anywhere else.
+  filemenu() {
+    setFileMenu($('#filemenu').hidden === true);
+  },
+  // The stage strip in the top bar: each stage opens the tool that does it.
+  stage(v: string) {
+    if (v === 'final') return actions.final();
+    const menu = MENUS.find((m) => m.tools.some(([id]) => id === v));
+    if (menu) ui.menu = menu.id;
+    actions.tool(v);
+  },
+  // The right column: the tool in use, or the steps the body is made of.
+  side(v: string) {
+    ui.side = v === 'steps' ? 'steps' : 'tool';
+    renderSide();
+  },
+
   tool(v: string) {
     editor.stopPreview();
     ui.panel = v;
@@ -5280,8 +5419,7 @@ const actions: Record<string, Action> = {
       renderFitBar(ui.panel === 'chassis' || ui.panel === 'tyres');
     }
     if (v === 'section') applySection();
-    renderTools();
-    renderSectionBar();
+    renderViewChrome();
   },
   mirror() {
     commit(() => (project!.mirror = !project!.mirror), false);
@@ -6000,7 +6138,7 @@ const actions: Record<string, Action> = {
     commit(() => (project!.protect = project!.protect === false), false);
     toast(project!.protect !== false ? 'Protect the outside is on: after Hollow, selecting and smoothing only touch the inside.' : 'Protect the outside is off: tools can change the outside too.');
     if (project!.protect !== false) lookup('skins');
-    renderTools();
+    renderViewChrome();
   },
   final() {
     ui.menu = null;
@@ -6377,6 +6515,7 @@ const actions: Record<string, Action> = {
     const step = project!.steps.find((s) => s.id === v);
     if (!step) return;
     ui.editStep = ui.editStep === v ? null : v;
+    if (ui.editStep) ui.side = 'tool';
     if (ui.editStep && step.type === 'slice') ui.slice.editingId = null;
     if (ui.editStep && step.type === 'orient') ui.menu = 'scale';
     if (ui.pointer !== 'look') setPointer('look');
@@ -6424,6 +6563,8 @@ function setOrient(change: Partial<OrientParams>) {
 }
 
 document.addEventListener('click', (e) => {
+  // The File menu closes on any click but its own button and the theme switch.
+  if (!$('#filemenu').hidden && !(e.target as Element).closest('[data-act="filemenu"], #filemenu .tone-switch')) setFileMenu(false);
   const el = (e.target as Element).closest<HTMLButtonElement>('[data-act]');
   if (!el || el.disabled) return;
   const act = actions[el.dataset.act!];
@@ -6978,6 +7119,7 @@ document.addEventListener('keydown', (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (e.key === 'F1') return e.preventDefault(), help.windowOpen || help.toggleDrawer(helpHere());
+  if (e.key === 'Escape' && !$('#filemenu').hidden) return setFileMenu(false);
   if (e.key === 'Escape' && help.drawerOpen && !document.querySelector('dialog[open]')) return help.closeDrawer();
   if (ctrl && key === 'z' && !e.shiftKey && !typing) return e.preventDefault(), actions.undo();
   if (ctrl && (key === 'y' || (key === 'z' && e.shiftKey)) && !typing) return e.preventDefault(), actions.redo();
@@ -7003,6 +7145,12 @@ document.addEventListener('keydown', (e) => {
     else actions.pointer('look');
   }
   if (key === 'f') viewport.view(ui.lastView);
+  if (ctrl || e.altKey) return;
+  // 1 to 8 open the menus in their order; the rail's letters pick its tools.
+  const menu = /^[1-8]$/.test(e.key) ? MENUS[Number(e.key) - 1] : undefined;
+  if (menu) return actions.menu(menu.id);
+  const rail = RAIL.flatMap(([, t]) => t).find(([, , , k]) => k.toLowerCase() === key);
+  if (rail) actions.pointer(rail[0]);
 });
 
 // ------------------------------------------------------------ messages

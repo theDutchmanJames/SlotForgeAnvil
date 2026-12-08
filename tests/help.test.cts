@@ -22,8 +22,8 @@ test('help: related guides and the start page lead to articles that exist', () =
 
 test('help: every tool in the menus has its article', () => {
   const src = readFileSync(join(__dirname, '..', 'src', 'main.ts'), 'utf8');
-  const menus = src.slice(src.indexOf('const MENUS'), src.indexOf('function renderAll'));
-  const tools = [...menus.matchAll(/\['([a-z]+)', '[a-z]+', '[^']+'\]/g)].map((m) => m[1]);
+  const menus = src.slice(src.indexOf('const MENUS'), src.indexOf('const RAIL'));
+  const tools = [...menus.matchAll(/\['([a-z]+)', '[a-z]+', '[^']+'(?:, '[^']+')?\]/g)].map((m) => m[1]);
   assert.ok(tools.length > 30);
   for (const t of tools) assert.ok(articles.some((a) => a.tool === t), t);
 });
