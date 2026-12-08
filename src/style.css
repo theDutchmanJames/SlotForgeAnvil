@@ -203,6 +203,18 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 .fx .num { width: 100%; }
 .row.nudge { flex-wrap: nowrap; gap: 4px; }
 .row.nudge .num { flex: 1; min-width: 0; width: auto; }
+/* Where a chassis can go (Chassis › Save, print or send): one card each. */
+.dests { display: flex; flex-direction: column; gap: 8px; }
+.dest { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.dest.main { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.dest-i { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 7%, var(--panel)); color: var(--muted); }
+.dest.main .dest-i { background: var(--accent-fill); color: var(--on-accent); }
+.dest-i .ico { width: 17px; height: 17px; }
+.dest > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dest b { font-size: 13px; }
+.dest small { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+.dest small b { font-size: inherit; color: var(--ink); font-weight: 600; }
+.dest .row { margin-top: 6px; }
 .pair { border: 1px solid var(--line); border-radius: 11px; background: var(--panel); padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
 .pair .ph { display: flex; align-items: center; gap: 8px; color: var(--ink); }
 .pair .ph .ico { color: #6fb6ff; }

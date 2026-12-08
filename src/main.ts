@@ -2663,7 +2663,7 @@ function libraryBox() {
                 r.data.wheelbaseMin != null || r.data.wheelbaseMax != null ? ` (${fmtLen(r.data.wheelbaseMin ?? r.data.wheelbase, u, 0)}–${fmtLen(r.data.wheelbaseMax ?? r.data.wheelbase, u, 0)})` : ''
               } · tyres ${fmtLen(r.data.front.diameter, u, 1)} / ${fmtLen(r.data.rear.diameter, u, 1)}${r.stlName ? ' · STL' : ''}${r.data.parts?.length ? ` · ${r.data.parts.length} part${r.data.parts.length === 1 ? '' : 's'}` : ''}</small></span>`,
               `<button class="btn sm" data-act="lib-use" data-v="${r.id}">Use</button>`,
-              `<button class="btn sm icon ghost" data-act="lib-share" data-v="${r.id}" title="Share as a file">${icon('export')}</button>
+              `<button class="btn sm icon ghost" data-act="lib-share" data-v="${r.id}" title="Save as a file, to give to someone or open in SlotForge Frame">${icon('export')}</button>
               <button class="btn sm icon ghost" data-act="lib-delete" data-v="${r.id}" title="Remove from the library">${icon('trash')}</button>`,
               project!.chassis?.libId === r.id,
             ),
@@ -2725,8 +2725,8 @@ function panelChassis() {
       <div class="row"><button class="btn sm ghost" data-act="stl-load">${icon('open')}Load chassis STL</button></div>`
     }`, { open: true })}
     ${hasStl ? S('parts', 'Parts on the chassis', parts.length ? `${parts.filter((p) => p.on !== false).length} of ${parts.length} on` : 'none', chassisPartsBox(), { open: true }) : ''}
-    ${S('library', 'Library', libSum(), libraryBox())}
-    <div class="row"><button class="btn sm primary" data-act="lib-save">${icon('save')}${c.libId ? 'Update in library' : 'Save to library'}</button>${c.libId ? '<button class="btn sm ghost" data-act="lib-save-new">Save as new</button>' : ''}<button class="btn sm ghost" data-act="chassis-share">${icon('export')}Share as a file</button></div>
+    ${S('keep', 'Save, print or send', c.frame ? 'back to Frame, library, print' : 'library, print, a file', chassisDestinations(), { open: true })}
+    ${S('library', 'Your library', libSum(), libraryBox())}
     ${about(hasStl && '<div class="hint"><b>Parts on the chassis.</b> Body posts, a motor bracket: parts that screw to this chassis. Anvil fits each one by its screw holes. Ticked parts are shown on the chassis and printed with it.</div>')}`;
 }
 
@@ -2747,7 +2747,35 @@ function chassisPartsBox() {
     .join('');
   const on = parts.filter((p) => p.on !== false).length;
   return `${rows}
-    <div class="row"><button class="btn sm ghost" data-act="cpart-add">${icon('plus')}Add parts</button><button class="btn sm" data-act="chassis-export">${icon('export')}Export chassis${on ? ` + ${on} part${on === 1 ? '' : 's'}` : ''}</button></div>`;
+    <div class="row"><button class="btn sm ghost" data-act="cpart-add">${icon('plus')}Add parts</button></div>${on ? `<div class="hint">Ticked parts are printed beside the chassis: Save, print or send › Print it.</div>` : ''}`;
+}
+
+// Where this chassis can go, each with what happens there: back to SlotForge
+// Frame (a chassis from Frame), your library, the printer, or someone else.
+function chassisDestinations() {
+  const c = project!.chassis!;
+  const hasStl = !!(c.stl && project!.chassisMesh);
+  const on = (c.parts ?? []).filter((p) => p.on !== false && p.fit).length;
+  const dest = (glyph: string, title: string, line: string, buttons: string, main = false) =>
+    `<div class="dest${main ? ' main' : ''}"><span class="dest-i">${icon(glyph)}</span><div><b>${title}</b><small>${line}</small><div class="row">${buttons}</div></div></div>`;
+  const frame = c.frame
+    ? dest('connected', 'Back to SlotForge Frame', 'A file with your posts, the guide and the wheelbase as they are now. In Frame: <b>Import › From SlotForge Anvil</b>.', `<button class="btn sm primary" data-act="chassis-share">${icon('export')}Save file for Frame…</button>`, true)
+    : '';
+  const library = dest(
+    'save',
+    c.libId ? 'In your library' : 'Keep it in your library',
+    c.libId ? `Saved as <b>${esc(c.name)}</b>. Update it with the changes made here, or keep both.` : 'For your next body: pick it under Your library, below.',
+    c.libId
+      ? `<button class="btn sm${c.frame ? '' : ' primary'}" data-act="lib-save">${icon('save')}Update ${esc(c.name)}</button><button class="btn sm ghost" data-act="lib-save-new">Save as a new one</button>`
+      : `<button class="btn sm${c.frame ? '' : ' primary'}" data-act="lib-save">${icon('save')}Save to library</button>`,
+  );
+  const print = hasStl
+    ? dest('export', 'Print it', `The chassis as shown${on ? `, with ${on} ticked part${on === 1 ? '' : 's'} beside it` : ''}, as an STL for the printer.`, `<button class="btn sm" data-act="chassis-export">${icon('export')}Export chassis STL</button>`)
+    : '';
+  const give = c.frame
+    ? ''
+    : dest('file', 'Give it to someone', 'An .anvilchassis file, parts and all, for another Anvil, or for SlotForge Frame.', `<button class="btn sm" data-act="chassis-share">${icon('file')}Save as a file…</button>`);
+  return `<div class="dests">${frame}${library}${print}${give}</div>`;
 }
 
 // Fits a part to the chassis by its holes; fitNo picks among equal fits.

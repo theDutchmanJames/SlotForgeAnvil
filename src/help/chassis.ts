@@ -38,13 +38,18 @@ export default [
   <li><b>Guide holder</b> (a chassis from Frame) <b>Guide ahead of the front axle</b> moves the guide's boss, plate or tongue, and the chassis is built again round it. On a sprung guide tongue, Frame moves a post that would stand on the tongue to behind its root, with its mount.</li>
   <li><b>Parts on the chassis</b> with an STL loaded, <b>Add parts</b> such as body posts or a motor bracket from their own STL files. Anvil fits each by its screw holes; <b>Other fit</b> tries the next place that matches.</li>
   <li><b>Chassis part</b> or <b>Body mount</b> the body must clear a chassis part; a body mount is meant to touch the body, so the clearance check leaves it out.</li>
-  <li><b>Export chassis</b> saves the chassis with the ticked parts beside it, ready to print.</li>
 </ul>
-<h4>Library</h4>
+<h4>Save, print or send</h4>
+<p>One card for each place the chassis can go, each saying what happens there.</p>
 <ul class="help-list">
-  <li><b>Save to library</b> keeps this chassis for your next body. Once saved, <b>Update in library</b> or <b>Save as new</b>.</li>
-  <li><b>Share as a file</b> saves it as an .anvilchassis file, parts and all, with the posts, guide and wheelbase as they are now. In SlotForge Frame, <b>Import › From SlotForge Anvil</b> brings them back onto the chassis.</li>
-  <li><b>New folder</b> sorts your chassis into folders. Where the library lives is under <b>Settings › Library</b>.</li>
+  <li><b>Back to SlotForge Frame</b> (a chassis from Frame) <b>Save file for Frame</b> writes an .anvilchassis file with your posts, the guide and the wheelbase as they are now. In Frame, <b>Import › From SlotForge Anvil</b> brings them back onto the chassis.</li>
+  <li><b>Keep it in your library</b> <b>Save to library</b> keeps this chassis for your next body. Once saved: <b>Update</b> it with the changes made here, or <b>Save as a new one</b> to keep both.</li>
+  <li><b>Print it</b> <b>Export chassis STL</b> saves the chassis as shown, with the ticked parts beside it, ready to print.</li>
+  <li><b>Give it to someone</b> (any other chassis) <b>Save as a file</b> writes an .anvilchassis file, parts and all, for another Anvil or for SlotForge Frame.</li>
+</ul>
+<h4>Your library</h4>
+<ul class="help-list">
+  <li><b>Use</b> puts a saved chassis on this body. <b>New folder</b> sorts your chassis into folders. Where the library lives is under <b>Settings › Library</b>.</li>
 </ul>
 <h4>The fit line</h4>
 <p>On Chassis, Tyres, Wheel arches and Stretch a line on the car says what doesn't fit, with a button for each way out:</p>
