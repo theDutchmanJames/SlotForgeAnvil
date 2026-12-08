@@ -43,7 +43,7 @@ export default [
 <h4>Library</h4>
 <ul class="help-list">
   <li><b>Save to library</b> keeps this chassis for your next body. Once saved, <b>Update in library</b> or <b>Save as new</b>.</li>
-  <li><b>Share as a file</b> saves it as an .anvilchassis file, parts and all.</li>
+  <li><b>Share as a file</b> saves it as an .anvilchassis file, parts and all, with the posts, guide and wheelbase as they are now. In SlotForge Frame, <b>Import › From SlotForge Anvil</b> brings them back onto the chassis.</li>
   <li><b>New folder</b> sorts your chassis into folders. Where the library lives is under <b>Settings › Library</b>.</li>
 </ul>
 <h4>The fit line</h4>

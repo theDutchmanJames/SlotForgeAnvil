@@ -3154,6 +3154,19 @@ function mountSpots(c: Chassis, gap: number): ChassisSpot[] {
   });
 }
 
+// The body's posts as spots on this chassis: from the front axle, a pair once,
+// with the height of the mount each meets.
+function spotsOfPosts(c: Chassis): ChassisPostSpot[] {
+  const gap = postOptions().float;
+  const seen = new Map<string, ChassisPostSpot>();
+  for (const p of currentPosts()) {
+    const s: ChassisPostSpot = { along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
+    if (p.base != null) s.top = round(p.base - gap - groundZ(), 3);
+    seen.set(`${s.along}|${s.side}`, s);
+  }
+  return [...seen.values()];
+}
+
 // The chassis's own post spot (one of c.posts) this post stands on, or -1.
 function savedSpotOf(c: Chassis, p: PostSpot) {
   return (c.posts ?? []).findIndex((s) => Math.abs(c.frontX + s.along - p.x) < 0.05 && Math.abs(Math.abs(p.y) - s.side) < 0.05);
@@ -5732,7 +5745,11 @@ const actions: Record<string, Action> = {
     if (row) download(`${row.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(row.data, readChassisStl(db, id)), 'application/json');
   },
   'chassis-share'() {
-    const c = project!.chassis;
+    const chassis = project!.chassis;
+    // With the posts as they are now, so nothing needs keeping first. A chassis
+    // from Frame has its spots follow every post already, and keeps its mounts
+    // when all posts are removed.
+    const c = chassis && !chassis.frame && currentPosts().length ? { ...chassis, posts: spotsOfPosts(chassis) } : chassis;
     // From a project: it says where it sits on this body, for the next one who opens it on it.
     if (c) download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(c, c.stl ? project!.chassisMesh?.bytes : null, { frontFromNose: round(c.frontX - result!.stats.bounds.min[0], 3), bodyLength: round(result!.stats.bounds.max[0] - result!.stats.bounds.min[0], 3) }), 'application/json');
   },
@@ -6234,15 +6251,9 @@ const actions: Record<string, Action> = {
   },
   'post-save-spots'() {
     const c = project!.chassis!;
-    const gap = postOptions().float;
-    const seen = new Map<string, ChassisPostSpot>();
-    for (const p of currentPosts()) {
-      const s: ChassisPostSpot = { along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
-      if (p.base != null) s.top = round(p.base - gap - groundZ(), 3);
-      seen.set(`${s.along}|${s.side}`, s);
-    }
-    commit(() => (project!.chassis = { ...c, posts: [...seen.values()] } as BodyChassis), false);
-    toast(`${seen.size} post spot${seen.size === 1 ? '' : 's'} kept with ${c.name}. Save it to the library to use them on your next body.`);
+    const posts = spotsOfPosts(c);
+    commit(() => (project!.chassis = { ...c, posts } as BodyChassis), false);
+    toast(`${posts.length} post spot${posts.length === 1 ? '' : 's'} kept with ${c.name}. Save it to the library to use them on your next body.`);
   },
   'pe-kind'(v: string) {
     postDraft().kind = v as PostDraft['kind'];
