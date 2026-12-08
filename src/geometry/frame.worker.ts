@@ -65,6 +65,11 @@ onmessage = async ({ data }: MessageEvent<FrameBuildRequest>) => {
       place = spots.map((s) => (s.along > was / 2 ? { ...s, along: s.along + wheelbase - was } : s));
     }
     if (place.length) applyAnvilSpots(d, place, wheelbase);
+    else {
+      // Every post and its mount removed in Anvil: the chassis has no body mounts.
+      const mounts = find(d.chassis, 'bodyMounts');
+      if (on(mounts)) mounts.enabled = false;
+    }
     // The guide holder moved in Anvil: its boss, plate or tongue are built round it.
     const guide = find(d.chassis, 'guide');
     let offTongue = 0;

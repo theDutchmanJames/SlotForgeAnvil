@@ -3057,12 +3057,14 @@ function postParams(posts: PostSpot[]) {
 }
 
 function setPosts(posts: PostSpot[]) {
-  commit(() => {
-    const step = postsStep();
-    if (!posts.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
-    else if (step) step.params = postParams(posts);
-    else if (posts.length) project!.steps.push({ id: newId(), type: 'posts', enabled: true, params: postParams(posts) });
-  });
+  commit(() => putPosts(posts));
+}
+// The posts step with these posts (inside a commit).
+function putPosts(posts: PostSpot[]) {
+  const step = postsStep();
+  if (!posts.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
+  else if (step) step.params = postParams(posts);
+  else if (posts.length) project!.steps.push({ id: newId(), type: 'posts', enabled: true, params: postParams(posts) });
 }
 const currentPosts = () => postsStep()?.params.posts ?? [];
 // After a setting changed: rebuild the posts that are there with it.
@@ -3077,6 +3079,16 @@ function placePost(hit: PickHit) {
   const near = (p: PostSpot, q: PostSpot) => Math.hypot(p.x - q.x, p.y - q.y) < t.outer;
   const posts = currentPosts();
   if (add.some((p) => posts.some((q) => near(p, q)))) return toast('There is already a post there.', 'bad');
+  // A chassis from Frame gets a body mount under the new post (or pair), and is built again with it.
+  const c = project!.chassis;
+  if (c?.frame && (y === 0 || project!.mirror)) {
+    const spot: ChassisPostSpot = { along: round(x - c.frontX, 2), side: round(Math.abs(y), 2) };
+    return commit(() => {
+      project!.chassis = { ...c, posts: [...(c.posts ?? []), spot] };
+      putPosts([...posts, ...add]);
+    });
+  }
+  if (c?.frame && y !== 0) toast("Frame's body mounts off the centre line come in pairs: turn Mirror on to give this post a mount.");
   setPosts([...posts, ...add]);
 }
 
@@ -3225,7 +3237,7 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
                 const tip = on ? ' with its mount on the chassis' : '';
                 const mv = (dx: number, dy: number, sign: string, way: string) => `<button class="btn sm icon ghost" data-act="post-move" data-v="${i}|${dx}|${dy}" title="${way} 0.5 mm${tip}">${sign}</button>`;
                 return `<div class="prow" style="flex-wrap:wrap"><span style="flex:1 1 100%"><b>Post ${i + 1}</b><small>${aheadBehind(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}${on ? ' · on its mount' : ''}</small></span>
-                  <span class="row" style="gap:2px;flex-wrap:nowrap">${mv(-0.5, 0, '◀', 'Forward')}${mv(0.5, 0, '▶', 'Back')}${p.y !== 0 ? `${mv(0, -0.5, '⇤', 'In')}${mv(0, 0.5, '⇥', 'Out')}` : ''}<button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></span></div>`;
+                  <span class="row" style="gap:2px;flex-wrap:nowrap">${mv(-0.5, 0, '◀', 'Forward')}${mv(0.5, 0, '▶', 'Back')}${p.y !== 0 ? `${mv(0, -0.5, '⇤', 'In')}${mv(0, 0.5, '⇥', 'Out')}` : ''}<button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="${on && c?.frame ? 'Remove this post and its mount on the chassis' : 'Remove this post'}">${icon('trash')}</button></span></div>`;
               },
             )
             .join('')}</div>
@@ -6154,8 +6166,19 @@ const actions: Record<string, Action> = {
     setTabs([]);
   },
   'tab-follow': () => refreshTabs(),
+  // A post on a mount of a chassis from Frame goes with its mount (and its twin).
   'post-remove'(v: string) {
-    setPosts(currentPosts().filter((_, i) => i !== Number(v)));
+    const posts = currentPosts(),
+      p = posts[Number(v)];
+    const c = project!.chassis;
+    const k = c?.frame && p ? savedSpotOf(c, p) : -1;
+    if (k < 0) return setPosts(posts.filter((_, i) => i !== Number(v)));
+    const spot = c!.posts![k]!;
+    const onIt = (q: PostSpot) => Math.abs(q.x - (c!.frontX + spot.along)) < 0.05 && Math.abs(Math.abs(q.y) - spot.side) < 0.05;
+    commit(() => {
+      project!.chassis = { ...c!, posts: c!.posts!.filter((_, i) => i !== k) };
+      putPosts(posts.filter((q) => !onIt(q)));
+    });
   },
   'post-clear'() {
     setPosts([]);
