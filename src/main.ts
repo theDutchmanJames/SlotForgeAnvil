@@ -2319,7 +2319,7 @@ function drawGhost() {
 // A chassis from Frame is built again with Frame's own builder whenever its
 // design or its post spots no longer match the model shown: after a post (and
 // its mount) moved, after undo, after opening the project.
-const frameKey = (c: Chassis) => JSON.stringify([c.frame!.version, c.frame!.design, (c.posts ?? []).map((p) => [p.along, p.side])]);
+const frameKey = (c: Chassis) => JSON.stringify([c.frame!.version, c.frame!.design, (c.posts ?? []).map((p) => [p.along, p.side]), c.guideAhead]);
 const frameBuild: { worker: Worker | null; id: number; key: string | null; busy: boolean; notes: string[]; error: string | null } = { worker: null, id: 0, key: null, busy: false, notes: [], error: null };
 function frameChassis() {
   const c = project!.chassis;
@@ -2332,7 +2332,7 @@ function frameChassis() {
     frameBuild.worker = new FrameWorker();
     frameBuild.worker.onmessage = ({ data }: MessageEvent<FrameBuildResult>) => frameBuilt(data);
   }
-  const ask: FrameBuildRequest = { id: ++frameBuild.id, design: c.frame.design, spots: (c.posts ?? []).map(({ along, side, top }) => ({ along, side, ...(top != null ? { top } : {}) })), wheelbase: c.wheelbase };
+  const ask: FrameBuildRequest = { id: ++frameBuild.id, design: c.frame.design, spots: (c.posts ?? []).map(({ along, side, top }) => ({ along, side, ...(top != null ? { top } : {}) })), wheelbase: c.wheelbase, guideAhead: c.guideAhead };
   frameBuild.worker.postMessage(ask);
 }
 // What the panels say about a chassis from Frame: that it follows the posts,
@@ -2366,18 +2366,28 @@ function frameBuilt(r: FrameBuildResult) {
   }
   frameBuild.notes = r.notes ?? [];
   project!.chassisMesh = { fileName: project!.chassisMesh.fileName, bytes: encodeSTL({ positions: r.positions!, indices: r.indices! }).buffer as ArrayBuffer, builtFor: key };
-  // A mount moved onto a raised part ends higher: its spot, and the posts on it, follow.
-  const tops = r.tops ?? [];
+  // Frame may have moved a spot (a post off a sprung guide tongue) or raised it
+  // (a mount on a raised part ends higher): the spot, and the posts on it, follow.
+  const tops = r.tops ?? [],
+    built = r.spots ?? [];
   const spots = c.posts ?? [];
-  const moved = spots.some((p, k) => tops[k] != null && Math.abs((p.top ?? -1) - tops[k]!) > 0.01);
+  const next = spots.map((p, k) => ({
+    ...p,
+    ...(built[k] ? { along: built[k]!.along, side: built[k]!.side } : {}),
+    ...(tops[k] != null ? { top: tops[k] } : {}),
+  }));
+  const moved = next.some((p, k) => Math.abs(p.along - spots[k]!.along) > 0.01 || Math.abs(p.side - spots[k]!.side) > 0.01 || Math.abs((p.top ?? -1) - (spots[k]!.top ?? -1)) > 0.01);
+  if (r.offTongue) toast(`Frame moved ${r.offTongue === 1 ? 'a post' : `${r.offTongue} posts`} off the guide tongue, behind its root, with ${r.offTongue === 1 ? 'its mount' : 'their mounts'}.`);
   if (moved) {
     const step = postsStep();
     const before = chassisSpots();
-    project!.chassis = { ...c, posts: spots.map((p, k) => (tops[k] != null ? { ...p, top: tops[k] } : p)) };
+    project!.chassis = { ...c, posts: next };
+    // The chassis was built for these spots already.
+    project!.chassisMesh.builtFor = frameKey(project!.chassis);
     const after = chassisSpots();
     if (step) step.params = postParams((step.params.posts ?? []).map((p) => {
       const i = spotOf(p, before, 0.05);
-      return i >= 0 && after[i]?.base != null ? { ...p, base: after[i]!.base } : p;
+      return i < 0 || !after[i] ? p : { ...p, x: after[i]!.x, y: Math.sign(p.y || 1) * Math.abs(after[i]!.y), ...(after[i]!.base != null ? { base: after[i]!.base } : {}) };
     }));
     scheduleSave();
     rebuild();
@@ -2716,7 +2726,7 @@ function panelChassis() {
       ${lookup('arches')?.arches.length ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
     ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
-        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost.${c.stl!.origin === 'axle' ? ' Made for this body: it is already lined up with its axles.' : ''}</div>${frameStatus()}
+        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost.${c.stl!.origin === 'axle' ? ' Made for this body: it is already lined up with its axles.' : ''}</div>${frameStatus()}${c.frame ? `<div class="f">Guide holder<div class="hint" style="margin:0">Move it and the chassis is built again round it, as in Frame.</div></div>${nudgeRow('Guide ahead of the front axle', 'guideAhead', c.guideAhead, 'Guide back', 'Guide forward')}` : ''}
       <div class="f">Model on its axles<div class="hint" style="margin:0">Only lines the model up with the axles and tyres. To move the whole chassis, use Move the chassis.</div></div>
       ${nudgeRow('Model along', 'stl.along', c.stl!.along ?? 0, 'Model forward', 'Model back')}
       ${nudgeRow('Model up', 'stl.height', c.stl!.height ?? stlHeight(c.stl!), 'Model down', 'Model up')}
@@ -5736,6 +5746,7 @@ const actions: Record<string, Action> = {
     moveChassis((c) => {
       if (path === 'frontFromNose') c.frontX = round(c.frontX + d, 3);
       else if (path === 'clearance') c.clearance = round(Math.max(0, c.clearance + d), 3);
+      else if (path === 'guideAhead') c.guideAhead = round(c.guideAhead + d, 3);
       else if (path === 'stl.along' && c.stl) c.stl.along = round((c.stl.along ?? 0) + d, 3);
       else if (path === 'stl.height' && c.stl) c.stl.height = round((c.stl.height ?? stlHeight(c.stl)) + d, 3);
     });

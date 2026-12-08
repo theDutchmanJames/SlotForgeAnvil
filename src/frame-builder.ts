@@ -7,6 +7,6 @@
 // the design's body mounts move onto the posts and the chassis is built again,
 // plate, beams, holes and all.
 export { createEngine } from '../../Chassis/src/geometry/engine.ts';
-export { cleanDesign, newDesign, VERSION as FRAME_DESIGN_VERSION } from '../../Chassis/src/model.ts';
+export { cleanDesign, find, newDesign, on, postsOffTongue, VERSION as FRAME_DESIGN_VERSION } from '../../Chassis/src/model.ts';
 export { syncReferences } from '../../Chassis/src/feature-tools.ts';
 export { anvilChassis, applyAnvilSpots } from '../../Chassis/src/anvil.ts';

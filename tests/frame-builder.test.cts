@@ -36,4 +36,15 @@ test("moving a post moves its mount, and Frame's builder makes the chassis again
   // Built again round it: a different chassis, with its mount's top where it was (a flat mount).
   assert.notDeepEqual(Array.from(again.mesh.positions.slice(0, 300)), Array.from(first.mesh.positions.slice(0, 300)));
   assert.ok(Math.abs(again.chassis.posts[0]!.top - first.chassis.posts[0]!.top) < 0.05);
+
+  // The guide holder 2 mm further forward, as the worker moves it: the chassis is built round it.
+  const { find, on }: typeof import('../src/frame-builder.ts') = await import('../src/frame-builder.ts');
+  const d = cleanDesign(design);
+  const guide = find(d.chassis, 'guide');
+  assert.ok(on(guide), 'the chassis has a guide holder');
+  guide.params.along -= 2;
+  syncReferences(d);
+  const ahead = anvilChassis(d, engine.build(d));
+  assert.equal(ahead.chassis.guideAhead, Math.round((first.chassis.guideAhead + 2) * 100) / 100);
+  assert.notDeepEqual(Array.from(ahead.mesh.positions.slice(0, 300)), Array.from(first.mesh.positions.slice(0, 300)));
 });
