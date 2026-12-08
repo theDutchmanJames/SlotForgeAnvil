@@ -57,6 +57,13 @@ export interface Chassis {
   parts?: ChassisPart[];
   /** Where the body's posts meet the chassis. */
   posts?: ChassisPostSpot[];
+  /**
+   * A chassis made in SlotForge Frame: its design (Frame's own project data,
+   * version: Frame's design version). Anvil builds the chassis from it again
+   * with Frame's builder when a post moves, so the plate, beams and holes
+   * follow the mounts. The STL is then the last chassis built.
+   */
+  frame?: { version: number; design: object };
 }
 /**
  * A body post's spot on the chassis (mm): along, behind the front axle; side,

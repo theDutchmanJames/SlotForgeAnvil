@@ -24,11 +24,15 @@ export default defineConfig({
   // One offline page (dist/index.html) that the desktop shell shows.
   plugins: [viteSingleFile({ removeViteModuleLoader: true })],
   worker: { format: 'iife' },
+  // Frame's builder and Anvil use one copy of the geometry library: Anvil's own.
+  resolve: { dedupe: ['manifold-3d'] },
   build: { target: 'es2022', chunkSizeWarningLimit: 12000 },
   server: {
     fs: {
       allow: [
         searchForWorkspaceRoot(process.cwd()),
+        // SlotForge Frame's chassis builder, shared from the project beside this one (src/frame-builder.ts).
+        '../Chassis/src',
         ...[local.testModels ?? []].flat(),
       ],
     },

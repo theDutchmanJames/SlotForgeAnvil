@@ -31,6 +31,8 @@ export interface Step<P extends object = StepParams> {
 export interface ProjectFile {
   fileName: string;
   bytes: ArrayBuffer;
+  /** A chassis built from Frame's design: what it was built for (not saved; built again after opening). */
+  builtFor?: string;
 }
 
 /** How the body will be printed. */

@@ -9,5 +9,5 @@
     "types": ["vite/client"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/geometry/engine.worker.ts"]
+  "exclude": ["src/geometry/engine.worker.ts", "src/geometry/frame.worker.ts", "src/frame-builder.ts"]
 }

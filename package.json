@@ -23,6 +23,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.desktop.json && tsc -p tsconfig.tools.json"
   },
   "dependencies": {
+    "manifold-3d": "3.5.5",
     "sql.js": "^1.17.0",
     "three": "^0.187.0",
     "three-mesh-bvh": "^0.9.18"

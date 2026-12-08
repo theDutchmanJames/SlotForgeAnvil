@@ -12,6 +12,8 @@ import { createHelp, topicOfTool } from './help.ts';
 import { matchesStep, stepName } from './editor-operations.ts';
 import { applyThemeState, loadTheme, read as readTheme, saveTheme, STORAGE_KEY as THEME_STORAGE_KEY } from './app-theme.ts';
 import EngineWorker from './geometry/engine.worker.ts?worker&inline';
+import FrameWorker from './geometry/frame.worker.ts?worker&inline';
+import type { FrameBuildRequest, FrameBuildResult } from './geometry/frame.worker.ts';
 import brandIcon from './assets/slotforge-anvil.svg?inline';
 import wordmarkDark from './assets/anvil-dark.svg?inline';
 import wordmarkLight from './assets/anvil-light.svg?inline';
@@ -2308,7 +2310,81 @@ const stlHeight = (s: ChassisStl) => (s.origin === 'axle' ? 0 : 0.5);
 function drawGhost() {
   // No ghost: the ground is not used then (setGhost's type asks for it anyway).
   if (!result || !project?.chassis || !ui.look.chassis) return (viewport.setGhost as (c: null) => void)(null);
+  frameChassis();
   viewport.setGhost(project!.chassis, groundZ(), chassisMeshPlaced());
+}
+
+// ------------------------------------------------------------ a chassis from SlotForge Frame
+
+// A chassis from Frame is built again with Frame's own builder whenever its
+// design or its post spots no longer match the model shown: after a post (and
+// its mount) moved, after undo, after opening the project.
+const frameKey = (c: Chassis) => JSON.stringify([c.frame!.version, c.frame!.design, (c.posts ?? []).map((p) => [p.along, p.side])]);
+const frameBuild: { worker: Worker | null; id: number; key: string | null; busy: boolean; notes: string[]; error: string | null } = { worker: null, id: 0, key: null, busy: false, notes: [], error: null };
+function frameChassis() {
+  const c = project!.chassis;
+  if (!c?.frame || !c.stl || !project!.chassisMesh) return;
+  const key = frameKey(c);
+  if (project!.chassisMesh.builtFor === key || frameBuild.key === key) return;
+  frameBuild.key = key;
+  frameBuild.busy = true;
+  if (!frameBuild.worker) {
+    frameBuild.worker = new FrameWorker();
+    frameBuild.worker.onmessage = ({ data }: MessageEvent<FrameBuildResult>) => frameBuilt(data);
+  }
+  const ask: FrameBuildRequest = { id: ++frameBuild.id, design: c.frame.design, spots: (c.posts ?? []).map(({ along, side, top }) => ({ along, side, ...(top != null ? { top } : {}) })), wheelbase: c.wheelbase };
+  frameBuild.worker.postMessage(ask);
+}
+// What the panels say about a chassis from Frame: that it follows the posts,
+// whether it is being built, and Frame's own checks that failed.
+function frameStatus() {
+  const c = project!.chassis;
+  if (!c?.frame) return '';
+  const head = frameBuild.busy
+    ? `<div class="hint">Building the chassis again with SlotForge Frame's builder…</div>`
+    : `<div class="hint">Made in SlotForge Frame. Move a post and its mount moves: Anvil builds the whole chassis again with Frame's own builder, plate, beams and holes.</div>`;
+  const bad = frameBuild.error
+    ? `<div class="note bad">Frame's builder could not build this chassis: ${esc(frameBuild.error)} The chassis shown is the last one built.</div>`
+    : frameBuild.notes.map((n) => `<div class="note warn">Frame: ${esc(n)}</div>`).join('');
+  return head + bad;
+}
+
+function frameBuilt(r: FrameBuildResult) {
+  // Only the newest build counts: one asked for before it is left.
+  if (r.id !== frameBuild.id) return;
+  const key = frameBuild.key;
+  frameBuild.busy = false;
+  frameBuild.key = null;
+  const c = project?.chassis;
+  if (!c?.frame || !project!.chassisMesh || !key || frameKey(c) !== key) return drawGhost();
+  frameBuild.error = r.error ?? null;
+  if (r.error) {
+    // The model shown stays as it was; mark it built for this key so it is not tried again and again.
+    project!.chassisMesh = { ...project!.chassisMesh, builtFor: key };
+    renderPanel();
+    return;
+  }
+  frameBuild.notes = r.notes ?? [];
+  project!.chassisMesh = { fileName: project!.chassisMesh.fileName, bytes: encodeSTL({ positions: r.positions!, indices: r.indices! }).buffer as ArrayBuffer, builtFor: key };
+  // A mount moved onto a raised part ends higher: its spot, and the posts on it, follow.
+  const tops = r.tops ?? [];
+  const spots = c.posts ?? [];
+  const moved = spots.some((p, k) => tops[k] != null && Math.abs((p.top ?? -1) - tops[k]!) > 0.01);
+  if (moved) {
+    const step = postsStep();
+    const before = chassisSpots();
+    project!.chassis = { ...c, posts: spots.map((p, k) => (tops[k] != null ? { ...p, top: tops[k] } : p)) };
+    const after = chassisSpots();
+    if (step) step.params = postParams((step.params.posts ?? []).map((p) => {
+      const i = spotOf(p, before, 0.05);
+      return i >= 0 && after[i]?.base != null ? { ...p, base: after[i]!.base } : p;
+    }));
+    scheduleSave();
+    rebuild();
+  } else {
+    renderPanel();
+    drawGhost();
+  }
 }
 
 // The chassis STL turned like the car (front at low X, up Z), then put where
@@ -2640,7 +2716,7 @@ function panelChassis() {
       ${lookup('arches')?.arches.length ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
     ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
-        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost.${c.stl!.origin === 'axle' ? ' Made for this body: it is already lined up with its axles.' : ''}</div>
+        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost.${c.stl!.origin === 'axle' ? ' Made for this body: it is already lined up with its axles.' : ''}</div>${frameStatus()}
       <div class="f">Model on its axles<div class="hint" style="margin:0">Only lines the model up with the axles and tyres. To move the whole chassis, use Move the chassis.</div></div>
       ${nudgeRow('Model along', 'stl.along', c.stl!.along ?? 0, 'Model forward', 'Model back')}
       ${nudgeRow('Model up', 'stl.height', c.stl!.height ?? stlHeight(c.stl!), 'Model down', 'Model up')}
@@ -3171,6 +3247,7 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
       <div class="row"><button class="btn sm ghost danger" data-act="post-clear">Remove all</button>${c ? '<button class="btn sm ghost" data-act="post-save-spots">Keep these spots with the chassis</button>' : ''}</div>`, { open: true })
         : ''
     }
+    ${c?.frame && posts.length ? frameStatus() : ''}
     ${step && offMounts().length ? `<div class="note warn">${offMounts().length === 1 ? 'A post is' : `${offMounts().length} posts are`} close to a mount on the chassis but not over it.<button class="btn sm" data-act="post-snap">Put ${offMounts().length === 1 ? 'it' : 'them'} on the mounts</button></div>` : ''}
     ${step && Math.abs(step.params.base! - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
@@ -5773,7 +5850,7 @@ const actions: Record<string, Action> = {
   },
   'stl-remove'() {
     commit(() => {
-      const { stl, parts, ...rest } = project!.chassis!;
+      const { stl, parts, frame, ...rest } = project!.chassis!;
       project!.chassis = rest;
       project!.chassisMesh = null;
     }, false);
@@ -6716,6 +6793,8 @@ function useChassis(data: Chassis, stlBytes: Uint8Array | ArrayBuffer | null, st
       c.stl = { fileName: stlName ?? data.stl?.fileName ?? 'chassis.stl', flip: !!data.stl?.flip, along: data.stl?.along ?? 0, height: data.stl?.height ?? stlHeight({ fileName: '', ...origin }), ...origin };
       // A Uint8Array from the library (copied out of its buffer), or a file's ArrayBuffer.
       project!.chassisMesh = { fileName: c.stl.fileName, bytes: ((stlBytes as Uint8Array).buffer ? (stlBytes as Uint8Array).buffer.slice((stlBytes as Uint8Array).byteOffset, (stlBytes as Uint8Array).byteOffset + (stlBytes as Uint8Array).byteLength) : stlBytes) as ArrayBuffer };
+      // From Frame: the model in the file is the chassis built for these spots already.
+      if (c.frame) project!.chassisMesh.builtFor = frameKey(c);
     } else {
       delete c.stl;
       project!.chassisMesh = null;

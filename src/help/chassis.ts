@@ -34,6 +34,7 @@ export default [
 <ul class="help-list">
   <li><b>Load chassis STL</b> shows your printed chassis's own model in the ghost. The tyre numbers stay in charge of the fit.</li>
   <li><b>Model along</b> and <b>Model up</b> only line the model up with the axles and tyres; they don't move the chassis. A chassis from Frame is lined up already. <b>Turn it around</b> if it faces the wrong way.</li>
+  <li><b>Made in SlotForge Frame</b> a chassis file from Frame carries Frame's design. Move a post and Anvil builds the whole chassis again with Frame's own builder: the mount, its pad, the beams and the holes go to the new spot. Frame's own checks, such as a mount standing off the plate, show under the chassis.</li>
   <li><b>Parts on the chassis</b> with an STL loaded, <b>Add parts</b> such as body posts or a motor bracket from their own STL files. Anvil fits each by its screw holes; <b>Other fit</b> tries the next place that matches.</li>
   <li><b>Chassis part</b> or <b>Body mount</b> the body must clear a chassis part; a body mount is meant to touch the body, so the clearance check leaves it out.</li>
   <li><b>Export chassis</b> saves the chassis with the ticked parts beside it, ready to print.</li>

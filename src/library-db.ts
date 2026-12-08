@@ -315,6 +315,10 @@ export function decodeChassisFile(text: string): { chassis: Chassis; stl: Uint8A
   for (const k of ['front', 'rear'])
     if (!['diameter', 'width', 'inOut'].every((f) => Number.isFinite(c[k]?.[f]))) throw Error('This chassis file is damaged.');
   if (c.stl && c.stl.origin !== 'axle') delete c.stl.origin;
+  // Frame's design: kept only as Frame's own data, which Frame's builder checks
+  // before it builds. Without a number for its version, it is left out.
+  if (c.frame != null && !(typeof c.frame === 'object' && Number.isFinite(c.frame.version) && c.frame.design && typeof c.frame.design === 'object' && !Array.isArray(c.frame.design)))
+    delete c.frame;
   // Post spots (from Frame): a spot Anvil cannot read is left out.
   if (c.posts != null)
     c.posts = Array.isArray(c.posts)
