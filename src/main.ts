@@ -3011,6 +3011,9 @@ function chassisSpots(): ChassisSpot[] {
   return [...spots, ...mountSpots(c, gap).filter((m) => !spots.some((s) => Math.hypot(s.x - m.x, s.y - m.y) < 1))];
 }
 
+// "12.0 mm behind the front axle", or "7.1 mm ahead of" it for a spot in front.
+const aheadBehind = (d: number, from: string) => `${fmtLen(Math.abs(d), project!.units, 1)} ${d < -0.05 ? 'ahead of' : 'behind'} the ${from}`;
+
 // The middle of each body mount screwed to the chassis STL, at its top.
 function mountSpots(c: Chassis, gap: number): ChassisSpot[] {
   if (!chassisBase()) return [];
@@ -3121,7 +3124,7 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
                 const on = spots.some((s) => Math.hypot(p.x - s.x, p.y - s.y) < 0.05);
                 const tip = on ? ' with its mount on the chassis' : '';
                 const mv = (dx: number, dy: number, sign: string, way: string) => `<button class="btn sm icon ghost" data-act="post-move" data-v="${i}|${dx}|${dy}" title="${way} 0.5 mm${tip}">${sign}</button>`;
-                return `<div class="prow" style="flex-wrap:wrap"><span style="flex:1 1 100%"><b>Post ${i + 1}</b><small>${fmtLen(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}${on ? ' · on its mount' : ''}</small></span>
+                return `<div class="prow" style="flex-wrap:wrap"><span style="flex:1 1 100%"><b>Post ${i + 1}</b><small>${aheadBehind(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}${on ? ' · on its mount' : ''}</small></span>
                   <span class="row" style="gap:2px;flex-wrap:nowrap">${mv(-0.5, 0, '◀', 'Forward')}${mv(0.5, 0, '▶', 'Back')}${p.y !== 0 ? `${mv(0, -0.5, '⇤', 'In')}${mv(0, 0.5, '⇥', 'Out')}` : ''}<button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></span></div>`;
               },
             )
@@ -3553,7 +3556,7 @@ function panelTabs(editing?: Step<MountsParams>) {
         ? S('list', 'Placed', `${tabs.length} tab${tabs.length === 1 ? '' : 's'}`, `<div class="plist">${tabs
             .map(
               (t, i) =>
-                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${fmtLen(t.x - (c ? c.frontX : result!.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
+                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${aheadBehind(t.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
             )
             .join('')}</div>
       <div class="row"><button class="btn sm ghost danger" data-act="tab-clear">Remove all</button></div>`, { open: true })
