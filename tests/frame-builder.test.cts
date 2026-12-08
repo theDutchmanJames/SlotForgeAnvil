@@ -47,4 +47,17 @@ test("moving a post moves its mount, and Frame's builder makes the chassis again
   const ahead = anvilChassis(d, engine.build(d));
   assert.equal(ahead.chassis.guideAhead, Math.round((first.chassis.guideAhead + 2) * 100) / 100);
   assert.notDeepEqual(Array.from(ahead.mesh.positions.slice(0, 300)), Array.from(first.mesh.positions.slice(0, 300)));
+
+  // A longer wheelbase, as Frame changes it: the rear and the mounts behind the middle go with the rear axle.
+  const { moveRear }: typeof import('../src/frame-builder.ts') = await import('../src/frame-builder.ts');
+  const w = cleanDesign(design), was = w.car.wheelbase;
+  w.car.wheelbase = was + 2;
+  moveRear(w, was, was + 2);
+  syncReferences(w);
+  const longer = anvilChassis(w, engine.build(w));
+  assert.equal(longer.chassis.wheelbase, Math.round((was + 2) * 100) / 100);
+  first.chassis.posts.forEach((p, i) => {
+    const q = longer.chassis.posts[i]!;
+    assert.ok(Math.abs(q.along - (p.along > was / 2 ? p.along + 2 : p.along)) < 0.05, `post ${i + 1} at ${q.along}`);
+  });
 });

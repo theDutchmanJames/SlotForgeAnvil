@@ -2319,8 +2319,9 @@ function drawGhost() {
 // A chassis from Frame is built again with Frame's own builder whenever its
 // design or its post spots no longer match the model shown: after a post (and
 // its mount) moved, after undo, after opening the project.
-const frameKey = (c: Chassis) => JSON.stringify([c.frame!.version, c.frame!.design, (c.posts ?? []).map((p) => [p.along, p.side]), c.guideAhead]);
-const frameBuild: { worker: Worker | null; id: number; key: string | null; busy: boolean; notes: string[]; error: string | null } = { worker: null, id: 0, key: null, busy: false, notes: [], error: null };
+const frameKey = (c: Chassis) => JSON.stringify([c.frame!.version, c.frame!.design, (c.posts ?? []).map((p) => [p.along, p.side]), c.guideAhead, c.wheelbase]);
+// notes and error: from the build for the model shown (notesFor), never from another chassis.
+const frameBuild: { worker: Worker | null; id: number; key: string | null; busy: boolean; notes: string[]; error: string | null; notesFor: string | null } = { worker: null, id: 0, key: null, busy: false, notes: [], error: null, notesFor: null };
 function frameChassis() {
   const c = project!.chassis;
   if (!c?.frame || !c.stl || !project!.chassisMesh) return;
@@ -2343,7 +2344,10 @@ function frameStatus() {
   const head = frameBuild.busy
     ? `<div class="hint">Building the chassis again with SlotForge Frame's builder…</div>`
     : `<div class="hint">Made in SlotForge Frame. Move a post and its mount moves: Anvil builds the whole chassis again with Frame's own builder, plate, beams and holes.</div>`;
-  const bad = frameBuild.error
+  const mine = !!frameBuild.notesFor && project!.chassisMesh?.builtFor === frameBuild.notesFor;
+  const bad = !mine
+    ? ''
+    : frameBuild.error
     ? `<div class="note bad">Frame's builder could not build this chassis: ${esc(frameBuild.error)} The chassis shown is the last one built.</div>`
     : frameBuild.notes.map((n) => `<div class="note warn">Frame: ${esc(n)}</div>`).join('');
   return head + bad;
@@ -2361,6 +2365,7 @@ function frameBuilt(r: FrameBuildResult) {
   if (r.error) {
     // The model shown stays as it was; mark it built for this key so it is not tried again and again.
     project!.chassisMesh = { ...project!.chassisMesh, builtFor: key };
+    frameBuild.notesFor = key;
     renderPanel();
     return;
   }
@@ -2378,10 +2383,16 @@ function frameBuilt(r: FrameBuildResult) {
   }));
   const moved = next.some((p, k) => Math.abs(p.along - spots[k]!.along) > 0.01 || Math.abs(p.side - spots[k]!.side) > 0.01 || Math.abs((p.top ?? -1) - (spots[k]!.top ?? -1)) > 0.01);
   if (r.offTongue) toast(`Frame moved ${r.offTongue === 1 ? 'a post' : `${r.offTongue} posts`} off the guide tongue, behind its root, with ${r.offTongue === 1 ? 'its mount' : 'their mounts'}.`);
+  if (r.design) {
+    // The design at Anvil's wheelbase: built from from now on (the rear moved once, not at every build).
+    project!.chassis = { ...c, frame: { ...c.frame, design: r.design } };
+    project!.chassisMesh.builtFor = frameKey(project!.chassis);
+    scheduleSave();
+  }
   if (moved) {
     const step = postsStep();
     const before = chassisSpots();
-    project!.chassis = { ...c, posts: next };
+    project!.chassis = { ...project!.chassis!, posts: next };
     // The chassis was built for these spots already.
     project!.chassisMesh.builtFor = frameKey(project!.chassis);
     const after = chassisSpots();
@@ -2389,9 +2400,11 @@ function frameBuilt(r: FrameBuildResult) {
       const i = spotOf(p, before, 0.05);
       return i < 0 || !after[i] ? p : { ...p, x: after[i]!.x, y: Math.sign(p.y || 1) * Math.abs(after[i]!.y), ...(after[i]!.base != null ? { base: after[i]!.base } : {}) };
     }));
+    frameBuild.notesFor = project!.chassisMesh.builtFor ?? null;
     scheduleSave();
     rebuild();
   } else {
+    frameBuild.notesFor = project!.chassisMesh.builtFor ?? null;
     renderPanel();
     drawGhost();
   }
