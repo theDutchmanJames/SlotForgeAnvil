@@ -60,7 +60,7 @@ function launch(): Promise<Report> {
       assert.equal(r.page?.brand, 'SlotForge Anvil', round + ': the top bar did not appear: ' + JSON.stringify(r.page));
       assert.equal(r.page.wordmark, 5, round + ': the app icon, wordmarks and collection marks are drawn');
       assert.equal(r.page.menus, 8, round + ': the eight tool menus are there');
-      assert.ok(r.page.home, round + ': Home is there, with its "start a new body" tiles');
+      assert.ok(r.page.home, round + ': Home is there, with its "From a car model" card');
       assert.ok(r.page.desktop, round + ': the desktop bridge is there');
       assert.ok(r.page.updates, round + ': the update check is there');
       assert.match(r.page.href, /^file:/, round);
