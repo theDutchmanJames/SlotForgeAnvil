@@ -13,7 +13,7 @@ export default [
 <ul class="help-list">
   <li><b>New chassis that fits</b> a chassis and tyres that suit the arches Anvil found. It waits until Anvil has looked for them.</li>
   <li><b>Use</b> picks a chassis you saved before from <b>Your library</b>.</li>
-  <li><b>Load chassis file</b> opens a chassis someone shared as an .anvilchassis file. A file made for this body, by SlotForge Frame or shared from a project, puts the chassis where it was made to sit; on a body of another length, its front axle goes to the front arch.</li>
+  <li><b>Load chassis from Frame</b>, at the top of the panel, opens an .anvilchassis file: from SlotForge Frame (<b>Body › Body and Anvil › Export for Anvil</b>), or one someone shared from Anvil. It is also under <b>Library</b> as <b>Load chassis file</b>. A file made for this body, by SlotForge Frame or shared from a project, puts the chassis where it was made to sit; on a body of another length, its front axle goes to the front arch.</li>
 </ul>
 <h4>Chassis</h4>
 <ul class="help-list">

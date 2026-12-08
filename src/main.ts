@@ -2677,7 +2677,7 @@ function panelChassis() {
     const a = lookup('arches');
     return `${head('Chassis', 'The chassis the body goes on, shown as a blue ghost inside it. It is never exported.')}
       ${a ? `<div class="note">Anvil found ${a.arches.length === 2 ? `both wheel arches, ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart` : a.arches.length === 1 ? 'one wheel arch' : 'no wheel arches'}.</div>` : '<div class="muted">Looking for the wheel arches…</div>'}
-      <button class="btn primary sm" data-act="chassis-new"${a ? '' : ' disabled'}>${icon('plus')}New chassis that fits</button>
+      <div class="row"><button class="btn primary sm" data-act="chassis-new"${a ? '' : ' disabled'}>${icon('plus')}New chassis that fits</button><button class="btn sm ghost" data-act="chassis-import" title="An .anvilchassis file from SlotForge Frame (Export for Anvil), or one shared from Anvil">${icon('open')}Load chassis from Frame</button></div>
       <div class="hint">Then type in your chassis's own numbers, or load its STL to see it inside the body.</div>
       ${S('library', 'Library', libSum(), libraryBox(), { open: true })}`;
   }
@@ -2685,6 +2685,7 @@ function panelChassis() {
   const hasStl = !!(c.stl && project!.chassisMesh);
   const parts = c.parts ?? [];
   return `${head('Chassis', 'Numbers of your chassis. The ghost and the fit check follow as you type.')}
+    <div class="row"><button class="btn sm ghost" data-act="chassis-import" title="An .anvilchassis file from SlotForge Frame (Export for Anvil), or one shared from Anvil">${icon('open')}Load another chassis from Frame</button></div>
     ${S('numbers', 'Chassis', `${esc(c.name)} · ${fmtLen(c.wheelbase, u, 1)}`, `<div class="f">Name<span class="num" style="width:100%"><input data-field="ch-name" type="text" value="${esc(c.name)}" style="font-family:var(--font-ui)"></span></div>
     <div class="g2">
       <span class="fx">Wheelbase${chField('rearAlong', c.wheelbase)}</span>
