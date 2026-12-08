@@ -15,8 +15,16 @@ export interface Wheels {
 export interface ChassisStl {
   fileName: string;
   flip?: boolean;
+  /** The model moved along and up on the chassis, to line it up with the axles. */
   along?: number;
   height?: number;
+  /**
+   * 'axle': the file is already in the car's frame (mm, front at -X, +Y the
+   * right side, +Z up) with its origin on the centre line, under the front
+   * axle, on the track. Anvil then neither turns nor centres it. Left out:
+   * Anvil guesses its turn and centres it between the axles.
+   */
+  origin?: 'axle';
 }
 /** A slot car chassis (mm, car frame): typed in, suggested, or from the library. */
 export interface Chassis {
@@ -47,6 +55,19 @@ export interface Chassis {
   libFolder?: string;
   /** Parts screwed to the chassis (motor bracket, body posts). */
   parts?: ChassisPart[];
+  /** Where the body's posts meet the chassis. */
+  posts?: ChassisPostSpot[];
+}
+/**
+ * A body post's spot on the chassis (mm): along, behind the front axle; side,
+ * out from the centre line (a pair, one each side, when more than 0); top,
+ * the height of the mount's top above the track, where the post's bottom
+ * meets it. Without a top the post stands on the deck.
+ */
+export interface ChassisPostSpot {
+  along: number;
+  side: number;
+  top?: number;
 }
 /** A wheel arch seen from the side (mm). */
 export interface Arch {

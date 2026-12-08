@@ -96,7 +96,7 @@ const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).sli
 // The numbers of a chassis, without where it sits in one particular body.
 export function chassisData(c: Chassis) {
   const { stl, libId, libRoot, libFolder, ...rest } = c;
-  return { ...rest, stl: stl ? { fileName: stl.fileName, flip: !!stl.flip } : undefined };
+  return { ...rest, stl: stl ? { fileName: stl.fileName, flip: !!stl.flip, ...(stl.origin === 'axle' ? { origin: 'axle' as const } : {}) } : undefined };
 }
 
 export function listChassis(db: Database): ChassisRow[] {
@@ -278,16 +278,29 @@ const toBase64 = (bytes: Uint8Array) => {
 };
 const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
-export function encodeChassisFile(chassis: Chassis, stlBytes: StlBytes | null = null) {
+/**
+ * Where the chassis sits under one body, for a file made for that body (by
+ * Frame, or shared from a project). frontFromNose: the front axle behind the
+ * body's front-most point, mm. The height is the chassis's own clearance
+ * (body above the track). Anvil uses it in place of the arches it found.
+ */
+export interface ChassisPlacement {
+  frontFromNose: number;
+  /** The body's length, nose to tail, mm: on a body of another length the placement is not used. */
+  bodyLength?: number;
+}
+
+export function encodeChassisFile(chassis: Chassis, stlBytes: StlBytes | null = null, placement: ChassisPlacement | null = null) {
   return JSON.stringify({
     format: CHASSIS_FORMAT,
     version: 1,
     chassis: chassisData(chassis),
     stl: stlBytes ? toBase64(new Uint8Array(stlBytes)) : null,
+    ...(placement ? { placement: { frontFromNose: placement.frontFromNose, ...(placement.bodyLength != null ? { bodyLength: placement.bodyLength } : {}) } } : {}),
   });
 }
 
-export function decodeChassisFile(text: string): { chassis: Chassis; stl: Uint8Array | null } {
+export function decodeChassisFile(text: string): { chassis: Chassis; stl: Uint8Array | null; placement: ChassisPlacement | null } {
   // untrusted: a chassis file from disk, checked below as far as Anvil checks it.
   let d: any;
   try {
@@ -301,5 +314,16 @@ export function decodeChassisFile(text: string): { chassis: Chassis; stl: Uint8A
   for (const k of ['wheelbase', 'clearance']) if (!Number.isFinite(c[k])) throw Error('This chassis file is damaged.');
   for (const k of ['front', 'rear'])
     if (!['diameter', 'width', 'inOut'].every((f) => Number.isFinite(c[k]?.[f]))) throw Error('This chassis file is damaged.');
-  return { chassis: c, stl: d.stl ? fromBase64(d.stl) : null };
+  if (c.stl && c.stl.origin !== 'axle') delete c.stl.origin;
+  // Post spots (from Frame): a spot Anvil cannot read is left out.
+  if (c.posts != null)
+    c.posts = Array.isArray(c.posts)
+      ? c.posts
+          .filter((p: any) => Number.isFinite(p?.along) && Number.isFinite(p?.side) && (p.top == null || Number.isFinite(p.top)))
+          .map((p: any) => ({ along: p.along, side: Math.abs(p.side), ...(p.top != null ? { top: p.top } : {}) }))
+      : [];
+  const p = d.placement;
+  if (p != null && (!Number.isFinite(p.frontFromNose) || (p.bodyLength != null && !(p.bodyLength > 0)))) throw Error('This chassis file is damaged.');
+  const placement = p != null ? { frontFromNose: p.frontFromNose, ...(p.bodyLength != null ? { bodyLength: p.bodyLength } : {}) } : null;
+  return { chassis: c, stl: d.stl ? fromBase64(d.stl) : null, placement };
 }

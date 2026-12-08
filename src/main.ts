@@ -30,7 +30,7 @@ import { OPTIONAL_STEPS, variantFactor, variantSteps } from './variants.ts';
 import { fitReport, suggestChassis } from './geometry/chassis.ts';
 import { checkClearance, guideZone } from './geometry/clearance.ts';
 import { flareBlows } from './geometry/arches.ts';
-import { applyOrient, applyOrientAt, guessOrient, orientShift } from './geometry/engine.ts';
+import { applyOrientAt, guessOrient, orientShift } from './geometry/engine.ts';
 import { fitPart, placePart, printLayout } from './geometry/chassisparts.ts';
 import { readSTLMesh } from './geometry/stl-mesh.ts';
 import { changeLibrary, changeLibraryFolders, diskState, library, libraryFolders, libraryOnDisk, syncLibrary } from './library.ts';
@@ -101,7 +101,8 @@ import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType
 import type { Mesh, Vec3 } from './geometry/types.ts';
 import type { BuckRequest, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
-import type { Arch, Arches } from './geometry/chassis.ts';
+import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
+import type { ChassisPlacement } from './library-db.ts';
 import type { ModelCheck, Opening } from './geometry/repair.ts';
 import type { SolidPreview } from './geometry/solid.ts';
 import type { SymmetryReport, SymmetrySide } from './geometry/symmetry.ts';
@@ -259,12 +260,8 @@ interface TraceState {
   error?: string;
 }
 /** A chassis post spot, kept with the chassis: along from the front axle, out from the centre. */
-interface ChassisPostSpot {
-  along: number;
-  side: number;
-}
 /** The chassis as the panels read it: with the post spots kept on it. */
-type BodyChassis = Chassis & { posts?: ChassisPostSpot[] };
+type BodyChassis = Chassis;
 /** A post type to choose: the ready-made ones (builtin) and your own from the library. */
 type PostChoice = PostType & { id: string; builtin?: boolean };
 /** The post editor's draft. */
@@ -2305,6 +2302,8 @@ function bodyBottom() {
   return info?.bodyBottom ?? result!.stats.bounds.min[2];
 }
 const groundZ = () => bodyBottom() - project!.chassis!.clearance;
+// The model's height above the track when not set: a model from Frame already stands on it.
+const stlHeight = (s: ChassisStl) => (s.origin === 'axle' ? 0 : 0.5);
 
 function drawGhost() {
   // No ghost: the ground is not used then (setGhost's type asks for it anyway).
@@ -2314,15 +2313,18 @@ function drawGhost() {
 
 // The chassis STL turned like the car (front at low X, up Z), then put where
 // the user placed it: centred between the axles, standing on the track.
-let meshCache: { bytes: ArrayBuffer | null; base: Mesh | null; orient?: OrientParams | null; shift?: number[] | null; placed: Map<boolean, { key: string; mesh: Mesh }> } = { bytes: null, base: null, orient: null, shift: null, placed: new Map() };
+let meshCache: { bytes: ArrayBuffer | null; asIs?: boolean; base: Mesh | null; orient?: OrientParams | null; shift?: number[] | null; placed: Map<boolean, { key: string; mesh: Mesh }> } = { bytes: null, base: null, orient: null, shift: null, placed: new Map() };
 function chassisBase() {
   const m = project!.chassisMesh;
   if (!project!.chassis?.stl || !m) return null;
-  if (meshCache.bytes !== m.bytes) {
+  const asIs = project!.chassis.stl.origin === 'axle';
+  if (meshCache.bytes !== m.bytes || meshCache.asIs !== asIs) {
     try {
       const raw = readSTLMesh(m.bytes);
-      const orient = guessOrient(raw);
-      meshCache = { bytes: m.bytes, base: applyOrient(raw, orient), orient, shift: orientShift(raw, orient), placed: new Map() };
+      // Already in the car's frame (from Frame): kept as it is, origin at the front axle.
+      const orient: OrientParams = asIs ? { front: '-x', up: '+z', turn: 0, tilt: 0, lean: 0 } : guessOrient(raw);
+      const shift = asIs ? [0, 0, 0] : orientShift(raw, orient);
+      meshCache = { bytes: m.bytes, asIs, base: applyOrientAt(raw, orient, shift), orient, shift, placed: new Map() };
     } catch (e) {
       toast(`The chassis file could not be read: ${(e as Error).message}`, 'bad');
       meshCache = { bytes: m.bytes, base: null, placed: new Map() };
@@ -2370,6 +2372,17 @@ function fittedParts(clear = false) {
     .filter(Boolean) as Mesh[];
 }
 
+// A point of the turned chassis STL (or a part on it) where it is on the car:
+// centred between the axles, or from Frame with its origin at the front axle.
+function stlToCar(c: Chassis) {
+  const s = c.stl!;
+  const cx = c.frontX + c.wheelbase / 2 + (s.along ?? 0),
+    z0 = groundZ() + (s.height ?? stlHeight(s)),
+    mid = s.origin === 'axle' ? c.wheelbase / 2 : 0;
+  const f = s.flip ? -1 : 1;
+  return (x: number, y: number, z: number): [number, number, number] => [cx + (x - mid) * f, y * f, z0 + z];
+}
+
 // The chassis STL turned like the car (front at low X, up Z), with its parts
 // that are on, then put where the user placed it: centred between the axles,
 // standing on the track. clear: for the clearance check, body mounts left out.
@@ -2385,13 +2398,12 @@ function chassisMeshPlaced(clear = false) {
   const whole = parts.length ? joinMeshes([base, ...parts]) : base;
   const src = whole.positions;
   const pos = new Float32Array(src.length);
-  const cx = c.frontX + c.wheelbase / 2 + (s.along ?? 0),
-    z0 = groundZ() + (s.height ?? 0.5);
-  const f = s.flip ? -1 : 1;
+  const at = stlToCar(c);
   for (let i = 0; i < src.length; i += 3) {
-    pos[i] = cx + src[i] * f;
-    pos[i + 1] = src[i + 1] * f;
-    pos[i + 2] = z0 + src[i + 2];
+    const [x, y, z] = at(src[i], src[i + 1], src[i + 2]);
+    pos[i] = x;
+    pos[i + 1] = y;
+    pos[i + 2] = z;
   }
   const mesh = { positions: pos, indices: whole.indices };
   meshCache.placed.set(clear, { key, mesh });
@@ -2405,16 +2417,15 @@ function setChassisField(path: string, raw: string) {
   const v = Number(raw);
   if (path !== 'name' && !Number.isFinite(v)) return;
   const u = project!.units;
-  commit(() => {
-    const c = structuredClone(project!.chassis!) as Chassis & Record<string, unknown>;
+  moveChassis((chassis) => {
+    const c = chassis as Chassis & Record<string, unknown>;
     const [a, b] = path.split('.') as [string, string | undefined];
     if (path === 'name') c.name = String(raw).trim() || 'My chassis';
     else if (path === 'frontFromNose') c.frontX = round(result!.stats.bounds.min[0] + fromUnits(v, u), 3);
     else if (path === 'rearAlong') c.wheelbase = round(fromUnits(v, u), 3);
     else if (b) c[a] = { ...(c[a] as object), [b]: round(fromUnits(v, u), 3) };
     else c[a] = path === 'wheelbaseMin' || path === 'wheelbaseMax' ? (raw === '' ? null : round(fromUnits(v, u), 3)) : round(fromUnits(v, u), 3);
-    project!.chassis = c;
-  }, false);
+  });
 }
 
 // ------------------------------------------------------------ chassis library
@@ -2551,6 +2562,14 @@ function libraryBox() {
 const chField = (path: string, value: number | null | undefined, unit: string = project!.units) =>
   `<span class="num"><input data-field="ch-${path}" type="number" step="any" value="${value == null ? '' : round(toUnits(value, project!.units), 3)}">${unit ? `<small>${unit}</small>` : ''}</span>`;
 
+// A chassis number with steps of 1 and 0.1 mm either way. less/more: what the
+// minus and plus buttons do, for their tips.
+function nudgeRow(label: string, path: string, value: number, less: string, more: string) {
+  const u = project!.units;
+  const b = (d: number, sign: string, tip: string) => `<button class="btn sm icon" data-act="ch-nudge" data-v="${path}|${d}" title="${tip} ${fmtLen(Math.abs(d), u, 1)}">${sign}</button>`;
+  return `<div class="f">${label}<div class="row nudge">${b(-1, '−−', less)}${b(-0.1, '−', less)}${chField(path, value)}${b(0.1, '+', more)}${b(1, '++', more)}</div></div>`;
+}
+
 function panelChassis() {
   const c = project!.chassis,
     u = project!.units;
@@ -2570,18 +2589,22 @@ function panelChassis() {
     ${S('numbers', 'Chassis', `${esc(c.name)} · ${fmtLen(c.wheelbase, u, 1)}`, `<div class="f">Name<span class="num" style="width:100%"><input data-field="ch-name" type="text" value="${esc(c.name)}" style="font-family:var(--font-ui)"></span></div>
     <div class="g2">
       <span class="fx">Wheelbase${chField('rearAlong', c.wheelbase)}</span>
-      <span class="fx">Front axle behind the nose${chField('frontFromNose', front)}</span>
       <span class="fx">Adjustable from${chField('wheelbaseMin', c.wheelbaseMin)}</span>
       <span class="fx">to${chField('wheelbaseMax', c.wheelbaseMax)}</span>
-      <span class="fx">Body above the track${chField('clearance', c.clearance)}</span>
       <span class="fx">Deck height${chField('deck', c.deck)}</span>
       <span class="fx">Guide ahead of front axle${chField('guideAhead', c.guideAhead)}</span>
     </div>
     <div class="row"><button class="btn sm ghost" data-act="tool" data-v="tyres">${icon('tyre')}Tyres</button><button class="btn sm ghost danger" data-act="chassis-remove">Remove chassis</button></div>`)}
+    ${S('move', 'Move the chassis', `${fmtLen(front, u, 1)} behind the nose`, `<div class="hint">Moves the whole chassis under the body: axles, tyres, its STL, its parts and its post spots together.</div>
+      ${nudgeRow('Front axle behind the nose', 'frontFromNose', front, 'Chassis forward', 'Chassis back')}
+      ${nudgeRow('Body above the track', 'clearance', c.clearance, 'Body lower on the chassis', 'Body higher on the chassis')}
+      ${lookup('arches')?.arches.length ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
     ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
-        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost. Put it where it sits on your car.</div>
-      <div class="g2"><span class="fx">Move along${chField('stl.along', c.stl!.along ?? 0)}</span><span class="fx">Height above the track${chField('stl.height', c.stl!.height ?? 0.5)}</span></div>
+        ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost.${c.stl!.origin === 'axle' ? ' Made for this body: it is already lined up with its axles.' : ''}</div>
+      <div class="f">Model on its axles<div class="hint" style="margin:0">Only lines the model up with the axles and tyres. To move the whole chassis, use Move the chassis.</div></div>
+      ${nudgeRow('Model along', 'stl.along', c.stl!.along ?? 0, 'Model forward', 'Model back')}
+      ${nudgeRow('Model up', 'stl.height', c.stl!.height ?? stlHeight(c.stl!), 'Model down', 'Model up')}
       <div class="row"><button class="btn sm ghost" data-act="stl-flip">Turn it around</button><button class="btn sm ghost danger" data-act="stl-remove">Remove STL</button></div>`
         : `<div class="hint">Load your chassis's own STL to see the real chassis inside the body. The tyre numbers above stay in charge of the fit.</div>
       <div class="row"><button class="btn sm ghost" data-act="stl-load">${icon('open')}Load chassis STL</button></div>`
@@ -2971,13 +2994,103 @@ function drawPostMarks(show: boolean) {
   for (const p of chassisSpots()) viewport.marker({ x: p.x, y: p.y, z }, 0x3b9cff);
   postMarksShown = true;
 }
-function chassisSpots() {
+// Where the body's posts go on this chassis: the spots kept with it (from the
+// front axle), then the middle of each body mount screwed to its STL.
+// base: where the post's bottom goes, on the top of its mount (with the gap
+// above it), when the chassis says how high its mount is.
+type ChassisSpot = { x: number; y: number; base?: number };
+function chassisSpots(): ChassisSpot[] {
   const c = project!.chassis as BodyChassis | null;
-  return (c?.posts ?? []).flatMap((p) => {
-    const x = round(c!.frontX + p.along, 2);
-
-    return p.side > 0.01 ? [{ x, y: p.side }, { x, y: -p.side }] : [{ x, y: 0 }];
+  if (!c) return [];
+  const gap = postOptions().float;
+  const spots = (c.posts ?? []).flatMap((p) => {
+    const x = round(c.frontX + p.along, 2);
+    const base = p.top != null ? { base: round(groundZ() + p.top + gap, 3) } : {};
+    return p.side > 0.01 ? [{ x, y: p.side, ...base }, { x, y: -p.side, ...base }] : [{ x, y: 0, ...base }];
   });
+  return [...spots, ...mountSpots(c, gap).filter((m) => !spots.some((s) => Math.hypot(s.x - m.x, s.y - m.y) < 1))];
+}
+
+// The middle of each body mount screwed to the chassis STL, at its top.
+function mountSpots(c: Chassis, gap: number): ChassisSpot[] {
+  if (!chassisBase()) return [];
+  const at = stlToCar(c);
+  return (c.parts ?? []).flatMap((p) => {
+    const m = p.on !== false && p.mount && p.fit ? chassisPartMesh(p)?.turned : null;
+    if (!m) return [];
+    const b = bounds(placePart(m, p.fit!).positions);
+    const [x, y, z] = at((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, b.max[2]);
+    return [{ x: round(x, 2), y: Math.abs(y) < 0.3 ? 0 : round(y, 2), base: round(z + gap, 3) }];
+  });
+}
+
+// The chassis's own post spot (one of c.posts) this post stands on, or -1.
+function savedSpotOf(c: Chassis, p: PostSpot) {
+  return (c.posts ?? []).findIndex((s) => Math.abs(c.frontX + s.along - p.x) < 0.05 && Math.abs(Math.abs(p.y) - s.side) < 0.05);
+}
+
+// The spot a post was made on (or moved a little from): within reach, nearest first.
+function spotOf(p: PostSpot, spots: ChassisSpot[], reach: number) {
+  let best = -1;
+  spots.forEach((s, i) => {
+    const d = Math.hypot(s.x - p.x, s.y - p.y);
+    if (d < reach && (best < 0 || d < Math.hypot(spots[best]!.x - p.x, spots[best]!.y - p.y))) best = i;
+  });
+  return best;
+}
+
+// Posts near a chassis spot (within 10 mm) but not on it: [post index, spot].
+// Each spot is taken once, by the post nearest it.
+function offMounts() {
+  const spots = chassisSpots(),
+    posts = currentPosts();
+  const out: [number, ChassisSpot][] = [];
+  const taken = new Set<number>();
+  const d = (p: PostSpot, s: { x: number; y: number }) => Math.hypot(p.x - s.x, p.y - s.y);
+  spots.forEach((s, i) => {
+    if (posts.some((p) => d(p, s) < 0.05)) taken.add(i);
+  });
+  posts.forEach((p, n) => {
+    if (spots.some((s) => d(p, s) < 0.05)) return;
+    let best = -1;
+    spots.forEach((s, i) => {
+      if (!taken.has(i) && d(p, s) < 10 && (best < 0 || d(p, s) < d(p, spots[best]!))) best = i;
+    });
+    if (best >= 0) {
+      taken.add(best);
+      out.push([n, spots[best]!]);
+    }
+  });
+  return out;
+}
+
+// A change to where the chassis sits. Posts on its spots move with them, so
+// the posts on the body stay over the mounts on the chassis.
+function moveChassis(change: (c: Chassis) => void) {
+  const before = chassisSpots();
+  const reach = postTypeById(postOptions().type).outer;
+  let moved = 0;
+  commit(() => {
+    const c = structuredClone(project!.chassis!);
+    change(c);
+    project!.chassis = c;
+    const step = postsStep();
+    const after = chassisSpots();
+    if (!step || !before.length || after.length !== before.length) return;
+    const posts = (step.params.posts ?? []).map((p) => {
+      const i = spotOf(p, before, reach);
+      if (i < 0) return p;
+      const [b, a] = [before[i]!, after[i]!];
+      if (a.x === b.x && a.y === b.y && a.base === b.base) return p;
+      moved++;
+      // A post moved a little off its spot keeps that offset; it meets the mount's new top.
+      const q: PostSpot = { ...p, x: round(p.x + a.x - b.x, 2), y: round(p.y + a.y - b.y, 2) };
+      if (a.base != null) q.base = a.base;
+      return q;
+    });
+    if (moved) step.params = postParams(posts);
+  }, false);
+  if (moved) rebuild();
 }
 
 function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: string | null } }>) {
@@ -3004,19 +3117,26 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
       posts.length
         ? S('list', 'Placed', `${posts.length} post${posts.length === 1 ? '' : 's'}`, `<div class="plist">${posts
             .map(
-              (p, i) =>
-                `<div class="prow"><span><b>Post ${i + 1}</b><small>${fmtLen(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}</small></span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></div>`,
+              (p, i) => {
+                const on = spots.some((s) => Math.hypot(p.x - s.x, p.y - s.y) < 0.05);
+                const tip = on ? ' with its mount on the chassis' : '';
+                const mv = (dx: number, dy: number, sign: string, way: string) => `<button class="btn sm icon ghost" data-act="post-move" data-v="${i}|${dx}|${dy}" title="${way} 0.5 mm${tip}">${sign}</button>`;
+                return `<div class="prow" style="flex-wrap:wrap"><span style="flex:1 1 100%"><b>Post ${i + 1}</b><small>${fmtLen(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), u, 1)} behind the ${c ? 'front axle' : 'nose'} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}${on ? ' · on its mount' : ''}</small></span>
+                  <span class="row" style="gap:2px;flex-wrap:nowrap">${mv(-0.5, 0, '◀', 'Forward')}${mv(0.5, 0, '▶', 'Back')}${p.y !== 0 ? `${mv(0, -0.5, '⇤', 'In')}${mv(0, 0.5, '⇥', 'Out')}` : ''}<button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="Remove this post">${icon('trash')}</button></span></div>`;
+              },
             )
             .join('')}</div>
       <div class="row"><button class="btn sm ghost danger" data-act="post-clear">Remove all</button>${c ? '<button class="btn sm ghost" data-act="post-save-spots">Keep these spots with the chassis</button>' : ''}</div>`, { open: true })
         : ''
     }
+    ${step && offMounts().length ? `<div class="note warn">${offMounts().length === 1 ? 'A post is' : `${offMounts().length} posts are`} close to a mount on the chassis but not over it.<button class="btn sm" data-act="post-snap">Put ${offMounts().length === 1 ? 'it' : 'them'} on the mounts</button></div>` : ''}
     ${step && Math.abs(step.params.base! - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
     ${placing ? '<div class="hint">Click on the body. The Under and Top views make it easy to place them.</div>' : ''}
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="post">${icon('post')}Place posts</button>`}
-      ${spots.length ? `<button class="btn sm ghost" data-act="post-spots">Use the chassis's ${spots.length} spot${spots.length === 1 ? '' : 's'}</button>` : ''}</div>
+    ${spots.length ? `<div class="row"><button class="btn primary sm" data-act="post-spots">${icon('post')}Generate posts from the chassis</button></div>
+    <div class="hint">${spots.length} post${spots.length === 1 ? '' : 's'} over the chassis's mounts${spots.some((s) => s.base != null) ? ', each reaching down to the top of its mount' : ''}.</div>` : ''}
+    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn ${spots.length ? 'ghost' : 'primary'} sm" data-act="pointer" data-v="post">${icon('post')}Place posts</button>`}</div>
     ${about('<div class="hint">Click on the body to place one; with Mirror on, the other side gets one too.</div>')}`;
 }
 
@@ -5482,7 +5602,8 @@ const actions: Record<string, Action> = {
   },
   'chassis-share'() {
     const c = project!.chassis;
-    if (c) download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(c, c.stl ? project!.chassisMesh?.bytes : null), 'application/json');
+    // From a project: it says where it sits on this body, for the next one who opens it on it.
+    if (c) download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}.anvilchassis`, encodeChassisFile(c, c.stl ? project!.chassisMesh?.bytes : null, { frontFromNose: round(c.frontX - result!.stats.bounds.min[0], 3), bodyLength: round(result!.stats.bounds.max[0] - result!.stats.bounds.min[0], 3) }), 'application/json');
   },
   'chassis-import'() {
     $('#chassis-file').click();
@@ -5490,8 +5611,22 @@ const actions: Record<string, Action> = {
   'stl-load'() {
     $('#chassis-stl').click();
   },
+  'ch-nudge'(v: string) {
+    const [path, by] = v.split('|');
+    const d = Number(by);
+    moveChassis((c) => {
+      if (path === 'frontFromNose') c.frontX = round(c.frontX + d, 3);
+      else if (path === 'clearance') c.clearance = round(Math.max(0, c.clearance + d), 3);
+      else if (path === 'stl.along' && c.stl) c.stl.along = round((c.stl.along ?? 0) + d, 3);
+      else if (path === 'stl.height' && c.stl) c.stl.height = round((c.stl.height ?? stlHeight(c.stl)) + d, 3);
+    });
+  },
+  'ch-to-arch'() {
+    const a = lookup('arches');
+    if (a?.arches.length) moveChassis((c) => (c.frontX = round(a.arches[0]!.x, 2)));
+  },
   'stl-flip'() {
-    commit(() => (project!.chassis = { ...project!.chassis!, stl: { ...project!.chassis!.stl!, flip: !project!.chassis!.stl!.flip } }), false);
+    moveChassis((c) => (c.stl = { ...c.stl!, flip: !c.stl!.flip }));
   },
   'lib-fold'(key: string) {
     if (ui.libShut.has(key)) ui.libShut.delete(key);
@@ -5899,6 +6034,10 @@ const actions: Record<string, Action> = {
     refreshPosts();
   },
   'post-follow': () => refreshPosts(),
+  'post-snap'() {
+    const off = new Map(offMounts());
+    if (off.size) setPosts(currentPosts().map((p, n) => (off.has(n) ? { ...p, ...off.get(n)! } : p)));
+  },
   'tab-kind'(v: string) {
     tabOptions().kind = v as TabsUi['kind'];
     renderPanel();
@@ -5922,12 +6061,41 @@ const actions: Record<string, Action> = {
     const add = chassisSpots().filter((p) => !posts.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < t.outer));
     if (!add.length) return toast('The chassis spots already have posts.');
     setPosts([...posts, ...add]);
+    toast(`${add.length} post${add.length === 1 ? '' : 's'} made over the chassis's mounts${add.some((p) => p.base != null) ? ', each reaching down to its mount' : ''}.`);
+  },
+  // Moves a post a little, with its mirror twin and the mount on the chassis
+  // it stands on, as one: v = "index|along|out".
+  'post-move'(v: string) {
+    const [i, dx, dy] = v.split('|').map(Number) as [number, number, number];
+    const posts = currentPosts().map((p) => ({ ...p }));
+    const p = posts[i];
+    if (!p) return;
+    const c = project!.chassis;
+    const k = c ? savedSpotOf(c, p) : -1;
+    if (c && k < 0 && chassisSpots().some((s) => Math.hypot(s.x - p.x, s.y - p.y) < 0.05))
+      return toast('This post stands on a part screwed to the chassis STL: it stays over its screw holes. Move the part, or remove it and place the post by hand.', 'bad');
+    const twin = p.y !== 0 ? posts.find((q) => q !== p && Math.abs(q.x - p.x) < 0.05 && Math.abs(q.y + p.y) < 0.05) : null;
+    const out = Math.sign(p.y);
+    p.x = round(p.x + dx, 2);
+    if (out) p.y = round(out * Math.max(0, Math.abs(p.y) + dy), 2);
+    if (twin) Object.assign(twin, { x: p.x, y: -p.y });
+    commit(() => {
+      if (c && k >= 0) {
+        const spots = c.posts!.map((s) => ({ ...s }));
+        spots[k] = { ...spots[k]!, along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
+        project!.chassis = { ...c, posts: spots };
+      }
+      const step = postsStep();
+      if (step) step.params = postParams(posts);
+    });
   },
   'post-save-spots'() {
     const c = project!.chassis!;
+    const gap = postOptions().float;
     const seen = new Map<string, ChassisPostSpot>();
     for (const p of currentPosts()) {
-      const s = { along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
+      const s: ChassisPostSpot = { along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
+      if (p.base != null) s.top = round(p.base - gap - groundZ(), 3);
       seen.set(`${s.along}|${s.side}`, s);
     }
     commit(() => (project!.chassis = { ...c, posts: [...seen.values()] } as BodyChassis), false);
@@ -6487,14 +6655,17 @@ document.addEventListener('mouseout', (e) => {
 });
 
 // Put a chassis (from the library or a file) on this body.
-function useChassis(data: Chassis, stlBytes: Uint8Array | ArrayBuffer | null, stlName?: string | null) {
+function useChassis(data: Chassis, stlBytes: Uint8Array | ArrayBuffer | null, stlName?: string | null, placement: ChassisPlacement | null = null) {
   commit(() => {
     const c = { ...data };
-    // Keep the axles where the arches are, if the chassis's own position is off this body.
+    // A file made for this body (by Frame) says where the front axle is;
+    // otherwise keep the axles where the arches are.
     const a = lookups.arches.token === buildToken ? lookups.arches.value : null;
-    if (a?.arches.length) c.frontX = round(a.arches[0]!.x, 2);
+    if (placement) c.frontX = round(result!.stats.bounds.min[0] + placement.frontFromNose, 3);
+    else if (a?.arches.length) c.frontX = round(a.arches[0]!.x, 2);
     if (stlBytes) {
-      c.stl = { fileName: stlName ?? data.stl?.fileName ?? 'chassis.stl', flip: !!data.stl?.flip, along: data.stl?.along ?? 0, height: data.stl?.height ?? 0.5 };
+      const origin = data.stl?.origin === 'axle' ? { origin: 'axle' as const } : {};
+      c.stl = { fileName: stlName ?? data.stl?.fileName ?? 'chassis.stl', flip: !!data.stl?.flip, along: data.stl?.along ?? 0, height: data.stl?.height ?? stlHeight({ fileName: '', ...origin }), ...origin };
       // A Uint8Array from the library (copied out of its buffer), or a file's ArrayBuffer.
       project!.chassisMesh = { fileName: c.stl.fileName, bytes: ((stlBytes as Uint8Array).buffer ? (stlBytes as Uint8Array).buffer.slice((stlBytes as Uint8Array).byteOffset, (stlBytes as Uint8Array).byteOffset + (stlBytes as Uint8Array).byteLength) : stlBytes) as ArrayBuffer };
     } else {
@@ -6512,8 +6683,14 @@ $('#chassis-file').addEventListener('change', async (e) => {
   (e.target as HTMLInputElement).value = '';
   if (!file) return;
   try {
-    const { chassis, stl } = decodeChassisFile(await file.text());
-    useChassis(chassis, stl, chassis.stl?.fileName);
+    const { chassis, stl, placement } = decodeChassisFile(await file.text());
+    // Made for a body this long: within half a millimetre, or 0.5 %, it is this body.
+    const b = result!.stats.bounds,
+      length = b.max[0] - b.min[0];
+    const fits = placement && (placement.bodyLength == null || Math.abs(placement.bodyLength - length) <= Math.max(0.5, length * 0.005));
+    useChassis(chassis, stl, chassis.stl?.fileName, fits ? placement : null);
+    if (fits) toast(`${chassis.name} is placed where it was made for this body.`);
+    else if (placement) toast(`${chassis.name} was made for a body ${fmtLen(placement.bodyLength!, project!.units, 1)} long; this one is ${fmtLen(length, project!.units, 1)}. Its front axle is put at the front arch instead.`);
     const id = await libraryChange((db) => saveChassis(db, chassis, stl), `${chassis.name} added to your library.`);
     if (id) commit(() => (project!.chassis = { ...project!.chassis!, libId: id }), false);
   } catch (err) {

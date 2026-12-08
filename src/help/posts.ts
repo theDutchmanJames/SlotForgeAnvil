@@ -15,9 +15,9 @@ export default [
       <li><b>Fixed length</b>: longer than needed, with a groove that marks where to cut it at the chassis.</li>
       <li><b>Gap above the chassis deck</b> (with a chassis) leaves room between the posts and the deck. Without a chassis you set <b>Bottom of the posts (height)</b> instead.</li>
       <li><b>Place posts</b>, then click on the body. The Under and Top views make it easy. With Mirror on, the other side gets one too; a post close to the centre line goes on it. <b>Done placing</b> stops.</li>
-      <li><b>Use the chassis's spots</b> puts posts where your chassis has them, if its spots are saved.</li>
-      <li><b>Placed</b> lists each post, measured behind the front axle (or the nose). The bin removes one, <b>Remove all</b> removes them all.</li>
-      <li><b>Keep these spots with the chassis</b> stores where the posts are with the chassis. Save the chassis to the library to use them on your next body.</li>
+      <li><b>Generate posts from the chassis</b> puts a post over each of your chassis's mounts: the spots kept with it (a chassis from SlotForge Frame brings its own), and each part marked <b>Body mount</b> under <b>Chassis › Parts on the chassis</b>. When the chassis says how high its mounts are, each post reaches down to the top of its own mount. When you move the chassis, its posts move with it. A post placed by hand close to a mount gets <b>Put it on the mounts</b>.</li>
+      <li><b>Placed</b> lists each post, measured behind the front axle (or the nose). <b>◀</b> and <b>▶</b> move it 0.5 mm along, <b>⇤</b> and <b>⇥</b> in and out; its mirror twin moves with it. A post on a mount moves together with its mount on the chassis. The bin removes one, <b>Remove all</b> removes them all.</li>
+      <li><b>Keep these spots with the chassis</b> stores where the posts are with the chassis, with the height of their mounts. Save the chassis to the library to use them on your next body, or <b>Chassis › Share as a file</b> to take moved mounts back to Frame.</li>
     </ul>
     <p>Changing the type or a length rebuilds the posts already placed.</p>
     <p class="help-tip"><b>Tip:</b> if you change the chassis after placing posts, Anvil says so. Choose <b>Follow the chassis</b> to make the posts again for the new chassis.</p>`,

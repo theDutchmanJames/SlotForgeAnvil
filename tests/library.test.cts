@@ -66,6 +66,24 @@ test('a chassis shared as a file comes back the same', () => {
   assert.deepEqual(Array.from(back.stl!), [9, 8, 7]);
   assert.throws(() => decodeChassisFile('{"format":"other"}'), /not an Anvil chassis/);
   assert.throws(() => decodeChassisFile(JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { wheelbase: 1 } })), /damaged/);
+  assert.equal(back.placement, null);
+});
+
+test('a chassis file made for one body says where it sits, and its model stays in the car frame', () => {
+  const c = { ...chassis, stl: { fileName: 'frame.stl', flip: false, origin: 'axle' as const } };
+  const back = decodeChassisFile(encodeChassisFile(c, new Uint8Array([1]), { frontFromNose: 21.5, bodyLength: 142 }));
+  assert.deepEqual(back.placement, { frontFromNose: 21.5, bodyLength: 142 });
+  assert.equal(back.chassis.stl!.origin, 'axle');
+  const file = (placement: unknown) => JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis, stl: null, placement });
+  assert.throws(() => decodeChassisFile(file({ frontFromNose: 'x' })), /damaged/);
+  assert.throws(() => decodeChassisFile(file({ frontFromNose: 20, bodyLength: -1 })), /damaged/);
+  assert.deepEqual(decodeChassisFile(file({ frontFromNose: 20 })).placement, { frontFromNose: 20 });
+  // Post spots with the height of their mounts come through; broken ones are left out.
+  const spots = JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { ...chassis, posts: [{ along: 8, side: -6, top: 7.5 }, { along: 40, side: 0 }, { along: 'x', side: 0 }] }, stl: null });
+  assert.deepEqual(decodeChassisFile(spots).chassis.posts, [{ along: 8, side: 6, top: 7.5 }, { along: 40, side: 0 }]);
+  // An origin Anvil does not know is dropped: the model is then turned and centred as before.
+  const odd = JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { ...chassis, stl: { fileName: 'a.stl', origin: 'nose' } }, stl: null });
+  assert.equal(decodeChassisFile(odd).chassis.stl!.origin, undefined);
 });
 
 const { deletePostType, listPostTypes, savePostType }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');

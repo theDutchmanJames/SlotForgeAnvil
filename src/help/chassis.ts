@@ -6,29 +6,34 @@ export default [
     tool: 'chassis',
     title: 'Chassis',
     note: 'The chassis your body goes on, shown as a blue ghost inside it, so you can see the fit before you print. It is never exported with the body.',
-    words: 'wheelbase axle ghost ride height deck guide library anvilchassis stl fit chassis parts motor bracket',
+    words: 'wheelbase axle ghost ride height deck guide library anvilchassis stl fit chassis parts motor bracket move nudge position frame mounts',
     related: ['tyres', 'clearance', 'arches', 'scale'],
     body: `<p>Set up the chassis once the body is the right size. Anvil finds the wheel arches and suggests a chassis that fits; then you type in your own chassis's numbers. The chassis isn't a step in the list: it stays with the project, and undo works on it as usual.</p>
 <h4>Starting</h4>
 <ul class="help-list">
   <li><b>New chassis that fits</b> a chassis and tyres that suit the arches Anvil found. It waits until Anvil has looked for them.</li>
   <li><b>Use</b> picks a chassis you saved before from <b>Your library</b>.</li>
-  <li><b>Load chassis file</b> opens a chassis someone shared as an .anvilchassis file.</li>
+  <li><b>Load chassis file</b> opens a chassis someone shared as an .anvilchassis file. A file made for this body, by SlotForge Frame or shared from a project, puts the chassis where it was made to sit; on a body of another length, its front axle goes to the front arch.</li>
 </ul>
 <h4>Chassis</h4>
 <ul class="help-list">
   <li><b>Wheelbase</b> from the front axle to the rear axle.</li>
-  <li><b>Front axle behind the nose</b> where the front axle sits along the body.</li>
   <li><b>Adjustable from</b> and <b>to</b> the range, if your chassis can change its wheelbase.</li>
-  <li><b>Body above the track</b> the gap under the lowest point of the body.</li>
   <li><b>Deck height</b> how high the chassis deck sits.</li>
   <li><b>Guide ahead of front axle</b> where the guide sits, for the guide room under <b>Clearance</b>.</li>
   <li><b>Tyres</b> opens the tyre sizes. <b>Remove chassis</b> takes it out of the project.</li>
 </ul>
+<h4>Move the chassis</h4>
+<p>Moves the whole chassis under the body: axles, tyres, its STL, its parts and its post spots together. Posts already on its spots move with it, so they stay over the mounts.</p>
+<ul class="help-list">
+  <li><b>Front axle behind the nose</b> moves it along the body. The <b>−</b> and <b>+</b> buttons move it 0.1 mm, <b>−−</b> and <b>++</b> 1 mm.</li>
+  <li><b>Body above the track</b> the gap under the lowest point of the body: more lifts the body on the chassis.</li>
+  <li><b>Front axle to the front arch</b> puts the front axle under the middle of the front arch.</li>
+</ul>
 <h4>Chassis STL</h4>
 <ul class="help-list">
   <li><b>Load chassis STL</b> shows your printed chassis's own model in the ghost. The tyre numbers stay in charge of the fit.</li>
-  <li><b>Move along</b> and <b>Height above the track</b> put it where it sits on your car. <b>Turn it around</b> if it faces the wrong way.</li>
+  <li><b>Model along</b> and <b>Model up</b> only line the model up with the axles and tyres; they don't move the chassis. A chassis from Frame is lined up already. <b>Turn it around</b> if it faces the wrong way.</li>
   <li><b>Parts on the chassis</b> with an STL loaded, <b>Add parts</b> such as body posts or a motor bracket from their own STL files. Anvil fits each by its screw holes; <b>Other fit</b> tries the next place that matches.</li>
   <li><b>Chassis part</b> or <b>Body mount</b> the body must clear a chassis part; a body mount is meant to touch the body, so the clearance check leaves it out.</li>
   <li><b>Export chassis</b> saves the chassis with the ticked parts beside it, ready to print.</li>
