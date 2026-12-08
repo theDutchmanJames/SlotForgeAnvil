@@ -965,21 +965,28 @@ function isoSurface(val: Float32Array, n: readonly number[], o: Vec3, h: number)
     const key = a < b ? a * N + b : b * N + a;
     let id = vid.get(key);
     if (id !== undefined) return id;
+    // Never right on a grid point: corners of different edges would meet there and pinch the surface.
     const va = v(a),
-      t = va / (va - v(b));
+      t = Math.min(0.999, Math.max(0.001, va / (va - v(b))));
     for (let c = 0; c < 3; c++) pos.push(at(a, c) + (at(b, c) - at(a, c)) * t);
     id = pos.length / 3 - 1;
     vid.set(key, id);
     return id;
   };
-  // Facing out: from the inside corners towards the outside ones.
-  const tri = (a: number, b: number, c: number, ins: number[], outs: number[]) => {
-    const A = [pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2]],
-      B = [pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]],
-      C = [pos[c * 3], pos[c * 3 + 1], pos[c * 3 + 2]];
+  // Facing out: from the inside corners towards the outside ones. Which way
+  // a triangle faces is decided on its edges' midpoints (fixed by the grid,
+  // never squashed flat), then given to the corners on those edges.
+  const mid = (e: number[], c: number) => (at(e[0], c) + at(e[1], c)) / 2;
+  const tri = (e1: number[], e2: number[], e3: number[], ins: number[], outs: number[]) => {
+    const A = [0, 1, 2].map((c) => mid(e1, c)),
+      B = [0, 1, 2].map((c) => mid(e2, c)),
+      C = [0, 1, 2].map((c) => mid(e3, c));
     const nrm = cross([B[0] - A[0], B[1] - A[1], B[2] - A[2]], [C[0] - A[0], C[1] - A[1], C[2] - A[2]]);
     let s = 0;
     for (let k = 0; k < 3; k++) s += nrm[k] * (outs.reduce((x, g) => x + at(g, k), 0) / outs.length - ins.reduce((x, g) => x + at(g, k), 0) / ins.length);
+    const a = edgeVert(e1[0], e1[1]),
+      b = edgeVert(e2[0], e2[1]),
+      c = edgeVert(e3[0], e3[1]);
     if (s < 0) idx.push(a, c, b);
     else idx.push(a, b, c);
   };
@@ -1008,30 +1015,33 @@ function isoSurface(val: Float32Array, n: readonly number[], o: Vec3, h: number)
           if (ins.length !== 2) {
             const lone = ins.length === 1 ? ins[0] : outs[0],
               rest = ins.length === 1 ? outs : ins;
-            tri(edgeVert(lone, rest[0]), edgeVert(lone, rest[1]), edgeVert(lone, rest[2]), ins, outs);
+            tri([lone, rest[0]], [lone, rest[1]], [lone, rest[2]], ins, outs);
           } else {
             const [p, q] = ins,
               [r, s] = outs;
-            const a1 = edgeVert(p, r),
-              a2 = edgeVert(p, s),
-              a3 = edgeVert(q, s),
-              a4 = edgeVert(q, r);
-            tri(a1, a2, a3, ins, outs);
-            tri(a1, a3, a4, ins, outs);
+            tri([p, r], [p, s], [q, s], ins, outs);
+            tri([p, r], [q, s], [q, r], ins, outs);
           }
         }
       }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
 }
 
-function toSolid(m: Mesh): Manifold {
+// merge: join corners that lie on the same spot (a model's mesh); a grid surface shares its corners already.
+function toSolid(m: Mesh, merge = true): Manifold {
   const w = solids();
   const mesh = new w.Mesh({ numProp: 3, vertProperties: m.positions, triVerts: m.indices });
-  mesh.merge();
-  const s = new w.Manifold(mesh);
+  if (merge) mesh.merge();
+  let s: Manifold;
+  try {
+    s = new w.Manifold(mesh);
+  } catch (e) {
+    throw Error(`not a closed solid (${(e as Error).message ?? e})`);
+  }
   if (s.status() !== 'NoError' || s.isEmpty()) {
+    const why = s.status();
     s.delete();
-    throw Error('not a closed solid');
+    throw Error(`not a closed solid (${why})`);
   }
   return s;
 }
@@ -1127,9 +1137,14 @@ function openingsOf(mesh: Mesh): Opening[] {
   if (memo?.mesh !== mesh) memo = { mesh, openings: findOpenings(mesh) };
   return memo.openings;
 }
+// The grid's cell: fine enough for the wall (a fifth of it), but never more
+// than about 14 million cells in all, so a big car fits in memory.
+const MAX_CELLS = 14e6;
 function cellFor(mesh: Mesh, wall: number) {
   const b = bounds(mesh.positions);
-  return Math.min(Math.max(...b.size) / 500, Math.max(wall, 0.4) / 5);
+  const fine = Math.min(Math.max(...b.size) / 500, Math.max(wall, 0.4) / 5);
+  const room = (h: number) => (b.size[0] + 8 * h) * (b.size[1] + 8 * h) * (b.size[2] + 8 * h);
+  return Math.max(fine, Math.cbrt(room(fine) / MAX_CELLS));
 }
 function outsideOf(mesh: Mesh, params: { wall: number; openings?: Record<string, OpeningChoice> }) {
   const box = bounds(mesh.positions);
@@ -1202,7 +1217,12 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     const field = new Float32Array(N);
     for (let g = 0; g < N; g++) field[g] = Math.min(3, dAir[g] - 1.6);
     // (Not simplified: it lies just under the outer skin, and simplifying it would move that.)
-    const inside = keep(toSolid(isoSurface(field, n, o, h)));
+    let inside: Manifold;
+    try {
+      inside = keep(toSolid(isoSurface(field, n, o, h), false));
+    } catch (e) {
+      throw Error(`The car's inside: ${(e as Error).message}`);
+    }
     const solid = keep(body.add(inside));
     // 2. The cavity: inside the car, more than the wall (and a little for the
     // grid and the simplifying) from the outer skin, rounded off by half the
@@ -1211,19 +1231,40 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     const skinCells = new Uint8Array(N);
     rasterise(mesh, outside.outer, o, h, n, skinCells);
     const dSkin = distanceTo((g) => skinCells[g] === 1, n);
-    const margin = h * 0.9 + h * 0.4; // the grid, and the cavity's simplifying
+    // Near the wall, the distance measured exactly to the outer skin's
+    // triangles (the grid alone is only good to half a cell).
+    {
+      const keepTri: number[] = [];
+      for (let f = 0; f < F; f++) if (outside.outer[f]) keepTri.push(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]);
+      const nearSkin = nearestPoint(P, keepTri);
+      const thickest = Math.max(t, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall));
+      const band = (thickest + 2 * h) / h;
+      for (let g = 0; g < N; g++) {
+        if (air[g] || dSkin[g] > band) continue;
+        const i = g % nx,
+          j = ((g - i) / nx) % ny,
+          k = Math.floor(g / sxy);
+        const q = nearSkin([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], (band + 1) * h);
+        if (q) dSkin[g] = q.d / h;
+      }
+    }
+    // The cavity is where two fields agree: further than the wall from the
+    // outer skin (measured exactly near it, so the wall is never thinner than
+    // asked; a little more for the cavity's simplifying), and inside the
+    // cavity rounded off by half the wall (a ball rolled round the inside,
+    // on the grid, softened), so the inside is smooth.
+    const extra = h * 0.4;
     const rv = (t * 0.5) / h;
     const zmin = box.min[2],
       zmax = box.max[2];
-    const deeper = (g: number) => {
-      if (air[g]) return false;
-      if (!varies) return dSkin[g] > (t + margin) / h;
+    const wallAt = (g: number) => {
+      if (!varies) return t;
       const i = g % nx,
         j = ((g - i) / nx) % ny,
         k = Math.floor(g / sxy);
-      return dSkin[g] > (thicknessAt([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], spec, zmin, zmax) + margin) / h;
+      return thicknessAt([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], spec, zmin, zmax);
     };
-    const toWall = distanceTo((g) => !deeper(g), n);
+    const toWall = distanceTo((g) => air[g] === 1 || dSkin[g] * h <= wallAt(g) + extra, n);
     const toCore = distanceTo((g) => toWall[g] > rv, n);
     for (let g = 0; g < N; g++) field[g] = Math.max(-3, Math.min(3, rv - toCore[g]));
     const tmp = new Float32Array(N);
@@ -1238,7 +1279,13 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
       }
       field.set(tmp);
     }
-    const cavity = keep(keep(toSolid(isoSurface(field, n, o, h))).simplify(h * 0.4));
+    for (let g = 0; g < N; g++) field[g] = air[g] ? -3 : Math.min(field[g], Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h)));
+    let cavity: Manifold;
+    try {
+      cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));
+    } catch (e) {
+      throw Error(`The cavity: ${(e as Error).message}`);
+    }
     // 3. The blocks.
     const cuts: Manifold[] = [cavity];
     for (const q of placed)
