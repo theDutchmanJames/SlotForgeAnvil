@@ -92,6 +92,12 @@ export interface BodyListing {
   opened?: number;
   thumb?: string;
   length?: number;
+  /** Measured when it was last kept (mm). */
+  width?: number;
+  /** From its chassis and steps: wheelbase (mm), body posts, shell wall (mm). */
+  wheelbase?: number | null;
+  posts?: number;
+  wall?: number | null;
 }
 
 /** What undo restores (see snapshot). */
@@ -351,6 +357,9 @@ export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}
     fileName: p.source?.fileName ?? '',
     steps: p.steps.length,
     chassis: p.chassis?.name ?? null,
+    wheelbase: p.chassis?.wheelbase ?? null,
+    posts: p.steps.filter((s) => s.enabled && s.type === 'posts').reduce((n, s) => n + (((s.params as { posts?: unknown[] }).posts ?? []).length), 0),
+    wall: (p.steps.find((s) => s.enabled && s.type === 'hollow')?.params as { wall?: number } | undefined)?.wall ?? null,
     size: sizeOf(p),
     saved: Date.now(),
     ...extra,

@@ -1,8 +1,6 @@
-// Home: where Anvil opens. Two faces, as SlotForge Livery's welcome page:
-// the first time, a page that says what Anvil does and where to start; coming
-// back, the body you were last on, big, with the others below. Dressed in the
-// SlotForge broadcast look (Timing, Paddock): a banner with a glow and pit-lane
-// stripes, numbers in mono tiles, condensed italic headings.
+// Home: where Anvil opens, laid out as SlotForge Frame's Home, in one column:
+// Continue with the body you were last on, the ways to start a new one, your
+// bodies, and this device at the foot.
 // (its styles, home.css, come in through main.js)
 
 import type { BodyListing } from './project.ts';
@@ -26,71 +24,75 @@ export function when(ms: number | null | undefined, now = Date.now()) {
   if (days < 30) return `${days} days ago`;
   return new Date(ms).toLocaleDateString();
 }
-const megabytes = (bytes: number) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} kB`);
+const megabytes = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} kB`);
+const mm = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 
-function facts(b: BodyListing) {
+// What a body is: its steps, the chassis it is on, its shell.
+function chips(b: BodyListing) {
   return [
     plural(b.steps ?? 0, 'step'),
-    b.length ? `${Math.round(b.length)} mm long` : '',
     b.chassis ? `On ${b.chassis}` : '',
-    megabytes(b.size ?? 0),
+    b.wall ? `Shell ${mm(b.wall)} mm` : '',
   ].filter(Boolean);
 }
+// Its numbers, as far as they are known.
+function stats(b: BodyListing) {
+  return [
+    [b.length, 'length mm'],
+    [b.width, 'width mm'],
+    [b.wheelbase, 'wheelbase mm'],
+  ]
+    .filter(([v]) => v)
+    .map(([v, label]) => [mm(v as number), label as string])
+    .concat(b.posts ? [[String(b.posts), b.posts === 1 ? 'post' : 'posts']] : []);
+}
 
-// A car body as Anvil makes it: the outside, the wall inside it, and the
-// chassis below as a ghost. Drawn in the theme's colours.
-const CAR = `<svg class="home-car" viewBox="0 0 420 150" aria-hidden="true">
-  <path class="home-car-chassis" d="M58 118h300M70 112h276" />
-  <circle class="home-car-wheel" cx="96" cy="112" r="20" /><circle class="home-car-wheel" cx="316" cy="112" r="20" />
-  <circle class="home-car-hub" cx="96" cy="112" r="7" /><circle class="home-car-hub" cx="316" cy="112" r="7" />
-  <path class="home-car-shell" d="M20 104 26 84Q34 72 70 68L128 62Q158 34 206 30L262 30Q292 32 316 58L366 64Q392 68 396 88L398 104H346A30 30 0 0 0 286 104H126A30 30 0 0 0 66 104Z" />
-  <path class="home-car-wall" d="M30 99 35 86Q42 78 72 74L132 68Q160 42 207 37L260 37Q286 39 307 63L362 70Q384 73 388 90L389 99" />
-  <path class="home-car-glass" d="M146 62Q168 42 206 40L252 40Q274 42 292 60Z" />
-</svg>`;
+const picture = (b: BodyListing) =>
+  b.thumb ? `<img src="${esc(b.thumb)}" alt="">` : `<span class="home-nopic">${icon('file')}<small>A picture appears once you work on it</small></span>`;
 
-const picture = (b: BodyListing, cls = 'home-pic') =>
-  `<div class="${cls}">${b.thumb ? `<img src="${esc(b.thumb)}" alt="">` : `<span class="home-nopic">${icon('file')}<small>A picture appears once you work on it</small></span>`}</div>`;
-
-function bodyCard(b: BodyListing, n: number) {
-  return `<article class="home-body" data-id="${esc(b.id)}">
-  <button type="button" class="home-body-open" data-home="open" data-id="${esc(b.id)}" title="Carry on with ${esc(b.name)}">${picture(b)}<span class="home-no">${String(n).padStart(2, '0')}</span></button>
-  <div class="home-body-text">
-    <div class="eyebrow" title="${esc(b.fileName)}">From ${esc(b.fileName || 'a model')}</div>
-    <h3 title="${esc(b.name)}">${esc(b.name)}</h3>
-    <div class="home-chips">${facts(b).map((f) => `<span>${esc(f)}</span>`).join('')}</div>
+// Continue: the body you were last on, first and large.
+function carry(b: BodyListing) {
+  const nums = stats(b);
+  return `<section aria-labelledby="home-continue">
+  <span class="eyebrow" id="home-continue">Continue · Carry on where you left off</span>
+  <div class="carry">
+    <button type="button" class="carry-pic" data-home="open" data-id="${esc(b.id)}" title="Carry on with ${esc(b.name)}">${picture(b)}</button>
+    <div class="carry-body">
+      <span class="eyebrow">Changed ${esc(when(b.saved))} · from <span title="${esc(b.fileName)}">${esc(b.fileName || 'a model')}</span></span>
+      <h2 title="${esc(b.name)}">${esc(b.name)}</h2>
+      <div class="chips">${chips(b).map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+      ${nums.length ? `<div class="stats">${nums.map(([v, label]) => `<div><b>${v}</b><span>${label}</span></div>`).join('')}</div>` : ''}
+      <div class="row">
+        <button type="button" class="btn primary" data-home="open" data-id="${esc(b.id)}">${icon('hammer')}Open in the workshop</button>
+        <button type="button" class="btn" data-home="file" data-id="${esc(b.id)}" title="Save as a project file (.anvil), to keep or to move to another computer">${icon('save')}Save project…</button>
+        <button type="button" class="btn" data-home="export" data-id="${esc(b.id)}" title="Opens the body and exports it as an STL once it is built">${icon('export')}Export STL</button>
+      </div>
+    </div>
   </div>
-  <div class="home-body-foot">
-    <small>Changed ${esc(when(b.saved))}</small>
-    <span class="home-sp"></span>
+</section>`;
+}
+
+// One of the ways to start, as Frame's cards.
+const way = (act: string, glyph: string, title: string, line: string, rec = '') =>
+  `<button type="button" class="way${rec ? ' big' : ''}" data-home="${act}"><span class="i">${icon(glyph)}</span>${rec ? `<span class="rec">${rec}</span>` : ''}<b>${title}</b><small>${line}</small></button>`;
+
+function bodyCard(b: BodyListing) {
+  return `<article class="dc home-body" data-id="${esc(b.id)}">
+  <button type="button" class="dc-pic" data-home="open" data-id="${esc(b.id)}" title="Carry on with ${esc(b.name)}">${picture(b)}</button>
+  <div class="dc-body">
+    <span class="eyebrow" title="${esc(b.fileName)}">From ${esc(b.fileName || 'a model')}</span>
+    <b title="${esc(b.name)}">${esc(b.name)}</b>
+    <div class="dc-meta"><span>${esc(chips(b).join(' · '))}</span><span>${esc(when(b.saved))}</span></div>
+  </div>
+  <div class="dc-foot">
     <button type="button" class="btn sm icon ghost" data-home="file" data-id="${esc(b.id)}" title="Save as a project file (.anvil), to keep or to move to another computer">${icon('save')}</button>
     <button type="button" class="btn sm icon ghost" data-home="copy" data-id="${esc(b.id)}" title="Make a copy, to try something else on it">${icon('copy')}</button>
     <button type="button" class="btn sm icon ghost" data-home="remove" data-id="${esc(b.id)}" title="Remove from this device">${icon('trash')}</button>
+    <span class="home-sp"></span>
     <button type="button" class="btn sm primary" data-home="open" data-id="${esc(b.id)}">Open</button>
   </div>
 </article>`;
 }
-
-// The drop zone: where a car model or project file can land.
-const drop = (big: boolean) => `<div class="home-drop${big ? ' big' : ''}">
-  ${big ? CAR : `<span class="home-drop-ico">${icon('export')}</span>`}
-  <b>Drop a car model here</b>
-  <span class="home-drop-kinds"><code>STL</code><code>.anvil</code></span>
-  ${big ? '<span class="home-drop-hint">The whole car, as a model. Anvil checks it, then you turn it the right way and scale it.</span>' : ''}
-</div>`;
-
-const STEPS: [string, string][] = [
-  ['Open', 'A car model, checked and repaired'],
-  ['Scale', 'To 1:32, 1:24 or your own size'],
-  ['Shell', 'A light body with an even wall'],
-  ['Fit', 'Over your chassis, posts and all'],
-  ['Print', 'Exported, ready for the printer'],
-];
-const howItGoes = () => `<section class="home-how" aria-label="How it goes">
-  <div class="eyebrow">How it goes</div>
-  <ol>${STEPS.map(([t, line], i) => `<li><span class="home-how-n">${String(i + 1).padStart(2, '0')}</span><b>${t}</b><span>${line}</span></li>`).join('')}</ol>
-</section>`;
-
-const stat = (label: string, value: string, line: string) => `<div class="home-stat"><span class="eyebrow">${label}</span><b>${value}</b><small>${line}</small></div>`;
 
 /** What Home shows. */
 export interface HomeState {
@@ -103,80 +105,41 @@ export interface HomeState {
 
 // bodies: the light records from listLocal(), last changed first.
 export function renderHome({ bodies = [], query = '', error = '', storage = null }: HomeState) {
-  const failed = error ? `<p class="home-error">${esc(error)}</p>` : '';
-  const starts = `<button type="button" class="btn primary" data-home="stl">${icon('open')}Open a car model</button>
-      <button type="button" class="btn" data-home="anvil">${icon('file')}Open a project</button>`;
-
-  // The first time: what Anvil is for, and where to start.
-  if (!bodies.length)
-    return `<div class="home first">
-<section class="home-hero" aria-labelledby="home-title">
-  <div class="home-hero-text">
-    <div class="eyebrow home-kicker">From scale model to slotcar body</div>
-    <h1 id="home-title">Hammer it<br>into shape.</h1>
-    <p>Start from a model of the whole car: Anvil turns it into a light, printable body with an even wall, fitted over your own chassis.</p>
-    <div class="home-actions">${starts}<button type="button" class="btn ghost" data-home="guide">${icon('checklist')}Read the guide</button></div>
-  </div>
-  ${drop(true)}
-</section>
-${failed}
-${howItGoes()}
-<p class="home-foot">No bodies yet. Every body you work on is kept here, so you can carry on with it later. Everything stays on this computer: no account is needed.</p>
-</div>`;
-
-  // Coming back: the last body big, the numbers, then all of them.
   const q = query.trim().toLowerCase();
-  const shown = q ? bodies.filter((b) => `${b.name} ${b.fileName} ${b.chassis ?? ''}`.toLowerCase().includes(q)) : bodies;
-  const last = [...bodies].sort((a, b) => (b.opened ?? b.saved) - (a.opened ?? a.saved))[0]!;
+  const last = [...bodies].sort((a, b) => (b.opened ?? b.saved) - (a.opened ?? a.saved))[0];
+  // The list leaves out the body under Continue, unless you are looking for one.
+  const rest = q ? bodies.filter((b) => `${b.name} ${b.fileName} ${b.chassis ?? ''}`.toLowerCase().includes(q)) : bodies.filter((b) => b !== last);
   const total = bodies.reduce((n, b) => n + (b.size ?? 0), 0);
-  const steps = bodies.reduce((n, b) => n + (b.steps ?? 0), 0);
-  const fitted = bodies.filter((b) => b.chassis).length;
-  const used = storage?.usage && storage.quota ? Math.min(100, (100 * storage.usage) / storage.quota) : null;
-  return `<div class="home back">
-<section class="home-hero" aria-labelledby="home-title">
-  <div class="home-hero-text">
-    <div class="eyebrow home-kicker">Welcome back</div>
-    <h1 id="home-title">Back at the anvil</h1>
+  const device = bodies.length
+    ? `${plural(bodies.length, 'body', 'bodies')}${storage?.usage && storage.quota ? ` · ${megabytes(storage.usage)} of ${megabytes(storage.quota)} used` : ` · ${megabytes(total)}`}`
+    : 'Nothing kept yet';
+  return `<div class="home">
+${error ? `<p class="home-error">${esc(error)}</p>` : ''}
+${last ? carry(last) : ''}
+<section aria-labelledby="home-start">
+  <span class="eyebrow" id="home-start">Start a new body</span>
+  <div class="wrow">
+    ${way('stl', 'shell', 'From a car model', 'An STL of the whole car. Anvil checks it, then you turn it the right way and scale it.', 'First time? Your first body walks you through it')}
+    ${way('anvil', 'file', 'From a project file', 'An .anvil file saved with Save project: the model and every step.')}
   </div>
-  <div class="home-actions">${starts}</div>
-  <div class="home-stats">
-    ${stat('On this device', plural(bodies.length, 'body', 'bodies'), megabytes(total))}
-    ${stat('Steps taken', String(steps), 'across all of them')}
-    ${stat('On a chassis', String(fitted), fitted === 1 ? 'body fitted' : 'bodies fitted')}
-    ${stat('Storage', used == null ? '—' : `${used < 1 ? '<1' : Math.round(used)}%`, used == null ? 'not known here' : `${megabytes(storage!.usage!)} of ${megabytes(storage!.quota!)}`)}
-  </div>
+  <div class="home-drop">${icon('export')}Or drop an STL or an .anvil file anywhere on this window.</div>
 </section>
-${failed}
-<div class="home-bench">
-  <section class="home-last" aria-label="Carry on where you left off">
-    <button type="button" class="home-last-pic" data-home="open" data-id="${esc(last.id)}" title="Carry on with ${esc(last.name)}">${picture(last, 'home-pic big')}<span class="home-live">On the anvil</span></button>
-    <div class="home-last-text">
-      <div class="eyebrow">Carry on where you left off</div>
-      <h2 title="${esc(last.name)}">${esc(last.name)}</h2>
-      <small>From ${esc(last.fileName || 'a model')} · changed ${esc(when(last.saved))}</small>
-      <div class="home-chips">${facts(last).map((f) => `<span>${esc(f)}</span>`).join('')}</div>
-    </div>
-    <button type="button" class="btn primary home-go" data-home="open" data-id="${esc(last.id)}">Continue</button>
-  </section>
-  <aside class="home-side" aria-label="Start another">
-    ${drop(false)}
-    <section class="home-tip">
-      <div class="eyebrow">New to Anvil?</div>
-      <p><b>Your first body</b> walks you through it: open a car, scale it, make it a light shell, fit it over your chassis and print it.</p>
-      <button type="button" class="btn sm" data-home="guide">Read the guide</button>
-    </section>
-  </aside>
-</div>
-<section class="home-list" aria-labelledby="home-bodies">
-  <div class="home-head">
-    <h2 id="home-bodies">Your bodies</h2><span class="home-count">${bodies.length}</span>
+<section aria-labelledby="home-bodies">
+  <div class="hhead">
+    <span class="eyebrow" id="home-bodies">Kept on this device · your bodies</span>
     <span class="home-sp"></span>
     ${bodies.length > 4 ? `<input class="home-search" type="search" data-home-search placeholder="Find a body" aria-label="Find a body" value="${esc(query)}">` : ''}
   </div>
-  <div class="home-bodies">${
-    shown.length ? shown.map((b) => bodyCard(b, bodies.indexOf(b) + 1)).join('') : '<p class="home-empty">No body matches that.</p>'
-  }</div>
-  <p class="home-foot">Bodies here stay on this computer only. <b>Save project</b> (Ctrl+S) writes a file to keep a copy or move a body to another computer.</p>
+  ${
+    rest.length
+      ? `<div class="dcards">${rest.map(bodyCard).join('')}</div>`
+      : `<p class="hempty">${q ? 'No body matches that.' : bodies.length ? 'Only the body under Continue so far. Every body you work on is kept here.' : 'No bodies yet. Start one above: every body you work on is kept here, so you can carry on with it later.'}</p>`
+  }
 </section>
+<div class="hfoot">
+  <span><b>This device</b> · ${esc(device)}</span>
+  <span>Bodies stay on this computer; <b>Save project</b> (Ctrl+S) writes a file to keep one or move it.</span>
+  <span><button type="button" class="home-link" data-home="guide"><b>Your first body</b> · the guide</button></span>
+</div>
 </div>`;
 }

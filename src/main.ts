@@ -648,6 +648,8 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
 }
 
 const partsSent = new Set<string>();
+// Export STL on Home: the body opens, and is exported once it is built.
+let exportWhenBuilt = false;
 async function rebuild() {
   if (!project) return;
   editor.stopPreview();
@@ -675,6 +677,10 @@ async function rebuild() {
     clearMeasure();
     const broken = r.results.filter((s) => s.state === 'error');
     if (broken.length) toast(`${broken.length} step${broken.length > 1 ? 's' : ''} could not be done. See the step list.`, 'bad');
+    if (exportWhenBuilt) {
+      exportWhenBuilt = false;
+      actions.export!();
+    }
   } catch (e) {
     if (token === buildToken) toast((e as Error).message, 'bad');
   } finally {
@@ -777,7 +783,10 @@ async function saveNow(picture = false) {
   const p = project;
   const extra: { unchanged: boolean } & Partial<BodyListing> = { unchanged: !changed };
   changed = false;
-  if (result) extra.length = result!.stats.bounds.size[0];
+  if (result) {
+    extra.length = result!.stats.bounds.size[0];
+    extra.width = result!.stats.bounds.size[1];
+  }
   if (result && (picture || Date.now() - thumbAt > 20000)) {
     try {
       extra.thumb = viewport.thumbnail() as string;
@@ -844,6 +853,12 @@ const homeActions: Record<string, (data: DOMStringMap) => unknown> = {
     if (!p) return toast('That body could not be read. Remove it from Home, or open its project file.', 'bad');
     await startProject(p);
   },
+  async export({ id }) {
+    exportWhenBuilt = true;
+    await homeActions.open!({ id });
+    // It could not be opened: nothing to export later.
+    if (project?.id !== id) exportWhenBuilt = false;
+  },
   async file({ id }) {
     const p = await loadLocal(id!);
     if (!p) return toast('That body could not be read.', 'bad');
@@ -854,7 +869,7 @@ const homeActions: Record<string, (data: DOMStringMap) => unknown> = {
     const p = await loadLocal(id!);
     if (!p) return toast('That body could not be read.', 'bad');
     const b = bodyById(id!);
-    await saveLocal({ ...p, id: bodyId(), name: `${p.name} (copy)` }, { thumb: b?.thumb, length: b?.length });
+    await saveLocal({ ...p, id: bodyId(), name: `${p.name} (copy)` }, { thumb: b?.thumb, length: b?.length, width: b?.width });
     await showHome();
   },
   async remove({ id }) {
