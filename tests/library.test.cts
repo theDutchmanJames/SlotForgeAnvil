@@ -81,6 +81,11 @@ test('a chassis file made for one body says where it sits, and its model stays i
   // Post spots with the height of their mounts come through; broken ones are left out.
   const spots = JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { ...chassis, posts: [{ along: 8, side: -6, top: 7.5 }, { along: 40, side: 0 }, { along: 'x', side: 0 }] }, stl: null });
   assert.deepEqual(decodeChassisFile(spots).chassis.posts, [{ along: 8, side: 6, top: 7.5 }, { along: 40, side: 0 }]);
+  // A mount sent apart travels with its spot, there and back; text that is not base64 is dropped.
+  const withMount = { ...chassis, posts: [{ along: 8, side: 6, top: 7.5, mount: 'AAEC' }, { along: 40, side: 0, mount: 'not base64!' }] };
+  const there = decodeChassisFile(JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: withMount, stl: null })).chassis;
+  assert.deepEqual(there.posts, [{ along: 8, side: 6, top: 7.5, mount: 'AAEC' }, { along: 40, side: 0 }]);
+  assert.deepEqual(decodeChassisFile(encodeChassisFile(there)).chassis.posts, there.posts);
   // An origin Anvil does not know is dropped: the model is then turned and centred as before.
   const odd = JSON.stringify({ format: 'slotforge-anvil-chassis', version: 1, chassis: { ...chassis, stl: { fileName: 'a.stl', origin: 'nose' } }, stl: null });
   assert.equal(decodeChassisFile(odd).chassis.stl!.origin, undefined);
