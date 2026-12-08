@@ -1048,8 +1048,18 @@ export class Viewport {
     // The room the guide swings in: a faint round zone round the guide post.
     {
       const gz = guideZone(c, ground);
-      const h = Math.max(gz.top - ground, 0.5);
-      const zone = add(new THREE.CylinderGeometry(gz.r, gz.r, h, 40, 1, true), gz.x, gz.y, ground + h / 2, false);
+      // With the chassis's own file, the zone starts at the underside of its plate round the guide,
+      // so it does not hang below the chassis (the guide's flag below it is in the slot).
+      let bottom = ground;
+      if (mesh) {
+        const P = mesh.positions;
+        let low = Infinity;
+        for (let i = 0; i < P.length; i += 3)
+          if (Math.abs(P[i] - gz.x) <= gz.r && Math.abs(P[i + 1] - gz.y) <= gz.r) low = Math.min(low, P[i + 2]);
+        if (low > ground && low < gz.top) bottom = low;
+      }
+      const h = Math.max(gz.top - bottom, 0.5);
+      const zone = add(new THREE.CylinderGeometry(gz.r, gz.r, h, 40, 1, true), gz.x, gz.y, bottom + h / 2, false);
       zone.rotation.x = Math.PI / 2;
       zone.material.opacity = 0.08;
       zone.material.side = THREE.DoubleSide;
