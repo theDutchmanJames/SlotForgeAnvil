@@ -70,16 +70,11 @@ export interface Chassis {
  * out from the centre line (a pair, one each side, when more than 0); top,
  * the height of the mount's top above the track, where the post's bottom
  * meets it. Without a top the post stands on the deck.
- * mount: the mount on the chassis as its own model (base64 STL, from Frame),
- * so it moves with its post: mm, x and y from the spot's middle, z above the
- * track; for a pair, the right-hand (+Y) one, mirrored for the left. Without
- * it the mount is part of the chassis model and stays where it is.
  */
 export interface ChassisPostSpot {
   along: number;
   side: number;
   top?: number;
-  mount?: string;
 }
 /** A wheel arch seen from the side (mm). */
 export interface Arch {

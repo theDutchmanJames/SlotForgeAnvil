@@ -324,12 +324,7 @@ export function decodeChassisFile(text: string): { chassis: Chassis; stl: Uint8A
     c.posts = Array.isArray(c.posts)
       ? c.posts
           .filter((p: any) => Number.isFinite(p?.along) && Number.isFinite(p?.side) && (p.top == null || Number.isFinite(p.top)))
-          .map((p: any) => ({
-            along: p.along,
-            side: Math.abs(p.side),
-            ...(p.top != null ? { top: p.top } : {}),
-            ...(typeof p.mount === 'string' && /^[A-Za-z0-9+/]+=*$/.test(p.mount) ? { mount: p.mount } : {}),
-          }))
+          .map((p: any) => ({ along: p.along, side: Math.abs(p.side), ...(p.top != null ? { top: p.top } : {}) }))
       : [];
   const p = d.placement;
   if (p != null && (!Number.isFinite(p.frontFromNose) || (p.bodyLength != null && !(p.bodyLength > 0)))) throw Error('This chassis file is damaged.');

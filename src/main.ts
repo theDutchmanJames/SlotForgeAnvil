@@ -2490,8 +2490,7 @@ function chassisMeshPlaced(clear = false) {
   const base = chassisBase();
   if (!base) return null;
   const s = c.stl!;
-  const spots = (c.posts ?? []).map((p) => [p.along, p.side, p.mount?.length ?? 0]);
-  const key = JSON.stringify([s, c.frontX, c.wheelbase, groundZ(), (c.parts ?? []).map((p) => [p.id, p.on, p.mount, p.fit, p.stl.length]), spots, clear]);
+  const key = JSON.stringify([s, c.frontX, c.wheelbase, groundZ(), (c.parts ?? []).map((p) => [p.id, p.on, p.mount, p.fit, p.stl.length]), clear]);
   const hit = meshCache.placed.get(clear);
   if (hit?.key === key) return hit.mesh;
   const parts = fittedParts(clear);
@@ -2505,48 +2504,10 @@ function chassisMeshPlaced(clear = false) {
     pos[i + 1] = y;
     pos[i + 2] = z;
   }
-  // The body mounts sent apart (from Frame) stand at their spots, so they move
-  // with their posts. They meet the body, so the clearance check leaves them out.
-  const mounts = clear ? [] : mountMeshes(c);
-  const mesh = mounts.length ? joinMeshes([{ positions: pos, indices: whole.indices }, ...mounts]) : { positions: pos, indices: whole.indices };
+  const mesh = { positions: pos, indices: whole.indices };
   meshCache.placed.set(clear, { key, mesh });
   return mesh;
 }
-// Each spot's own mount model, read once (keyed by its text), placed in the
-// car: at the spot, and mirrored for the left one of a pair.
-const mountModels = new Map<string, Mesh | null>();
-// at: where the front axle's track point is (car: under the body; print: the model's own origin).
-function mountMeshes(c: Chassis, at = { x: c.frontX, z: groundZ() }): Mesh[] {
-  const z0 = at.z;
-  return (c.posts ?? []).flatMap((p) => {
-    if (!p.mount) return [];
-    if (!mountModels.has(p.mount)) {
-      try {
-        mountModels.set(p.mount, readSTLMesh(base64Bytes(p.mount).buffer));
-      } catch {
-        mountModels.set(p.mount, null);
-      }
-    }
-    const m = mountModels.get(p.mount);
-    if (!m) return [];
-    const place = (mirror: boolean): Mesh => {
-      const src = m.positions,
-        pos = new Float32Array(src.length);
-      for (let i = 0; i < src.length; i += 3) {
-        pos[i] = at.x + p.along + src[i]!;
-        pos[i + 1] = (mirror ? -1 : 1) * (p.side + src[i + 1]!);
-        pos[i + 2] = z0 + src[i + 2]!;
-      }
-      if (!mirror) return { positions: pos, indices: m.indices };
-      // A mirror image turns the triangles inside out: wind them the other way.
-      const idx = Uint32Array.from(m.indices);
-      for (let f = 0; f < idx.length; f += 3) [idx[f + 1], idx[f + 2]] = [idx[f + 2]!, idx[f + 1]!];
-      return { positions: pos, indices: idx };
-    };
-    return p.side > 0.01 ? [place(false), place(true)] : [place(false)];
-  });
-}
-
 // The key the clearance check keeps its result by.
 const chassisMeshKey = (clear: boolean) => meshCache.placed.get(clear)?.key ?? null;
 
@@ -5862,10 +5823,7 @@ const actions: Record<string, Action> = {
     if (!c?.stl || !project!.chassisMesh) return;
     try {
       const parts = (c.parts ?? []).filter((p) => p.on !== false).map((p) => chassisPartMesh(p)?.raw).filter(Boolean) as Mesh[];
-      // Mounts sent apart (from Frame) go back on the chassis at their spots now.
-      const own = readSTLMesh(project!.chassisMesh.bytes);
-      const mounts = c.stl.origin === 'axle' ? mountMeshes(c, { x: 0, z: 0 }) : [];
-      const mesh = joinMeshes(printLayout(mounts.length ? joinMeshes([own, ...mounts]) : own, parts));
+      const mesh = joinMeshes(printLayout(readSTLMesh(project!.chassisMesh.bytes), parts));
       download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}${parts.length ? ' with parts' : ''}.stl`, encodeSTL(mesh), 'model/stl');
       toast(parts.length ? `Chassis exported with ${parts.length} part${parts.length === 1 ? '' : 's'} beside it, ready to print.` : 'Chassis exported.');
     } catch (e) {
@@ -6242,9 +6200,6 @@ const actions: Record<string, Action> = {
     for (const p of currentPosts()) {
       const s: ChassisPostSpot = { along: round(p.x - c.frontX, 2), side: round(Math.abs(p.y), 2) };
       if (p.base != null) s.top = round(p.base - gap - groundZ(), 3);
-      // A post on a spot keeps that spot's own mount model.
-      const was = c.posts?.[savedSpotOf(c, p)];
-      if (was?.mount) s.mount = was.mount;
       seen.set(`${s.along}|${s.side}`, s);
     }
     commit(() => (project!.chassis = { ...c, posts: [...seen.values()] } as BodyChassis), false);
