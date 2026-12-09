@@ -9,12 +9,14 @@ const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/g
 const { rayCasterFacing }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
 
 let body: Mesh;
+let solidsForTest: any = null;
 
 before(async () => {
   const Module = (await import('manifold-3d')).default;
   const wasm = await Module();
   wasm.setup();
   setSolidLibrary(wasm);
+  solidsForTest = wasm;
   // 60 long, 30 wide, 20 high, a 1 mm wall, open underneath; a window 16 × 6 through both sides.
   const cube = (x: number, y: number, z: number, at: Vec3) => wasm.Manifold.cube([x, y, z]).translate(at);
   const shell = cube(60, 30, 20, [-30, -15, 0]).subtract(cube(58, 28, 20, [-29, -14, -1])).subtract(cube(16, 40, 6, [-8, -20, 11]));
@@ -61,7 +63,10 @@ test('the wall is built inwards, the outside stays, the openings stay open', () 
   // The roof: from the top, the wall is 2 mm (it was 1).
   const roof = along(r, [20, 0, 25], [0, 0, -1]);
   assert.ok(Math.abs(roof[0] - 5) < 0.05, `roof at ${roof[0]}`);
-  assert.ok(roof[1] - roof[0] > 1.9 && roof[1] - roof[0] < 2.6, `roof wall ${roof[1] - roof[0]}`);
+  // As thick as asked: not thinner, and not thicker either.
+  assert.ok(roof[1] - roof[0] > 1.9 && roof[1] - roof[0] < 2.1, `roof wall ${roof[1] - roof[0]}`);
+  const side = along(r, [20, -25, 5], [0, 1, 0]);
+  assert.ok(side[1] - side[0] > 1.9 && side[1] - side[0] < 2.1, `side wall ${side[1] - side[0]}`);
   // Straight through the window from the true side: nothing at all.
   assert.deepEqual(along(r, [0, -25, 14], [0, 1, 0]), []);
   // From below, straight up into the cavity: the first thing met is the roof's inside.
@@ -81,4 +86,39 @@ test('an opening left out is not cut', () => {
   assert.equal(r.info.openings['side window'], 1);
   // The window that is cut is still clear from its side to the middle.
   assert.deepEqual(along(r, [0, 25, 14], [0, -1, 0]).filter((t) => t < 25), []);
+});
+
+test('a body that is only a thin skin: open at one end and underneath, with a notch in its lower edge', () => {
+  // 60 long, 30 wide, 20 high, a 0.4 mm skin; no floor, the end at -x open, and
+  // a notch 10 wide and 7 high through both sides' lower edge (higher than the
+  // lower edge is looked for at first).
+  const w = solidsForTest!;
+  const cube = (x: number, y: number, z: number, at: Vec3) => w.Manifold.cube([x, y, z]).translate(at);
+  const skin = cube(60, 30, 20, [-30, -15, 0])
+    .subtract(cube(59.2, 29.2, 19.6, [-29.6, -14.6, -1]))
+    .subtract(cube(2, 20, 12, [-31, -10, 4]))
+    .subtract(cube(10, 40, 8, [5, -20, -1]));
+  const raw = skin.getMesh();
+  const positions = new Float32Array(raw.numVert * 3);
+  for (let i = 0; i < raw.numVert; i++) positions.set(raw.vertProperties.subarray(i * raw.numProp, i * raw.numProp + 3), i * 3);
+  const thin: Mesh = { positions, indices: new Uint32Array(raw.triVerts) };
+  const pv = steppedHollowPreview(thin, { wall: 2 });
+  const kinds = pv.openings.map((o) => o.kind);
+  assert.ok(kinds.includes('underside'), kinds.join());
+  assert.ok(kinds.includes('front'), kinds.join());
+  const r = applySteppedHollow(thin, { method: 'stepped', wall: 2 });
+  // The outside where it was, the lower edges too.
+  const b0 = bounds(thin.positions),
+    b = bounds(r.positions);
+  for (let k = 0; k < 3; k++) {
+    assert.ok(Math.abs(b.min[k] - b0.min[k]) < 0.05, `min ${k}: ${b.min[k]}`);
+    assert.ok(Math.abs(b.max[k] - b0.max[k]) < 0.05, `max ${k}: ${b.max[k]}`);
+  }
+  // The wall grows inwards to 2 mm (the skin was 0.4), with nothing between.
+  const roof = along(r, [20, 0, 25], [0, 0, -1]);
+  assert.ok(Math.abs(roof[0] - 5) < 0.05, `roof at ${roof[0]}`);
+  assert.ok(roof[1] - roof[0] > 1.9 && roof[1] - roof[0] < 2.1, `roof wall ${roof[1] - roof[0]}`);
+  const side = along(r, [-15, -25, 14], [0, 1, 0]);
+  assert.ok(side[1] - side[0] > 1.9 && side[1] - side[0] < 2.1, `side wall ${side[1] - side[0]}`);
+  assert.equal(r.info.blockLeft, 0);
 });

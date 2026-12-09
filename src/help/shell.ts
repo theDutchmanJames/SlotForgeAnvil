@@ -55,7 +55,7 @@ export default [
 <ul class="help-list">
   <li><b>Wheel arches</b> and <b>side windows</b> from the true side of the car, looking straight at the wheel.</li>
   <li><b>The windscreen, the rear window</b> and openings at the front, the rear or on top square to their own facing (snapped straight when they are within 10°).</li>
-  <li><b>The underside</b> is cut open straight up, inside the wall, so the wall stays full down to the floor line.</li>
+  <li><b>The underside</b> is cut open straight up, inside the wall, so the wall stays full down to the floor line. A model with a closed floor gets its floor cut out too.</li>
 </ul>
 <p>For each opening choose how far the cut goes in: <b>To the centre line</b> (the other side's cut does the other half), <b>Right across</b> the car, or <b>Through the wall</b>. Untick one that is not an opening: it is not cut (a hole the model has there stays as it is). Each block shows in the view in its own colour.</p>
 <h4>3 Wall</h4>
@@ -64,7 +64,7 @@ export default [
   <li><b>Wall</b> how thick the shell is: 1 mm for resin, 1.2 mm for FDM to start with. Anvil warns below 0.6 mm for resin or 0.8 mm for FDM.</li>
   <li><b>Hollow</b> builds it and switches on <b>Thickness</b>, so you see the wall in colour. On a dense model this takes a minute.</li>
 </ul>
-<p>The inside is smoothed: in a tight corner the wall may come out thicker, never thinner. Parts thinner than two walls, such as a spoiler or a mirror, stay solid. Where a cut runs close under the outside (the roof just above the side windows) the wall there can be no thicker than the room the cut leaves.</p>
+<p>The inside follows the outside, so the wall comes out as thick as you set it, to within about a tenth of a millimetre. Parts thinner than two walls, such as a spoiler or a mirror, stay solid. Where a cut runs close under the outside (the roof just above the side windows) the wall there can be no thicker than the room the cut leaves.</p>
 <h4>4 Check</h4>
 <p>Anvil tests that every opening is empty and shows how much of the outer skin is exactly as it was: what changed is at the edges of the openings, where the straight cut replaces the old faces.</p>
 <p class="help-tip"><b>Tip:</b> scale before you hollow. A Scale step added after Hollow makes the wall thicker or thinner along with the body.</p>

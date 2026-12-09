@@ -13,8 +13,8 @@
 //    it is. The rest (seats, a dashboard, an old inner skin, a floor) goes.
 // 3. The wall. The original body together with all of the car's inside is the
 //    solid to cut from. Out of it go, in one cut: the cavity, everything more
-//    than the wall in from the outer skin (rounded off, so the inside is smooth
-//    and the wall only ever thicker), and every opening's block. Nothing of the
+//    than the wall in from the outer skin (so the inside follows the outside
+//    and the wall is as thick as asked), and every opening's block. Nothing of the
 //    old inside is used, so nothing of it can be left over.
 // 4. The checks: every block empty, the outer skin where it was.
 //
@@ -332,7 +332,7 @@ function pits(m: DepthMap, view: string, box: Box, sealFloor: boolean): Pit[] {
     for (const p of list) own[p] = 1;
     let touchesFloor = false,
       touchesEnd = false,
-      rimMax = -Infinity;
+      rimD: number[] = [];
     for (const p of list) {
       const i = p % W,
         j = (p - i) / W;
@@ -350,7 +350,7 @@ function pits(m: DepthMap, view: string, box: Box, sealFloor: boolean): Pit[] {
         if (seal[q]) {
           if (pixelPoint(m, x, y, 0)[2] < box.min[2] + h * 1.5) touchesFloor = true;
           else touchesEnd = true;
-        } else if (Number.isFinite(D[q])) rimMax = Math.max(rimMax, D[q]);
+        } else if (Number.isFinite(D[q])) rimD.push(D[q]);
       }
     }
     if (touchesFloor && sealFloor) {
@@ -382,7 +382,11 @@ function pits(m: DepthMap, view: string, box: Box, sealFloor: boolean): Pit[] {
         for (const q of [p - 1, p + 1]) if (seal[q] && pixelPoint(m, q % W, j, 0)[2] >= box.min[2] + h * 1.5) touchesEnd = true;
       }
     }
-    found.push({ view, map: m, mask: own, rim: rimMax, px: list, touchesFloor, touchesEnd });
+    // How deep the rim goes: all but the deepest few pixels round it (one
+    // looking past a thin rim far into the car would send a block right through).
+    rimD.sort((a, b) => a - b);
+    const rim = rimD.length ? rimD[Math.floor((rimD.length - 1) * 0.95)] : -Infinity;
+    found.push({ view, map: m, mask: own, rim, px: list, touchesFloor, touchesEnd });
   }
   return found;
 }
@@ -497,7 +501,9 @@ function findOpenings(mesh: Mesh): Opening[] {
             best = p;
           }
         }
-      if (best && bd * m2.h < 6) {
+      // Only the same opening seen again: near its centre, and not much smaller
+      // (a small pit beside it would leave the opening itself uncut).
+      if (best && bd * m2.h < 6 && best.px.length * m2.h ** 2 >= f.px.length * h ** 2 * 0.5) {
         map = m2;
         mask = best.mask;
         rim = best.rim;
@@ -562,7 +568,9 @@ function findOpenings(mesh: Mesh): Opening[] {
       baseAt = new Float32Array(W * H);
     let n = 0,
       rimAll = 0;
-    for (const B of [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10].filter((x) => x < box.size[2] * 0.3)) {
+    // Up to half the car's height: a notch in the lower edge (where a chassis
+    // or an axle comes through) only closes in once B passes the notch's top.
+    for (const B of [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].filter((x) => x < box.size[2] * 0.5)) {
       const low = new Uint8Array(W * H);
       for (let p = 0; p < W * H; p++) low[p] = inArch[p] || (Number.isFinite(D[p]) && D[p] < D0 + B) ? 1 : 0;
       const outside = reachEdge(low, W, H);
@@ -578,7 +586,8 @@ function findOpenings(mesh: Mesh): Opening[] {
         rimAll = Math.max(rimAll, D0 + B);
       }
     }
-    if (n) {
+    // Always there: a slot car body is open underneath, a closed floor too.
+    if (foot) {
       const { facing, centre } = rimFacing(m, hole);
       out.push({ key: '', kind: 'underside', view: 'below', map: m, mask: hole, rim: rimAll, front: 0, facing, angle: 0, pixels: n, widthMM: box.size[0], heightMM: box.size[1], centre, baseAt });
     }
@@ -647,12 +656,34 @@ function place(o: Opening, choice: OpeningChoice | null, wall: number, box: Box)
   }
   let D0 = Infinity;
   for (let p = 0; p < W * H; p++) if (D[p] < D0) D0 = D[p];
+  // Outside the opening itself a closed floor is cut open: through the wall,
+  // wherever the bottom faces down and lies low (within a sixth of the car's
+  // height of its lowest point) a wall's width all round. A side that tucks
+  // in under the car does not face down, and stays.
+  const floorBand = Math.max(1, (box.max[2] - box.min[2]) / 6);
+  const floorAt = new Float32Array(W * H).fill(Infinity),
+    fq: number[] = [];
+  for (let p = 0; p < W * H; p++)
+    if (!o.mask[p] && !(D[p] < D0 + floorBand && Math.abs(o.map.N[p * 3 + 2]) > 0.85)) {
+      floorAt[p] = 0;
+      fq.push(p);
+    }
+  for (let k = 0; k < fq.length; k++) {
+    const p = fq[k],
+      i = p % W;
+    for (const r of [i > 0 ? p - 1 : -1, i < W - 1 ? p + 1 : -1, p - W, p + W])
+      if (r >= 0 && r < W * H && floorAt[r] === Infinity) {
+        floorAt[r] = floorAt[p] + 1;
+        if (floorAt[r] < rIn) fq.push(r);
+      }
+  }
   const cutMask = new Uint8Array(W * H),
     cutDeepAt = new Float32Array(W * H);
   for (let p = 0; p < W * H; p++)
-    if (!outside[p] && dist[p] >= rIn) {
+    if (!outside[p] && dist[p] >= rIn && (o.mask[p] || floorAt[p] >= rIn)) {
       cutMask[p] = 1;
-      cutDeepAt[p] = o.mask[p] ? o.baseAt![p] + 1 : D0 + 1;
+      // (In half millimetres: one block per depth.)
+      cutDeepAt[p] = o.mask[p] ? o.baseAt![p] + 1 : Math.ceil((D[p] + wall + 0.5) * 2) / 2;
     }
   return { ...o, depth: null, deep: o.rim + wall + 1, deepAt, cutMask, cutDeepAt };
 }
@@ -776,6 +807,10 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number): Outside {
       k = Math.floor((z - o[2]) / h);
     return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && air[(k * ny + j) * nx + i] === 1;
   };
+  // On a body that is closed and turned the right way out only a face's own
+  // outer side counts: the air just behind the inner face of a wall thinner
+  // than the samples reach would make it outside too.
+  const sides = closedOutwards(mesh) ? [1, 1.7] : [1, 1.7, -1, -1.7];
   const outer = new Uint8Array(F);
   for (let f = 0; f < F; f++) {
     const a = I[f * 3] * 3,
@@ -792,7 +827,7 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number): Outside {
       for (let v = 0; v <= s - u; v++) {
         const w = s - u - v;
         const p = [0, 1, 2].map((c) => (P[a + c] * w + P[c1 + c] * u + P[c2 + c] * v) / s);
-        for (const k of [1, 1.7, -1, -1.7])
+        for (const k of sides)
           if (isAir(p[0] + nv[0] * k, p[1] + nv[1] * k, p[2] + nv[2] * k)) {
             outer[f] = 1;
             break found;
@@ -800,6 +835,35 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number): Outside {
       }
   }
   return { outer, grid: { n, o, h, air, solid, rawAir } };
+}
+
+// Closed (every edge once each way) and with its faces turned outwards (a volume above 0).
+function closedOutwards(mesh: Mesh) {
+  const I = mesh.indices,
+    P = mesh.positions;
+  const edges = new Map<number, number>();
+  const V = P.length / 3;
+  for (let f = 0; f < I.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = I[f + k],
+        b = I[f + ((k + 1) % 3)];
+      const key = a * V + b;
+      if (edges.has(key)) return false;
+      edges.set(key, 1);
+    }
+  for (const key of edges.keys()) {
+    const a = Math.floor(key / V),
+      b = key % V;
+    if (!edges.has(b * V + a)) return false;
+  }
+  let vol = 0;
+  for (let f = 0; f < I.length; f += 3) {
+    const a = I[f] * 3,
+      b = I[f + 1] * 3,
+      c = I[f + 2] * 3;
+    vol += P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
+  }
+  return vol > 0;
 }
 
 // The triangles (all, or those keep marks) sampled onto the grid, finely enough that the air cannot slip through.
@@ -849,7 +913,9 @@ function boxDilate(src: Uint8Array, n: readonly number[], r: number): Uint8Array
   return cur;
 }
 // One step out to the 26 neighbours that may be taken; marks them in mark; returns them.
-function grow26(wave: number[], n: readonly number[], may: (g: number) => boolean, mark: Uint8Array): number[] {
+// One step out from the wave: to all 26 neighbours, or (faces) only the 6
+// that share a face, so it cannot slip diagonally through a skin one cell thick.
+function grow26(wave: number[], n: readonly number[], may: (g: number) => boolean, mark: Uint8Array, faces = false): number[] {
   const [nx, ny, nz] = n,
     sxy = nx * ny,
     next: number[] = [];
@@ -860,6 +926,7 @@ function grow26(wave: number[], n: readonly number[], may: (g: number) => boolea
     for (let dk = -1; dk <= 1; dk++)
       for (let dj = -1; dj <= 1; dj++)
         for (let di = -1; di <= 1; di++) {
+          if (faces && Math.abs(di) + Math.abs(dj) + Math.abs(dk) !== 1) continue;
           const x = i + di,
             y = j + dj,
             z = k + dk;
@@ -1196,7 +1263,8 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     // The car's inside: what the air does not reach, kept a little in from the
     // air. The air here also runs into every groove it opens onto (a panel
     // line, a shut line), up to 0.8 mm, step by step through the groove (so
-    // a slot through the wall cannot lead it round into the cabin).
+    // a slot through the wall cannot lead it round into the cabin), face to
+    // face (so it cannot slip through a thin skin).
     const airX = air.slice();
     // An opening left out is not cut: its seal is no part of the car (a hole
     // the model has there stays as it is).
@@ -1211,11 +1279,39 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
       }
     let wave: number[] = [];
     for (let g = 0; g < N; g++) if (air[g]) wave.push(g);
-    for (let s = 0, k = Math.max(1, Math.round(0.8 / h)); s < k; s++) wave = grow26(wave, n, (q) => rawAir[q] === 1, airX);
+    for (let s = 0, k = Math.max(1, Math.round(0.8 / h)); s < k; s++) wave = grow26(wave, n, (q) => rawAir[q] === 1, airX, true);
     wave = [];
+    // The distance to the outer skin, for the inside and the cavity.
+    const skinCells = new Uint8Array(N);
+    rasterise(mesh, outside.outer, o, h, n, skinCells);
+    const dSkin = distanceTo((g) => skinCells[g] === 1, n);
+    // Near the wall, the distance measured exactly to the outer skin's
+    // triangles (the grid alone is only good to half a cell), and which side
+    // of it the cell lies: behind it (in the car) or in front.
+    const behind = new Uint8Array(N);
+    const band = (Math.max(t, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall)) + 2 * h) / h;
+    {
+      const keepTri: number[] = [];
+      for (let f = 0; f < F; f++) if (outside.outer[f]) keepTri.push(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]);
+      const nearSkin = nearestPoint(P, keepTri);
+      for (let g = 0; g < N; g++) {
+        if (air[g] || dSkin[g] > band) continue;
+        const i = g % nx,
+          j = ((g - i) / nx) % ny,
+          k = Math.floor(g / sxy);
+        const q = nearSkin([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], (band + 1) * h);
+        if (!q) continue;
+        dSkin[g] = q.d / h;
+        const c = [o[0] + (i + 0.5) * h - q.at[0], o[1] + (j + 0.5) * h - q.at[1], o[2] + (k + 0.5) * h - q.at[2]];
+        if (c[0] * q.n[0] + c[1] * q.n[1] + c[2] * q.n[2] < 0) behind[g] = 1;
+      }
+    }
     const dAir = distanceTo((g) => airX[g] === 1, n);
+    // Kept a little in from the air; near the outer skin, from just behind it
+    // (so a body that is only a thin skin is filled right up to that skin).
     const field = new Float32Array(N);
-    for (let g = 0; g < N; g++) field[g] = Math.min(3, dAir[g] - 1.6);
+    for (let g = 0; g < N; g++)
+      field[g] = airX[g] ? -3 : dSkin[g] <= band ? (behind[g] ? Math.min(3, (dSkin[g] * h - 0.05) / h) : -Math.min(3, dSkin[g] + 0.2)) : Math.min(3, dAir[g] - 1.6);
     // (Not simplified: it lies just under the outer skin, and simplifying it would move that.)
     let inside: Manifold;
     try {
@@ -1224,37 +1320,10 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
       throw Error(`The car's inside: ${(e as Error).message}`);
     }
     const solid = keep(body.add(inside));
-    // 2. The cavity: inside the car, more than the wall (and a little for the
-    // grid and the simplifying) from the outer skin, rounded off by half the
-    // wall (a ball rolled round the inside: only ever a thicker wall), then
-    // softened so its surface has no grid steps.
-    const skinCells = new Uint8Array(N);
-    rasterise(mesh, outside.outer, o, h, n, skinCells);
-    const dSkin = distanceTo((g) => skinCells[g] === 1, n);
-    // Near the wall, the distance measured exactly to the outer skin's
-    // triangles (the grid alone is only good to half a cell).
-    {
-      const keepTri: number[] = [];
-      for (let f = 0; f < F; f++) if (outside.outer[f]) keepTri.push(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]);
-      const nearSkin = nearestPoint(P, keepTri);
-      const thickest = Math.max(t, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall));
-      const band = (thickest + 2 * h) / h;
-      for (let g = 0; g < N; g++) {
-        if (air[g] || dSkin[g] > band) continue;
-        const i = g % nx,
-          j = ((g - i) / nx) % ny,
-          k = Math.floor(g / sxy);
-        const q = nearSkin([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], (band + 1) * h);
-        if (q) dSkin[g] = q.d / h;
-      }
-    }
-    // The cavity is where two fields agree: further than the wall from the
-    // outer skin (measured exactly near it, so the wall is never thinner than
-    // asked; a little more for the cavity's simplifying), and inside the
-    // cavity rounded off by half the wall (a ball rolled round the inside,
-    // on the grid, softened), so the inside is smooth.
-    const extra = h * 0.4;
-    const rv = (t * 0.5) / h;
+    // 2. The cavity: further than the wall from the outer skin, measured exactly
+    // near it. Less a third of a cell, which the grid and the simplifying
+    // below put back on average: the wall comes out as asked, not thicker.
+    const extra = -h * 0.3;
     const zmin = box.min[2],
       zmax = box.max[2];
     const wallAt = (g: number) => {
@@ -1264,22 +1333,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
         k = Math.floor(g / sxy);
       return thicknessAt([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], spec, zmin, zmax);
     };
-    const toWall = distanceTo((g) => air[g] === 1 || dSkin[g] * h <= wallAt(g) + extra, n);
-    const toCore = distanceTo((g) => toWall[g] > rv, n);
-    for (let g = 0; g < N; g++) field[g] = Math.max(-3, Math.min(3, rv - toCore[g]));
-    const tmp = new Float32Array(N);
-    for (const [st, len] of [
-      [1, nx],
-      [nx, ny],
-      [sxy, nz],
-    ]) {
-      for (let g = 0; g < N; g++) {
-        const at = Math.floor(g / st) % len;
-        tmp[g] = ((at > 0 ? field[g - st] : field[g]) + field[g] * 2 + (at < len - 1 ? field[g + st] : field[g])) / 4;
-      }
-      field.set(tmp);
-    }
-    for (let g = 0; g < N; g++) field[g] = air[g] ? -3 : Math.min(field[g], Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h)));
+    for (let g = 0; g < N; g++) field[g] = air[g] ? -3 : Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h));
     let cavity: Manifold;
     try {
       cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));

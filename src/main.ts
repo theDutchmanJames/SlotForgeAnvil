@@ -2341,7 +2341,7 @@ function panelStepped(editing?: Step) {
     body = `${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
       <div class="f">Wall<div class="row">${numField('sh-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
-      <div class="hint">The wall is built inwards from the outer skin. The inside is smoothed: it may be thicker in tight corners, never thinner. Where the body is thinner than two walls (a spoiler, a mirror) it stays solid.</div>
+      <div class="hint">The wall is built inwards from the outer skin, as thick as set: the inside follows the outside. Where the body is thinner than two walls (a spoiler, a mirror) it stays solid.</div>
       <div class="row"><button class="btn primary sm" data-act="sh-apply"${o.busy ? ' disabled' : ''}>${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
   } else {
     const step = steppedEditing();
