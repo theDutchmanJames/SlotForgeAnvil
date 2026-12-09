@@ -8,7 +8,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "slotforgeFrame": {
     "repository": "https://github.com/theDutchmanJames/SlotForgeFrame.git",
-    "commit": "fac0479a5d7defaed17ef4094cd5a62e9be4adc0"
+    "commit": "6bcc208d2fd9e27cc09ce2a89232f6c0f166d00e"
   },
   "private": true,
   "type": "module",
