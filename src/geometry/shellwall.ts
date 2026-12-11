@@ -25,9 +25,9 @@
 // (setSolidLibrary), as it loads asynchronously.
 // Car frame: X along (front at low X), Y across, Z up, standing on Z = 0.
 import { bounds } from './bounds.ts';
-import { nearestPoint, rayCasterFacing, rayCounter } from './rays.ts';
+import { nearestPoint, rayCaster, rayCasterFacing, rayCounter } from './rays.ts';
 import { closeOpenings } from './solid.ts';
-import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
+import { classifySkins, DETAIL_SCALE, thicknessAt, wallEstimate, type HollowDetail, type WallSpec } from './shell.ts';
 import { tapeField, tapedFaces, type Tape } from './tape.ts';
 import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import type { Mesh, Vec3 } from './types.ts';
@@ -797,6 +797,63 @@ interface Outside {
 }
 const GAP = 1.2; // the air does not pass a gap narrower than this (mm), unless set
 
+// The cells closed in all round by the car's surface (solid === 1, thickened a
+// cell so nothing slips through): from none of them does a straight line up,
+// to either side or to either end leave the grid without meeting it.
+export function closedIn(solid: Uint8Array, n: readonly number[]): Uint8Array {
+  const [nx, ny, nz] = n,
+    sxy = nx * ny,
+    N = sxy * nz;
+  const surf = new Uint8Array(N);
+  for (let g = 0; g < N; g++) if (solid[g] === 1) surf[g] = 1;
+  const thick = boxDilate(surf, n, 1);
+  const open = new Uint8Array(N);
+  const scan = (lines: number, len: number, at: (line: number, s: number) => number) => {
+    for (let L = 0; L < lines; L++)
+      for (let s2 = 0; s2 < len; s2++) {
+        const g = at(L, s2);
+        if (thick[g]) break;
+        open[g] = 1;
+      }
+  };
+  scan(nx * nz, ny, (L, s2) => (Math.floor(L / nx) * ny + (ny - 1 - s2)) * nx + (L % nx));
+  scan(nx * nz, ny, (L, s2) => (Math.floor(L / nx) * ny + s2) * nx + (L % nx));
+  scan(ny * nz, nx, (L, s2) => L * nx + s2);
+  scan(ny * nz, nx, (L, s2) => L * nx + (nx - 1 - s2));
+  scan(nx * ny, nz, (L, s2) => (nz - 1 - s2) * sxy + L);
+  for (let g = 0; g < N; g++) open[g] = open[g] ? 0 : 1;
+  return open;
+}
+
+// A model that is already hollow, a thin shell closed all round and turned the
+// right way out: which of its triangles are its inner skin (1). Null for
+// anything else (a solid, a single skin, a model with open edges, whose faces'
+// facing cannot be trusted). Kept for the last body.
+let innerMemo: { mesh: Mesh; inner: Uint8Array | null } | null = null;
+export function innerSkinOf(mesh: Mesh): Uint8Array | null {
+  if (innerMemo?.mesh === mesh) return innerMemo.inner;
+  if (!closedOutwards(mesh)) {
+    innerMemo = { mesh, inner: null };
+    return null;
+  }
+  const cast = rayCaster(mesh.positions, mesh.indices);
+  const wall = wallEstimate(mesh, cast);
+  let inner: Uint8Array | null = null;
+  if (wall != null && wall < bounds(mesh.positions).size[2] * 0.2) {
+    const label = classifySkins(mesh, cast);
+    inner = new Uint8Array(label.length);
+    let any = false;
+    for (let f = 0; f < label.length; f++)
+      if (label[f] === 0) {
+        inner[f] = 1;
+        any = true;
+      }
+    if (!any) inner = null;
+  }
+  innerMemo = { mesh, inner };
+  return inner;
+}
+
 function findOutside(mesh: Mesh, openings: Placed[], h: number, gap?: number): Outside {
   const P = mesh.positions,
     I = mesh.indices,
@@ -960,11 +1017,16 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number, gap?: number): O
           }
       }
   }
+  // A model that is already a thin shell: its own inner skin is the inside,
+  // even where the air reaches it (through a vent, a cut-out, the open
+  // underside), found as the classic Hollow finds it.
+  const inner = innerSkinOf(mesh);
+  if (inner) for (let f = 0; f < F; f++) if (inner[f]) outer[f] = 0;
   return { outer, grid: { n, o, h, air, solid, rawAir, open } };
 }
 
 // Closed (every edge once each way) and with its faces turned outwards (a volume above 0).
-function closedOutwards(mesh: Mesh) {
+export function closedOutwards(mesh: Mesh) {
   const I = mesh.indices,
     P = mesh.positions;
   const edges = new Map<number, number>();
@@ -1427,7 +1489,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
       for (let f = 0; f < F; f++) if (outside.outer[f]) keepTri.push(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]);
       const nearSkin = nearestPoint(P, keepTri);
       for (let g = 0; g < N; g++) {
-        if (air[g] || dSkin[g] > band) continue;
+        if (dSkin[g] > band) continue;
         const i = g % nx,
           j = ((g - i) / nx) % ny,
           k = Math.floor(g / sxy);
@@ -1438,6 +1500,26 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
         if (c[0] * q.n[0] + c[1] * q.n[1] + c[2] * q.n[2] < 0) behind[g] = 1;
       }
     }
+    // The wall goes behind every bit of outer skin, also where the space behind
+    // it is open (the hollow inside of a model that is already a thin shell),
+    // never in front of another bit of outer skin.
+    // (Only on a thin shell closed all round: elsewhere which side is behind is not sure enough.)
+    const filled = new Uint8Array(N);
+    // Only space closed in all round (the hollow of the shell): from a cell
+    // that sees straight out of the car (up, to a side, to an end) with
+    // nothing of it in the way, nothing is filled. And never into an
+    // opening's cut: a window keeps its own edge, with no lip.
+    const shut = innerSkinOf(mesh) ? closedIn(outside.grid.solid, n) : null;
+    if (shut)
+      for (let g = 0; g < N; g++) {
+        if (!(airX[g] && behind[g] && dSkin[g] * h <= t + 0.3 && shut[g])) continue;
+        const i = g % nx,
+          j = ((g - i) / nx) % ny,
+          k = Math.floor(g / sxy);
+        const p = [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
+        if (!placed.some((q) => q.kind !== 'underside' && inCut(q, p, 0.5))) filled[g] = 1;
+      }
+    for (let g = 0; g < N; g++) if (filled[g]) airX[g] = 0;
     const dAir = distanceTo((g) => airX[g] === 1, n);
     // Kept a little in from the air; near the outer skin, from just behind it
     // (so a body that is only a thin skin is filled right up to that skin).
@@ -1465,7 +1547,10 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
         k = Math.floor(g / sxy);
       return thicknessAt([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], spec, zmin, zmax);
     };
-    for (let g = 0; g < N; g++) field[g] = air[g] ? -3 : Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h));
+    // (Also through the open space behind the skin, where there is nothing to
+    // cut: so it reaches past the filled part's edge and leaves no film there.)
+    const shellModel = !!innerSkinOf(mesh);
+    for (let g = 0; g < N; g++) field[g] = air[g] && !filled[g] && !(shellModel && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h));
     // Smooth inside: the cavity rounded off (what a ball of the set size
     // cannot reach stays wall), then softened a little. It only ever takes
     // less out: the wall never comes out thinner, only thicker in corners.

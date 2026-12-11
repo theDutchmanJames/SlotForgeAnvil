@@ -170,3 +170,28 @@ test('masking tape: what lies under it stays exactly as it was', () => {
   assert.ok(beside[1] - beside[0] > 1.9 && beside[1] - beside[0] < 2.1, `roof beside ${beside[1] - beside[0]}`);
   assert.equal(r.info.blockLeft, 0);
 });
+
+test('a body that is already a thin shell, which the air gets into unseen: the wall is built all the same', () => {
+  // The box with its 1 mm wall, and a hole in its rear end with a plate just
+  // behind it: from behind only the plate is seen, but the air goes round it
+  // into the box.
+  const cube = (x: number, y: number, z: number, at: Vec3) => solidsForTest.Manifold.cube([x, y, z]).translate(at);
+  const shell = cube(60, 30, 20, [-30, -15, 0])
+    .subtract(cube(58, 28, 20, [-29, -14, -1]))
+    .subtract(cube(4, 10, 8, [27, -5, 6]))
+    .add(cube(1, 16, 14, [33, -8, 3]));
+  const raw = shell.getMesh();
+  const positions = new Float32Array(raw.numVert * 3);
+  for (let i = 0; i < raw.numVert; i++) positions.set(raw.vertProperties.subarray(i * raw.numProp, i * raw.numProp + 3), i * 3);
+  const louvred: Mesh = { positions, indices: new Uint32Array(raw.triVerts) };
+  const r = applySteppedHollow(louvred, { method: 'stepped', wall: 2 });
+  // Away from the slots, the roof and a side are built to 2 mm (they were 1).
+  const roof = along(r, [15, 0, 25], [0, 0, -1]);
+  assert.ok(roof[1] - roof[0] > 1.9 && roof[1] - roof[0] < 2.1, `roof wall ${roof[1] - roof[0]}`);
+  const side = along(r, [15, -25, 8], [0, 1, 0]);
+  assert.ok(side[1] - side[0] > 1.9 && side[1] - side[0] < 2.1, `side wall ${side[1] - side[0]}`);
+  // Nothing outside the body's own box.
+  const b0 = bounds(louvred.positions),
+    b = bounds(r.positions);
+  for (let k = 0; k < 3; k++) assert.ok(b.min[k] >= b0.min[k] - 0.05 && b.max[k] <= b0.max[k] + 0.05, `bounds ${k}`);
+});

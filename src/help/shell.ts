@@ -65,6 +65,7 @@ export default [
   <li><b>Resin</b> or <b>FDM (filament)</b> how you will print. It sets the starting wall and the thinnest wall Anvil is happy with; <b>Printing in</b> picks the material for the weight, <b>Nozzle</b> with FDM sets the wall to whole lines.</li>
   <li><b>Wall</b> how thick the shell is: 1 mm for resin, 1.2 mm for FDM to start with. Anvil warns below 0.6 mm for resin or 0.8 mm for FDM.</li>
   <li><b>Hollow</b> builds it and switches on <b>Thickness</b>, so you see the wall in colour. On a dense model this takes a minute.</li>
+  <li>A model that is already a thin shell gets its new wall too: Hollow tells its old inner skin from the outside, even where the air reaches it through a vent or a cut-out, and builds the wall inwards from the outside.</li>
 </ul>
 <p>The inside follows the outside, so the wall comes out as thick as you set it, to within about a tenth of a millimetre. Parts thinner than two walls, such as a spoiler or a mirror, stay solid. Where a cut runs close under the outside (the roof just above the side windows) the wall there can be no thicker than the room the cut leaves.</p>
 <h4>4 Check</h4>
