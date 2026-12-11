@@ -47,7 +47,7 @@ export default [
     words: 'shell wall thickness lighten weight resin fdm filament nozzle clean out empty inside openings wheel arch window underside steps',
     related: ['paint', 'floor', 'check', 'first-body'],
     body: `<p>Hollow the car once it is the right size and shape: after Scale, and after anything that changes the outside. Steps that change the outside, such as Stretch, Wheel arches and Hammer, go before Hollow by themselves, so the wall is built on the finished shape.</p>
-<p>Hollow works in four steps. Click a step's name at the top of the panel to go back to it.</p>
+<p>The stepped Hollow works in four steps. Click a step's name at the top of the panel to go back to it.</p>
 <h4>1 Outside</h4>
 <p><b>Find the outside</b> fills the space round the car with air, with every opening closed so the air cannot get in, and gaps narrower than about a millimetre (a shut line cut through the wall) closed too. All the air touches is the outside: it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor. <b>Show what goes</b> draws it in orange, seen through the body.</p>
 <h4>2 Openings</h4>
@@ -68,7 +68,8 @@ export default [
 <h4>4 Check</h4>
 <p>Anvil tests that every opening is empty and shows how much of the outer skin is exactly as it was: what changed is at the edges of the openings, where the straight cut replaces the old faces.</p>
 <p class="help-tip"><b>Tip:</b> scale before you hollow. A Scale step added after Hollow makes the wall thicker or thinner along with the body.</p>
-<details class="help-more"><summary>The classic Hollow</summary><p>Under <b>How it works</b> in the panel, <b>Use the classic Hollow</b> gives the Hollow of earlier versions: one step, with <b>Clean out the inside</b> and <b>Lighten the top</b>. Bodies hollowed with it before keep it.</p></details>`,
+<h4>Stepped or classic</h4>
+<p>Both Hollows sit side by side: <b>Stepped</b> and <b>Classic</b> at the top of the panel switch between them. <b>Classic</b> is the Hollow of earlier versions: one step, an even wall inwards, with <b>Clean out the inside</b> and <b>Lighten the top</b>. A Hollow step keeps the one it was made with.</p>`,
   },
   {
     id: 'paint',

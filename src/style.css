@@ -352,7 +352,7 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 :is(.lrow, .lfold):is(:hover, :focus-within) .lbtns { display: flex; }
 
 /* The stepped Hollow: its four steps, and the list of openings. */
-.sh-stages { align-self: flex-start; }
+.sh-stages, .sh-kind { align-self: flex-start; }
 .sh-list { display: flex; flex-direction: column; gap: 6px; }
 .sh-op { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .sh-op.off { opacity: .55; }

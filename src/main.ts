@@ -2230,7 +2230,7 @@ function panelHollowClassic(editing?: Step) {
   const min = PRINT_WALLS[printOf().process].min;
   const check = lookups.check.token === buildToken ? lookups.check.value : null;
   const p = printOf();
-  return `${head(editing ? 'Change hollow step' : 'Hollow', 'Builds an even wall inwards from the outside. The outside does not move.')}
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'Builds an even wall inwards from the outside. The outside does not move.')}${hollowKind(editing, true)}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
     ${S('wall', 'Wall', `${fmtLen(o.wall, u)}${o.clean ? ' · cleaned out' : ''}`, `<div class="f">Wall<div class="row">${numField('hollow-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
@@ -2293,9 +2293,17 @@ async function findSteppedNow() {
   renderPanel();
 }
 
+// The two Hollows side by side: the stepped one (four steps, openings cut
+// straight through) and the classic one (one step, an even wall). A step
+// keeps the one it was made with.
+function hollowKind(editing: Step | undefined, classic: boolean) {
+  if (editing) return `<div class="hint">Made with the ${classic ? 'classic' : 'stepped'} Hollow.</div>`;
+  return `<span class="seg sh-kind"><button data-act="sh-classic" data-v="0" class="${classic ? '' : 'on'}" title="Four steps: the outside, the openings, the wall, the check">Stepped</button><button data-act="sh-classic" data-v="1" class="${classic ? 'on' : ''}" title="One step: an even wall, with Clean out the inside and Lighten the top">Classic</button></span>`;
+}
+
 function panelHollow(editing?: Step) {
   if (editing && (editing.params as { method?: string }).method !== 'stepped') return panelHollowClassic(editing);
-  if (!editing && ui.stepped?.classic) return panelHollowClassic() + '<div class="row"><button class="btn ghost sm" data-act="sh-classic" data-v="0">Use the stepped Hollow</button></div>';
+  if (!editing && ui.stepped?.classic) return panelHollowClassic();
   return panelStepped(editing);
 }
 
@@ -2362,9 +2370,9 @@ function panelStepped(editing?: Step) {
         <div class="row"><button class="btn sm" data-act="look" data-v="thickness">Show the wall thickness</button><button class="btn ghost sm" data-act="sh-stage" data-v="openings">Change the openings</button></div>`;
     }
   }
-  return `${head(editing ? 'Change hollow step' : 'Hollow', 'A clean shell for a slot car, in four steps. The outside does not move.')}
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'A clean shell for a slot car, in four steps. The outside does not move.')}${hollowKind(editing, false)}
     ${stages}${body}
-    ${about('<div class="hint"><b>How it works.</b> 1 Anvil finds each opening by looking at the car from both true sides, the front, the rear, the top and from below. 2 With the openings closed, air fills the space round the car: what the air touches is the outside. 3 The wall: everything more than the wall in from the outside goes, and each opening is cut straight through. Nothing of the old inside is used. 4 Anvil checks that every opening is empty and that the outside is where it was.</div>', editing ? '' : '<div class="row"><button class="btn ghost sm" data-act="sh-classic" data-v="1">Use the classic Hollow</button></div>')}`;
+    ${about('<div class="hint"><b>How it works.</b> 1 Anvil finds each opening by looking at the car from both true sides, the front, the rear, the top and from below. 2 With the openings closed, air fills the space round the car: what the air touches is the outside. 3 The wall: everything more than the wall in from the outside goes, and each opening is cut straight through. Nothing of the old inside is used. 4 Anvil checks that every opening is empty and that the outside is where it was.</div>')}`;
 }
 
 // The view while the stepped Hollow's panel is open: what goes (step 1), the blocks (step 2).
