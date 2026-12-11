@@ -273,10 +273,10 @@ const methods = {
   },
   // The stepped Hollow's preview: its openings and what of the body goes, for
   // the body as it is before the Hollow step (steps: the ones before it).
-  hollowPreview({ steps, wall, openings: choices }) {
+  hollowPreview({ steps, wall, openings: choices, detail, gap, floor }) {
     if (!source) throw Error('No model is loaded.');
     const { mesh } = replay(source, steps, cache, ctx);
-    const pv = steppedHollowPreview(mesh, { wall, openings: choices });
+    const pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor });
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
   },

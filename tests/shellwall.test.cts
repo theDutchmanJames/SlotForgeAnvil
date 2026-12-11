@@ -122,3 +122,41 @@ test('a body that is only a thin skin: open at one end and underneath, with a no
   assert.ok(side[1] - side[0] > 1.9 && side[1] - side[0] < 2.1, `side wall ${side[1] - side[0]}`);
   assert.equal(r.info.blockLeft, 0);
 });
+
+test('fine-tune: rounded inside corners, never a thinner wall', () => {
+  const plain = applySteppedHollow(body, { method: 'stepped', wall: 2 });
+  const round = applySteppedHollow(body, { method: 'stepped', wall: 2, smooth: 1 });
+  // Mid-roof the wall is as set either way.
+  const roof = along(round, [20, 0, 25], [0, 0, -1]);
+  assert.ok(roof[1] - roof[0] > 1.9 && roof[1] - roof[0] < 2.1, `roof wall ${roof[1] - roof[0]}`);
+  // Half a millimetre in from the inside of the side wall, straight up from
+  // below: the rounded corner is met lower down than the plain one.
+  const atPlain = along(plain, [20, 12.5, -5], [0, 0, 1])[0];
+  const atRound = along(round, [20, 12.5, -5], [0, 0, 1])[0];
+  assert.ok(atPlain > 22.8, `plain corner at ${atPlain}`);
+  assert.ok(atRound < atPlain - 0.3, `rounded corner at ${atRound}`);
+  assert.equal(round.info.blockLeft, 0);
+});
+
+test('fine-tune: a closed floor stays when asked, and Fast still builds the wall', () => {
+  // A closed box: 60 × 30 × 20, solid, with the same window through both sides.
+  const cube = (x: number, y: number, z: number, at: Vec3) => solidsForTest.Manifold.cube([x, y, z]).translate(at);
+  const raw = cube(60, 30, 20, [-30, -15, 0]).subtract(cube(16, 40, 6, [-8, -20, 11])).getMesh();
+  const positions = new Float32Array(raw.numVert * 3);
+  for (let i = 0; i < raw.numVert; i++) positions.set(raw.vertProperties.subarray(i * raw.numProp, i * raw.numProp + 3), i * 3);
+  const closed: Mesh = { positions, indices: new Uint32Array(raw.triVerts) };
+  // Usually the floor is cut out: from below, the first thing met is the roof's inside.
+  const open = applySteppedHollow(closed, { method: 'stepped', wall: 2 });
+  const upOpen = along(open, [20, 0, -5], [0, 0, 1]);
+  assert.ok(upOpen[0] > 20, `open: first met at ${upOpen[0]}`);
+  // Kept: the floor is met first, 2 mm thick.
+  const kept = applySteppedHollow(closed, { method: 'stepped', wall: 2, floor: false });
+  const upKept = along(kept, [20, 0, -5], [0, 0, 1]);
+  assert.ok(Math.abs(upKept[0] - 5) < 0.05, `kept: first met at ${upKept[0]}`);
+  assert.ok(upKept[1] - upKept[0] > 1.9 && upKept[1] - upKept[0] < 2.1, `floor ${upKept[1] - upKept[0]}`);
+  // Fast: the same wall, on a coarser grid.
+  const fast = applySteppedHollow(body, { method: 'stepped', wall: 2, detail: 'fast' });
+  const roof = along(fast, [20, 0, 25], [0, 0, -1]);
+  assert.ok(roof[1] - roof[0] > 1.85 && roof[1] - roof[0] < 2.15, `fast roof wall ${roof[1] - roof[0]}`);
+  assert.equal(fast.info.blockLeft, 0);
+});

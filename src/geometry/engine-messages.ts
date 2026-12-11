@@ -7,7 +7,7 @@ import type { TraceOptions } from './trace.ts';
 import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
-import type { OpeningChoice } from './shellwall.ts';
+import type { OpeningChoice, SteppedTune } from './shellwall.ts';
 
 /** The buck's settings from the page: makeBuck's, plus the window bucks' (the same object goes to makeWindowBucks). */
 export type BuckRequest = Omit<BuckParams, 'outlines' | 'posts' | 'plate'> & LensParams & { mode?: string };
@@ -34,7 +34,7 @@ export interface WorkerArgs {
   symmetry: undefined;
   solid: undefined;
   openings: undefined;
-  hollowPreview: { steps: Step[]; wall: number; openings?: Record<string, OpeningChoice> };
+  hollowPreview: { steps: Step[]; wall: number; openings?: Record<string, OpeningChoice> } & Pick<SteppedTune, 'detail' | 'gap' | 'floor'>;
 }
 export type WorkerMethod = keyof WorkerArgs;
 /** A message from the page: a job number, the method and its arguments. */

@@ -35,9 +35,17 @@ export interface WallSpec {
   top?: number | null;
   strokes?: readonly WallStroke[] | null;
 }
+/** How finely a Hollow works: faster and rougher, or slower and finer. */
+export type HollowDetail = 'fast' | 'normal' | 'fine';
+/** Each detail's grid, against Normal's. */
+export const DETAIL_SCALE: Record<HollowDetail, number> = { fast: 1.5, normal: 1, fine: 0.7 };
 /** The Hollow step. clean: clean out first (see cleanout.ts). */
 export interface HollowParams extends Partial<WallSpec> {
   clean?: boolean;
+  /** Fine-tuning; each left out is as it always was. */
+  detail?: HollowDetail;
+  /** The inside evened out: 0 off, 1 a little, 2 more. */
+  smooth?: number;
 }
 export interface HollowInfo {
   cleaned?: number;
@@ -213,7 +221,9 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
   // all below the shrunk car, so the shell is empty and open underneath.
   if (o.clean) {
     const thickest = Math.max(o.wall, Number.isFinite(o.top) ? o.top! : 0, ...(o.strokes ?? []).map((s) => s.wall ?? 0));
-    const c = cleanOut(mesh, { wall: thickest, tape });
+    const bb = bounds(mesh.positions);
+    const cell = o.detail && o.detail !== 'normal' ? Math.min(1, Math.max(0.3, Math.max(...bb.size) / 360)) * DETAIL_SCALE[o.detail] : null;
+    const c = cleanOut(mesh, { wall: thickest, tape, cell });
     mesh = c.mesh;
     info.cleaned = c.info.removed;
   }
@@ -411,6 +421,7 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
     thinnest,
     thickest,
     (v) => [inset[v * 3], inset[v * 3 + 1], inset[v * 3 + 2]],
+    { scale: DETAIL_SCALE[o.detail ?? 'normal'], smooth: o.smooth ?? 0 },
   );
   info.solid = body.info.solid; // corners where the body stays solid
   void thinned;

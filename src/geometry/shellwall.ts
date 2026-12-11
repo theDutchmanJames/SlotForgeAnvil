@@ -24,7 +24,7 @@
 import { bounds } from './bounds.ts';
 import { nearestPoint, rayCasterFacing, rayCounter } from './rays.ts';
 import { closeOpenings } from './solid.ts';
-import { thicknessAt, type WallSpec } from './shell.ts';
+import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
 import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -48,13 +48,26 @@ export interface OpeningChoice {
   off?: boolean;
   depth?: OpeningDepth;
 }
+/** The stepped Hollow's fine-tuning: each left out is as it always was. */
+export interface SteppedTune {
+  /** How fine the grid is: faster and rougher, or slower and finer. */
+  detail?: HollowDetail;
+  /** The air does not pass a gap narrower than this (mm): narrower slots are filled. */
+  gap?: number;
+  /** The inside rounded off: its corners rounded to this many walls (0.5: half a wall). 0: the inside follows the outside. */
+  smooth?: number;
+  /** false: a closed floor stays (only the open underside is cut). */
+  floor?: boolean;
+}
 /** The stepped Hollow's settings (the Hollow step with method 'stepped'). */
-export interface SteppedHollowParams extends Partial<WallSpec> {
+export interface SteppedHollowParams extends Partial<WallSpec>, SteppedTune {
   method: 'stepped';
   wall: number;
   /** Per opening (by its key): left out, or its depth. */
   openings?: Record<string, OpeningChoice>;
 }
+/** The settings the preview (the outside and the openings) depends on. */
+type PreviewParams = { wall: number; openings?: Record<string, OpeningChoice>; detail?: HollowDetail; gap?: number; floor?: boolean };
 
 interface DepthMap {
   d: Vec3;
@@ -623,7 +636,7 @@ function depthOf(o: Opening, depth: OpeningDepth, wall: number, box: Box): numbe
   return o.rim + wall + 1;
 }
 // An opening placed for a wall and a choice: how deep its block goes.
-function place(o: Opening, choice: OpeningChoice | null, wall: number, box: Box): Placed {
+function place(o: Opening, choice: OpeningChoice | null, wall: number, box: Box, floor = true): Placed {
   if (o.kind !== 'underside') {
     const depth = choice?.depth ?? defaultDepth(o.kind)!;
     return { ...o, depth, deep: depthOf(o, depth, wall, box) };
@@ -664,7 +677,7 @@ function place(o: Opening, choice: OpeningChoice | null, wall: number, box: Box)
   const floorAt = new Float32Array(W * H).fill(Infinity),
     fq: number[] = [];
   for (let p = 0; p < W * H; p++)
-    if (!o.mask[p] && !(D[p] < D0 + floorBand && Math.abs(o.map.N[p * 3 + 2]) > 0.85)) {
+    if (!o.mask[p] && !(floor && D[p] < D0 + floorBand && Math.abs(o.map.N[p * 3 + 2]) > 0.85)) {
       floorAt[p] = 0;
       fq.push(p);
     }
@@ -723,14 +736,14 @@ interface Outside {
   outer: Uint8Array;
   grid: Grid;
 }
-const GAP = 1.2; // the air does not pass a gap narrower than this (mm)
+const GAP = 1.2; // the air does not pass a gap narrower than this (mm), unless set
 
-function findOutside(mesh: Mesh, openings: Placed[], h: number): Outside {
+function findOutside(mesh: Mesh, openings: Placed[], h: number, gap?: number): Outside {
   const P = mesh.positions,
     I = mesh.indices,
     F = I.length / 3;
   const b = bounds(P);
-  const r = Math.max(1, Math.round(GAP / 2 / h));
+  const r = Math.max(1, Math.round((gap ?? GAP) / 2 / h));
   // Room round the car: more than the surface is thickened by, so the air always gets all round.
   const pad = 2 * r + 6;
   const o = b.min.map((v) => v - pad * h) as Vec3;
@@ -1195,6 +1208,8 @@ export interface SteppedHollowInfo {
   skinKept: number;
   /** Loose bits dropped. */
   loose: number;
+  /** A narrowest gap under the usual let the air into the car (through a seam wider than it): much of the old inside was taken for the outside. */
+  leaked?: boolean;
 }
 
 // The work that does not depend on the user's choices, kept for the last body seen.
@@ -1207,25 +1222,27 @@ function openingsOf(mesh: Mesh): Opening[] {
 // The grid's cell: fine enough for the wall (a fifth of it), but never more
 // than about 14 million cells in all, so a big car fits in memory.
 const MAX_CELLS = 14e6;
-function cellFor(mesh: Mesh, wall: number) {
+// Detail: Fast takes a coarser grid, Fine a finer one (and room for more cells).
+function cellFor(mesh: Mesh, wall: number, detail: HollowDetail = 'normal') {
   const b = bounds(mesh.positions);
-  const fine = Math.min(Math.max(...b.size) / 500, Math.max(wall, 0.4) / 5);
+  const fine = Math.min(Math.max(...b.size) / 500, Math.max(wall, 0.4) / 5) * DETAIL_SCALE[detail];
   const room = (h: number) => (b.size[0] + 8 * h) * (b.size[1] + 8 * h) * (b.size[2] + 8 * h);
-  return Math.max(fine, Math.cbrt(room(fine) / MAX_CELLS));
+  return Math.max(fine, Math.cbrt(room(fine) / (MAX_CELLS * (detail === 'fine' ? 1.5 : 1))));
 }
-function outsideOf(mesh: Mesh, params: { wall: number; openings?: Record<string, OpeningChoice> }) {
+function outsideOf(mesh: Mesh, params: PreviewParams) {
   const box = bounds(mesh.positions);
   // Every opening is sealed for the air (one left out too, so the air cannot
   // get in through it); only those not left out are cut.
   const sealed: Placed[] = [];
   for (const o of openingsOf(mesh)) {
     if (o.dropped) continue;
-    sealed.push(place(o, params.openings?.[o.key] ?? null, params.wall, box));
+    sealed.push(place(o, params.openings?.[o.key] ?? null, params.wall, box, params.floor !== false));
   }
   const placed = sealed.filter((o) => !params.openings?.[o.key]?.off);
-  const key = JSON.stringify([params.wall, sealed.map((o) => [o.key, o.depth])]);
-  if (memoOutside?.mesh !== mesh || memoOutside.key !== key) memoOutside = { mesh, key, outside: findOutside(mesh, sealed, cellFor(mesh, params.wall)), placed: sealed };
-  return { outside: memoOutside.outside, placed, leftOut: memoOutside.placed.filter((o) => params.openings?.[o.key]?.off) };
+  const key = JSON.stringify([params.wall, params.detail ?? 'normal', params.gap ?? GAP, sealed.map((o) => [o.key, o.depth])]);
+  if (memoOutside?.mesh !== mesh || memoOutside.key !== key)
+    memoOutside = { mesh, key, outside: findOutside(mesh, sealed, cellFor(mesh, params.wall, params.detail), params.gap), placed: sealed };
+  return { outside: memoOutside.outside, placed, sealed: memoOutside.placed, leftOut: memoOutside.placed.filter((o) => params.openings?.[o.key]?.off) };
 }
 
 /** The stepped Hollow (the Hollow step with method 'stepped'). */
@@ -1233,7 +1250,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
   const t = params.wall;
   if (!(t > 0)) throw Error('Enter a wall thickness above 0.');
   const w = solids();
-  const { outside, placed, leftOut: offs } = outsideOf(mesh, params);
+  const { outside, placed, sealed, leftOut: offs } = outsideOf(mesh, params);
   const P = mesh.positions,
     I = mesh.indices,
     F = I.length / 3;
@@ -1334,6 +1351,30 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
       return thicknessAt([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], spec, zmin, zmax);
     };
     for (let g = 0; g < N; g++) field[g] = air[g] ? -3 : Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h));
+    // Smooth inside: the cavity rounded off (what a ball of the set size
+    // cannot reach stays wall), then softened a little. It only ever takes
+    // less out: the wall never comes out thinner, only thicker in corners.
+    const rv = ((params.smooth ?? 0) * t) / h;
+    if (rv > 0.5) {
+      const toWall = distanceTo((g) => field[g] <= 0, n);
+      const toCore = distanceTo((g) => toWall[g] > rv, n);
+      const round = new Float32Array(N);
+      for (let g = 0; g < N; g++) round[g] = Math.max(-3, Math.min(3, rv - toCore[g]));
+      const tmp = new Float32Array(N);
+      for (let pass = 0; pass < 2; pass++)
+        for (const [st, len] of [
+          [1, nx],
+          [nx, ny],
+          [sxy, nz],
+        ]) {
+          for (let g = 0; g < N; g++) {
+            const at = Math.floor(g / st) % len;
+            tmp[g] = ((at > 0 ? round[g - st] : round[g]) + round[g] * 2 + (at < len - 1 ? round[g + st] : round[g])) / 4;
+          }
+          round.set(tmp);
+        }
+      for (let g = 0; g < N; g++) field[g] = Math.min(field[g], round[g]);
+    }
     let cavity: Manifold;
     try {
       cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));
@@ -1365,7 +1406,20 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     for (const q of placed) kinds[q.kind] = (kinds[q.kind] ?? 0) + 1;
     let removed = 0;
     for (let f = 0; f < F; f++) if (!outside.outer[f]) removed++;
-    return { ...out, info: { method: 'stepped', openings: kinds, leftOut: offs.length, removed, ...info, loose: parts.length - kept.length } };
+    // A gap narrower than usual: did the air get into the car? Its inside is
+    // then much smaller than with the usual gap.
+    let leaked = false;
+    if (params.gap != null && params.gap < GAP) {
+      const ref = findOutside(mesh, sealed, h);
+      let mine = 0,
+        theirs = 0;
+      for (let g = 0; g < N; g++) {
+        if (!air[g]) mine++;
+        if (!ref.grid.air[g]) theirs++;
+      }
+      leaked = mine < theirs * 0.85;
+    }
+    return { ...out, info: { method: 'stepped', openings: kinds, leftOut: offs.length, removed, ...info, loose: parts.length - kept.length, ...(leaked ? { leaked } : {}) } };
   } finally {
     for (const x of live) x.delete();
   }
@@ -1464,7 +1518,7 @@ export interface SteppedHollowPreview {
   kept: number;
   removed: number;
 }
-export function steppedHollowPreview(mesh: Mesh, params: { wall: number; openings?: Record<string, OpeningChoice> }): SteppedHollowPreview {
+export function steppedHollowPreview(mesh: Mesh, params: PreviewParams): SteppedHollowPreview {
   const box = bounds(mesh.positions);
   const list: OpeningPreview[] = [];
   for (const o of openingsOf(mesh)) {
@@ -1472,7 +1526,7 @@ export function steppedHollowPreview(mesh: Mesh, params: { wall: number; opening
     const blocks: OpeningPreview['blocks'] = {};
     const depths: (OpeningDepth | null)[] = o.kind === 'underside' ? [null] : o.kind === 'arch' || o.kind === 'side window' ? ['centre', 'across', 'wall'] : ['wall', 'centre', 'across'];
     for (const depth of depths) {
-      const q = place(o, depth ? { depth } : null, params.wall, box);
+      const q = place(o, depth ? { depth } : null, params.wall, box, params.floor !== false);
       // Drawn from the opening's mouth (the near part of the rim round it), not from out in front of the car.
       const pieces = cutOutlines(q).map(({ deep, cs }) => {
         const s = prism(q, cs, deep, Math.min(mouthOf(q), deep - 0.5));

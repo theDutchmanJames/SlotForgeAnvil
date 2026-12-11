@@ -120,8 +120,8 @@ import type { MountsParams, MountTab } from './geometry/mounts.ts';
 import type { ArrayMesh, PostSpot, PostsParams, PostType } from './geometry/posts.ts';
 import type { ChassisPart } from './geometry/chassisparts.ts';
 import type { HammerBlow, HammerOptions, Dolly } from './geometry/hammer.ts';
-import type { FloorParams, HollowParams, WallStroke } from './geometry/shell.ts';
-import type { OpeningChoice, OpeningDepth, SteppedHollowInfo, SteppedHollowParams, SteppedHollowPreview } from './geometry/shellwall.ts';
+import type { FloorParams, HollowDetail, HollowParams, WallStroke } from './geometry/shell.ts';
+import type { OpeningChoice, OpeningDepth, SteppedHollowInfo, SteppedHollowParams, SteppedHollowPreview, SteppedTune } from './geometry/shellwall.ts';
 import type { AddPartParams, PartPlace, SmoothParams, SmoothStroke } from './geometry/finish.ts';
 import type { TapeSpot } from './geometry/tape.ts';
 import type { GuideCutParams, StretchParams } from './geometry/arches.ts';
@@ -417,7 +417,7 @@ interface WinUi {
   smooth?: number[] | null;
 }
 type FixOpts = Record<string, unknown>;
-type HollowUi = { for: string | null; wall: number; lighten: boolean; top: number; clean: boolean };
+type HollowUi = { for: string | null; wall: number; lighten: boolean; top: number; clean: boolean; detail: HollowDetail; smooth: number };
 /** The stepped Hollow's panel: which of its four steps is open, the wall, the choices per opening, and the preview. */
 type SteppedUi = {
   for: string | null;
@@ -429,6 +429,8 @@ type SteppedUi = {
   key: string | null;
   busy: boolean;
   error: string | null;
+  /** Fine-tuning (each left out: as usual). */
+  tune: SteppedTune;
   /** The classic Hollow instead (for a new step). */
   classic?: boolean;
 };
@@ -2208,10 +2210,10 @@ function hollowOptions() {
   const d = PRINT_WALLS[p.process];
   const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow') as Step<HollowParams & { wall: number }> | undefined;
   if (editing && ui.hollow?.for !== editing.id) {
-    ui.hollow = { for: editing.id, wall: editing.params.wall, lighten: Number.isFinite(editing.params.top), top: editing.params.top ?? d.top, clean: !!editing.params.clean };
+    ui.hollow = { for: editing.id, wall: editing.params.wall, lighten: Number.isFinite(editing.params.top), top: editing.params.top ?? d.top, clean: !!editing.params.clean, detail: editing.params.detail ?? 'normal', smooth: editing.params.smooth ?? 0 };
   } else if (!editing && (!ui.hollow || ui.hollow.for)) {
     // New: cleaned out (an empty shell); steps saved before keep how they built.
-    ui.hollow = { for: null, wall: snapWall(d.wall), lighten: false, top: snapWall(d.top), clean: true };
+    ui.hollow = { for: null, wall: snapWall(d.wall), lighten: false, top: snapWall(d.top), clean: true, detail: 'normal', smooth: 0 };
   }
   return ui.hollow!;
 }
@@ -2237,6 +2239,7 @@ function panelHollowClassic(editing?: Step) {
     <label class="chk"><input type="checkbox" data-act="clean-toggle" ${o.clean ? 'checked' : ''}>Clean out the inside</label>`, { open: true })}
     ${S('top', 'Lighten the top', o.lighten ? `${fmtLen(o.top, u)} at the roof` : 'off', o.lighten ? `<div class="f">Wall at the roof<div class="row">${numField('hollow-top', round(toUnits(o.top, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.top)}</span></div>
       <div class="hint">The wall thins evenly from the sills (${fmtLen(o.wall, u)}) up to the roof. Less weight up high.</div></div>` : '', { sw: { on: o.lighten, act: 'top-toggle' } })}
+    ${classicTune(o)}
     <div class="row"><button class="btn primary sm" data-act="hollow-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint"><b>Clean out the inside.</b> Everything that is not the outside goes: seats, a dashboard, an old inner wall, closed wheel arches, a floor. The car is shrunk by the wall and all inside it, and straight below it, is cut away, so you get an empty shell, open underneath.</div>', check?.kind === 'shell' || !check ? '<div class="hint">If the model is already hollow, its old inside wall is replaced by the new one.</div>' : '')}`;
 }
@@ -2265,8 +2268,8 @@ function steppedOptions(): SteppedUi {
   const editing = steppedEditing();
   const d = PRINT_WALLS[printOf().process];
   if (editing && ui.stepped?.for !== editing.id)
-    ui.stepped = { for: editing.id, stage: 'check', wall: editing.params.wall, choices: { ...(editing.params.openings ?? {}) }, showGoes: true, preview: null, key: null, busy: false, error: null };
-  else if (!editing && (!ui.stepped || ui.stepped.for)) ui.stepped = { for: null, stage: 'outside', wall: snapWall(d.wall), choices: {}, showGoes: true, preview: null, key: null, busy: false, error: null };
+    ui.stepped = { for: editing.id, stage: 'check', wall: editing.params.wall, choices: { ...(editing.params.openings ?? {}) }, showGoes: true, preview: null, key: null, busy: false, error: null, tune: tuneOf(editing.params) };
+  else if (!editing && (!ui.stepped || ui.stepped.for)) ui.stepped = { for: null, stage: 'outside', wall: snapWall(d.wall), choices: {}, showGoes: true, preview: null, key: null, busy: false, error: null, tune: {}, classic: ui.stepped?.classic };
   return ui.stepped!;
 }
 // The steps before the Hollow step: what it works on.
@@ -2275,7 +2278,7 @@ function stepsBeforeHollow() {
   const at = editing ? project!.steps.findIndex((x) => x.id === editing.id) : project!.steps.length;
   return project!.steps.slice(0, at);
 }
-const steppedKey = (o: SteppedUi) => JSON.stringify([buildToken, o.for, o.wall, o.choices]);
+const steppedKey = (o: SteppedUi) => JSON.stringify([buildToken, o.for, o.wall, o.choices, o.tune.detail, o.tune.gap, o.tune.floor]);
 async function findSteppedNow() {
   const o = steppedOptions();
   o.busy = true;
@@ -2283,7 +2286,7 @@ async function findSteppedNow() {
   renderPanel();
   const key = steppedKey(o);
   try {
-    o.preview = await call('hollowPreview', { steps: stepsBeforeHollow(), wall: o.wall, openings: o.choices });
+    o.preview = await call('hollowPreview', { steps: stepsBeforeHollow(), wall: o.wall, openings: o.choices, detail: o.tune.detail, gap: o.tune.gap, floor: o.tune.floor });
     o.key = key;
   } catch (e) {
     o.error = (e as Error).message;
@@ -2291,6 +2294,66 @@ async function findSteppedNow() {
   }
   o.busy = false;
   renderPanel();
+}
+
+// ---- Fine-tune: the settings that depend on the body. Folded away; each
+// left at its usual value builds as Hollow always has.
+const GAP_USUAL = 1.2;
+const DETAIL_NAMES: [HollowDetail, string, string][] = [
+  ['fast', 'Fast', 'A coarser grid: quicker, for a first try'],
+  ['normal', 'Normal', 'The usual grid'],
+  ['fine', 'Fine', 'A finer grid: thin parts (pillars, mirrors, a spoiler) come out truer. Takes longer'],
+];
+const detailSeg = (act: string, on: HollowDetail) => `<span class="seg">${DETAIL_NAMES.map(([v, name, tip]) => `<button data-act="${act}" data-v="${v}" class="${on === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>`;
+function tuneOf(p: SteppedTune): SteppedTune {
+  const t: SteppedTune = {};
+  if (p.detail && p.detail !== 'normal') t.detail = p.detail;
+  if (p.gap != null && p.gap !== GAP_USUAL) t.gap = p.gap;
+  if (p.smooth) t.smooth = p.smooth;
+  if (p.floor === false) t.floor = false;
+  return t;
+}
+const STEPPED_SMOOTH: [number, string, string][] = [
+  [0, 'Follows the outside', 'The wall is as thick as set everywhere'],
+  [0.5, 'Rounded', 'Inside corners rounded off (half a wall): easier to clean and print. The wall gets thicker in tight corners, never thinner'],
+  [1, 'More rounded', 'Inside corners rounded off by a whole wall'],
+];
+function steppedTune(o: SteppedUi) {
+  const u = project!.units,
+    t = o.tune;
+  const parts = [t.detail && DETAIL_NAMES.find((d) => d[0] === t.detail)![1], t.gap != null && `gap ${fmtLen(t.gap, u, 1)}`, t.smooth && STEPPED_SMOOTH.find((s) => s[0] === t.smooth)?.[1].toLowerCase(), t.floor === false && 'floor kept'].filter(Boolean);
+  return S('tune', 'Fine-tune', parts.length ? parts.join(' · ') : 'as usual', `<div class="f">Detail${detailSeg('sh-detail', t.detail ?? 'normal')}</div>
+    <div class="f">Narrowest gap<div class="row">${numField('sh-gap', round(toUnits(t.gap ?? GAP_USUAL, u), 2), u, 'any', 'min="0.2"')}</div>
+      <div class="hint">A slot narrower than this (a door line, a grille, the gap under a wing) is filled by the wall; a wider one stays open, as part of the outside. Smaller for a finely detailed model, larger for a rough scan. Too small, and the air can get into the car through a seam in a thin model: Check then warns you.</div></div>
+    <div class="f">Inside<span class="seg">${STEPPED_SMOOTH.map(([v, name, tip]) => `<button data-act="sh-smooth" data-v="${v}" class="${(t.smooth ?? 0) === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>
+      <div class="hint">${STEPPED_SMOOTH.find((s) => s[0] === (t.smooth ?? 0))?.[2] ?? ''}.</div></div>
+    <label class="chk"><input type="checkbox" data-act="sh-floor" ${t.floor === false ? '' : 'checked'}>Cut out a closed floor</label>
+    ${t.floor === false ? '<div class="hint">The floor stays, so the inside is closed. For resin, drill a hole in it so the resin can drain.</div>' : ''}
+    ${parts.length ? '<div class="row"><button class="btn ghost sm" data-act="sh-tune-reset">Back to the usual settings</button></div>' : ''}`, { open: false });
+}
+const CLASSIC_SMOOTH: [number, string, string][] = [
+  [0, 'Follows the outside', 'Every corner of the inside a wall from the outside'],
+  [1, 'Smoothed', 'The fine detail of the outside (panel lines, badges) fades from the inside. The wall gets thicker there, never thinner'],
+  [2, 'Smoother', 'Smoothed more'],
+];
+// The fine-tuning a Hollow step was built with, for its line in the steps list.
+function tuneSummary(p: object, u: Units) {
+  const q = p as SteppedTune & { method?: string };
+  const stepped = q.method === 'stepped';
+  const bits = [
+    q.detail && q.detail !== 'normal' && `${q.detail} detail`,
+    stepped && q.gap != null && q.gap !== GAP_USUAL && `gap ${fmtLen(q.gap, u, 1)}`,
+    q.smooth && (stepped ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
+    stepped && q.floor === false && 'floor kept',
+  ].filter(Boolean);
+  return bits.length ? ` · ${bits.join(', ')}` : '';
+}
+function classicTune(o: HollowUi) {
+  const parts = [o.detail !== 'normal' && DETAIL_NAMES.find((d) => d[0] === o.detail)![1], o.smooth && CLASSIC_SMOOTH[o.smooth][1].toLowerCase()].filter(Boolean);
+  return S('tune', 'Fine-tune', parts.length ? parts.join(' · ') : 'as usual', `<div class="f">Detail${detailSeg('hl-detail', o.detail)}</div>
+    <div class="f">Inside<span class="seg">${CLASSIC_SMOOTH.map(([v, name, tip]) => `<button data-act="hl-smooth" data-v="${v}" class="${o.smooth === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>
+      <div class="hint">${CLASSIC_SMOOTH[o.smooth][2]}.</div></div>
+    ${parts.length ? '<div class="row"><button class="btn ghost sm" data-act="hl-tune-reset">Back to the usual settings</button></div>' : ''}`, { open: false });
 }
 
 // The two Hollows side by side: the stepped one (four steps, openings cut
@@ -2322,7 +2385,8 @@ function panelStepped(editing?: Step) {
       ${err}${!pv || stale ? findBtn(pv ? 'Look again' : 'Find the outside') : `<div class="kv"><div><span>Stays</span><b>${pv.kept.toLocaleString()}</b></div><div><span>Goes</span><b>${pv.removed.toLocaleString()}</b></div></div>
       <div class="hint">Grey stays: the outer skin. Orange goes (triangles).</div>
       <label class="chk"><input type="checkbox" data-act="sh-goes" ${o.showGoes ? 'checked' : ''}>Show what goes</label>
-      ${next('openings', 'Next: the openings')}`}`;
+      ${next('openings', 'Next: the openings')}`}
+      ${steppedTune(o)}`;
   } else if (o.stage === 'openings') {
     if (!pv || stale) body = `<div class="hint">Find the outside first: the openings are found with it.</div>${err}${findBtn('Find the openings')}`;
     else {
@@ -2350,6 +2414,7 @@ function panelStepped(editing?: Step) {
       <div class="f">Wall<div class="row">${numField('sh-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
       <div class="hint">The wall is built inwards from the outer skin, as thick as set: the inside follows the outside. Where the body is thinner than two walls (a spoiler, a mirror) it stays solid.</div>
+      ${steppedTune(o)}
       <div class="row"><button class="btn primary sm" data-act="sh-apply"${o.busy ? ' disabled' : ''}>${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
   } else {
     const step = steppedEditing();
@@ -2366,6 +2431,7 @@ function panelStepped(editing?: Step) {
       const clear = info.blockLeft === 0;
       body = `<div class="${clear ? 'note ok' : 'note warn'}">${clear ? 'Every opening is clear: nothing in any of them.' : `${info.blockLeft} spots in the openings still have material in them.`}</div>
         <div class="kv"><div><span>Outer skin as it was</span><b>${Math.round(info.skinKept * 100)}%</b></div><div><span>Old inside removed</span><b>${info.removed.toLocaleString()}</b></div><div><span>Loose bits dropped</span><b>${info.loose}</b></div></div>
+        ${info.leaked ? `<div class="note warn">The air got into the car through a seam wider than the narrowest gap (${fmtLen(step.params.gap ?? GAP_USUAL, u, 1)}), so much of the old inside was taken for the outside and the wall is thin there. Set Fine-tune › Narrowest gap back to ${fmtLen(GAP_USUAL, u, 1)}.</div>` : ''}
         <div class="hint">Cut: ${cut || 'nothing'}${info.leftOut ? `; ${info.leftOut} left out` : ''}. The outer skin that changed is at the edges of the openings, where the straight cut replaces the old faces.</div>
         <div class="row"><button class="btn sm" data-act="look" data-v="thickness">Show the wall thickness</button><button class="btn ghost sm" data-act="sh-stage" data-v="openings">Change the openings</button></div>`;
     }
@@ -5067,7 +5133,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   }
   if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'hollow')
-    return `wall ${fmtLen(p.wall, u)}${Number.isFinite(p.top) ? `, roof ${fmtLen(p.top, u)}` : ''}${p.strokes?.length ? `, ${p.strokes.length} painted` : ''}${p.clean ? ' · cleaned out' : ''}${info?.oldWall ? ` · old wall was ${fmtLen(info.oldWall, u)}` : ''}${info?.solid ? ' · thin parts kept solid' : ''}`;
+    return `wall ${fmtLen(p.wall, u)}${Number.isFinite(p.top) ? `, roof ${fmtLen(p.top, u)}` : ''}${p.strokes?.length ? `, ${p.strokes.length} painted` : ''}${p.clean ? ' · cleaned out' : ''}${tuneSummary(p, u)}${info?.oldWall ? ` · old wall was ${fmtLen(info.oldWall, u)}` : ''}${info?.solid ? ' · thin parts kept solid' : ''}`;
   if (step.type === 'hammer')
     return `${p.blows.length} blow${p.blows.length === 1 ? '' : 's'}${p.dollies?.length ? `, ${p.dollies.length} dolly spots` : ''}${info?.added ? ` · ${info.added.toLocaleString()} edges split` : ''}`;
   if (step.type === 'stretch')
@@ -6025,6 +6091,37 @@ const actions: Record<string, Action> = {
     o.key = steppedKey(o);
     renderPanel();
   },
+  'sh-detail'(v: string) {
+    const o = steppedOptions();
+    o.tune = tuneOf({ ...o.tune, detail: v as HollowDetail });
+    renderPanel();
+  },
+  'sh-smooth'(v: string) {
+    const o = steppedOptions();
+    o.tune = tuneOf({ ...o.tune, smooth: Number(v) });
+    renderPanel();
+  },
+  'sh-floor'() {
+    const o = steppedOptions();
+    o.tune = tuneOf({ ...o.tune, floor: o.tune.floor === false });
+    renderPanel();
+  },
+  'sh-tune-reset'() {
+    steppedOptions().tune = {};
+    renderPanel();
+  },
+  'hl-detail'(v: string) {
+    hollowOptions().detail = v as HollowDetail;
+    renderPanel();
+  },
+  'hl-smooth'(v: string) {
+    hollowOptions().smooth = Number(v);
+    renderPanel();
+  },
+  'hl-tune-reset'() {
+    Object.assign(hollowOptions(), { detail: 'normal', smooth: 0 });
+    renderPanel();
+  },
   'sh-classic'(v: string) {
     steppedOptions().classic = v === '1';
     renderPanel();
@@ -6033,7 +6130,7 @@ const actions: Record<string, Action> = {
     const o = steppedOptions();
     const editing = steppedEditing();
     const choices = Object.fromEntries(Object.entries(o.choices).filter(([, c]) => c.off || c.depth));
-    addOrUpdateStep('hollow', { method: 'stepped', wall: o.wall, ...(Object.keys(choices).length ? { openings: choices } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    addOrUpdateStep('hollow', { method: 'stepped', wall: o.wall, ...(Object.keys(choices).length ? { openings: choices } : {}), ...tuneOf(o.tune), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.stage = 'check';
     o.for = ui.editStep;
     if (!ui.look.thickness) actions.look('thickness');
@@ -6041,7 +6138,7 @@ const actions: Record<string, Action> = {
   'hollow-apply'() {
     const o = hollowOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
-    addOrUpdateStep('hollow', { wall: o.wall, top: o.lighten ? o.top : null, strokes: editing?.params.strokes ?? [], ...(o.clean ? { clean: true } : {}) });
+    addOrUpdateStep('hollow', { wall: o.wall, top: o.lighten ? o.top : null, strokes: editing?.params.strokes ?? [], ...(o.clean ? { clean: true } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), ...(o.smooth ? { smooth: o.smooth } : {}) });
     if (!ui.look.thickness) actions.look('thickness');
   },
   'chassis-new'() {
@@ -6987,6 +7084,12 @@ document.addEventListener('change', (e) => {
     return renderPanel();
   } else if (f === 'floor-blend') {
     if (v > 0) ui.floor!.blend = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'sh-gap') {
+    if (v > 0) {
+      const o = steppedOptions();
+      o.tune = tuneOf({ ...o.tune, gap: round(fromUnits(v, u), 2) });
+    }
     return renderPanel();
   } else if (f === 'sh-wall') {
     if (v > 0) steppedOptions().wall = snapWall(fromUnits(v, u));

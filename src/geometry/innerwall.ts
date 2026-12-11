@@ -99,7 +99,13 @@ function openLoops(indices: ArrayLike<number>, twins: ArrayLike<number>): number
  * wall at each point, and for each corner of an opening's edge the point
  * straight in from it by the wall (where the square cut meets the inside).
  */
-export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thickest: number, insetOf: (v: number) => Vec3): Mesh & { info: WallBodyInfo } {
+/** Fine-tuning: scale, the grid against its usual size (Fast and Fine); smooth, how much the inside is evened out (0 off, 1, 2). */
+export interface WallTune {
+  scale?: number;
+  smooth?: number;
+}
+
+export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thickest: number, insetOf: (v: number) => Vec3, tune: WallTune = {}): Mesh & { info: WallBodyInfo } {
   const S = outside.positions, ST = outside.indices;
   const V0 = S.length / 3;
   const b = bounds(S);
@@ -113,9 +119,11 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
   // 2. The hollow: inside the closed body, more than a wall from it.
   // The grid only finds where the hollow is (its surface is then put exactly
   // a wall in), so on a big model it need not be finer than a 250th of it.
-  let h = Math.min(Math.max(thinnest / 2.2, diag / 250), diag / 120);
+  const scale = tune.scale ?? 1;
+  let h = Math.min(Math.max(thinnest / 2.2, diag / 250), diag / 120) * scale;
+  const most = MAX_POINTS * (scale < 1 ? 1.5 : 1);
   const volume = b.size.reduce((a, s) => a * (s + 6 * h), 1);
-  if (volume / h ** 3 > MAX_POINTS) h = Math.cbrt(volume / MAX_POINTS);
+  if (volume / h ** 3 > most) h = Math.cbrt(volume / most);
   const grid = rebuildGrid(bounds(C), h);
   const [nx, ny] = grid.n;
   const space = insideVotes({ positions: C, indices: CT }, grid);
@@ -228,6 +236,42 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
     if (l < 1e-9) continue;
     if (d[0] * near.n[0] + d[1] * near.n[1] + d[2] * near.n[2] > 0) continue; // on the outer side (should not happen)
     for (let c = 0; c < 3; c++) HP[v * 3 + c] = near.at[c] + (d[c] / l) * t;
+  }
+  // Smooth inside: each corner of the inside moves part way to the middle of
+  // its neighbours, and one that comes nearer the outside than the wall is
+  // put back a wall away. The fine detail of the outside (panel lines, badges)
+  // fades from the inside; the wall never comes out thinner.
+  if (tune.smooth) {
+    const HI = hollow.indices;
+    const sum = new Float64Array(HV * 3), cnt = new Uint16Array(HV);
+    for (let pass = 0; pass < tune.smooth * 4; pass++) {
+      sum.fill(0);
+      cnt.fill(0);
+      for (let f = 0; f < HI.length; f += 3)
+        for (let k = 0; k < 3; k++) {
+          const a = HI[f + k], c2 = HI[f + ((k + 1) % 3)];
+          for (let c = 0; c < 3; c++) {
+            sum[a * 3 + c] += HP[c2 * 3 + c];
+            sum[c2 * 3 + c] += HP[a * 3 + c];
+          }
+          cnt[a]++;
+          cnt[c2]++;
+        }
+      for (let v = 0; v < HV; v++) {
+        if (!cnt[v]) continue;
+        const p = [0, 1, 2].map((c) => HP[v * 3 + c] * 0.5 + (sum[v * 3 + c] / cnt[v]) * 0.5);
+        const near = nearestClosed(p);
+        if (near) {
+          const t = wallAt(near.at);
+          const d = p.map((q, c) => q - near.at[c]);
+          const l = Math.hypot(...d);
+          const inward = d[0] * near.n[0] + d[1] * near.n[1] + d[2] * near.n[2] <= 0;
+          if (l > 1e-9 && inward && l < t) for (let c = 0; c < 3; c++) p[c] = near.at[c] + (d[c] / l) * t;
+          if (!inward) continue;
+        }
+        for (let c = 0; c < 3; c++) HP[v * 3 + c] = p[c];
+      }
+    }
   }
 
   // Behind a window (any opening but the underside) is also only what, seen
