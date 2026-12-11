@@ -137,12 +137,19 @@ export const LOOK = (() => {
   }
   return dirs;
 })();
+// As LOOK, all round (down too).
+const LOOK_ALL: Vec3[] = Array.from({ length: 96 }, (_, i) => {
+  const z = 1 - (2 * (i + 0.5)) / 96;
+  const r = Math.sqrt(1 - z * z);
+  const a = i * Math.PI * (3 - Math.sqrt(5));
+  return [r * Math.cos(a), r * Math.sin(a), z] as Vec3;
+});
 
-export function openAir(cast: RayCast, centre: readonly number[], normal: readonly number[], gap: number): number | null {
+export function openAir(cast: RayCast, centre: readonly number[], normal: readonly number[], gap: number, look: readonly Vec3[] = LOOK): number | null {
   const q = centre.map((x, k) => x + normal[k] * gap);
   let seen = 0,
     out = 0;
-  for (const d of LOOK) {
+  for (const d of look) {
     if (d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2] < 0.15) continue;
     seen++;
     if (cast(q, d) === Infinity) out++;
@@ -162,6 +169,7 @@ export function classifySkins(mesh: Mesh, cast: RayCast): Int8Array {
   const mid = b.min.map((v, k) => (v + b.max[k]) / 2);
   const half = b.size.map((s) => Math.max(s / 2, 1e-6));
   const reach = (p: readonly number[]) => Math.hypot(...p.map((x, k) => (x - mid[k]) / half[k]));
+  const thin = Math.max(...b.size) * 0.03;
   for (let f = 0; f < n; f += step) {
     const { centre, normal } = faceFrame(positions, indices, f);
     if (!normal) continue;
@@ -171,10 +179,19 @@ export function classifySkins(mesh: Mesh, cast: RayCast): Int8Array {
     else {
       // Closed in (the cabin, but also a wheel well or a vent): across the
       // wall, the side further out from the middle of the car is outside.
+      // Across a thin skin, the side clearly more in the open is outside: a
+      // nose below the car's middle height is further out on its inside.
       const back = normal.map((x) => -x);
       const d = cast(centre.map((x, k) => x + back[k] * gap), back);
       if (d === Infinity) label[f] = 1;
-      else label[f] = reach(centre) >= reach(centre.map((x, k) => x + back[k] * (d + gap))) ? 1 : 0;
+      else {
+        const across = centre.map((x, k) => x + back[k] * (d + gap));
+        // (Looking all round: the faces here may face down.)
+        const sF = d < thin ? openAir(cast, centre, normal, gap, LOOK_ALL) : null;
+        const sB = sF != null ? openAir(cast, across, back, gap, LOOK_ALL) : null;
+        if (sF != null && sB != null && Math.abs(sF - sB) > 0.3) label[f] = sF > sB ? 1 : 0;
+        else label[f] = reach(centre) >= reach(across) ? 1 : 0;
+      }
     }
     queue.push(f);
   }

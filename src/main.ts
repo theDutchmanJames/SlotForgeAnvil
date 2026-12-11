@@ -29,7 +29,7 @@ import { TEXT_FONTS, traceText } from './textoutline.ts';
 import { INTERIOR_DEFAULTS, interiorPieces } from './geometry/interior.ts';
 import { LED_SIZES, LIGHT_DEFAULTS } from './geometry/lights.ts';
 import { OPTIONAL_STEPS, variantFactor, variantSteps } from './variants.ts';
-import { fitReport, suggestChassis } from './geometry/chassis.ts';
+import { fitReport, frontRear, suggestChassis } from './geometry/chassis.ts';
 import { checkClearance, guideZone } from './geometry/clearance.ts';
 import { flareBlows } from './geometry/arches.ts';
 import { applyOrientAt, guessOrient, orientShift } from './geometry/engine.ts';
@@ -3108,7 +3108,7 @@ function panelChassis() {
     ${S('move', 'Move the chassis', `${fmtLen(front, u, 1)} behind the nose`, `<div class="hint">Moves the whole chassis under the body: axles, tyres, its STL, its parts and its post spots together.</div>
       ${nudgeRow('Front axle behind the nose', 'frontFromNose', front, 'Chassis forward', 'Chassis back')}
       ${nudgeRow('Body above the track', 'clearance', c.clearance, 'Body lower on the chassis', 'Body higher on the chassis')}
-      ${lookup('arches')?.arches.length ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
+      ${(() => { const a2 = lookup('arches'); return a2 && frontRear(a2)[0]; })() ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
     ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
         ? `<div class="hint">${esc(c.stl!.fileName)} · shown in the ghost.${c.stl!.origin === 'axle' ? ' Made for this body: it is already lined up with its axles.' : ''}</div>${frameStatus()}${c.frame ? `<div class="f">Guide holder<div class="hint" style="margin:0">Move it and the chassis is built again round it, as in Frame.</div></div>${nudgeRow('Guide ahead of the front axle', 'guideAhead', c.guideAhead, 'Guide back', 'Guide forward')}` : ''}
@@ -3234,7 +3234,7 @@ function renderFitBar(show: boolean) {
     const wide = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-wide`));
     const tall = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-tall`));
     if (wide)
-      html = `<div><b>The ${wide} tyres stick out ${fmtLen(r[wide].stickOut, u)} on each side.</b><br><span class="muted">Body ${fmtLen((a.arches[wide === 'front' ? 0 : 1]?.halfWidth ?? 0) * 2, u)} wide there · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
+      html = `<div><b>The ${wide} tyres stick out ${fmtLen(r[wide].stickOut, u)} on each side.</b><br><span class="muted">Body ${fmtLen((frontRear(a)[wide === 'front' ? 0 : 1]?.halfWidth ?? 0) * 2, u)} wide there · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-in" data-v="${wide}">Move tyres in ${fmtLen(r[wide].stickOut + 0.1, u, 1)}</button><button class="btn ghost sm" data-act="widen-fit">Widen the body</button></div>`;
     else if (tall)
       html = `<div><b>The ${tall} tyres reach into the top of the arch.</b></div>
@@ -6241,8 +6241,9 @@ const actions: Record<string, Action> = {
   },
   'fit-front'() {
     const a = lookup('arches');
-    if (!a?.arches.length) return;
-    commit(() => (project!.chassis = { ...project!.chassis!, frontX: round(a.arches[0].x, 2) }), false);
+    const f = a && frontRear(a)[0];
+    if (!f) return;
+    commit(() => (project!.chassis = { ...project!.chassis!, frontX: round(f.x, 2) }), false);
   },
   'fit-in'(v: 'front' | 'rear') {
     commit(() => {
@@ -6254,7 +6255,8 @@ const actions: Record<string, Action> = {
   'fit-small'(v: 'front' | 'rear') {
     commit(() => {
       const a = lookup('arches')!;
-      const arch = a.arches[v === 'front' ? 0 : 1];
+      const arch = frontRear(a)[v === 'front' ? 0 : 1];
+      if (!arch) return;
       const ground = a.bounds.min[2] - project!.chassis!.clearance;
       const t = project!.chassis![v];
       project!.chassis = { ...project!.chassis!, [v]: { ...t, diameter: round(arch.top - ground - 0.4, 1) } };
@@ -6320,7 +6322,8 @@ const actions: Record<string, Action> = {
   },
   'ch-to-arch'() {
     const a = lookup('arches');
-    if (a?.arches.length) moveChassis((c) => (c.frontX = round(a.arches[0]!.x, 2)));
+    const f = a && frontRear(a)[0];
+    if (f) moveChassis((c) => (c.frontX = round(f.x, 2)));
   },
   'stl-flip'() {
     moveChassis((c) => (c.stl = { ...c.stl!, flip: !c.stl!.flip }));
@@ -6511,7 +6514,7 @@ const actions: Record<string, Action> = {
     const blows: HammerBlow[] = [];
     for (const k of (['front', 'rear'] as const).filter((k) => o[k])) {
       const c = archCircle(k, o.gap);
-      const side = a.arches[k === 'front' ? 0 : 1]?.halfWidth ?? result!.stats.bounds.size[1] / 2;
+      const side = frontRear(a)[k === 'front' ? 0 : 1]?.halfWidth ?? result!.stats.bounds.size[1] / 2;
       blows.push(...flareBlows({ ...c, side, amount: o.flare, head: o.head }));
     }
     if (blows.length) addBlows(blows, []);
@@ -7389,7 +7392,7 @@ function useChassis(data: Chassis, stlBytes: Uint8Array | ArrayBuffer | null, st
     // otherwise keep the axles where the arches are.
     const a = lookups.arches.token === buildToken ? lookups.arches.value : null;
     if (placement) c.frontX = round(result!.stats.bounds.min[0] + placement.frontFromNose, 3);
-    else if (a?.arches.length) c.frontX = round(a.arches[0]!.x, 2);
+    else if (a && frontRear(a)[0]) c.frontX = round(frontRear(a)[0]!.x, 2);
     if (stlBytes) {
       const origin = data.stl?.origin === 'axle' ? { origin: 'axle' as const } : {};
       c.stl = { fileName: stlName ?? data.stl?.fileName ?? 'chassis.stl', flip: !!data.stl?.flip, along: data.stl?.along ?? 0, height: data.stl?.height ?? stlHeight({ fileName: '', ...origin }), ...origin };

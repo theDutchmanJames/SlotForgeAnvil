@@ -10,12 +10,14 @@ const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/g
 const { rayCasterFacing }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
 
 let body: Mesh;
+let wasmForTest: any = null;
 
 before(async () => {
   const Module = (await import('manifold-3d')).default;
   const wasm = await Module();
   wasm.setup();
   setSolidLibrary(wasm);
+  wasmForTest = wasm;
   // 60 long, 30 wide, 20 high, a 1 mm wall, open underneath; a window 16 × 6 through both sides.
   const cube = (x: number, y: number, z: number, at: Vec3) => wasm.Manifold.cube([x, y, z]).translate(at);
   const shell = cube(60, 30, 20, [-30, -15, 0]).subtract(cube(58, 28, 20, [-29, -14, -1])).subtract(cube(16, 40, 6, [-8, -20, 11]));
@@ -58,4 +60,41 @@ test('the clay finds the outside: the wall is carved inwards, the outside stays,
   const up = along(r, [20, 0, -5], [0, 0, 1]);
   assert.ok(up[0] > 20 && up[0] < 23.5, `first met at ${up[0]}`);
   assert.equal(r.info.method, 'clay');
+});
+
+test('a thin shell with a low nose open at the front: its inside is the inside, and the wall is built behind the nose', () => {
+  // A cabin 20 high, open underneath, and in front of it a nose only 8 high
+  // (below the car's middle height) with a floor and an intake at its front;
+  // all of it a 0.6 mm shell, as a model made for printing as it is.
+  const { applyClayHollow: clay } = require('../src/geometry/clay.ts');
+  const { classifySkins }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const cube = (x: number, y: number, z: number, at: Vec3) => wasmForTest.Manifold.cube([x, y, z]).translate(at);
+  const t = 0.6;
+  const outer = cube(40, 30, 20, [-10, -15, 0]).add(cube(32, 16, 8, [-40, -8, 0]));
+  const hollow = cube(40 - 2 * t, 30 - 2 * t, 20, [-10 + t, -15 + t, -1])
+    .add(cube(32, 16 - 2 * t, 8 - 2 * t, [-40 + t, -8 + t, t]))
+    .add(cube(4, 8, 4, [-42, -4, 2]));
+  const raw = outer.subtract(hollow).getMesh();
+  const positions = new Float32Array(raw.numVert * 3);
+  for (let i = 0; i < raw.numVert; i++) positions.set(raw.vertProperties.subarray(i * raw.numProp, i * raw.numProp + 3), i * 3);
+  const shell: Mesh = { positions, indices: new Uint32Array(raw.triVerts) };
+  // The faces of the nose's top: the outer one (facing up) outside, the inner one (facing down) inside.
+  const label = classifySkins(shell, rayCaster(shell.positions, shell.indices));
+  const P = shell.positions,
+    I = shell.indices;
+  let up = 0,
+    down = 0;
+  for (let f = 0; f < I.length / 3; f++) {
+    const c = [0, 1, 2].map((k) => (P[I[f * 3] * 3 + k] + P[I[f * 3 + 1] * 3 + k] + P[I[f * 3 + 2] * 3 + k]) / 3);
+    if (c[0] > -35 && c[0] < -15 && Math.abs(c[1]) < 6) {
+      if (Math.abs(c[2] - 8) < 1e-3) (assert.equal(label[f], 1, 'nose top, outside'), up++);
+      if (Math.abs(c[2] - (8 - t)) < 1e-3) (assert.equal(label[f], 0, 'nose top, inside'), down++);
+    }
+  }
+  assert.ok(up && down, `faces checked: ${up} up, ${down} down`);
+  // And the Clay Hollow builds the 1.5 mm wall under the nose's top.
+  const r = clay(shell, { method: 'clay', wall: 1.5 });
+  const top = along(r, [-25, 0, 30], [0, 0, -1]);
+  assert.ok(top[1] - top[0] > 1.35 && top[1] - top[0] < 1.65, `nose top wall ${top[1] - top[0]}`);
 });

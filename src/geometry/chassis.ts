@@ -85,6 +85,8 @@ export interface Arch {
   top: number;
   /** Half the body's width there. */
   halfWidth: number;
+  /** An open wheel: the axle passes through a slot under the body, and the tyre sits outside it. */
+  open?: boolean;
 }
 /** The arches found on a body (front first) and the body's bounds. */
 export interface Arches {
@@ -134,42 +136,98 @@ export function findArches(mesh: { positions: ArrayLike<number> }): Arches {
       start = -1;
     }
   }
+  const archOf = ([s, e]: [number, number], r: ArrayLike<number>) => {
+    const x0 = b.min[0] + (s / bins) * L, x1 = b.min[0] + ((e + 1) / bins) * L;
+    let top = 0;
+    for (let k = s; k <= e; k++) top = Math.max(top, r[k]);
+    return { x: (x0 + x1) / 2, width: x1 - x0, top: z0 + top } as Arch;
+  };
+  // A pair is believable with its axles 35-85% of the car's length apart.
+  const likely = (a: Arch[]) => a.length === 2 && a[1].x - a[0].x > L * 0.35 && a[1].x - a[0].x < L * 0.85;
   // The two widest openings that are not the very ends of the car.
   const inner = runs.filter(([s, e]) => s > 0 && e < bins - 1);
   inner.sort((x, y) => y[1] - y[0] - (x[1] - x[0]));
-  const arches = inner
+  let arches = inner
     .slice(0, 2)
-    .map(([s, e]) => {
-      const x0 = b.min[0] + (s / bins) * L, x1 = b.min[0] + ((e + 1) / bins) * L;
-      let top = 0;
-      for (let k = s; k <= e; k++) top = Math.max(top, rise[k]);
-      return { x: (x0 + x1) / 2, width: x1 - x0, top: z0 + top } as Arch;
-    })
+    .map((r) => archOf(r, rise))
     .sort((a, b2) => a.x - b2.x);
-  // Body width at each arch (outside of the bodywork there).
-  for (const a of arches) {
+  if (!likely(arches)) {
+    // Not two arches in the sides: look for slots right across the underside,
+    // where nothing of the body is low down at all. That is where the axles of
+    // an open-wheeler pass, and where the arches are on a shell open underneath.
+    const lowAll = new Float64Array(bins).fill(Infinity);
+    for (let i = 0; i < p.length; i += 3) {
+      const k = Math.min(bins - 1, Math.floor(((p[i] - b.min[0]) / L) * bins));
+      if (p[i + 2] < lowAll[k]) lowAll[k] = p[i + 2];
+    }
+    const lift = Array.from(lowAll, (z) => (Number.isFinite(z) ? z - z0 : 0));
+    const slots: [number, number][] = [];
+    let s0 = -1;
+    for (let k = 0; k <= bins; k++) {
+      const open = k < bins && lift[k] > H * 0.2;
+      if (open && s0 < 0) s0 = k;
+      if (!open && s0 >= 0) {
+        if (k - s0 >= bins * 0.01 && s0 > 0 && k < bins) slots.push([s0, k - 1]);
+        s0 = -1;
+      }
+    }
+    // The widest slot in each half of the car.
+    const widest = (keep: (x: number) => boolean) =>
+      slots
+        .map((r) => archOf(r, lift))
+        .filter((a) => keep(a.x))
+        .sort((a, b2) => b2.width - a.width)[0];
+    const mid = b.min[0] + L / 2;
+    const pair = [widest((x) => x < mid), widest((x) => x >= mid)].filter(Boolean) as Arch[];
+    if (likely(pair)) arches = pair;
+    else if (arches.length === 2) arches = [arches.reduce((a, b2) => (b2.width > a.width ? b2 : a))];
+  }
+  const halfIn = (x: number, reach: number) => {
     let w = 0;
-    for (let i = 0; i < p.length; i += 3) if (Math.abs(p[i] - a.x) < a.width * 0.6) w = Math.max(w, Math.abs(p[i + 1]));
-    a.halfWidth = w;
+    for (let i = 0; i < p.length; i += 3) if (Math.abs(p[i] - x) < reach) w = Math.max(w, Math.abs(p[i + 1]));
+    return w;
+  };
+  // Body width at each arch: the outside of the bodywork there. A body
+  // narrower there than a third of its length is an open-wheeler's (a car's
+  // track is wider than that): the tyre stands beside it, clear of the body
+  // as far as the tyre reaches either way.
+  for (const a of arches) {
+    a.halfWidth = halfIn(a.x, a.width * 0.6);
+    if (2 * a.halfWidth < L * 0.32) {
+      a.open = true;
+      a.halfWidth = halfIn(a.x, Math.max(a.width / 2, L * 0.08));
+    }
   }
   return { arches, bounds: b };
 }
 
+// The arches as front and rear: one found alone is the front or the rear by
+// which half of the car it is in.
+export function frontRear({ arches, bounds: b }: Arches): [Arch | undefined, Arch | undefined] {
+  if (arches.length !== 1) return [arches[0], arches[1]];
+  return arches[0].x < b.min[0] + b.size[0] / 2 ? [arches[0], undefined] : [undefined, arches[0]];
+}
+
 // A first guess at a chassis that fits this body.
-export function suggestChassis({ arches, bounds: b }: Arches): Chassis {
+export function suggestChassis(found: Arches): Chassis {
+  const b = found.bounds;
   const L = b.size[0], W = b.size[1];
-  const front = arches[0], rear = arches[1];
+  const [front, rear] = frontRear(found);
   const fx = front ? front.x : b.min[0] + L * 0.18;
   const rx = rear ? rear.x : b.min[0] + L * 0.78;
   const clearance = round(L * 0.006, 1);
   const ground = b.min[2] - clearance;
   // A tyre that fills the arch, with a small gap above it and in front and behind.
   const gap = Math.max(0.3, L * 0.006);
-  const tyre = (a: Arch | undefined) => (a ? round(Math.max(L * 0.06, Math.min(a.top - ground - gap, a.width - 2 * gap)), 1) : round(L * 0.13, 1));
+  // (An open wheel: no arch to fill, so a usual tyre, beside the body.)
+  const tyre = (a: Arch | undefined) => (a && !a.open ? round(Math.max(L * 0.06, Math.min(a.top - ground - gap, a.width - 2 * gap)), 1) : round(L * 0.13, 1));
   const width = (d: number) => round(d * 0.45, 1);
   const halfAt = (a: Arch | undefined) => (a ? a.halfWidth : W / 2);
+  // One axle of an open-wheeler not found: its tyres go beside the body too.
+  const openCar = !!(front?.open || rear?.open);
   const pair = (a: Arch | undefined): Wheels => {
     const d = tyre(a), w = width(d);
+    if (a?.open || (!a && openCar)) return { diameter: d, width: w, inOut: round(halfAt(a) + w / 2 + gap, 1) };
     return { diameter: d, width: w, inOut: round(halfAt(a) - w / 2 - L * 0.005, 1) };
   };
   return {
@@ -189,8 +247,10 @@ export function suggestChassis({ arches, bounds: b }: Arches): Chassis {
 const round = (v: number, d = 2) => Number(Number(v).toFixed(d));
 
 // How well do chassis and body fit? Distances in mm.
-export function fitReport(chassis: Pick<Chassis, 'frontX' | 'wheelbase' | 'clearance' | 'front' | 'rear'>, { arches, bounds: b }: Arches): FitReport {
+export function fitReport(chassis: Pick<Chassis, 'frontX' | 'wheelbase' | 'clearance' | 'front' | 'rear'>, found: Arches): FitReport {
+  const { arches, bounds: b } = found;
   const out = { problems: [] as string[] } as FitReport;
+  const ends = frontRear(found);
   if (arches.length === 2) {
     out.bodyWheelbase = arches[1].x - arches[0].x;
     out.wheelbaseOff = out.bodyWheelbase - chassis.wheelbase;
@@ -201,10 +261,12 @@ export function fitReport(chassis: Pick<Chassis, 'frontX' | 'wheelbase' | 'clear
   for (const [key, i] of [['front', 0], ['rear', 1]] as const) {
     const t = chassis[key];
     const outer = t.inOut + t.width / 2;
-    const a = arches[i];
+    const a = ends[i];
     const half = a ? a.halfWidth : b.size[1] / 2;
     const stickOut = outer - half;
     out[key] = { outer, stickOut, top: ground + t.diameter };
+    // An open wheel is meant to stand out beside the body, and has no arch over it.
+    if (a?.open) continue;
     if (stickOut > 0.05) out.problems.push(`${key}-wide`);
     if (a && ground + t.diameter > a.top - 0.3) out.problems.push(`${key}-tall`);
   }
