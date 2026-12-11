@@ -122,6 +122,7 @@ import type { ChassisPart } from './geometry/chassisparts.ts';
 import type { HammerBlow, HammerOptions, Dolly } from './geometry/hammer.ts';
 import type { FloorParams, HollowDetail, HollowParams, WallStroke } from './geometry/shell.ts';
 import type { OpeningChoice, OpeningDepth, SteppedHollowInfo, SteppedHollowParams, SteppedHollowPreview, SteppedTune } from './geometry/shellwall.ts';
+import type { ClayHollowInfo, ClayHollowParams } from './geometry/clay.ts';
 import type { AddPartParams, PartPlace, SmoothParams, SmoothStroke } from './geometry/finish.ts';
 import type { TapeSpot } from './geometry/tape.ts';
 import type { GuideCutParams, StretchParams } from './geometry/arches.ts';
@@ -417,6 +418,11 @@ interface WinUi {
   smooth?: number[] | null;
 }
 type FixOpts = Record<string, unknown>;
+type HollowKind = 'stepped' | 'clay' | 'classic';
+/** The Clay Hollow's usual clay size (mm across), as in clay.ts. */
+const CLAY_USUAL = 6;
+/** The Clay Hollow's panel: the wall, the clay's size, the detail. */
+type ClayUi = { for: string | null; wall: number; clay: number; detail: HollowDetail };
 type HollowUi = { for: string | null; wall: number; lighten: boolean; top: number; clean: boolean; detail: HollowDetail; smooth: number };
 /** The stepped Hollow's panel: which of its four steps is open, the wall, the choices per opening, and the preview. */
 type SteppedUi = {
@@ -431,8 +437,8 @@ type SteppedUi = {
   error: string | null;
   /** Fine-tuning (each left out: as usual). */
   tune: SteppedTune;
-  /** The classic Hollow instead (for a new step). */
-  classic?: boolean;
+  /** Which Hollow a new step uses: the stepped one (unless set), the clay one or the classic one. */
+  kind?: HollowKind;
 };
 type FloorUi = { mode: string; at: number | null; blend: number; editingId: string | null };
 type PaintUi = { dir: string; wall: number | null; radius: number | null };
@@ -506,6 +512,7 @@ interface Ui {
   floor?: FloorUi;
   hollow?: HollowUi | null;
   stepped?: SteppedUi | null;
+  clay?: ClayUi | null;
   paint?: PaintUi;
   hammerOpts?: HammerUi;
   stretch?: StretchUi;
@@ -2232,7 +2239,7 @@ function panelHollowClassic(editing?: Step) {
   const min = PRINT_WALLS[printOf().process].min;
   const check = lookups.check.token === buildToken ? lookups.check.value : null;
   const p = printOf();
-  return `${head(editing ? 'Change hollow step' : 'Hollow', 'Builds an even wall inwards from the outside. The outside does not move.')}${hollowKind(editing, true)}
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'Builds an even wall inwards from the outside. The outside does not move.')}${hollowKind(editing, 'classic')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
     ${S('wall', 'Wall', `${fmtLen(o.wall, u)}${o.clean ? ' · cleaned out' : ''}`, `<div class="f">Wall<div class="row">${numField('hollow-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
@@ -2269,7 +2276,7 @@ function steppedOptions(): SteppedUi {
   const d = PRINT_WALLS[printOf().process];
   if (editing && ui.stepped?.for !== editing.id)
     ui.stepped = { for: editing.id, stage: 'check', wall: editing.params.wall, choices: { ...(editing.params.openings ?? {}) }, showGoes: true, preview: null, key: null, busy: false, error: null, tune: tuneOf(editing.params) };
-  else if (!editing && (!ui.stepped || ui.stepped.for)) ui.stepped = { for: null, stage: 'outside', wall: snapWall(d.wall), choices: {}, showGoes: true, preview: null, key: null, busy: false, error: null, tune: {}, classic: ui.stepped?.classic };
+  else if (!editing && (!ui.stepped || ui.stepped.for)) ui.stepped = { for: null, stage: 'outside', wall: snapWall(d.wall), choices: {}, showGoes: true, preview: null, key: null, busy: false, error: null, tune: {}, kind: ui.stepped?.kind };
   return ui.stepped!;
 }
 // The steps before the Hollow step: what it works on.
@@ -2338,9 +2345,11 @@ const CLASSIC_SMOOTH: [number, string, string][] = [
 ];
 // The fine-tuning a Hollow step was built with, for its line in the steps list.
 function tuneSummary(p: object, u: Units) {
-  const q = p as SteppedTune & { method?: string };
+  const q = p as SteppedTune & { method?: string; clay?: number };
   const stepped = q.method === 'stepped';
   const bits = [
+    q.method === 'clay' && 'clay',
+    q.method === 'clay' && q.clay != null && q.clay !== CLAY_USUAL && `${fmtLen(q.clay, u, 1)} clay`,
     q.detail && q.detail !== 'normal' && `${q.detail} detail`,
     stepped && q.gap != null && q.gap !== GAP_USUAL && `gap ${fmtLen(q.gap, u, 1)}`,
     q.smooth && (stepped ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
@@ -2359,15 +2368,69 @@ function classicTune(o: HollowUi) {
 // The two Hollows side by side: the stepped one (four steps, openings cut
 // straight through) and the classic one (one step, an even wall). A step
 // keeps the one it was made with.
-function hollowKind(editing: Step | undefined, classic: boolean) {
-  if (editing) return `<div class="hint">Made with the ${classic ? 'classic' : 'stepped'} Hollow.</div>`;
-  return `<span class="seg sh-kind"><button data-act="sh-classic" data-v="0" class="${classic ? '' : 'on'}" title="Four steps: the outside, the openings, the wall, the check">Stepped</button><button data-act="sh-classic" data-v="1" class="${classic ? 'on' : ''}" title="One step: an even wall, with Clean out the inside and Lighten the top">Classic</button></span>`;
+const HOLLOW_KINDS: [HollowKind, string, string][] = [
+  ['stepped', 'Stepped', 'Four steps: the outside, the openings, the wall, the check'],
+  ['clay', 'Clay', 'One step: clay pressed on the outside finds it, and the wall is carved behind it. No openings to find: where the clay gets in, it is open'],
+  ['classic', 'Classic', 'One step: an even wall, with Clean out the inside and Lighten the top'],
+];
+function hollowKind(editing: Step | undefined, kind: HollowKind) {
+  if (editing) return `<div class="hint">Made with the ${kind} Hollow.</div>`;
+  return `<span class="seg sh-kind">${HOLLOW_KINDS.map(([v, name, tip]) => `<button data-act="sh-kind" data-v="${v}" class="${kind === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>`;
 }
+const methodOf = (s: Step): HollowKind => {
+  const m = (s.params as { method?: string }).method;
+  return m === 'stepped' || m === 'clay' ? m : 'classic';
+};
 
 function panelHollow(editing?: Step) {
-  if (editing && (editing.params as { method?: string }).method !== 'stepped') return panelHollowClassic(editing);
-  if (!editing && ui.stepped?.classic) return panelHollowClassic();
+  const kind = editing ? methodOf(editing) : (ui.stepped?.kind ?? 'stepped');
+  if (kind === 'classic') return panelHollowClassic(editing);
+  if (kind === 'clay') return panelClay(editing);
   return panelStepped(editing);
+}
+
+// ------------------------------------------------------------ the Clay Hollow
+
+function clayEditing() {
+  const s = project!.steps.find((x) => x.id === ui.editStep && x.type === 'hollow');
+  return s && methodOf(s) === 'clay' ? (s as unknown as Step<ClayHollowParams>) : undefined;
+}
+function clayOptions(): ClayUi {
+  const editing = clayEditing();
+  const d = PRINT_WALLS[printOf().process];
+  if (editing && ui.clay?.for !== editing.id) ui.clay = { for: editing.id, wall: editing.params.wall, clay: editing.params.clay ?? CLAY_USUAL, detail: editing.params.detail ?? 'normal' };
+  else if (!editing && (!ui.clay || ui.clay.for)) ui.clay = { for: null, wall: snapWall(d.wall), clay: CLAY_USUAL, detail: 'normal' };
+  return ui.clay!;
+}
+function panelClay(editing?: Step) {
+  const o = clayOptions(),
+    u = project!.units;
+  const min = PRINT_WALLS[printOf().process].min;
+  const p = printOf();
+  const step = clayEditing();
+  const rep = step && result!.results.find((r) => r.id === step.id);
+  const info = rep?.state === 'ok' ? (rep.info as ClayHollowInfo | undefined) : undefined;
+  const tuned = [o.detail !== 'normal' && DETAIL_NAMES.find((d) => d[0] === o.detail)![1], o.clay !== CLAY_USUAL && `clay ${fmtLen(o.clay, u, 1)}`].filter(Boolean);
+  const check = !step
+    ? ''
+    : rep?.state === 'error'
+      ? `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`
+      : !info
+        ? '<div class="hint">Building…</div>'
+        : `<div class="kv"><div><span>Outer skin (the clay touched)</span><b>${Math.round((info.outer / info.triangles) * 100)}%</b></div><div><span>Loose bits dropped</span><b>${info.loose}</b></div></div>
+          ${info.shell ? '<div class="hint">The model was already a thin shell: its old inner skin is the inside, and the new wall is built inwards from the outside.</div>' : ''}`;
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'Clay pressed on the outside finds it; the wall is carved behind it. The outside does not move.')}${hollowKind(editing, 'clay')}
+    ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
+    ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('clay-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
+      ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
+      <div class="hint">The wall is carved inwards from the outer skin, as thick as set. Where the clay gets in (a window, an arch, under the car) it is open; a gap narrower than the clay stays closed.</div>`, { open: true })}
+    ${S('tune', 'Fine-tune', tuned.length ? tuned.join(' · ') : 'as usual', `<div class="f">Detail${detailSeg('cl-detail', o.detail)}</div>
+      <div class="f">Clay size<div class="row">${numField('clay-size', round(toUnits(o.clay, u), 2), u, 'any', 'min="1"')}</div>
+        <div class="hint">How big the lump of clay is that presses on the outside: it gets into no gap narrower than this. Smaller follows the outside into grilles and vents (and into a small window); larger keeps out of them. Usually ${fmtLen(CLAY_USUAL, u, 0)}.</div></div>
+      ${tuned.length ? '<div class="row"><button class="btn ghost sm" data-act="cl-tune-reset">Back to the usual settings</button></div>' : ''}`, { open: false })}
+    ${check}
+    <div class="row"><button class="btn primary sm" data-act="clay-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint"><b>How it works.</b> The car stands on a table. A big slab of clay, too big for a window, is pressed on it from above and every side: it says which side of the skin is the outside. A small lump, the clay size across, presses into panel lines and grilles. All the clay touches is the outer skin; it stays exactly as it is. The wall is carved behind it, as thick as set, and everything else goes. There are no openings to find: where the clay gets in, it is open.</div>')}`;
 }
 
 function panelStepped(editing?: Step) {
@@ -2436,7 +2499,7 @@ function panelStepped(editing?: Step) {
         <div class="row"><button class="btn sm" data-act="look" data-v="thickness">Show the wall thickness</button><button class="btn ghost sm" data-act="sh-stage" data-v="openings">Change the openings</button></div>`;
     }
   }
-  return `${head(editing ? 'Change hollow step' : 'Hollow', 'A clean shell for a slot car, in four steps. The outside does not move.')}${hollowKind(editing, false)}
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'A clean shell for a slot car, in four steps. The outside does not move.')}${hollowKind(editing, 'stepped')}
     ${stages}${body}
     ${about('<div class="hint"><b>How it works.</b> 1 Anvil finds each opening by looking at the car from both true sides, the front, the rear, the top and from below. 2 With the openings closed, air fills the space round the car: what the air touches is the outside. 3 The wall: everything more than the wall in from the outside goes, and each opening is cut straight through. Nothing of the old inside is used. 4 Anvil checks that every opening is empty and that the outside is where it was.</div>')}`;
 }
@@ -2444,7 +2507,7 @@ function panelStepped(editing?: Step) {
 // The view while the stepped Hollow's panel is open: what goes (step 1), the blocks (step 2).
 let steppedShown: object | null = null;
 function drawStepped(on: boolean) {
-  const o = on && !ui.stepped?.classic ? ui.stepped : null;
+  const o = on && (ui.stepped?.kind ?? 'stepped') === 'stepped' ? ui.stepped : null;
   const pv = o?.preview && o.key === steppedKey(o) ? o.preview : null;
   const state = pv && (o!.stage === 'outside' || o!.stage === 'openings') ? `${o!.stage}:${o!.showGoes}:${JSON.stringify(o!.choices)}` : null;
   const sig = state ? { pv, state } : null;
@@ -6122,9 +6185,24 @@ const actions: Record<string, Action> = {
     Object.assign(hollowOptions(), { detail: 'normal', smooth: 0 });
     renderPanel();
   },
-  'sh-classic'(v: string) {
-    steppedOptions().classic = v === '1';
+  'sh-kind'(v: string) {
+    steppedOptions().kind = v as HollowKind;
     renderPanel();
+  },
+  'cl-detail'(v: string) {
+    clayOptions().detail = v as HollowDetail;
+    renderPanel();
+  },
+  'cl-tune-reset'() {
+    Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL });
+    renderPanel();
+  },
+  'clay-apply'() {
+    const o = clayOptions();
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
+    addOrUpdateStep('hollow', { method: 'clay', wall: o.wall, ...(o.clay !== CLAY_USUAL ? { clay: o.clay } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    o.for = ui.editStep;
+    if (!ui.look.thickness) actions.look('thickness');
   },
   'sh-apply'() {
     const o = steppedOptions();
@@ -7090,6 +7168,12 @@ document.addEventListener('change', (e) => {
       const o = steppedOptions();
       o.tune = tuneOf({ ...o.tune, gap: round(fromUnits(v, u), 2) });
     }
+    return renderPanel();
+  } else if (f === 'clay-wall') {
+    if (v > 0) clayOptions().wall = snapWall(fromUnits(v, u));
+    return renderPanel();
+  } else if (f === 'clay-size') {
+    if (v > 0) clayOptions().clay = Math.max(1, round(fromUnits(v, u), 2));
     return renderPanel();
   } else if (f === 'sh-wall') {
     if (v > 0) steppedOptions().wall = snapWall(fromUnits(v, u));

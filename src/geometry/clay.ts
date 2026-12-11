@@ -1,0 +1,338 @@
+// The Clay Hollow: the outside found by pressing clay on it, the wall carved
+// behind it.
+//
+// 1. The table. The car stands on a table that fills the space under it, up
+//    to the lowest of the car above, inside its outline at the floor (its
+//    lower edge, the arches' gaps bridged), kept a ball and a millimetre in
+//    from that outline: the clay cannot get in underneath through an arch, but
+//    still comes down beside a door to the floor.
+// 2. The clay. A big slab (8% of the car's length across) rolls over the car
+//    from above and every side: too big for a window or a cockpit, it says
+//    which side of the skin is the outside. A small ball (Clay size, 6 mm
+//    across unless set) presses into panel lines, grilles and every gap wider
+//    than itself. Neither gets under the table or through a gap narrower than
+//    itself. Every triangle the clay touches is outer skin. On a body closed
+//    all round and turned the right way out, a face's own front is the
+//    outside; on a model that is already a thin shell, its old inner skin is
+//    the inside, even where the clay reaches it.
+// 3. The wall, carved. The car with all of its inside filled (what neither
+//    the clay nor the space under the car reaches) less everything more than
+//    the wall in from the outer skin. On a thin shell the wall also goes into
+//    the shell's hollow (only space closed in all round). Where the clay got
+//    in (a window, an arch, under the car) there is no inside: the opening is
+//    simply there. The outer skin is the model's own; under masking tape
+//    nothing changes.
+// Car frame: X along, Y across, Z up, standing on Z = 0.
+import { bounds } from './bounds.ts';
+import { nearestPoint } from './rays.ts';
+import { closeOpenings } from './solid.ts';
+import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
+import { closedIn, closedOutwards, distanceTo, fromSolid, innerSkinOf, isoSurface, rasterise, solids, toSolid } from './shellwall.ts';
+import type { Tape } from './tape.ts';
+import type { Manifold } from 'manifold-3d';
+import type { Mesh } from './types.ts';
+
+/** The Clay Hollow's settings (the Hollow step with method 'clay'). */
+export interface ClayHollowParams extends Partial<WallSpec> {
+  method: 'clay';
+  wall: number;
+  /** The small ball of clay, across (mm): it gets into no gap narrower than this. 6 unless set. */
+  clay?: number;
+  /** How fine the grid is. */
+  detail?: HollowDetail;
+}
+/** What the Clay Hollow says about its result. */
+export interface ClayHollowInfo {
+  method: 'clay';
+  /** Triangles the clay touched (the outer skin), of all. */
+  outer: number;
+  triangles: number;
+  /** The model was already a thin shell: its old inner skin was found. */
+  shell: boolean;
+  /** Loose bits dropped. */
+  loose: number;
+}
+export const CLAY_USUAL = 6;
+const MAX_CELLS = 8e6;
+
+export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tape): Mesh & { info: ClayHollowInfo } {
+  const wall = params.wall;
+  if (!(wall > 0)) throw Error('Enter a wall thickness above 0.');
+  const w = solids();
+  const R = Math.max(0.5, (params.clay ?? CLAY_USUAL) / 2);
+  const P = mesh.positions,
+    I = mesh.indices,
+    F = I.length / 3;
+  const b = bounds(P);
+  // The grid: a 500th of the car (Fast and Fine: coarser and finer), never more than about 12 million cells.
+  let h = (Math.max(...b.size) / 500) * DETAIL_SCALE[params.detail ?? 'normal'];
+  const cells = (hh: number) => b.size.reduce((a, s) => a * (Math.ceil(s / hh) + 2 * (Math.ceil(R / hh) + 4)), 1);
+  const most = MAX_CELLS * (params.detail === 'fine' ? 1.5 : 1);
+  while (cells(h) > most) h *= 1.05;
+  const pd = Math.ceil(R / h) + 4;
+  const o = b.min.map((v) => v - pd * h) as [number, number, number];
+  const n = b.size.map((s) => Math.ceil(s / h) + 2 * pd) as [number, number, number];
+  const [nx, ny, nz] = n,
+    sxy = nx * ny,
+    N = sxy * nz;
+  const centre = (g: number) => {
+    const i = g % nx,
+      j = ((g - i) / nx) % ny,
+      k = Math.floor(g / sxy);
+    return [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
+  };
+  const cellOf = (p: readonly number[]) => {
+    const i = Math.floor((p[0] - o[0]) / h),
+      j = Math.floor((p[1] - o[1]) / h),
+      k = Math.floor((p[2] - o[2]) / h);
+    return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz ? (k * ny + j) * nx + i : -1;
+  };
+
+  // 1. The surface, and the table.
+  const surf = new Uint8Array(N);
+  rasterise(mesh, null, o, h, n, surf);
+  const blocked = surf.slice();
+  // Under the car, inside its outline: outside for the new body (nothing there is filled).
+  const underCar = new Uint8Array(N);
+  {
+    const lowK = Math.floor((b.min[2] + b.size[2] * 0.25 - o[2]) / h);
+    const edge = new Uint8Array(nx * ny),
+      lowest = new Int32Array(nx * ny).fill(-1);
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++)
+        for (let k = 0; k < nz; k++)
+          if (surf[(k * ny + j) * nx + i]) {
+            lowest[j * nx + i] = k;
+            if (k <= lowK) edge[j * nx + i] = 1;
+            break;
+          }
+    // The outline at the floor: its lower edge with gaps up to 12% of the car bridged (on a picture of its own, with room round it).
+    const rc = (Math.max(...b.size) * 0.12) / h;
+    const P2 = Math.ceil(rc) + 3,
+      W2 = nx + 2 * P2,
+      H2 = ny + 2 * P2,
+      m2 = [W2, H2, 1];
+    const at2 = (i: number, j: number) => (j + P2) * W2 + i + P2;
+    const edge2 = new Uint8Array(W2 * H2);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (edge[j * nx + i]) edge2[at2(i, j)] = 1;
+    const dE = distanceTo((g) => edge2[g] === 1, m2);
+    const away = new Uint8Array(W2 * H2),
+      q: number[] = [];
+    for (let g = 0; g < W2 * H2; g++) {
+      const i = g % W2,
+        j = (g - i) / W2;
+      if ((i === 0 || j === 0 || i === W2 - 1 || j === H2 - 1) && dE[g] > rc) {
+        away[g] = 1;
+        q.push(g);
+      }
+    }
+    for (let s = 0; s < q.length; s++) {
+      const g = q[s],
+        i = g % W2;
+      for (const r of [i > 0 ? g - 1 : -1, i < W2 - 1 ? g + 1 : -1, g - W2, g + W2])
+        if (r >= 0 && r < W2 * H2 && !away[r] && dE[r] > rc) {
+          away[r] = 1;
+          q.push(r);
+        }
+    }
+    const dO = distanceTo((g) => away[g] === 1, m2);
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++) {
+        const g = j * nx + i;
+        if (lowest[g] < 0 || dO[at2(i, j)] <= rc) continue;
+        for (let k = 0; k < lowest[g]; k++) underCar[k * sxy + g] = 1;
+        if (dO[at2(i, j)] <= rc + (R + 1) / h) continue;
+        for (let k = 0; k < lowest[g] - 1; k++) blocked[k * sxy + g] = 1;
+      }
+  }
+
+  // 2. The clay: where a ball's middle can be (further than its radius from
+  // anything), reached from outside; and what it covers.
+  let dB: Float32Array | null = distanceTo((g) => blocked[g] === 1, n);
+  const ballReach = (rc: number) => {
+    const reached = new Uint8Array(N);
+    const q: number[] = [];
+    for (let g = 0; g < N; g++) {
+      const i = g % nx,
+        j = ((g - i) / nx) % ny,
+        k = Math.floor(g / sxy);
+      if ((i === 0 || j === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1) && dB![g] > rc) {
+        reached[g] = 1;
+        q.push(g);
+      }
+    }
+    for (let s = 0; s < q.length; s++) {
+      const g = q[s],
+        i = g % nx,
+        j = ((g - i) / nx) % ny,
+        k = Math.floor(g / sxy);
+      for (const r of [i > 0 ? g - 1 : -1, i < nx - 1 ? g + 1 : -1, j > 0 ? g - nx : -1, j < ny - 1 ? g + nx : -1, k > 0 ? g - sxy : -1, k < nz - 1 ? g + sxy : -1])
+        if (r >= 0 && !reached[r] && dB![r] > rc) {
+          reached[r] = 1;
+          q.push(r);
+        }
+    }
+    return distanceTo((g) => reached[g] === 1, n);
+  };
+  const RbC = (Math.max(...b.size) * 0.08) / h,
+    Rc = R / h;
+  let dBig: Float32Array | null = ballReach(RbC);
+  const dC = ballReach(Rc);
+  dB = null;
+  // (A cell and a half past a ball's edge counts as touched: it presses right onto the skin.)
+  const touched = (d: Float32Array, rc: number, p: readonly number[]) => {
+    const g = cellOf(p);
+    return g >= 0 && d[g] <= rc + 1.5;
+  };
+  const slabGap = (p: readonly number[]) => {
+    const g = cellOf(p);
+    return g >= 0 ? dBig![g] : Infinity;
+  };
+  // The outer skin: the triangles the clay touches, and its outside (+1 as wound, -1 the other way).
+  const side = new Int8Array(F);
+  for (let f = 0; f < F; f++) {
+    const a = I[f * 3] * 3,
+      c1 = I[f * 3 + 1] * 3,
+      c2 = I[f * 3 + 2] * 3;
+    const e1 = [P[c1] - P[a], P[c1 + 1] - P[a + 1], P[c1 + 2] - P[a + 2]],
+      e2 = [P[c2] - P[a], P[c2 + 1] - P[a + 1], P[c2 + 2] - P[a + 2]];
+    const nn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const l = Math.hypot(nn[0], nn[1], nn[2]);
+    if (!l) continue;
+    const nv = nn.map((x) => (x / l) * h);
+    const s = Math.max(1, Math.min(6, Math.ceil(Math.max(Math.hypot(e1[0], e1[1], e1[2]), Math.hypot(e2[0], e2[1], e2[2])) / h)));
+    let plus = false,
+      minus = false,
+      bigPlus = false,
+      bigMinus = false,
+      nearPlus = Infinity,
+      nearMinus = Infinity;
+    for (let u = 0; u <= s; u++)
+      for (let v = 0; v <= s - u; v++) {
+        const ww = s - u - v;
+        const p = [0, 1, 2].map((c) => (P[a + c] * ww + P[c1 + c] * u + P[c2 + c] * v) / s);
+        for (const k of [1, 1.7]) {
+          const fwd = p.map((x, c) => x + nv[c] * k),
+            back = p.map((x, c) => x - nv[c] * k);
+          if (!plus && touched(dC, Rc, fwd)) plus = true;
+          if (!minus && touched(dC, Rc, back)) minus = true;
+          if (!bigPlus && touched(dBig!, RbC, fwd)) bigPlus = true;
+          if (!bigMinus && touched(dBig!, RbC, back)) bigMinus = true;
+          nearPlus = Math.min(nearPlus, slabGap(fwd));
+          nearMinus = Math.min(nearMinus, slabGap(back));
+        }
+      }
+    // The slab decides the outside; the small ball only where the slab does not
+    // reach (reached on both sides by it alone: the side nearer the slab).
+    // Both sides by the slab: a thin fin out in the air (2).
+    side[f] = bigPlus && bigMinus ? 2 : bigPlus ? 1 : bigMinus ? -1 : plus && minus ? (nearPlus <= nearMinus ? 1 : -1) : plus ? 1 : minus ? -1 : 0;
+  }
+  dBig = null;
+  // Closed all round and turned the right way out: a face's own front is the outside.
+  if (closedOutwards(mesh)) for (let f = 0; f < F; f++) if (side[f]) side[f] = 1;
+  // Already a thin shell: its old inner skin is the inside.
+  const inner = innerSkinOf(mesh);
+  if (inner) for (let f = 0; f < F; f++) if (inner[f]) side[f] = 0;
+  let outerN = 0;
+  const keepT: number[] = [],
+    sideOf = new Map<string, number>();
+  const key3 = (x: number, y: number, z: number) => [x, y, z].sort((m, q) => m - q).join(',');
+  for (let f = 0; f < F; f++)
+    if (side[f]) {
+      outerN++;
+      keepT.push(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]);
+      sideOf.set(key3(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]), side[f]);
+    }
+  if (!keepT.length) throw Error('The clay found no outside on this model.');
+  const near = nearestPoint(P, keepT);
+
+  // 3. The wall, carved.
+  const spec: WallSpec = { wall, top: params.top ?? null, strokes: params.strokes ?? [] };
+  const varies = Number.isFinite(spec.top) || !!spec.strokes?.length;
+  const thickest = Math.max(wall, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall));
+  const wallAt = (g: number) => (varies ? thicknessAt(centre(g), spec, b.min[2], b.max[2]) : wall);
+  const outside = (g: number) => dC[g] <= Rc + 0.5 || underCar[g] === 1;
+  const skinCells = new Uint8Array(N);
+  {
+    const keepTri = new Uint8Array(F);
+    for (let f = 0; f < F; f++) keepTri[f] = side[f] ? 1 : 0;
+    rasterise(mesh, keepTri, o, h, n, skinCells);
+  }
+  // The distance to the outer skin, exact near it, and which side of it a cell is.
+  const dS = distanceTo((g) => skinCells[g] === 1, n);
+  const behind = new Uint8Array(N);
+  const bandC = (thickest + 2 * h) / h;
+  for (let g = 0; g < N; g++) {
+    if (dS[g] > bandC) continue;
+    const p = centre(g);
+    const r = near(p, (bandC + 1) * h);
+    if (!r) continue;
+    dS[g] = r.d / h;
+    const sd = sideOf.get(key3(r.tri[0], r.tri[1], r.tri[2])) ?? 0;
+    const dot = (p[0] - r.at[0]) * r.n[0] + (p[1] - r.at[1]) * r.n[1] + (p[2] - r.at[2]) * r.n[2];
+    if (sd === 1 ? dot < 0 : sd === -1 ? dot > 0 : false) behind[g] = 1;
+  }
+  // On a thin shell the wall also goes into its hollow (space closed in all round only).
+  const filled = new Uint8Array(N);
+  const shut = inner ? closedIn(surf, n) : null;
+  if (shut) for (let g = 0; g < N; g++) if (behind[g] && dS[g] * h <= wallAt(g) + 0.3 && outside(g) && shut[g]) filled[g] = 1;
+  const isOut = (g: number) => outside(g) && !filled[g];
+  // What is added to the body: only the wall's own room, just behind the outer
+  // skin (a model that is only a thin skin has no material there). Deeper in it
+  // would be carved away again; and a gap too narrow for the clay (under an
+  // exhaust, between the bars of a grille) is not filled.
+  const field = new Float32Array(N);
+  for (let g = 0; g < N; g++)
+    field[g] = isOut(g) || dS[g] > bandC ? -3 : behind[g] ? Math.min(3, Math.min(dS[g] * h - 0.05, wallAt(g) + h - dS[g] * h) / h) : -Math.min(3, dS[g] + 0.2);
+  const live: { delete(): void }[] = [];
+  const keep = <T extends { delete(): void }>(x: T) => (live.push(x), x);
+  try {
+    let inside: Manifold;
+    try {
+      inside = keep(toSolid(isoSurface(field, n, o, h), false));
+    } catch (e) {
+      throw Error(`The car's inside: ${(e as Error).message}`);
+    }
+    let body: Manifold | null = null;
+    try {
+      body = keep(toSolid(mesh));
+    } catch {
+      try {
+        const c = closeOpenings(mesh);
+        body = keep(toSolid({ positions: c.positions, indices: c.indices }));
+      } catch {
+        body = null;
+      }
+    }
+    const solid = body ? keep(body.add(inside)) : inside;
+    // The cavity: further than the wall from the outer skin (less a third of a
+    // cell, which the grid puts back), never into the clay's outside.
+    for (let g = 0; g < N; g++) field[g] = dC[g] <= Rc + 0.5 && !filled[g] && !(inner && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dS[g] * h - wallAt(g) + 0.3 * h) / h));
+    let cavity: Manifold;
+    try {
+      cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));
+    } catch (e) {
+      throw Error(`The cavity: ${(e as Error).message}`);
+    }
+    let cut = keep(solid.subtract(cavity));
+    // Under masking tape the body stays exactly as it was.
+    if (tape?.length && body) {
+      const spots = tape.map((s) => {
+        const ball = keep(w.Manifold.sphere(s.r, Math.max(24, Math.round(s.r / h))));
+        return keep(ball.translate([s.at[0], s.at[1], s.at[2]]));
+      });
+      const spot = keep(w.Manifold.union(spots));
+      cut = keep(keep(cut.subtract(spot)).add(keep(body.intersect(spot))));
+    }
+    // Nothing under the car's lowest point, and no loose crumbs.
+    const trimmed = keep(cut.trimByPlane([0, 0, 1], b.min[2]));
+    const parts = trimmed.decompose();
+    const kept = parts.filter((s) => s.volume() > 0.05);
+    const shell = keep(w.Manifold.compose(kept));
+    for (const p of parts) p.delete();
+    const out = fromSolid(shell);
+    return { ...out, info: { method: 'clay', outer: outerN, triangles: F, shell: !!inner, loose: parts.length - kept.length } };
+  } finally {
+    for (const x of live) x.delete();
+  }
+}

@@ -71,8 +71,13 @@ export default [
 <h4>4 Check</h4>
 <p>Anvil tests that every opening is empty and shows how much of the outer skin is exactly as it was: what changed is at the edges of the openings, where the straight cut replaces the old faces.</p>
 <p class="help-tip"><b>Tip:</b> scale before you hollow. A Scale step added after Hollow makes the wall thicker or thinner along with the body.</p>
-<h4>Stepped or classic</h4>
-<p>Both Hollows sit side by side: <b>Stepped</b> and <b>Classic</b> at the top of the panel switch between them. <b>Classic</b> is the Hollow of earlier versions: one step, an even wall inwards, with <b>Clean out the inside</b> and <b>Lighten the top</b>. A Hollow step keeps the one it was made with.</p>
+<h4>Stepped, Clay or Classic</h4>
+<p>Three Hollows sit side by side: <b>Stepped</b>, <b>Clay</b> and <b>Classic</b> at the top of the panel switch between them. A Hollow step keeps the one it was made with.</p>
+<ul>
+<li><b>Stepped</b> is the one above: it finds every opening and cuts it straight through, in four steps you can check.</li>
+<li><b>Clay</b> finds no openings. The car stands on a table, and clay is pressed on it from above and every side: a big slab, too big for a window, says which side of the skin is the outside, and a small lump presses into panel lines and grilles. All the clay touches is the outer skin, and it stays exactly as it is; the wall is carved behind it, and everything else goes. Where the clay gets in (a window, an arch, under the car) it is open; a gap narrower than the clay stays closed. <b>Fine-tune › Clay size</b> sets how big the lump is (usually 6 mm): smaller follows the outside into grilles and vents, larger keeps out of them. A window with its glass modelled stays closed: open it with the Windows tools.</li>
+<li><b>Classic</b> is the Hollow of earlier versions: one step, an even wall inwards, with <b>Clean out the inside</b> and <b>Lighten the top</b>.</li>
+</ul>
 <h4>Fine-tune</h4>
 <p>Both Hollows have a folded <b>Fine-tune</b> section, for bodies that need it. Left as they are, the settings build what Hollow always has. <b>Back to the usual settings</b> undoes them all.</p>
 <ul>

@@ -37,7 +37,7 @@ let lib: ManifoldToplevel | null = null;
 export function setSolidLibrary(wasm: ManifoldToplevel) {
   lib = wasm;
 }
-function solids(): ManifoldToplevel {
+export function solids(): ManifoldToplevel {
   if (!lib) throw Error('The geometry library is still loading. Try again in a moment.');
   return lib;
 }
@@ -1055,7 +1055,7 @@ export function closedOutwards(mesh: Mesh) {
 }
 
 // The triangles (all, or those keep marks) sampled onto the grid, finely enough that the air cannot slip through.
-function rasterise(mesh: Mesh, keep: Uint8Array | null, o: Vec3, h: number, n: readonly number[], out: Uint8Array) {
+export function rasterise(mesh: Mesh, keep: Uint8Array | null, o: Vec3, h: number, n: readonly number[], out: Uint8Array) {
   const P = mesh.positions,
     I = mesh.indices;
   const [nx, ny] = n;
@@ -1132,7 +1132,7 @@ function grow26(wave: number[], n: readonly number[], may: (g: number) => boolea
 // ---------------------------------------------------------------- 3. the wall
 
 // Euclidean distance (in cells) from each cell to the nearest seed cell (Felzenszwalb & Huttenlocher).
-function distanceTo(seed: (g: number) => boolean, n: readonly number[]): Float32Array {
+export function distanceTo(seed: (g: number) => boolean, n: readonly number[]): Float32Array {
   const [nx, ny, nz] = n,
     sxy = nx * ny,
     N = sxy * nz;
@@ -1197,7 +1197,7 @@ function distanceTo(seed: (g: number) => boolean, n: readonly number[]): Float32
 // A closed surface round the cells where val > 0 (values at cell centres), by
 // marching tetrahedra (each cube cut the same way into six): always closed,
 // never folded over itself. Cells on the grid's edge count as outside.
-function isoSurface(val: Float32Array, n: readonly number[], o: Vec3, h: number): Mesh {
+export function isoSurface(val: Float32Array, n: readonly number[], o: Vec3, h: number): Mesh {
   const [nx, ny, nz] = n,
     sxy = nx * ny,
     N = sxy * nz;
@@ -1283,7 +1283,7 @@ function isoSurface(val: Float32Array, n: readonly number[], o: Vec3, h: number)
 }
 
 // merge: join corners that lie on the same spot (a model's mesh); a grid surface shares its corners already.
-function toSolid(m: Mesh, merge = true): Manifold {
+export function toSolid(m: Mesh, merge = true): Manifold {
   const w = solids();
   const mesh = new w.Mesh({ numProp: 3, vertProperties: m.positions, triVerts: m.indices });
   if (merge) mesh.merge();
@@ -1300,7 +1300,7 @@ function toSolid(m: Mesh, merge = true): Manifold {
   }
   return s;
 }
-function fromSolid(s: Manifold): Mesh {
+export function fromSolid(s: Manifold): Mesh {
   const raw = s.getMesh();
   const positions = new Float32Array(raw.numVert * 3);
   for (let i = 0; i < raw.numVert; i++) positions.set(raw.vertProperties.subarray(i * raw.numProp, i * raw.numProp + 3), i * 3);
