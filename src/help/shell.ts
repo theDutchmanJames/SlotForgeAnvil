@@ -58,6 +58,8 @@ export default [
   <li><b>The underside</b> is cut open straight up, inside the wall, so the wall stays full down to the floor line. A model with a closed floor gets its floor cut out too.</li>
 </ul>
 <p>For each opening choose how far the cut goes in: <b>To the centre line</b> (the other side's cut does the other half), <b>Right across</b> the car, or <b>Through the wall</b>. Untick one that is not an opening: it is not cut (a hole the model has there stays as it is). Each block shows in the view in its own colour.</p>
+<p>A cut never goes through the outside of the car beside an opening: where the bonnet dips down beside a front arch, the arch's cut stops a wall short of it, and the bonnet stays whole. Mirrors, an exhaust or a roll bar out in the air stay as they are.</p>
+<p class="help-tip"><b>Tip:</b> to be sure a part stays exactly as it is, tape over it first with <b>Shape › Masking tape</b>: Hollow does not cut, hollow or fill anything taped.</p>
 <h4>3 Wall</h4>
 <ul class="help-list">
   <li><b>Resin</b> or <b>FDM (filament)</b> how you will print. It sets the starting wall and the thinnest wall Anvil is happy with; <b>Printing in</b> picks the material for the weight, <b>Nozzle</b> with FDM sets the wall to whole lines.</li>

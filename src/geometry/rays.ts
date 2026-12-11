@@ -9,6 +9,8 @@ export type RayCast = (origin: ArrayLike<number>, dir: ArrayLike<number>) => num
 export interface FacingHit {
   t: number;
   n: Vec3;
+  /** The triangle hit (its number in the mesh). */
+  f: number;
 }
 export type RayCastFacing = (origin: ArrayLike<number>, dir: ArrayLike<number>) => FacingHit | null;
 /** How many surfaces a ray passes through. */
@@ -42,13 +44,14 @@ export function rayCasterFacing(positions: Float32Array, indices: ArrayLike<numb
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(positions, 3));
   geo.setIndex(new BufferAttribute(Uint32Array.from(indices), 1));
-  const bvh = new MeshBVH(geo);
+  // Indirect: the triangles keep their order, so a hit's number is the mesh's own.
+  const bvh = new MeshBVH(geo, { indirect: true });
   const ray = new Ray();
   const o = new Vector3(), d = new Vector3();
   return (origin, dir) => {
     ray.set(o.set(origin[0], origin[1], origin[2]), d.set(dir[0], dir[1], dir[2]));
     const hit = bvh.raycastFirst(ray, DoubleSide);
-    return hit ? { t: hit.distance, n: [hit.face!.normal.x, hit.face!.normal.y, hit.face!.normal.z] } : null;
+    return hit ? { t: hit.distance, n: [hit.face!.normal.x, hit.face!.normal.y, hit.face!.normal.z], f: hit.faceIndex! } : null;
   };
 }
 

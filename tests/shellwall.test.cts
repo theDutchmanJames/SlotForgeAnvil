@@ -160,3 +160,13 @@ test('fine-tune: a closed floor stays when asked, and Fast still builds the wall
   assert.ok(roof[1] - roof[0] > 1.85 && roof[1] - roof[0] < 2.15, `fast roof wall ${roof[1] - roof[0]}`);
   assert.equal(fast.info.blockLeft, 0);
 });
+
+test('masking tape: what lies under it stays exactly as it was', () => {
+  // A taped spot on the roof: there the roof keeps its own 1 mm, beside it the wall is built to 2.
+  const r = applySteppedHollow(body, { method: 'stepped', wall: 2 }, [{ at: [20, 0, 20], r: 3 }]);
+  const under = along(r, [20, 0, 25], [0, 0, -1]);
+  assert.ok(Math.abs(under[1] - under[0] - 1) < 0.05, `taped roof ${under[1] - under[0]}`);
+  const beside = along(r, [0, 0, 25], [0, 0, -1]);
+  assert.ok(beside[1] - beside[0] > 1.9 && beside[1] - beside[0] < 2.1, `roof beside ${beside[1] - beside[0]}`);
+  assert.equal(r.info.blockLeft, 0);
+});

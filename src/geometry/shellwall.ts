@@ -16,6 +16,9 @@
 //    than the wall in from the outer skin (so the inside follows the outside
 //    and the wall is as thick as asked), and every opening's block. Nothing of the
 //    old inside is used, so nothing of it can be left over.
+//    A block never cuts the outside skin seen across its opening (beside a
+//    front arch, the bonnet seen from above): a wall deep under that skin
+//    stays. Under masking tape nothing is cut, hollowed or filled.
 // 4. The checks: every block empty, the outer skin where it was.
 //
 // The geometry library (manifold-3d's wasm module) is handed in by the worker
@@ -25,6 +28,7 @@ import { bounds } from './bounds.ts';
 import { nearestPoint, rayCasterFacing, rayCounter } from './rays.ts';
 import { closeOpenings } from './solid.ts';
 import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
+import { tapeField, tapedFaces, type Tape } from './tape.ts';
 import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -82,6 +86,8 @@ interface DepthMap {
   D: Float32Array;
   /** Facing of the surface seen, turned towards the viewer. */
   N: Float32Array;
+  /** The triangle seen (-1: nothing). */
+  T: Int32Array;
 }
 interface Opening {
   key: string;
@@ -91,6 +97,8 @@ interface Opening {
   mask: Uint8Array;
   /** Depth of the rim round the opening (a high share of it). */
   rim: number;
+  /** The near side of the rim. */
+  rimNear: number;
   /** Where its block starts: just in front of the nearest the car comes in that view. */
   front: number;
   facing: Vec3;
@@ -101,6 +109,10 @@ interface Opening {
   centre: Vec3;
   /** The underside: per pixel, the height of the lower edge that closes it in. */
   baseAt?: Float32Array;
+  /** The views (one bit each) whose outside skin its block keeps clear of, a wall deep: those across it (for an arch, from above). */
+  guardBy?: number;
+  /** The view it was found in (an angled one: the view before it was looked at again). */
+  foundIn?: string;
   dropped?: string;
 }
 /** An opening with its depth settled (for a wall and the user's choice). */
@@ -143,7 +155,8 @@ function depthMap(cast: ReturnType<typeof rayCasterFacing>, box: Box, dIn: reado
     H = Math.ceil((b1 - b0) / h);
   const origin = [0, 1, 2].map((k) => r[k] * a0 + u[k] * b0 + d[k] * s0) as Vec3;
   const D = new Float32Array(W * H),
-    N = new Float32Array(W * H * 3);
+    N = new Float32Array(W * H * 3),
+    T = new Int32Array(W * H).fill(-1);
   const o = [0, 0, 0];
   for (let j = 0; j < H; j++)
     for (let i = 0; i < W; i++) {
@@ -155,12 +168,13 @@ function depthMap(cast: ReturnType<typeof rayCasterFacing>, box: Box, dIn: reado
         continue;
       }
       D[p] = hit.t;
+      T[p] = hit.f;
       const s = dot(hit.n, d) > 0 ? -1 : 1;
       N[p * 3] = hit.n[0] * s;
       N[p * 3 + 1] = hit.n[1] * s;
       N[p * 3 + 2] = hit.n[2] * s;
     }
-  return { d, r, u, origin, h, W, H, D, N };
+  return { d, r, u, origin, h, W, H, D, N, T };
 }
 const pixelPoint = (m: DepthMap, i: number, j: number, t: number): Vec3 =>
   [0, 1, 2].map((k) => m.origin[k] + m.r[k] * (i + 0.5) * m.h + m.u[k] * (j + 0.5) * m.h + m.d[k] * t) as Vec3;
@@ -224,6 +238,8 @@ interface Pit {
   map: DepthMap;
   mask: Uint8Array;
   rim: number;
+  /** The near side of the rim (a quarter of it is nearer): where glass across the opening would be. */
+  rimNear: number;
   px: number[];
   touchesFloor: boolean;
   touchesEnd: boolean;
@@ -234,13 +250,26 @@ interface Pit {
 function pits(m: DepthMap, view: string, box: Box, sealFloor: boolean): Pit[] {
   const { W, H, D, h } = m;
   const jump = 2.5; // what is seen through an opening lies at least this much deeper than its rim
+  // 1: the floor; 2: the car's ends.
   const seal = new Uint8Array(W * H);
-  if (sealFloor)
+  if (sealFloor) {
     for (let j = 0; j < H; j++)
       for (let i = 0; i < W; i++) {
         const p = pixelPoint(m, i, j, 0);
-        if (p[2] < box.min[2] + h * 1.5 || p[0] < box.min[0] + h * 0.5 || p[0] > box.max[0] - h * 0.5) seal[j * W + i] = 1;
+        if (p[2] < box.min[2] + h * 1.5) seal[j * W + i] = 1;
+        else if (p[0] < box.min[0] + h * 0.5 || p[0] > box.max[0] - h * 0.5) seal[j * W + i] = 2;
       }
+    // Under the lower edge, where it comes within 3 mm of the floor: a sill
+    // that sits a little higher than the lowest point (a body not quite level,
+    // or not quite the same both sides) would otherwise leave a gap along the
+    // floor that joins an arch to the car's end.
+    const low = new Float32Array(W).fill(Infinity),
+      zAt = new Float32Array(H);
+    for (let j = 0; j < H; j++) zAt[j] = pixelPoint(m, 0, j, 0)[2];
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) if (Number.isFinite(D[j * W + i]) && zAt[j] < low[i]) low[i] = zAt[j];
+    for (let i = 0; i < W; i++)
+      if (low[i] < box.min[2] + 3) for (let j = 0; j < H; j++) if (zAt[j] < low[i] && !seal[j * W + i]) seal[j * W + i] = 1;
+  }
   // The main body: the visible surface, joined wherever neighbouring pixels
   // run on smoothly (the step between them no more than its own slope gives).
   // Where the depth jumps, another surface begins.
@@ -361,7 +390,7 @@ function pits(m: DepthMap, view: string, box: Box, sealFloor: boolean): Pit[] {
         const q = y * W + x;
         if (own[q]) continue;
         if (seal[q]) {
-          if (pixelPoint(m, x, y, 0)[2] < box.min[2] + h * 1.5) touchesFloor = true;
+          if (seal[q] === 1) touchesFloor = true;
           else touchesEnd = true;
         } else if (Number.isFinite(D[q])) rimD.push(D[q]);
       }
@@ -390,16 +419,14 @@ function pits(m: DepthMap, view: string, box: Box, sealFloor: boolean): Pit[] {
         return false;
       });
       touchesEnd = false;
-      for (const p of list) {
-        const j = Math.floor(p / W);
-        for (const q of [p - 1, p + 1]) if (seal[q] && pixelPoint(m, q % W, j, 0)[2] >= box.min[2] + h * 1.5) touchesEnd = true;
-      }
+      for (const p of list) for (const q of [p - 1, p + 1]) if (seal[q] === 2) touchesEnd = true;
     }
     // How deep the rim goes: all but the deepest few pixels round it (one
     // looking past a thin rim far into the car would send a block right through).
     rimD.sort((a, b) => a - b);
     const rim = rimD.length ? rimD[Math.floor((rimD.length - 1) * 0.95)] : -Infinity;
-    found.push({ view, map: m, mask: own, rim, px: list, touchesFloor, touchesEnd });
+    const rimNear = rimD.length ? rimD[Math.floor((rimD.length - 1) * 0.25)] : -Infinity;
+    found.push({ view, map: m, mask: own, rim, rimNear, px: list, touchesFloor, touchesEnd });
   }
   return found;
 }
@@ -463,9 +490,21 @@ function findOpenings(mesh: Mesh): Opening[] {
   const h = Math.max(...box.size) / 700;
   type Raw = Pit & { facing: Vec3; centre: Vec3; angle: number; rimPts: Vec3[] };
   const raw: Raw[] = [];
-  for (const v of VIEWS) {
+  // The skin seen from outside: in each view (one bit each), what is seen anywhere but through an opening.
+  const seen = new Uint8Array(mesh.indices.length / 3);
+  for (const [vi, v] of VIEWS.entries()) {
     const m = depthMap(cast, box, v.d, v.up, h);
-    for (const f of pits(m, v.name, box, v.floor)) {
+    const found = pits(m, v.name, box, v.floor);
+    const through = new Uint8Array(m.W * m.H);
+    for (const f of found) for (const p of f.px) through[p] = 1;
+    // (Pixels next to an opening count as through it: its own rim.)
+    for (let p = 0; p < m.W * m.H; p++) {
+      if (m.T[p] < 0 || through[p]) continue;
+      const i = p % m.W;
+      if ((i > 0 && through[p - 1]) || (i < m.W - 1 && through[p + 1]) || (p >= m.W && through[p - m.W]) || (p + m.W < m.W * m.H && through[p + m.W])) continue;
+      seen[m.T[p]] |= 1 << vi;
+    }
+    for (const f of found) {
       const { facing, centre, pts } = rimFacing(m, f.mask);
       raw.push({ ...f, facing, centre, angle: (Math.acos(Math.min(1, -dot(facing, m.d))) * 180) / Math.PI, rimPts: pts });
     }
@@ -495,7 +534,8 @@ function findOpenings(mesh: Mesh): Opening[] {
     let kind: OpeningKind = side ? (f.touchesFloor && size(f) > box.size[0] * 0.08 ? 'arch' : 'side window') : (f.view as OpeningKind);
     let map = f.map,
       mask = f.mask,
-      rim = f.rim;
+      rim = f.rim,
+      rimNear = f.rimNear;
     // Not straight on (front, rear, top) by more than the snap: looked at again along its own facing.
     if (!side && f.angle > SNAP) {
       const lo = [0, 1, 2].map((c) => Math.min(...f.rimPts.map((q) => q[c])) - 4),
@@ -520,6 +560,7 @@ function findOpenings(mesh: Mesh): Opening[] {
         map = m2;
         mask = best.mask;
         rim = best.rim;
+        rimNear = best.rimNear;
         kind = 'angled';
       }
     }
@@ -545,6 +586,7 @@ function findOpenings(mesh: Mesh): Opening[] {
       map,
       mask,
       rim,
+      rimNear,
       front: 0,
       facing: f.facing,
       angle: f.angle,
@@ -554,6 +596,18 @@ function findOpenings(mesh: Mesh): Opening[] {
       centre: f.centre,
     };
     if (f.touchesEnd && side) o.dropped = 'under an overhang at the end of the car';
+    o.foundIn = f.view;
+    // The views across it: for an arch or a side window, from above; for an
+    // opening on top, from the sides and the ends; at the front or the rear,
+    // from the sides and above. One at an angle (a windscreen): the views at
+    // least 70° from the way it faces (from the sides, not from the front).
+    const bit = (name: string) => 1 << VIEWS.findIndex((v) => v.name === name);
+    o.guardBy = 0;
+    if (kind === 'angled')
+      VIEWS.forEach((v, vi) => {
+        if (Math.abs(dot(v.d, o.facing)) < 0.35) o.guardBy! |= 1 << vi;
+      });
+    else o.guardBy = side ? bit('top') : f.view === 'top' ? bit('left') | bit('right') | bit('front') | bit('rear') : bit('left') | bit('right') | bit('top');
     out.push(o);
   }
   // The underside: from below, what the car's lower edge closes in (the
@@ -602,7 +656,7 @@ function findOpenings(mesh: Mesh): Opening[] {
     // Always there: a slot car body is open underneath, a closed floor too.
     if (foot) {
       const { facing, centre } = rimFacing(m, hole);
-      out.push({ key: '', kind: 'underside', view: 'below', map: m, mask: hole, rim: rimAll, front: 0, facing, angle: 0, pixels: n, widthMM: box.size[0], heightMM: box.size[1], centre, baseAt });
+      out.push({ key: '', kind: 'underside', view: 'below', map: m, mask: hole, rim: rimAll, rimNear: rimAll, front: 0, facing, angle: 0, pixels: n, widthMM: box.size[0], heightMM: box.size[1], centre, baseAt });
     }
   }
   // Each block starts just in front of the nearest the car comes in its view.
@@ -619,8 +673,11 @@ function findOpenings(mesh: Mesh): Opening[] {
     used.add(k);
     q.key = k;
   }
+  seenMemo = { mesh, seen };
   return out;
 }
+// The skin seen from outside, per triangle (one bit per view), for the last body.
+let seenMemo: { mesh: Mesh; seen: Uint8Array } | null = null;
 
 /** The depth an opening gets unless the user chooses another. */
 export function defaultDepth(kind: OpeningKind): OpeningDepth | null {
@@ -730,6 +787,8 @@ interface Grid {
   solid: Uint8Array;
   /** The outside air with no gaps closed: into every panel line and shut line. */
   rawAir: Uint8Array;
+  /** Seal cells open to the outside across their opening (the air over the bonnet beside an arch): outside, though the air was kept out. */
+  open: Uint8Array;
 }
 interface Outside {
   /** Per triangle: 1 outer skin (stays), 0 goes. */
@@ -753,19 +812,71 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number, gap?: number): O
     N = sxy * nz;
   const solid = new Uint8Array(N);
   rasterise(mesh, null, o, h, n, solid);
-  // The seals.
+  // The seals: every opening closed, so the air cannot get in through it.
+  // Some of a seal's cells are open to the outside in a view across the
+  // opening: the air over the bonnet beside a front arch is open from above,
+  // the wheel well under the wing is not. They stay sealed for the air (it
+  // never gets in that way), but count as outside for the skin beside them
+  // (the bonnet's top is outer skin) and are never filled as the car's inside.
+  // Open: nothing of the car (thickened a cell, so a ray cannot slip through)
+  // and no seal of another opening (an open cockpit, a windscreen) between the
+  // cell and the viewer. (Openings found in the same view count as one: the
+  // two halves of a slot.)
+  const bitOf = (name: string) => 1 << VIEWS.findIndex((v) => v.name === name);
+  const which = openings.length <= 32 ? new Uint32Array(N) : null;
   for (let k = 0; k < nz; k++)
     for (let j = 0; j < ny; j++)
       for (let i = 0; i < nx; i++) {
         const g = (k * ny + j) * nx + i;
         if (solid[g]) continue;
         const p = [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
-        for (const q of openings)
-          if (inSeal(q, p)) {
-            solid[g] = 2;
-            break;
-          }
+        openings.forEach((q, qi) => {
+          if (!inSeal(q, p)) return;
+          if (which) which[g] |= 1 << qi;
+          solid[g] = 2;
+        });
       }
+  const open = new Uint8Array(N);
+  if (which) {
+    const thick = new Uint8Array(N);
+    {
+      const surface = new Uint8Array(N);
+      for (let g = 0; g < N; g++) if (solid[g] === 1) surface[g] = 1;
+      thick.set(boxDilate(surface, n, 1));
+    }
+    const esc = new Uint8Array(N);
+    for (const view of VIEWS) {
+      let mine = 0;
+      openings.forEach((q, qi) => {
+        if (q.kind !== 'underside' && q.foundIn === view.name) mine |= 1 << qi;
+      });
+      if (!mine) continue;
+      esc.fill(0);
+      const scan = (name: string, lines: number, len: number, at: (line: number, s: number) => number) => {
+        const bit = bitOf(name);
+        if (!openings.some((q, qi) => mine & (1 << qi) && q.guardBy! & bit)) return;
+        for (let L = 0; L < lines; L++)
+          for (let s2 = 0; s2 < len; s2++) {
+            const g = at(L, s2);
+            if (thick[g] || which[g] & ~mine) break;
+            esc[g] |= bit;
+          }
+      };
+      // right: from +y; left: from -y; front: from -x; rear: from +x; top: from +z.
+      scan('right', nx * nz, ny, (L, s2) => (Math.floor(L / nx) * ny + (ny - 1 - s2)) * nx + (L % nx));
+      scan('left', nx * nz, ny, (L, s2) => (Math.floor(L / nx) * ny + s2) * nx + (L % nx));
+      scan('front', ny * nz, nx, (L, s2) => L * nx + s2);
+      scan('rear', ny * nz, nx, (L, s2) => L * nx + (nx - 1 - s2));
+      scan('top', nx * ny, nz, (L, s2) => (nz - 1 - s2) * sxy + L);
+      for (let g = 0; g < N; g++) {
+        if (!(which[g] & mine)) continue;
+        // Open only if open for every opening sealing it.
+        let all = true;
+        for (let qi = 0; qi < openings.length && all; qi++) if (which[g] & (1 << qi) && !(mine & (1 << qi) && openings[qi].guardBy! & esc[g])) all = false;
+        if (all) open[g] = 1;
+      }
+    }
+  }
   const nbr = (p: number, f: (q: number) => void) => {
     const i = p % nx,
       j = ((p - i) / nx) % ny,
@@ -818,7 +929,9 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number, gap?: number): O
     const i = Math.floor((x - o[0]) / h),
       j = Math.floor((y - o[1]) / h),
       k = Math.floor((z - o[2]) / h);
-    return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && air[(k * ny + j) * nx + i] === 1;
+    if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return false;
+    const g = (k * ny + j) * nx + i;
+    return air[g] === 1 || open[g] === 1;
   };
   // On a body that is closed and turned the right way out only a face's own
   // outer side counts: the air just behind the inner face of a wall thinner
@@ -847,7 +960,7 @@ function findOutside(mesh: Mesh, openings: Placed[], h: number, gap?: number): O
           }
       }
   }
-  return { outer, grid: { n, o, h, air, solid, rawAir } };
+  return { outer, grid: { n, o, h, air, solid, rawAir, open } };
 }
 
 // Closed (every edge once each way) and with its faces turned outwards (a volume above 0).
@@ -1246,7 +1359,7 @@ function outsideOf(mesh: Mesh, params: PreviewParams) {
 }
 
 /** The stepped Hollow (the Hollow step with method 'stepped'). */
-export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mesh & { info: SteppedHollowInfo } {
+export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape?: Tape): Mesh & { info: SteppedHollowInfo } {
   const t = params.wall;
   if (!(t > 0)) throw Error('Enter a wall thickness above 0.');
   const w = solids();
@@ -1283,6 +1396,8 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     // a slot through the wall cannot lead it round into the cabin), face to
     // face (so it cannot slip through a thin skin).
     const airX = air.slice();
+    // The open part of the seals is outside too: never filled as the car's inside.
+    for (let g = 0; g < N; g++) if (outside.grid.open[g]) airX[g] = 1;
     // An opening left out is not cut: its seal is no part of the car (a hole
     // the model has there stays as it is).
     if (offs.length)
@@ -1381,18 +1496,100 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     } catch (e) {
       throw Error(`The cavity: ${(e as Error).message}`);
     }
-    // 3. The blocks.
+    // 3. The blocks. Each keeps clear of the outside skin seen across it
+    // (beside a front arch, the bonnet seen from above): a wall deep under
+    // that skin stays, everywhere past the opening's own mouth (so glass
+    // across a window is still cut).
     const cuts: Manifold[] = [cavity];
-    for (const q of placed)
-      for (const { deep, cs } of cutOutlines(q)) {
-        keep(cs);
-        cuts.push(keep(prism(q, cs, deep)));
+    const seen = seenMemo?.mesh === mesh ? seenMemo.seen : null;
+    const guarded = new Uint8Array(N);
+    const groups = new Map<number, Placed[]>();
+    for (const q of placed) {
+      if (seen && q.kind !== 'underside' && q.guardBy) groups.set(q.guardBy, [...(groups.get(q.guardBy) ?? []), q]);
+      else
+        for (const { deep, cs } of cutOutlines(q)) {
+          keep(cs);
+          cuts.push(keep(prism(q, cs, deep)));
+        }
+    }
+    const mouth = (q: Placed) => q.rimNear + t + 1;
+    for (const [bits, qs] of groups) {
+      const blocks: Manifold[] = [];
+      for (const q of qs)
+        for (const { deep, cs } of cutOutlines(q)) {
+          keep(cs);
+          blocks.push(keep(prism(q, cs, deep)));
+        }
+      const union = keep(w.Manifold.union(blocks));
+      const keepTri = new Uint8Array(F);
+      let any = false;
+      for (let f = 0; f < F; f++)
+        if (outside.outer[f] && seen![f] & bits) {
+          keepTri[f] = 1;
+          any = true;
+        }
+      if (any) {
+        const cells = new Uint8Array(N);
+        rasterise(mesh, keepTri, o, h, n, cells);
+        const dG = distanceTo((g) => cells[g] === 1, n);
+        const gf = new Float32Array(N).fill(-3);
+        any = false;
+        // (Out into the air too: the grid would otherwise leave the kept layer's
+        // top up to half a cell under the skin, and the block would shave it.)
+        for (let g = 0; g < N; g++) {
+          const v = (wallAt(g) + 0.3 - dG[g] * h) / h;
+          if (v <= -1.5) continue;
+          const i = g % nx,
+            j = ((g - i) / nx) % ny,
+            k = Math.floor(g / sxy);
+          const p = [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
+          // (A pixel and a half round too: the block's outline is rounded off a little wider than its pixels.)
+          const inBlock = (q: Placed) => {
+            if (project(q.map, p).t <= mouth(q)) return false;
+            const e = q.map.h * 1.5;
+            for (const [x, y] of [
+              [0, 0],
+              [e, 0],
+              [-e, 0],
+              [0, e],
+              [0, -e],
+            ])
+              if (inCut(q, [p[0] + q.map.r[0] * x + q.map.u[0] * y, p[1] + q.map.r[1] * x + q.map.u[1] * y, p[2] + q.map.r[2] * x + q.map.u[2] * y], 1)) return true;
+            return false;
+          };
+          if (!qs.some(inBlock)) continue;
+          gf[g] = Math.max(-3, Math.min(3, v));
+          if (v > 0) {
+            guarded[g] = 1;
+            any = true;
+          }
+        }
+        if (any) {
+          let guard: Manifold;
+          try {
+            guard = keep(toSolid(isoSurface(gf, n, o, h), false));
+          } catch (e) {
+            throw Error(`The skin kept beside the openings: ${(e as Error).message}`);
+          }
+          cuts.push(keep(union.subtract(guard)));
+          continue;
+        }
       }
+      cuts.push(union);
+    }
     // 4. One cut; then nothing below the car's lowest point (the underside's
     // seal, where its cut is pulled in for the wall, reaches just below it),
     // and no loose crumbs.
     const all = keep(w.Manifold.union(cuts));
-    const cut = keep(solid.subtract(all));
+    let cut = keep(solid.subtract(all));
+    // Under masking tape the body stays exactly as it was (a mirror, an
+    // exhaust, a roll bar): nothing there is cut, hollowed or filled.
+    if (tape?.length) {
+      const spots = tape.map((s) => keep(w.Manifold.sphere(s.r, Math.max(24, Math.round(s.r / h)))).translate([s.at[0], s.at[1], s.at[2]]));
+      for (const s of spots) keep(s);
+      const spot = keep(w.Manifold.union(spots));
+      cut = keep(keep(cut.subtract(spot)).add(keep(body.intersect(spot))));
+    }
     const trimmed = keep(cut.trimByPlane([0, 0, 1], box.min[2]));
     const parts = trimmed.decompose();
     const vols = parts.map((s) => s.volume());
@@ -1401,7 +1598,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
     for (const p of parts) p.delete();
     const out = fromSolid(shell);
     // The checks.
-    const info = checks(mesh, out, outside, placed, h);
+    const info = checks(mesh, out, outside, placed, h, guarded, tapeField(tape));
     const kinds: Partial<Record<OpeningKind, number>> = {};
     for (const q of placed) kinds[q.kind] = (kinds[q.kind] ?? 0) + 1;
     let removed = 0;
@@ -1427,7 +1624,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams): Mes
 
 // Every block empty (points inside each one tested against the shell), and
 // the outer skin still where it was (away from the openings' cut edges).
-function checks(mesh: Mesh, shell: Mesh, outside: Outside, placed: Placed[], h: number) {
+function checks(mesh: Mesh, shell: Mesh, outside: Outside, placed: Placed[], h: number, guarded: Uint8Array, taped: ((p: ArrayLike<number>) => number) | null) {
   const P = mesh.positions,
     I = mesh.indices,
     F = I.length / 3;
@@ -1444,6 +1641,8 @@ function checks(mesh: Mesh, shell: Mesh, outside: Outside, placed: Placed[], h: 
         const p = [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
         if (p[0] < b.min[0] || p[0] > b.max[0] || p[1] < b.min[1] || p[1] > b.max[1] || p[2] < b.min[2] || p[2] > b.max[2]) continue;
         if (!placed.some((q) => inCut(q, p))) continue;
+        // (Not the skin kept beside an opening on purpose.)
+        if (guarded[(k * n[1] + j) * n[0] + i] || (taped && taped(p) < 0)) continue;
         blockPoints++;
         if (count(p, [0.123, 0.456, 0.88]) % 2 === 1) {
           const on = near(p, 0.2);
@@ -1518,7 +1717,7 @@ export interface SteppedHollowPreview {
   kept: number;
   removed: number;
 }
-export function steppedHollowPreview(mesh: Mesh, params: PreviewParams): SteppedHollowPreview {
+export function steppedHollowPreview(mesh: Mesh, params: PreviewParams, tape?: Tape): SteppedHollowPreview {
   const box = bounds(mesh.positions);
   const list: OpeningPreview[] = [];
   for (const o of openingsOf(mesh)) {
@@ -1543,9 +1742,10 @@ export function steppedHollowPreview(mesh: Mesh, params: PreviewParams): Stepped
   const { outside } = outsideOf(mesh, params);
   const I = mesh.indices,
     goes: number[] = [];
+  const taped = tape?.length ? tapedFaces(mesh, tape) : null;
   let kept = 0;
   for (let f = 0; f < I.length / 3; f++) {
-    if (outside.outer[f]) kept++;
+    if (outside.outer[f] || taped?.has(f)) kept++;
     else goes.push(I[f * 3], I[f * 3 + 1], I[f * 3 + 2]);
   }
   return { openings: list, goes: { positions: mesh.positions.slice(), indices: Uint32Array.from(goes) }, kept, removed: I.length / 3 - kept };

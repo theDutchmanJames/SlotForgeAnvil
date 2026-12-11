@@ -652,7 +652,7 @@ const OPS: Record<string, StepOp> = {
   scansmooth: applyScanSmooth,
   floor: applyFloor,
   // method 'stepped': the stepped Hollow (shellwall.ts); without: the Hollow as it was.
-  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams) : applyHollow(mesh, params, ctx ?? {})),
+  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams, ctx?.tape) : applyHollow(mesh, params, ctx ?? {})),
   hammer: applyHammer,
   stretch: applyStretch,
   arches: applyArchCut,

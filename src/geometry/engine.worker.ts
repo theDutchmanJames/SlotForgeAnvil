@@ -15,6 +15,7 @@ import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
 import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
+import type { TapeSpot } from './tape.ts';
 import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
@@ -276,7 +277,9 @@ const methods = {
   hollowPreview({ steps, wall, openings: choices, detail, gap, floor }) {
     if (!source) throw Error('No model is loaded.');
     const { mesh } = replay(source, steps, cache, ctx);
-    const pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor });
+    // The masking tape of the Tape steps before it: what lies under it does not go.
+    const tape = steps.filter((s) => s.enabled && s.type === 'tape').flatMap((s) => ((s.params as { spots?: TapeSpot[] }).spots ?? []));
+    const pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor }, tape);
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
   },
