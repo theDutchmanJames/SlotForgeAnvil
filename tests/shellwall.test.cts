@@ -195,3 +195,21 @@ test('a body that is already a thin shell, which the air gets into unseen: the w
     b = bounds(r.positions);
   for (let k = 0; k < 3; k++) assert.ok(b.min[k] >= b0.min[k] - 0.05 && b.max[k] <= b0.max[k] + 0.05, `bounds ${k}`);
 });
+
+test('painted thickness: a spot painted thicker or thinner comes out as painted', () => {
+  const r = applySteppedHollow(body, {
+    method: 'stepped',
+    wall: 2,
+    strokes: [
+      { at: [20, 0, 20], radius: 5, wall: 3 },
+      { at: [-20, 0, 20], radius: 5, wall: 1 },
+    ],
+  });
+  const roofAt = (x: number) => {
+    const s = along(r, [x, 0, 25], [0, 0, -1]);
+    return s[1] - s[0];
+  };
+  assert.ok(roofAt(20) > 2.85 && roofAt(20) < 3.1, `thicker ${roofAt(20)}`);
+  assert.ok(roofAt(-20) > 0.9 && roofAt(-20) < 1.1, `thinner ${roofAt(-20)}`);
+  assert.ok(roofAt(0) > 1.9 && roofAt(0) < 2.1, `unpainted ${roofAt(0)}`);
+});

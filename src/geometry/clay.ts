@@ -250,7 +250,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   const spec: WallSpec = { wall, top: params.top ?? null, strokes: params.strokes ?? [] };
   const varies = Number.isFinite(spec.top) || !!spec.strokes?.length;
   const thickest = Math.max(wall, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall));
-  const wallAt = (g: number) => (varies ? thicknessAt(centre(g), spec, b.min[2], b.max[2]) : wall);
+  const wallAt = (g: number) => (!varies ? wall : wallNear && !Number.isNaN(wallNear[g]) ? wallNear[g] : thicknessAt(centre(g), spec, b.min[2], b.max[2]));
   const outside = (g: number) => dC[g] <= Rc + 0.5 || underCar[g] === 1;
   const skinCells = new Uint8Array(N);
   {
@@ -261,6 +261,8 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   // The distance to the outer skin, exact near it, and which side of it a cell is.
   const dS = distanceTo((g) => skinCells[g] === 1, n);
   const behind = new Uint8Array(N);
+  // The wall a cell is in: as painted at the nearest point of the outer skin.
+  const wallNear = varies ? new Float32Array(N).fill(NaN) : null;
   const bandC = (thickest + 2 * h) / h;
   for (let g = 0; g < N; g++) {
     if (dS[g] > bandC) continue;
@@ -268,6 +270,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     const r = near(p, (bandC + 1) * h);
     if (!r) continue;
     dS[g] = r.d / h;
+    if (wallNear) wallNear[g] = thicknessAt(r.at, spec, b.min[2], b.max[2]);
     const sd = sideOf.get(key3(r.tri[0], r.tri[1], r.tri[2])) ?? 0;
     const dot = (p[0] - r.at[0]) * r.n[0] + (p[1] - r.at[1]) * r.n[1] + (p[2] - r.at[2]) * r.n[2];
     if (sd === 1 ? dot < 0 : sd === -1 ? dot > 0 : false) behind[g] = 1;

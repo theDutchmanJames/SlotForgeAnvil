@@ -1483,6 +1483,10 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     // triangles (the grid alone is only good to half a cell), and which side
     // of it the cell lies: behind it (in the car) or in front.
     const behind = new Uint8Array(N);
+    // The wall a cell is in: as painted at the nearest point of the outer skin
+    // (a painted spot fades out from where it was painted on the skin, not
+    // from a point inside the wall).
+    const wallNear = varies ? new Float32Array(N).fill(NaN) : null;
     const band = (Math.max(t, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall)) + 2 * h) / h;
     {
       const keepTri: number[] = [];
@@ -1496,6 +1500,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
         const q = nearSkin([o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h], (band + 1) * h);
         if (!q) continue;
         dSkin[g] = q.d / h;
+        if (wallNear) wallNear[g] = thicknessAt(q.at, spec, box.min[2], box.max[2]);
         const c = [o[0] + (i + 0.5) * h - q.at[0], o[1] + (j + 0.5) * h - q.at[1], o[2] + (k + 0.5) * h - q.at[2]];
         if (c[0] * q.n[0] + c[1] * q.n[1] + c[2] * q.n[2] < 0) behind[g] = 1;
       }
@@ -1542,6 +1547,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
       zmax = box.max[2];
     const wallAt = (g: number) => {
       if (!varies) return t;
+      if (wallNear && !Number.isNaN(wallNear[g])) return wallNear[g];
       const i = g % nx,
         j = ((g - i) / nx) % ny,
         k = Math.floor(g / sxy);
