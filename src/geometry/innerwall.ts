@@ -169,7 +169,14 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
   const nearestLid = (() => {
     const lt: number[] = [];
     for (let f = F0; f < CT.length / 3; f++) lt.push(CT[f * 3], CT[f * 3 + 1], CT[f * 3 + 2]);
-    return lt.length ? nearestPoint(C, Uint32Array.from(lt)) : () => null;
+    if (!lt.length) return () => null;
+    // Only a point within reach: the search's limit only skips far groups of
+    // triangles, so it can still hand back a farther one.
+    const find = nearestPoint(C, Uint32Array.from(lt));
+    return (p: readonly number[], reach: number) => {
+      const r = find(p, reach);
+      return r && r.d <= reach ? r : null;
+    };
   })();
   const lidTris: number[] = [];
   const lidKey = new Map<string, number>();
@@ -681,7 +688,8 @@ export function wallBody(outside: Mesh, wallAt: WallAt, thinnest: number, thicke
     const toInner = nearestPoint(inner.positions, inner.indices);
     for (let v = 0; v < V0; v++) {
       const q = [S[v * 3], S[v * 3 + 1], S[v * 3 + 2]];
-      if (!toInner(q, wallAt(q) * 1.6)) solid++;
+      const r = toInner(q, wallAt(q) * 1.6);
+      if (!r || r.d > wallAt(q) * 1.6) solid++;
     }
   } else solid = V0;
   const all = new Float32Array(P.length + extra.length);

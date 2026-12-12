@@ -156,3 +156,30 @@ test('test car Datsun: a 5 mm wall stays inside the car, nothing under the sills
   }
   assert.equal(meshStats(mesh).openEdges, 0);
 });
+
+const PORSCHE = model('Porsche 911 Body.stl');
+test('test car Porsche 911: the wall follows the doors down to the sills', { skip: !existsSync(PORSCHE) }, () => {
+  // The patch over the open underside runs across under the doors; the inside
+  // behind the lower doors was taken for being behind it, and the door's inside
+  // became one flat strip from the sill up to the window (0.7 to 1.9 mm).
+  const { rayCasterFacing }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const src = readSTLMesh(readFileSync(PORSCHE));
+  const steps = [
+    { id: 'o', type: 'orient', enabled: true, params: { front: '-y', up: '-z', turn: -25.9, tilt: -14.2, lean: 6.2 } },
+    { id: 'r', type: 'reduce', enabled: true, params: { target: 0.5 } },
+    { id: 'h', type: 'hollow', enabled: true, params: { wall: 1.5, clean: true } },
+  ];
+  const { mesh, results } = replay(src, steps);
+  assert.equal(results[2].state, 'ok', JSON.stringify(results[2]));
+  const cast = rayCasterFacing(mesh.positions, mesh.indices);
+  for (const x of [-20, -10, 0, 10])
+    for (const z of [4, 7, 10, 13])
+      for (const side of [-1, 1]) {
+        const o = [x, side * 60, z], d = [0, -side, 0];
+        const skin = cast(o, d);
+        assert.ok(skin, `no door at x ${x} z ${z}`);
+        const inner = cast(o.map((q, k) => q + d[k] * (skin.t + 1e-4)), d);
+        assert.ok(inner && Math.abs(inner.t - 1.5) < 0.15, `door wall at x ${x} z ${z}: ${inner?.t}`);
+      }
+});
+
