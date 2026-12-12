@@ -40,6 +40,8 @@ export interface ClayHollowParams extends Partial<WallSpec> {
   clay?: number;
   /** How fine the grid is. */
   detail?: HollowDetail;
+  /** The inside rounded off: 0 off, 1 by about a wall, 2 more. The wall never comes out thinner. */
+  smooth?: number;
 }
 /** What the Clay Hollow says about its result. */
 export interface ClayHollowInfo {
@@ -179,6 +181,18 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   let dBig: Float32Array | null = ballReach(RbC);
   const dC = ballReach(Rc);
   dB = null;
+  // How far in from the grid's edge a cell is: the room round the car is
+  // too narrow for the slab, but out there is the open too.
+  const edge = (g: number) => {
+    const i = g % nx,
+      j = ((g - i) / nx) % ny,
+      k = Math.floor(g / sxy);
+    return Math.min(i, j, k, nx - 1 - i, ny - 1 - j, nz - 1 - k);
+  };
+  // Where the slab is, and outside the car's box: out in the open for sure.
+  // Nothing is ever added there.
+  const open = new Uint8Array(N);
+  for (let g = 0; g < N; g++) if (dBig[g] <= RbC + 0.5 || edge(g) < pd - 0.5) open[g] = 1;
   // (A cell and a half past a ball's edge counts as touched: it presses right onto the skin.)
   const touched = (d: Float32Array, rc: number, p: readonly number[]) => {
     const g = cellOf(p);
@@ -278,7 +292,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   // On a thin shell the wall also goes into its hollow (space closed in all round only).
   const filled = new Uint8Array(N);
   const shut = inner ? closedIn(surf, n) : null;
-  if (shut) for (let g = 0; g < N; g++) if (behind[g] && dS[g] * h <= wallAt(g) + 0.3 && outside(g) && shut[g]) filled[g] = 1;
+  if (shut) for (let g = 0; g < N; g++) if (behind[g] && dS[g] * h <= wallAt(g) + 0.3 && outside(g) && shut[g] && !open[g]) filled[g] = 1;
   const isOut = (g: number) => outside(g) && !filled[g];
   // What is added to the body: only the wall's own room, just behind the outer
   // skin (a model that is only a thin skin has no material there). Deeper in it
@@ -286,7 +300,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   // exhaust, between the bars of a grille) is not filled.
   const field = new Float32Array(N);
   for (let g = 0; g < N; g++)
-    field[g] = isOut(g) || dS[g] > bandC ? -3 : behind[g] ? Math.min(3, Math.min(dS[g] * h - 0.05, wallAt(g) + h - dS[g] * h) / h) : -Math.min(3, dS[g] + 0.2);
+    field[g] = isOut(g) || open[g] || dS[g] > bandC ? -3 : behind[g] ? Math.min(3, Math.min(dS[g] * h - 0.05, wallAt(g) + h - dS[g] * h) / h) : -Math.min(3, dS[g] + 0.2);
   const live: { delete(): void }[] = [];
   const keep = <T extends { delete(): void }>(x: T) => (live.push(x), x);
   try {
@@ -297,9 +311,13 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
       throw Error(`The car's inside: ${(e as Error).message}`);
     }
     let body: Manifold | null = null;
+    // An open model (a skin): closed for the solid, its openings are filled
+    // too, with nothing of the model there; so all past the wall is carved.
+    let skin = false;
     try {
       body = keep(toSolid(mesh));
     } catch {
+      skin = true;
       try {
         const c = closeOpenings(mesh);
         body = keep(toSolid({ positions: c.positions, indices: c.indices }));
@@ -310,7 +328,33 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     const solid = body ? keep(body.add(inside)) : inside;
     // The cavity: further than the wall from the outer skin (less a third of a
     // cell, which the grid puts back), never into the clay's outside.
-    for (let g = 0; g < N; g++) field[g] = dC[g] <= Rc + 0.5 && !filled[g] && !(inner && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dS[g] * h - wallAt(g) + 0.3 * h) / h));
+    for (let g = 0; g < N; g++) field[g] = !skin && dC[g] <= Rc + 0.5 && !filled[g] && !(inner && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dS[g] * h - wallAt(g) + 0.3 * h) / h));
+    // Rounded inside: the cavity evened out (averaged with its neighbours) and
+    // only ever made smaller, so its corners round off and the wall gets
+    // thicker there, never thinner.
+    if (params.smooth) {
+      const passes = Math.max(1, Math.round((params.smooth * wall) / h));
+      let a = field.slice(),
+        c = new Float32Array(N);
+      for (let pass = 0; pass < passes; pass++) {
+        for (let g = 0; g < N; g++) {
+          const i = g % nx,
+            j = ((g - i) / nx) % ny,
+            k = Math.floor(g / sxy);
+          let s2 = a[g] * 2,
+            m = 2;
+          if (i > 0) (s2 += a[g - 1]), m++;
+          if (i < nx - 1) (s2 += a[g + 1]), m++;
+          if (j > 0) (s2 += a[g - nx]), m++;
+          if (j < ny - 1) (s2 += a[g + nx]), m++;
+          if (k > 0) (s2 += a[g - sxy]), m++;
+          if (k < nz - 1) (s2 += a[g + sxy]), m++;
+          c[g] = s2 / m;
+        }
+        [a, c] = [c, a];
+      }
+      for (let g = 0; g < N; g++) field[g] = Math.min(field[g], a[g]);
+    }
     let cavity: Manifold;
     try {
       cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));
@@ -330,7 +374,9 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     // Nothing under the car's lowest point, and no loose crumbs.
     const trimmed = keep(cut.trimByPlane([0, 0, 1], b.min[2]));
     const parts = trimmed.decompose();
-    const kept = parts.filter((s) => s.volume() > 0.05);
+    // (Crumbs: smaller than a 5000th of the biggest piece. A part of its own, such as a wing, is far bigger.)
+    const biggest = Math.max(0, ...parts.map((s) => s.volume()));
+    const kept = parts.filter((s) => s.volume() > Math.max(0.05, biggest * 2e-4));
     const shell = keep(w.Manifold.compose(kept));
     for (const p of parts) p.delete();
     const out = fromSolid(shell);

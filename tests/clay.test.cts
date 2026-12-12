@@ -98,3 +98,27 @@ test('a thin shell with a low nose open at the front: its inside is the inside, 
   const top = along(r, [-25, 0, 30], [0, 0, -1]);
   assert.ok(top[1] - top[0] > 1.35 && top[1] - top[0] < 1.65, `nose top wall ${top[1] - top[0]}`);
 });
+
+test('a rounded inside: never a thinner wall, nothing outside the body', () => {
+  const plain = applyClayHollow(body, { method: 'clay', wall: 2 });
+  const round = applyClayHollow(body, { method: 'clay', wall: 2, smooth: 1 });
+  // A flat side keeps its wall; the inside corners get more.
+  const side = along(round, [10, -25, 8], [0, 1, 0]);
+  assert.ok(side[1] - side[0] > 1.85 && side[1] - side[0] < 2.3, `side wall ${side[1] - side[0]}`);
+  const vol = (m: Mesh) => {
+    const P = m.positions, I = m.indices;
+    let v = 0;
+    for (let f = 0; f < I.length; f += 3) {
+      const a = I[f] * 3, b = I[f + 1] * 3, c = I[f + 2] * 3;
+      v += P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
+    }
+    return Math.abs(v / 6);
+  };
+  assert.ok(vol(round) > vol(plain), `rounded ${vol(round)} plain ${vol(plain)}`);
+  // Never past the body's own box.
+  const b0 = bounds(body.positions);
+  for (const m of [plain, round]) {
+    const b = bounds(m.positions);
+    for (let k = 0; k < 3; k++) assert.ok(b.min[k] >= b0.min[k] - 0.02 && b.max[k] <= b0.max[k] + 0.02, `bounds ${k}`);
+  }
+});

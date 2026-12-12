@@ -79,11 +79,11 @@ export default [
 <li><b>Classic</b> is the Hollow of earlier versions: one step, an even wall inwards, with <b>Clean out the inside</b> and <b>Lighten the top</b>.</li>
 </ul>
 <h4>Fine-tune</h4>
-<p>Both Hollows have a folded <b>Fine-tune</b> section, for bodies that need it. Left as they are, the settings build what Hollow always has. <b>Back to the usual settings</b> undoes them all.</p>
+<p>Each Hollow has a folded <b>Fine-tune</b> section, for bodies that need it. Left as they are, the settings build what Hollow always has. <b>Back to the usual settings</b> undoes them all.</p>
 <ul>
 <li><b>Detail:</b> <b>Fast</b> works on a coarser grid, for a quick first try. <b>Fine</b> works on a finer one, so thin parts (pillars, mirrors, a spoiler) come out truer, but it takes longer (on a big model the finer grid is limited by memory).</li>
 <li><b>Narrowest gap</b> (stepped): a slot narrower than this (a door line, a grille, the gap under a wing) is filled by the wall. A wider one stays open, as part of the outside. Usually 1.2 mm: make it smaller for a finely detailed model, larger for a rough scan. Too small, and on a model that is only a thin skin the air can get into the car through a seam in it: the wall then stays thin, and the Check step warns you.</li>
-<li><b>Inside:</b> <b>Follows the outside</b> keeps the wall as thick as set everywhere. <b>Rounded</b> (stepped) rounds off the inside corners, and <b>Smoothed</b> (classic) lets the fine detail of the outside, such as panel lines and badges, fade from the inside. Either way the inside is easier to clean and print, and the wall only gets thicker there, never thinner.</li>
+<li><b>Inside:</b> <b>Follows the outside</b> keeps the wall as thick as set everywhere. <b>Rounded</b> (stepped and clay) rounds off the inside corners, and <b>Smoothed</b> (classic) lets the fine detail of the outside, such as panel lines and badges, fade from the inside. Either way the inside is easier to clean and print, and the wall only gets thicker there, never thinner.</li>
 <li><b>Cut out a closed floor</b> (stepped): on by default. Turned off, a model's closed floor stays, and the inside is closed: for resin, drill a hole so it can drain.</li>
 </ul>`,
   },

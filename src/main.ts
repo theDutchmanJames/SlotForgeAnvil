@@ -422,7 +422,7 @@ type HollowKind = 'stepped' | 'clay' | 'classic';
 /** The Clay Hollow's usual clay size (mm across), as in clay.ts. */
 const CLAY_USUAL = 6;
 /** The Clay Hollow's panel: the wall, the clay's size, the detail. */
-type ClayUi = { for: string | null; wall: number; clay: number; detail: HollowDetail };
+type ClayUi = { for: string | null; wall: number; clay: number; detail: HollowDetail; smooth: number };
 type HollowUi = { for: string | null; wall: number; lighten: boolean; top: number; clean: boolean; detail: HollowDetail; smooth: number };
 /** The stepped Hollow's panel: which of its four steps is open, the wall, the choices per opening, and the preview. */
 type SteppedUi = {
@@ -2352,7 +2352,7 @@ function tuneSummary(p: object, u: Units) {
     q.method === 'clay' && q.clay != null && q.clay !== CLAY_USUAL && `${fmtLen(q.clay, u, 1)} clay`,
     q.detail && q.detail !== 'normal' && `${q.detail} detail`,
     stepped && q.gap != null && q.gap !== GAP_USUAL && `gap ${fmtLen(q.gap, u, 1)}`,
-    q.smooth && (stepped ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
+    q.smooth && (stepped || q.method === 'clay' ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
     stepped && q.floor === false && 'floor kept',
   ].filter(Boolean);
   return bits.length ? ` · ${bits.join(', ')}` : '';
@@ -2398,8 +2398,8 @@ function clayEditing() {
 function clayOptions(): ClayUi {
   const editing = clayEditing();
   const d = PRINT_WALLS[printOf().process];
-  if (editing && ui.clay?.for !== editing.id) ui.clay = { for: editing.id, wall: editing.params.wall, clay: editing.params.clay ?? CLAY_USUAL, detail: editing.params.detail ?? 'normal' };
-  else if (!editing && (!ui.clay || ui.clay.for)) ui.clay = { for: null, wall: snapWall(d.wall), clay: CLAY_USUAL, detail: 'normal' };
+  if (editing && ui.clay?.for !== editing.id) ui.clay = { for: editing.id, wall: editing.params.wall, clay: editing.params.clay ?? CLAY_USUAL, detail: editing.params.detail ?? 'normal', smooth: editing.params.smooth ?? 0 };
+  else if (!editing && (!ui.clay || ui.clay.for)) ui.clay = { for: null, wall: snapWall(d.wall), clay: CLAY_USUAL, detail: 'normal', smooth: 0 };
   return ui.clay!;
 }
 function panelClay(editing?: Step) {
@@ -2410,7 +2410,7 @@ function panelClay(editing?: Step) {
   const step = clayEditing();
   const rep = step && result!.results.find((r) => r.id === step.id);
   const info = rep?.state === 'ok' ? (rep.info as ClayHollowInfo | undefined) : undefined;
-  const tuned = [o.detail !== 'normal' && DETAIL_NAMES.find((d) => d[0] === o.detail)![1], o.clay !== CLAY_USUAL && `clay ${fmtLen(o.clay, u, 1)}`].filter(Boolean);
+  const tuned = [o.detail !== 'normal' && DETAIL_NAMES.find((d) => d[0] === o.detail)![1], o.clay !== CLAY_USUAL && `clay ${fmtLen(o.clay, u, 1)}`, o.smooth && STEPPED_SMOOTH.find((x) => x[0] === o.smooth)?.[1].toLowerCase()].filter(Boolean);
   const check = !step
     ? ''
     : rep?.state === 'error'
@@ -2427,6 +2427,8 @@ function panelClay(editing?: Step) {
     ${S('tune', 'Fine-tune', tuned.length ? tuned.join(' · ') : 'as usual', `<div class="f">Detail${detailSeg('cl-detail', o.detail)}</div>
       <div class="f">Clay size<div class="row">${numField('clay-size', round(toUnits(o.clay, u), 2), u, 'any', 'min="1"')}</div>
         <div class="hint">How big the lump of clay is that presses on the outside: it gets into no gap narrower than this. Smaller follows the outside into grilles and vents (and into a small window); larger keeps out of them. Usually ${fmtLen(CLAY_USUAL, u, 0)}.</div></div>
+      <div class="f">Inside<span class="seg">${STEPPED_SMOOTH.map(([v, name, tip]) => `<button data-act="cl-smooth" data-v="${v}" class="${o.smooth === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>
+        <div class="hint">${STEPPED_SMOOTH.find((x) => x[0] === o.smooth)?.[2] ?? ''}.</div></div>
       ${tuned.length ? '<div class="row"><button class="btn ghost sm" data-act="cl-tune-reset">Back to the usual settings</button></div>' : ''}`, { open: false })}
     ${check}
     <div class="row"><button class="btn primary sm" data-act="clay-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -6193,14 +6195,18 @@ const actions: Record<string, Action> = {
     clayOptions().detail = v as HollowDetail;
     renderPanel();
   },
+  'cl-smooth'(v: string) {
+    clayOptions().smooth = Number(v);
+    renderPanel();
+  },
   'cl-tune-reset'() {
-    Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL });
+    Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL, smooth: 0 });
     renderPanel();
   },
   'clay-apply'() {
     const o = clayOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
-    addOrUpdateStep('hollow', { method: 'clay', wall: o.wall, ...(o.clay !== CLAY_USUAL ? { clay: o.clay } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    addOrUpdateStep('hollow', { method: 'clay', wall: o.wall, ...(o.clay !== CLAY_USUAL ? { clay: o.clay } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), ...(o.smooth ? { smooth: o.smooth } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
     if (!ui.look.thickness) actions.look('thickness');
   },
