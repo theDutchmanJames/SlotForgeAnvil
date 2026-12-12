@@ -840,7 +840,7 @@ export function innerSkinOf(mesh: Mesh): Uint8Array | null {
   const wall = wallEstimate(mesh, cast);
   let inner: Uint8Array | null = null;
   if (wall != null && wall < bounds(mesh.positions).size[2] * 0.2) {
-    const label = classifySkins(mesh, cast);
+    const label = classifySkins(mesh, cast, true);
     inner = new Uint8Array(label.length);
     let any = false;
     for (let f = 0; f < label.length; f++)

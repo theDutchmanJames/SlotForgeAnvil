@@ -157,7 +157,7 @@ export function openAir(cast: RayCast, centre: readonly number[], normal: readon
   return seen >= 3 ? out / seen : null;
 }
 
-export function classifySkins(mesh: Mesh, cast: RayCast): Int8Array {
+export function classifySkins(mesh: Mesh, cast: RayCast, shell = false): Int8Array {
   const { positions, indices } = mesh;
   const n = indices.length / 3;
   const b = bounds(positions);
@@ -170,13 +170,29 @@ export function classifySkins(mesh: Mesh, cast: RayCast): Int8Array {
   const half = b.size.map((s) => Math.max(s / 2, 1e-6));
   const reach = (p: readonly number[]) => Math.hypot(...p.map((x, k) => (x - mid[k]) / half[k]));
   const thin = Math.max(...b.size) * 0.03;
+  const wide = thin * 3;
   for (let f = 0; f < n; f += step) {
     const { centre, normal } = faceFrame(positions, indices, f);
     if (!normal) continue;
     // Clearly in the open: outside.
     const s = normal[2] < -0.6 ? null : openAir(cast, centre, normal, gap);
-    if (s != null && s > 0.25) label[f] = 1;
-    else {
+    if (s != null && s > 0.25) {
+      // In the open, unless (a model already hollow) the other side of the
+      // wall is far more so: in a body with no glass and no floor the inside
+      // of a door looks out through the windows and underneath, though much
+      // less than its outside.
+      let inside = false;
+      // (Across the inside: a lamp's underside looks down onto the wing.)
+      if (shell && s < 0.6 && cast(centre.map((x, k) => x + normal[k] * gap), normal) > wide) {
+        const back = normal.map((x) => -x);
+        const d = cast(centre.map((x, k) => x + back[k] * gap), back);
+        if (d < wide) {
+          const sB = openAir(cast, centre.map((x, k) => x + back[k] * (d + gap)), back, gap);
+          inside = sB != null && sB - s > 0.3;
+        }
+      }
+      label[f] = inside ? 0 : 1;
+    } else {
       // Closed in (the cabin, but also a wheel well or a vent): across the
       // wall, the side further out from the middle of the car is outside.
       // Across a thin skin, the side clearly more in the open is outside: a
@@ -207,6 +223,46 @@ export function classifySkins(mesh: Mesh, cast: RayCast): Int8Array {
     }
   }
   for (let f = 0; f < n; f++) if (label[f] < 0) label[f] = 1;
+  // (A model already hollow.) A small patch of outer skin with only inner
+  // skin all round, and little open air in sight, is inside too: the step on
+  // a block inside the body (a wheel tub, a mounting post), too narrow to
+  // look across.
+  if (shell) {
+    const seen = new Uint8Array(n);
+    const patch: number[] = [];
+    for (let f0 = 0; f0 < n; f0++) {
+      if (label[f0] !== 1 || seen[f0]) continue;
+      patch.length = 0;
+      patch.push(f0);
+      seen[f0] = 1;
+      let open = false,
+        inner = false;
+      for (let i = 0; i < patch.length; i++)
+        for (let e = patch[i] * 3; e < patch[i] * 3 + 3; e++) {
+          const t2 = twins[e];
+          if (t2 < 0) {
+            open = true;
+            continue;
+          }
+          const g = Math.floor(t2 / 3);
+          if (label[g] === 0) inner = true;
+          else if (!seen[g]) {
+            seen[g] = 1;
+            patch.push(g);
+          }
+        }
+      if (!inner || open || patch.length > n * 0.01) continue;
+      // ...and shut in: a lamp or a pipe on top is in the open.
+      const air: number[] = [];
+      for (let i = 0; i < patch.length; i += Math.max(1, Math.floor(patch.length / 12))) {
+        const { centre, normal } = faceFrame(positions, indices, patch[i]);
+        const a = normal ? openAir(cast, centre, normal, gap, LOOK_ALL) : null;
+        if (a != null) air.push(a);
+      }
+      air.sort((x, y) => x - y);
+      if (air.length && air[Math.floor(air.length / 2)] < 0.4) for (const f of patch) label[f] = 0;
+    }
+  }
   return label;
 }
 
