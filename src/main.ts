@@ -598,6 +598,7 @@ $('#app').innerHTML = `
       <div class="popmenu" id="filemenu" role="menu" hidden>
         <button role="menuitem" data-act="open">${icon('open')}Open…<kbd>Ctrl+O</kbd></button>
         <button role="menuitem" data-act="save">${icon('save')}Save project…<kbd>Ctrl+S</kbd></button>
+        <button role="menuitem" data-act="startover" title="Back to the model as you opened it: every step goes. Undo brings them back">${icon('undo')}Start over…</button>
         <button role="menuitem" data-act="settings"${desktopUpdates ? '' : ' hidden'}>${icon('settings')}Settings</button>
         <div class="popsep"></div>
         <div class="poprow"><span>Theme</span><div class="tone-switch" role="group" aria-label="Theme"><button type="button" data-act="theme-light" aria-pressed="false" title="Light theme">☼<span>Light</span></button><button type="button" data-act="theme-dark" aria-pressed="true" title="Dark theme">☾<span>Dark</span></button></div></div>
@@ -773,6 +774,16 @@ async function startProject(p: Project, alreadyLoaded = false, panel = 'home') {
   leaveHome();
   touchLocal(p.id).catch(() => {});
   history.clear();
+  resetTools(panel);
+  viewport.clear();
+  if (!alreadyLoaded) loaded = false;
+  changed = false;
+  await rebuild();
+  scheduleSave(false);
+}
+
+// The tools' own state, back to how a newly opened body has it.
+function resetTools(panel: string) {
   ui.editStep = null;
   ui.panel = panel;
   if (panel === 'check') ui.menu = 'repair';
@@ -801,11 +812,6 @@ async function startProject(p: Project, alreadyLoaded = false, panel = 'home') {
   ui.scale.from = null;
   ui.scale.wheelbase = null;
   setPointer('look');
-  viewport.clear();
-  if (!alreadyLoaded) loaded = false;
-  changed = false;
-  await rebuild();
-  scheduleSave(false);
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null,
@@ -5626,6 +5632,30 @@ const actions: Record<string, Action> = {
     await showHome();
   },
   open: () => $('#file').click(),
+  // Start over: the body as it was when its model was opened. Its name, units
+  // and print settings stay; Undo brings every step back.
+  async startover() {
+    setFileMenu(false);
+    if (!project) return;
+    if (ui.busy) return toast('Wait until Anvil has finished working.', 'bad');
+    if (!confirm('Start over with the original model? Every step goes, the chassis too, and the body is as it was when you opened it. Undo (Ctrl+Z) brings it all back.')) return;
+    try {
+      setBusy(true);
+      const info = await call('load', { bytes: project.source.bytes });
+      loaded = true;
+      sourceTriangles = info.triangles;
+      partsSent.clear();
+      const fresh = newProject(project.source.fileName, project.source.bytes, info.guess);
+      editor.reset();
+      resetTools('check');
+      viewport.clear();
+      commit(() => Object.assign(project!, { mirror: fresh.mirror, protect: fresh.protect, chassis: null, buck: null, lenses: null, variants: [], steps: fresh.steps }));
+      toast('Started over with the original model. Undo (Ctrl+Z) brings your steps back.');
+    } catch (e) {
+      setBusy(false);
+      toast((e as Error).message, 'bad');
+    }
+  },
   save() {
     if (!project) return;
     download(fileName('anvil'), encodeProjectFile(project), 'application/json');

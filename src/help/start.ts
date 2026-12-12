@@ -81,7 +81,7 @@ export default [
     id: 'steps',
     title: 'Steps, undo and changing things later',
     note: 'Every tool you use adds a step to the list. Change, switch off or remove any step, and Anvil makes the body again from there.',
-    words: 'steps list history recipe undo redo edit change switch off remove name notes search',
+    words: 'steps list history recipe undo redo edit change switch off remove name notes search start over restart reset original',
     related: ['saving', 'first-body'],
     body: `<ul class="help-list">
       <li>The <b>Steps</b> list under the panel is the recipe for your body, from <b>Import</b> at the top to the last thing you did.</li>
@@ -89,6 +89,7 @@ export default [
       <li>The eye button switches a step <b>off</b> or on, to see the body without it. The cross <b>removes</b> it.</li>
       <li>While you change a step, you can give it your own <b>name</b> and <b>notes</b>. Search the list to find a step.</li>
       <li><b>Undo</b> (Ctrl+Z) and <b>Redo</b> (Ctrl+Y) go back and forward through your changes.</li>
+      <li><b>Start over</b>, in the File menu (the three dots), takes the body back to the model as you opened it: every step goes, and the chassis. Undo brings it all back.</li>
     </ul>
     <p class="help-tip"><b>Tip:</b> steps keep their order. Some always go in a set place, such as Rebuild right after the repair steps or Body shaping before Hollow, so the walls are made on the finished shape.</p>`,
   },
