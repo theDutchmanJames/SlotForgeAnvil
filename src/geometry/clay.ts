@@ -306,6 +306,17 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     field[g] = isOut(g) || open[g] || dS[g] > bandC ? -3 : behind[g] ? Math.min(3, Math.min(dS[g] * h - 0.05, wallAt(g) + h - dS[g] * h) / h) : -Math.min(3, dS[g] + 0.2);
   const live: { delete(): void }[] = [];
   const keep = <T extends { delete(): void }>(x: T) => (live.push(x), x);
+  // Freed as soon as done with: a dense car's solids together can fill the
+  // geometry library's memory.
+  const drop = (...xs: ({ delete(): void } | null)[]) => {
+    for (const x of xs) {
+      const i = x ? live.indexOf(x) : -1;
+      if (i >= 0) {
+        live.splice(i, 1);
+        x!.delete();
+      }
+    }
+  };
   try {
     let inside: Manifold;
     try {
@@ -329,9 +340,11 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
       }
     }
     const solid = body ? keep(body.add(inside)) : inside;
-    // The cavity: further than the wall from the outer skin (less a third of a
-    // cell, which the grid puts back), never into the clay's outside.
-    for (let g = 0; g < N; g++) field[g] = !skin && dC[g] <= Rc + 0.5 && !filled[g] && !(inner && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dS[g] * h - wallAt(g) + 0.3 * h) / h));
+    if (body) drop(inside);
+    if (!tape?.length) drop(body), (body = null);
+    // The cavity: further than the wall from the outer skin (never thinner
+    // than asked), never into the clay's outside.
+    for (let g = 0; g < N; g++) field[g] = !skin && dC[g] <= Rc + 0.5 && !filled[g] && !(inner && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dS[g] * h - wallAt(g)) / h));
     // Rounded inside: the cavity evened out (averaged with its neighbours) and
     // only ever made smaller, so its corners round off and the wall gets
     // thicker there, never thinner.
@@ -360,7 +373,10 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     }
     let cavity: Manifold;
     try {
-      cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));
+      // (Only the specks taken out, a thousandth of a millimetre: the geometry
+      // library cannot take them. Simplifying any more leaves long needles of
+      // triangles across the inside, in an arch or a window, and thins the wall.)
+      cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(1e-3));
     } catch (e) {
       throw Error(`The cavity: ${(e as Error).message}`);
     }
@@ -369,7 +385,10 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     // keep the wheel tub's plate and a wall behind it. A wall deep under the
     // outside seen across an arch (the bonnet beside it, from above) stays.
     const archCuts = params.arches === false ? [] : openingBlocks(mesh, archesOf(mesh, wall), side.map((x) => (x ? 1 : 0)), { n, o, h }, wallAt, wall, keep).cuts;
-    let cut = keep(solid.subtract(archCuts.length ? keep(w.Manifold.union([cavity, ...archCuts])) : cavity));
+    const away = archCuts.length ? keep(w.Manifold.union([cavity, ...archCuts])) : cavity;
+    let cut = keep(solid.subtract(away));
+    cut.numTri();
+    drop(away, cavity, solid, ...archCuts);
     // Under masking tape the body stays exactly as it was.
     if (tape?.length && body) {
       const spots = tape.map((s) => {
@@ -381,6 +400,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     }
     // Nothing under the car's lowest point, and no loose crumbs.
     const trimmed = keep(cut.trimByPlane([0, 0, 1], b.min[2]));
+    drop(cut, body);
     const parts = trimmed.decompose();
     // (Crumbs: smaller than a 5000th of the biggest piece. A part of its own, such as a wing, is far bigger.)
     const biggest = Math.max(0, ...parts.map((s) => s.volume()));
@@ -390,7 +410,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     // only from under the car): it would only rattle in there. A part of its
     // own (a wing, a mirror, an exhaust) is seen, or is bigger.
     if (kept.length > 1) {
-      const all = fromSolid(keep(w.Manifold.compose(kept)));
+      const all = fromSolid(trimmed);
       const cast = rayCaster(all.positions, all.indices);
       // (Straight up, to either side and either end: looking in at a slant, a
       // bit deep inside shows through a window and out of an arch.)
@@ -423,8 +443,9 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
       });
     }
     const shell = keep(w.Manifold.compose(kept));
-    for (const p of parts) p.delete();
+    // (Read before its parts are freed: it is only put together as it is read.)
     const out = fromSolid(shell);
+    for (const p of parts) p.delete();
     return { ...out, info: { method: 'clay', outer: outerN, triangles: F, shell: !!inner, loose: parts.length - kept.length } };
   } finally {
     for (const x of live) x.delete();

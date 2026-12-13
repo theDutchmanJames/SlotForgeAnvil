@@ -1549,6 +1549,17 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
   const varies = Number.isFinite(spec.top) || !!spec.strokes?.length;
   const live: { delete(): void }[] = [];
   const keep = <T extends { delete(): void }>(x: T) => (live.push(x), x);
+  // Freed as soon as done with: a dense car's solids together can fill the
+  // geometry library's memory.
+  const drop = (...xs: { delete(): void }[]) => {
+    for (const x of xs) {
+      const i = live.indexOf(x);
+      if (i >= 0) {
+        live.splice(i, 1);
+        x.delete();
+      }
+    }
+  };
   try {
     // 1. The solid to cut from: the original body (its outside is the outer
     // skin, exactly) with all of the car's inside.
@@ -1650,10 +1661,10 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
       throw Error(`The car's inside: ${(e as Error).message}`);
     }
     const solid = keep(body.add(inside));
+    drop(inside);
     // 2. The cavity: further than the wall from the outer skin, measured exactly
-    // near it. Less a third of a cell, which the grid and the simplifying
-    // below put back on average: the wall comes out as asked, not thicker.
-    const extra = -h * 0.3;
+    // near it: the wall comes out as asked, never thinner.
+    const extra = 0;
     const zmin = box.min[2],
       zmax = box.max[2];
     const wallAt = (g: number) => {
@@ -1694,7 +1705,10 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     }
     let cavity: Manifold;
     try {
-      cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(h * 0.4));
+      // (Only the specks taken out, a thousandth of a millimetre: the geometry
+      // library cannot take them. Simplifying any more leaves long needles of
+      // triangles across the inside, in an arch or a window, and thins the wall.)
+      cavity = keep(keep(toSolid(isoSurface(field, n, o, h), false)).simplify(1e-3));
     } catch (e) {
       throw Error(`The cavity: ${(e as Error).message}`);
     }
@@ -1706,6 +1720,8 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     // and no loose crumbs.
     const all = keep(w.Manifold.union(cuts));
     let cut = keep(solid.subtract(all));
+    cut.numTri();
+    drop(all, solid, ...cuts);
     // Under masking tape the body stays exactly as it was (a mirror, an
     // exhaust, a roll bar): nothing there is cut, hollowed or filled.
     if (tape?.length) {
@@ -1719,8 +1735,9 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     const vols = parts.map((s) => s.volume());
     const kept = parts.filter((_, k) => vols[k] > 0.05);
     const shell = keep(w.Manifold.compose(kept));
-    for (const p of parts) p.delete();
+    // (Read before its parts are freed: it is only put together as it is read.)
     const out = fromSolid(shell);
+    for (const p of parts) p.delete();
     // The checks.
     const info = checks(mesh, out, outside, placed, h, guarded, tapeField(tape));
     const kinds: Partial<Record<OpeningKind, number>> = {};
