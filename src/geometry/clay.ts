@@ -20,14 +20,15 @@
 //    the wall in from the outer skin. On a thin shell the wall also goes into
 //    the shell's hollow (only space closed in all round). Where the clay got
 //    in (a window, an arch, under the car) there is no inside: the opening is
-//    simply there. The outer skin is the model's own; under masking tape
-//    nothing changes.
+//    simply there. The wheel arches are cut right across to the centre line,
+//    as the stepped Hollow cuts them, so no wheel tub is left. The outer skin
+//    is the model's own; under masking tape nothing changes.
 // Car frame: X along, Y across, Z up, standing on Z = 0.
 import { bounds } from './bounds.ts';
-import { nearestPoint } from './rays.ts';
+import { nearestPoint, rayCaster } from './rays.ts';
 import { closeOpenings } from './solid.ts';
 import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
-import { closedIn, closedOutwards, distanceTo, fromSolid, innerSkinOf, isoSurface, rasterise, solids, toSolid } from './shellwall.ts';
+import { archesOf, closedIn, closedOutwards, distanceTo, fromSolid, innerSkinOf, isoSurface, openingBlocks, rasterise, solids, toSolid } from './shellwall.ts';
 import type { Tape } from './tape.ts';
 import type { Manifold } from 'manifold-3d';
 import type { Mesh } from './types.ts';
@@ -42,6 +43,8 @@ export interface ClayHollowParams extends Partial<WallSpec> {
   detail?: HollowDetail;
   /** The inside rounded off: 0 off, 1 by about a wall, 2 more. The wall never comes out thinner. */
   smooth?: number;
+  /** false: the wheel arches are not cut across (a wheel tub stays as the model has it). */
+  arches?: boolean;
 }
 /** What the Clay Hollow says about its result. */
 export interface ClayHollowInfo {
@@ -361,7 +364,12 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     } catch (e) {
       throw Error(`The cavity: ${(e as Error).message}`);
     }
-    let cut = keep(solid.subtract(cavity));
+    // The wheel arches cut right across to the centre line, as the stepped
+    // Hollow cuts them: the clay counts a wheel well as outside, and would
+    // keep the wheel tub's plate and a wall behind it. A wall deep under the
+    // outside seen across an arch (the bonnet beside it, from above) stays.
+    const archCuts = params.arches === false ? [] : openingBlocks(mesh, archesOf(mesh, wall), side.map((x) => (x ? 1 : 0)), { n, o, h }, wallAt, wall, keep).cuts;
+    let cut = keep(solid.subtract(archCuts.length ? keep(w.Manifold.union([cavity, ...archCuts])) : cavity));
     // Under masking tape the body stays exactly as it was.
     if (tape?.length && body) {
       const spots = tape.map((s) => {
@@ -376,7 +384,44 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     const parts = trimmed.decompose();
     // (Crumbs: smaller than a 5000th of the biggest piece. A part of its own, such as a wing, is far bigger.)
     const biggest = Math.max(0, ...parts.map((s) => s.volume()));
-    const kept = parts.filter((s) => s.volume() > Math.max(0.05, biggest * 2e-4));
+    let kept = parts.filter((s) => s.volume() > Math.max(0.05, biggest * 2e-4));
+    // A small loose bit inside the body, seen from nowhere above it, at its
+    // sides or ends (what an arch's cut leaves of a wheel tub over it, seen
+    // only from under the car): it would only rattle in there. A part of its
+    // own (a wing, a mirror, an exhaust) is seen, or is bigger.
+    if (kept.length > 1) {
+      const all = fromSolid(keep(w.Manifold.compose(kept)));
+      const cast = rayCaster(all.positions, all.indices);
+      // (Straight up, to either side and either end: looking in at a slant, a
+      // bit deep inside shows through a window and out of an arch.)
+      const dirs = [
+        [0, 0, 1],
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0],
+      ];
+      kept = kept.filter((part) => {
+        if (part.volume() > biggest * 2e-3) return true;
+        const pm = fromSolid(part);
+        const PP = pm.positions,
+          II = pm.indices,
+          FF = II.length / 3;
+        for (let f = 0; f < FF; f += Math.max(1, Math.floor(FF / 200))) {
+          const a = II[f * 3] * 3,
+            c1 = II[f * 3 + 1] * 3,
+            c2 = II[f * 3 + 2] * 3;
+          const e1 = [0, 1, 2].map((k) => PP[c1 + k] - PP[a + k]),
+            e2 = [0, 1, 2].map((k) => PP[c2 + k] - PP[a + k]);
+          const nn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+          const l = Math.hypot(nn[0], nn[1], nn[2]);
+          if (!l) continue;
+          const at = [0, 1, 2].map((k) => (PP[a + k] + PP[c1 + k] + PP[c2 + k]) / 3 + (nn[k] / l) * 0.02);
+          if (dirs.some((d) => (d[0] * nn[0] + d[1] * nn[1] + d[2] * nn[2]) / l > 0 && cast(at, d) === Infinity)) return true;
+        }
+        return false;
+      });
+    }
     const shell = keep(w.Manifold.compose(kept));
     for (const p of parts) p.delete();
     const out = fromSolid(shell);

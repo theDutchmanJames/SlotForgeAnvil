@@ -1420,6 +1420,117 @@ function outsideOf(mesh: Mesh, params: PreviewParams) {
   return { outside: memoOutside.outside, placed, sealed: memoOutside.placed, leftOut: memoOutside.placed.filter((o) => params.openings?.[o.key]?.off) };
 }
 
+/** The wheel arches as the stepped Hollow finds them, each placed to the car's centre line. */
+export function archesOf(mesh: Mesh, wall: number): Placed[] {
+  const box = bounds(mesh.positions);
+  return openingsOf(mesh)
+    .filter((q) => q.kind === 'arch' && !q.dropped)
+    .map((q) => place(q, null, wall, box));
+}
+// The openings' blocks, ready to cut: each keeps clear of the outside skin
+// seen across it (beside a front arch, the bonnet seen from above), a wall
+// deep under that skin, everywhere past the opening's own mouth (so glass
+// across a window is still cut). outer: per triangle, 1 outer skin. Also
+// which cells were kept that way (for the checks).
+export function openingBlocks(
+  mesh: Mesh,
+  placed: Placed[],
+  outer: ArrayLike<number>,
+  grid: { n: readonly number[]; o: Vec3; h: number },
+  wallAt: (g: number) => number,
+  t: number,
+  keep: <T extends { delete(): void }>(x: T) => T,
+): { cuts: Manifold[]; guarded: Uint8Array } {
+  const w = solids();
+  const { n, o, h } = grid;
+  const [nx, ny, nz] = n,
+    sxy = nx * ny,
+    N = sxy * nz;
+  const F = mesh.indices.length / 3;
+  // Each keeps clear of the outside skin seen across it
+  // (beside a front arch, the bonnet seen from above): a wall deep under
+  // that skin stays, everywhere past the opening's own mouth (so glass
+  // across a window is still cut).
+  const cuts: Manifold[] = [];
+  const seen = seenMemo?.mesh === mesh ? seenMemo.seen : null;
+  const guarded = new Uint8Array(N);
+  const groups = new Map<number, Placed[]>();
+  for (const q of placed) {
+    if (seen && q.kind !== 'underside' && q.guardBy) groups.set(q.guardBy, [...(groups.get(q.guardBy) ?? []), q]);
+    else
+      for (const { deep, cs } of cutOutlines(q)) {
+        keep(cs);
+        cuts.push(keep(prism(q, cs, deep)));
+      }
+  }
+  const mouth = (q: Placed) => q.rimNear + t + 1;
+  for (const [bits, qs] of groups) {
+    const blocks: Manifold[] = [];
+    for (const q of qs)
+      for (const { deep, cs } of cutOutlines(q)) {
+        keep(cs);
+        blocks.push(keep(prism(q, cs, deep)));
+      }
+    const union = keep(w.Manifold.union(blocks));
+    const keepTri = new Uint8Array(F);
+    let any = false;
+    for (let f = 0; f < F; f++)
+      if (outer[f] && seen![f] & bits) {
+        keepTri[f] = 1;
+        any = true;
+      }
+    if (any) {
+      const cells = new Uint8Array(N);
+      rasterise(mesh, keepTri, o, h, n, cells);
+      const dG = distanceTo((g) => cells[g] === 1, n);
+      const gf = new Float32Array(N).fill(-3);
+      any = false;
+      // (Out into the air too: the grid would otherwise leave the kept layer's
+      // top up to half a cell under the skin, and the block would shave it.)
+      for (let g = 0; g < N; g++) {
+        const v = (wallAt(g) + 0.3 - dG[g] * h) / h;
+        if (v <= -1.5) continue;
+        const i = g % nx,
+          j = ((g - i) / nx) % ny,
+          k = Math.floor(g / sxy);
+        const p = [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
+        // (A pixel and a half round too: the block's outline is rounded off a little wider than its pixels.)
+        const inBlock = (q: Placed) => {
+          if (project(q.map, p).t <= mouth(q)) return false;
+          const e = q.map.h * 1.5;
+          for (const [x, y] of [
+            [0, 0],
+            [e, 0],
+            [-e, 0],
+            [0, e],
+            [0, -e],
+          ])
+            if (inCut(q, [p[0] + q.map.r[0] * x + q.map.u[0] * y, p[1] + q.map.r[1] * x + q.map.u[1] * y, p[2] + q.map.r[2] * x + q.map.u[2] * y], 1)) return true;
+          return false;
+        };
+        if (!qs.some(inBlock)) continue;
+        gf[g] = Math.max(-3, Math.min(3, v));
+        if (v > 0) {
+          guarded[g] = 1;
+          any = true;
+        }
+      }
+      if (any) {
+        let guard: Manifold;
+        try {
+          guard = keep(toSolid(isoSurface(gf, n, o, h), false));
+        } catch (e) {
+          throw Error(`The skin kept beside the openings: ${(e as Error).message}`);
+        }
+        cuts.push(keep(union.subtract(guard)));
+        continue;
+      }
+    }
+    cuts.push(union);
+  }
+  return { cuts, guarded };
+}
+
 /** The stepped Hollow (the Hollow step with method 'stepped'). */
 export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape?: Tape): Mesh & { info: SteppedHollowInfo } {
   const t = params.wall;
@@ -1587,87 +1698,9 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     } catch (e) {
       throw Error(`The cavity: ${(e as Error).message}`);
     }
-    // 3. The blocks. Each keeps clear of the outside skin seen across it
-    // (beside a front arch, the bonnet seen from above): a wall deep under
-    // that skin stays, everywhere past the opening's own mouth (so glass
-    // across a window is still cut).
-    const cuts: Manifold[] = [cavity];
-    const seen = seenMemo?.mesh === mesh ? seenMemo.seen : null;
-    const guarded = new Uint8Array(N);
-    const groups = new Map<number, Placed[]>();
-    for (const q of placed) {
-      if (seen && q.kind !== 'underside' && q.guardBy) groups.set(q.guardBy, [...(groups.get(q.guardBy) ?? []), q]);
-      else
-        for (const { deep, cs } of cutOutlines(q)) {
-          keep(cs);
-          cuts.push(keep(prism(q, cs, deep)));
-        }
-    }
-    const mouth = (q: Placed) => q.rimNear + t + 1;
-    for (const [bits, qs] of groups) {
-      const blocks: Manifold[] = [];
-      for (const q of qs)
-        for (const { deep, cs } of cutOutlines(q)) {
-          keep(cs);
-          blocks.push(keep(prism(q, cs, deep)));
-        }
-      const union = keep(w.Manifold.union(blocks));
-      const keepTri = new Uint8Array(F);
-      let any = false;
-      for (let f = 0; f < F; f++)
-        if (outside.outer[f] && seen![f] & bits) {
-          keepTri[f] = 1;
-          any = true;
-        }
-      if (any) {
-        const cells = new Uint8Array(N);
-        rasterise(mesh, keepTri, o, h, n, cells);
-        const dG = distanceTo((g) => cells[g] === 1, n);
-        const gf = new Float32Array(N).fill(-3);
-        any = false;
-        // (Out into the air too: the grid would otherwise leave the kept layer's
-        // top up to half a cell under the skin, and the block would shave it.)
-        for (let g = 0; g < N; g++) {
-          const v = (wallAt(g) + 0.3 - dG[g] * h) / h;
-          if (v <= -1.5) continue;
-          const i = g % nx,
-            j = ((g - i) / nx) % ny,
-            k = Math.floor(g / sxy);
-          const p = [o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h];
-          // (A pixel and a half round too: the block's outline is rounded off a little wider than its pixels.)
-          const inBlock = (q: Placed) => {
-            if (project(q.map, p).t <= mouth(q)) return false;
-            const e = q.map.h * 1.5;
-            for (const [x, y] of [
-              [0, 0],
-              [e, 0],
-              [-e, 0],
-              [0, e],
-              [0, -e],
-            ])
-              if (inCut(q, [p[0] + q.map.r[0] * x + q.map.u[0] * y, p[1] + q.map.r[1] * x + q.map.u[1] * y, p[2] + q.map.r[2] * x + q.map.u[2] * y], 1)) return true;
-            return false;
-          };
-          if (!qs.some(inBlock)) continue;
-          gf[g] = Math.max(-3, Math.min(3, v));
-          if (v > 0) {
-            guarded[g] = 1;
-            any = true;
-          }
-        }
-        if (any) {
-          let guard: Manifold;
-          try {
-            guard = keep(toSolid(isoSurface(gf, n, o, h), false));
-          } catch (e) {
-            throw Error(`The skin kept beside the openings: ${(e as Error).message}`);
-          }
-          cuts.push(keep(union.subtract(guard)));
-          continue;
-        }
-      }
-      cuts.push(union);
-    }
+    // 3. The blocks.
+    const { cuts: blockCuts, guarded } = openingBlocks(mesh, placed, outside.outer, { n, o, h }, wallAt, t, keep);
+    const cuts: Manifold[] = [cavity, ...blockCuts];
     // 4. One cut; then nothing below the car's lowest point (the underside's
     // seal, where its cut is pulled in for the wall, reaches just below it),
     // and no loose crumbs.
