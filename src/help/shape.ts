@@ -118,7 +118,6 @@ export default [
 <li><b>Delete, leave open</b> takes the selected triangles away and leaves the hole.</li>
 <li><b>Delete and patch</b> closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</li>
 <li><b>Smooth the selection…</b> takes the selection over to <b>Smooth</b> instead.</li>
-<li><b>Tape the selection</b> puts masking tape over it, at the <b>Tape width</b> of the tape brush: Hollow, window cuts and the other tools leave it as it is.</li>
 </ul>
 <p>Each delete is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, the selection works on both sides of the centre line.</p>
 <p class="help-tip"><b>Tip:</b> with <b>Protect outside</b> on, once the body is hollowed only its inside can be selected. Switch it off to select the outside.</p>`,
@@ -132,13 +131,15 @@ export default [
     related: ['windows', 'arches', 'smooth', 'hammer'],
     body: `<p>Hollow, window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</p>
 <ul class="help-list">
-<li><b>Tape</b> paint over the part with the left mouse button.</li>
-<li><b>Peel off</b> takes tape away where you brush (or hold Alt while taping).</li>
-<li><b>Tape width</b> how wide the tape brush is.</li>
+<li><b>Brush</b> paint the tape on with the left mouse button.</li>
+<li><b>Lasso</b> draw round a part, such as a rear deck: what faces you inside the line is taped.</li>
+<li><b>Part</b> click a part that is a piece of its own, such as a mirror or a wing, to tape all of it.</li>
+<li><b>Peel off</b> takes tape away where you brush. Hold <b>Alt</b> with Brush, Lasso or Part to peel instead.</li>
+<li><b>Tape width</b> how wide the tape brush is, and how far past the edge of a lassoed part the tape reaches.</li>
 <li><b>Start taping</b> and <b>Done taping</b> pick the brush up and put it down.</li>
 <li><b>Peel it all off</b> removes all the tape.</li>
 </ul>
-<p>For a big part, such as a rear deck to keep solid, draw round it with <b>Select › Lasso</b> and click <b>Tape the selection</b>.</p>
+<p>The taped part shows in the colour of tape while this tool is open. Tape works on the outside too, even with <b>Protect outside</b> on.</p>
 <p>The tape is one step in the Steps list, put just before the first step that cuts or smooths. With <b>Mirror</b> on, the other side gets taped too.</p>
 <p class="help-tip"><b>Tip:</b> a step that comes before the tape does not keep it, and the panel warns you. Click <b>Put the tape first</b> to move it up.</p>
 <details class="help-more"><summary>Can tape bring back something already cut away?</summary><p>Yes. Tape where it was and the steps are done again with the tape on, so the part comes back.</p></details>`,

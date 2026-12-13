@@ -708,6 +708,54 @@ export class Viewport {
     return out;
   }
 
+  // A lasso for masking tape, exact on big triangles too: the faces that may
+  // reach into the screen polygon (any part of them inside its box, facing the
+  // viewer if asked), and a test for a point on the body: inside the line?
+  lassoArea(points: Vec2[], frontOnly: boolean): { faces: number[]; inside: (x: number, y: number, z: number) => boolean } {
+    const r = this.canvas.getBoundingClientRect();
+    const m = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    const e = m.elements;
+    const poly = points.map(([x, y]): Vec2 => [((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1]);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of poly) {
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    const screen = (x: number, y: number, z: number): Vec2 => {
+      const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+      return [(e[0] * x + e[4] * y + e[8] * z + e[12]) / w, (e[1] * x + e[5] * y + e[9] * z + e[13]) / w];
+    };
+    const view = this.viewDirection();
+    const camPos = this.camera.position;
+    const persp = this.camera === this.perspective;
+    const P = this.positions, I = this.indices, c = this.centres, n = this.normals;
+    const pt = new THREE.Vector3();
+    const faces: number[] = [];
+    for (let f = 0; f < this.faceCount; f++) {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (let k = 0; k < 3; k++) {
+        const v = I[f * 3 + k] * 3;
+        const [sx, sy] = screen(P[v], P[v + 1], P[v + 2]);
+        x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
+      }
+      if (x1 < minX || x0 > maxX || y1 < minY || y0 > maxY) continue;
+      if (frontOnly) {
+        const x = c[f * 3], y = c[f * 3 + 1], z = c[f * 3 + 2];
+        const vx = persp ? x - camPos.x : view.x, vy = persp ? y - camPos.y : view.y, vz = persp ? z - camPos.z : view.z;
+        if (n[f * 3] * vx + n[f * 3 + 1] * vy + n[f * 3 + 2] * vz > 0) continue;
+      }
+      faces.push(f);
+    }
+    return {
+      faces,
+      inside: (x, y, z) => {
+        if (this.clipping.length && this.clip.distanceToPoint(pt.set(x, y, z)) < 0) return false;
+        const [sx, sy] = screen(x, y, z);
+        return sx >= minX && sx <= maxX && sy >= minY && sy <= maxY && inside(sx, sy, poly);
+      },
+    };
+  }
+
   // Face across the centre line, for mirrored selection.
   mirrorOf(face: number): number {
     if (!this.mirrorMap) this.buildMirrorMap();

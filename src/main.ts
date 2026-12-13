@@ -64,7 +64,7 @@ import { mirrorPoint, sampleClosedCurve } from './geometry/curve.ts';
 import { BUCK_DEFAULTS } from './geometry/buck.ts';
 import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.ts';
 import { joinMeshes } from './geometry/topology.ts';
-import { tapedCorners } from './geometry/tape.ts';
+import { touchedFaces } from './geometry/tape.ts';
 import {
   DEFAULT_PRINT,
   MATERIALS,
@@ -1771,8 +1771,7 @@ function panelSelect() {
     <div class="hint">Shift adds, Alt takes away.</div>`;
   const selection = `<div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="hint">triangles selected${project!.mirror ? ', mirrored across the centre line' : ''}</div></div>
     <div class="row"><button class="btn sm" data-act="sel-clear">Clear</button><button class="btn sm" data-act="sel-invert">Invert</button></div>
-    <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>
-    <button class="btn sm ghost" data-act="sel-tape"${selectedCount ? '' : ' disabled'} title="Masking tape over the selected part: Hollow, window cuts and the other tools leave it as it is">${icon('tape')}Tape the selection</button>`;
+    <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>`;
   return `${head('Select', 'Pick a selection tool, then work on the car with the left mouse button.')}
     <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
     ${S('tool', 'Tool', pointer ? tools.find(([t]) => t === pointer)![1]!.toLowerCase() : '', tool)}
@@ -4859,67 +4858,61 @@ function addTape(spots: TapeSpot[]) {
   });
 }
 
-// Tape over the selected triangles: spots as wide as the tape brush, laid
-// over every part of them (big triangles too) with no gaps. The selection is
-// already mirrored when Mirror is on.
-function tapeSelection() {
-  if (!selectedCount || !result) return toast('Select something first.');
+// Tape spots over these triangles of the body as it is now: as wide as the
+// tape brush (wider for a very big part, so there are not too many), laid
+// over every part of them, big triangles too, with no gaps.
+function spotsOver(faces: number[], keep?: (x: number, y: number, z: number) => boolean): TapeSpot[] {
   let r = tapeOptions().radius;
-  const P = result.positions,
-    I = result.indices;
-  const pts: number[] = [];
-  const sample = (step: number) => {
-    pts.length = 0;
-    for (let f = 0; f < selection!.length; f++) {
-      if (!selection![f]) continue;
+  const P = result!.positions,
+    I = result!.indices;
+  let spots: TapeSpot[] = [];
+  for (let tries = 0; tries < 8; tries++) {
+    const gap = r * 0.8;
+    const grid = new Map<string, Vec3[]>();
+    spots = [];
+    const put = (x: number, y: number, z: number) => {
+      if (keep && !keep(x, y, z)) return;
+      const gi = Math.floor(x / gap), gj = Math.floor(y / gap), gk = Math.floor(z / gap);
+      for (let a = gi - 1; a <= gi + 1; a++)
+        for (let b = gj - 1; b <= gj + 1; b++)
+          for (let c = gk - 1; c <= gk + 1; c++)
+            for (const s2 of grid.get(`${a},${b},${c}`) ?? []) if (Math.hypot(s2[0] - x, s2[1] - y, s2[2] - z) < gap) return;
+      const at: Vec3 = [round(x, 3), round(y, 3), round(z, 3)];
+      const k = `${gi},${gj},${gk}`;
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k)!.push(at);
+      spots.push({ at, r });
+    };
+    for (const f of faces) {
+      if (spots.length > 4000) break;
       const a = I[f * 3]! * 3,
         b = I[f * 3 + 1]! * 3,
         c = I[f * 3 + 2]! * 3;
       const len = Math.max(Math.hypot(P[b]! - P[a]!, P[b + 1]! - P[a + 1]!, P[b + 2]! - P[a + 2]!), Math.hypot(P[c]! - P[a]!, P[c + 1]! - P[a + 1]!, P[c + 2]! - P[a + 2]!), Math.hypot(P[c]! - P[b]!, P[c + 1]! - P[b + 1]!, P[c + 2]! - P[b + 2]!));
-      const k = Math.max(1, Math.min(40, Math.ceil(len / step)));
+      const k = Math.max(1, Math.min(60, Math.ceil(len / (gap * 0.5))));
       for (let u = 0; u <= k; u++)
         for (let v = 0; v <= k - u; v++) {
           const w = k - u - v;
-          for (let q = 0; q < 3; q++) pts.push((P[a + q]! * w + P[b + q]! * u + P[c + q]! * v) / k);
+          put((P[a]! * w + P[b]! * u + P[c]! * v) / k, (P[a + 1]! * w + P[b + 1]! * u + P[c + 1]! * v) / k, (P[a + 2]! * w + P[b + 2]! * u + P[c + 2]! * v) / k);
         }
-    }
-  };
-  // Spots no further apart than 0.8 of their radius, so they overlap; a
-  // selection too big for that many takes wider spots.
-  let spots: TapeSpot[] = [];
-  for (let tries = 0; tries < 6; tries++) {
-    const gap = r * 0.8;
-    sample(gap * 0.5);
-    const grid = new Map<string, Vec3[]>();
-    const key = (x: number, y: number, z: number) => `${Math.floor(x / gap)},${Math.floor(y / gap)},${Math.floor(z / gap)}`;
-    spots = [];
-    for (let i = 0; i < pts.length && spots.length <= 4000; i += 3) {
-      const x = pts[i]!, y = pts[i + 1]!, z = pts[i + 2]!;
-      const gi = Math.floor(x / gap), gj = Math.floor(y / gap), gk = Math.floor(z / gap);
-      let near = false;
-      for (let a = gi - 1; a <= gi + 1 && !near; a++)
-        for (let b = gj - 1; b <= gj + 1 && !near; b++)
-          for (let c = gk - 1; c <= gk + 1 && !near; c++)
-            for (const s2 of grid.get(`${a},${b},${c}`) ?? [])
-              if (Math.hypot(s2[0] - x, s2[1] - y, s2[2] - z) < gap) {
-                near = true;
-                break;
-              }
-      if (near) continue;
-      const at: Vec3 = [round(x, 3), round(y, 3), round(z, 3)];
-      const k = key(x, y, z);
-      if (!grid.has(k)) grid.set(k, []);
-      grid.get(k)!.push(at);
-      spots.push({ at, r });
     }
     if (spots.length <= 4000) break;
     r *= 1.5;
   }
+  return spots;
+}
+
+// Lasso and Part: tape (or with Alt, or in Peel off, peel) the triangles
+// clicked, or the part of them inside the lasso; both sides with Mirror on.
+// The outside too, even with Protect outside on: keeping the outside is what
+// tape is for.
+function tapeFaces(faces: number[], peel: boolean, keep?: (x: number, y: number, z: number) => boolean) {
+  const spots = faces.length ? spotsOver(faces, keep) : [];
+  if (!spots.length) return toast(`Nothing of the body there to ${peel ? 'peel' : 'tape'}. Draw round a part of it.`);
+  if (project!.mirror) for (const s2 of [...spots]) if (Math.abs(s2.at[1]) > s2.r * 0.25) spots.push({ at: [s2.at[0], -s2.at[1], s2.at[2]], r: s2.r });
+  if (peel) return peelTape(spots);
   addTape(spots);
-  const n = selectedCount;
-  selection!.fill(0);
-  selectionChanged();
-  toast(`Taped over ${n.toLocaleString()} triangles (${spots.length.toLocaleString()} spots${r > tapeOptions().radius ? `, wider tape for so big a part` : ''}). Hollow, window cuts and the other tools leave it as it is. Shape › Masking tape peels it off.`);
+  if (spots[0]!.r > tapeOptions().radius) toast('So big a part is taped with wider tape. Peel off takes it away where you brush.');
 }
 
 // Peeling: tape spots the brush passed over come off.
@@ -4931,14 +4924,14 @@ function peelTape(points: TapeSpot[]) {
   commit(() => (step.params = { ...step.params, spots: keep }));
 }
 
-// The faces under the tape on the body as it is now, to show in the colour of tape.
+// Brush and Peel off work with the round brush; Lasso and Part do not.
+const tapeBrush = () => ['tape', 'peel'].includes(tapeOptions().mode);
+
+// The faces the tape touches on the body as it is now, to show in the colour of tape.
 function tapePreview() {
   const spots = tapeStep()?.params.spots ?? [];
   if (!spots.length) return null;
-  const under = tapedCorners(result!.positions, spots);
-  const faces = new Uint8Array(result!.indices.length / 3);
-  for (let f = 0; f < faces.length; f++) if (under[result!.indices[f * 3]] || under[result!.indices[f * 3 + 1]] || under[result!.indices[f * 3 + 2]]) faces[f] = 1;
-  return { faces, color: [0.91, 0.76, 0.42] as number[] };
+  return { faces: touchedFaces(result!, spots), color: [0.91, 0.76, 0.42] as number[] };
 }
 
 function panelTape(editing?: Step<{ spots?: TapeSpot[] }>) {
@@ -4952,14 +4945,28 @@ function panelTape(editing?: Step<{ spots?: TapeSpot[] }>) {
   const diag = Math.hypot(...result!.stats.bounds.size);
   return `${head('Masking tape', 'Tape over parts the tools must leave alone, such as a mirror by a window, a spoiler or a fin.')}
     ${before.length ? `<div class="note warn">${before.map((s) => esc(stepName(s))).join(', ')} ${before.length === 1 ? 'comes' : 'come'} before the tape, so ${before.length === 1 ? 'it does' : 'they do'} not keep it.<button class="btn sm" data-act="tape-first">Put the tape first</button></div>` : ''}
-    <span class="seg"><button data-act="tape-mode" data-v="tape" class="${o.mode === 'tape' ? 'on' : ''}">Tape</button><button data-act="tape-mode" data-v="peel" class="${o.mode === 'peel' ? 'on' : ''}" title="Or hold Alt while taping">Peel off</button></span>
+    <span class="seg">${[
+      ['tape', 'Brush', 'Paint the tape on'],
+      ['lasso', 'Lasso', 'Draw round a part to tape it all'],
+      ['part', 'Part', 'Click a part to tape the whole of it'],
+      ['peel', 'Peel off', 'Brush the tape off (or hold Alt with any of the others)'],
+    ]
+      .map(([v, n, t]) => `<button data-act="tape-mode" data-v="${v}" class="${o.mode === v ? 'on' : ''}" title="${t}">${n}</button>`)
+      .join('')}</span>
+    <div class="hint">${
+      {
+        tape: 'Paint over the part with the left mouse button.',
+        lasso: 'Draw round the part with the left mouse button: what faces you inside the line is taped.',
+        part: 'Click a part that is a piece of its own, such as a mirror or a wing: all of it is taped.',
+        peel: 'Brush over tape to take it off.',
+      }[o.mode] ?? ''
+    }${o.mode === 'peel' ? '' : ' Hold Alt to peel instead.'}${project!.mirror ? ' Mirror is on: the other side too.' : ''}</div>
     ${S(
       'brush',
       'Tape width',
       fmtLen(o.radius * 2, u, 1),
       `<div class="f">Tape width<div class="row"><input type="range" data-field="tape-radius" min="0.5" max="${round(diag * 0.1, 0)}" step="0.5" value="${o.radius}"><span class="mono" id="tape-radius-val">${fmtLen(o.radius * 2, u, 1)}</span></div></div>
-    <div class="hint">Paint over the part with the left mouse button.${project!.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>
-    <div class="hint">For a big part, draw round it with <b>Select › Lasso</b> and click <b>Tape the selection</b>.</div>`,
+    <div class="hint">The brush, and how far past the edge of a lassoed part the tape reaches.</div>`,
     )}
     <div class="row"><span class="hint">${n} taped spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="tape-clear">Peel it all off</button>' : ''}</div>
     ${ui.pointer === 'tape' ? '<button class="btn sm" data-act="pointer" data-v="look">Done taping</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tape">${icon('tape')}Start taping</button>`}
@@ -5461,7 +5468,7 @@ function selectionChanged() {
   viewport.paintSelection(selection);
   const count = $('#sel-count');
   if (count) count.textContent = n.toLocaleString();
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-tape"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"]')) b.disabled = !n;
   for (const b of document.querySelectorAll<HTMLButtonElement>('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
   renderStatus();
 }
@@ -5555,7 +5562,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (ui.pointer === 'tape') {
     drag.spots = [];
     drag.peel = e.altKey || tapeOptions().mode === 'peel';
-    tapeAt(e);
+    if (tapeBrush()) tapeAt(e);
   }
   if (ui.pointer === 'brush') {
     drag.mode = e.altKey ? 'remove' : 'add';
@@ -5587,14 +5594,14 @@ canvas.addEventListener('pointermove', (e) => {
     viewport.brushRing(hit, smoothOptions().radius);
     if (drag) smoothAt(e, hit);
   }
-  if (ui.pointer === 'tape') {
+  if (ui.pointer === 'tape' && tapeBrush()) {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, tapeOptions().radius);
     if (drag) tapeAt(e, hit);
   }
   if (!drag) return;
   if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
-  if (ui.pointer === 'lasso') {
+  if (ui.pointer === 'lasso' || (ui.pointer === 'tape' && tapeOptions().mode === 'lasso')) {
     drag.points.push([e.clientX, e.clientY]);
     const r = canvas.getBoundingClientRect();
     $('#lasso polyline').setAttribute('points', drag.points.map(([x, y]) => `${x - r.left},${y - r.top}`).join(' '));
@@ -5633,7 +5640,22 @@ canvas.addEventListener('pointerup', (e) => {
   if (ui.pointer === 'tape') {
     (viewport.brushRing as (hit: null) => void)(null);
     viewport.clearOverlay();
-    if (d.spots?.length) (d.peel ? peelTape : addTape)(d.spots);
+    const mode = tapeOptions().mode;
+    if (mode === 'lasso') {
+      $('#lasso polyline').setAttribute('points', '');
+      if (d.points.length > 2) {
+        const area = viewport.lassoArea(d.points, true);
+        tapeFaces(area.faces, d.peel!, area.inside);
+      }
+    } else if (mode === 'part') {
+      const hit = d.moved ? null : viewport.pick(e);
+      if (hit) {
+        const part = connectedFaces(hit.face);
+        // The body itself is one piece: taping all of it would keep nothing from being cut.
+        if (part.length > (result!.indices.length / 3) * 0.5) toast('That is the body itself, not a part of its own. Use Lasso or Brush to tape some of it.');
+        else tapeFaces(part, d.peel!);
+      }
+    } else if (d.spots?.length) (d.peel ? peelTape : addTape)(d.spots);
     return;
   }
   if (d.moved) return;
@@ -6986,7 +7008,6 @@ const actions: Record<string, Action> = {
     selectionChanged();
   },
   'sel-delete': deleteSelected,
-  'sel-tape': tapeSelection,
   'measure-scale'() {
     const input = document.querySelector<HTMLInputElement>('[data-field="measure-real"]');
     const real = fromUnits(Number(input?.value), project!.units);

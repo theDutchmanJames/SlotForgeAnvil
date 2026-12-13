@@ -92,3 +92,80 @@ export function tapedFaces({ positions, indices }: { positions: ArrayLike<number
   for (let f = 0; f < indices.length / 3; f++) if (under[indices[f * 3]] && under[indices[f * 3 + 1]] && under[indices[f * 3 + 2]]) out.add(f);
   return out;
 }
+
+// The squared distance from p to the triangle a b c (Ericson, Real-Time Collision Detection 5.1.5).
+function triDist2(p: ArrayLike<number>, a: number[], b: number[], c: number[]): number {
+  const sub = (u: ArrayLike<number>, v: ArrayLike<number>) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+  const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+  const d1 = dot(ab, ap), d2 = dot(ac, ap);
+  let q: number[];
+  if (d1 <= 0 && d2 <= 0) q = a;
+  else {
+    const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) q = b;
+    else {
+      const vc = d1 * d4 - d3 * d2;
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) q = a.map((x, k) => x + ab[k] * (d1 / (d1 - d3)));
+      else {
+        const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+        if (d6 >= 0 && d5 <= d6) q = c;
+        else {
+          const vb = d5 * d2 - d1 * d6;
+          if (vb <= 0 && d2 >= 0 && d6 <= 0) q = a.map((x, k) => x + ac[k] * (d2 / (d2 - d6)));
+          else {
+            const va = d3 * d6 - d5 * d4;
+            if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+              const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+              q = b.map((x, k) => x + (c[k] - x) * w);
+            } else {
+              const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
+              q = a.map((x, k) => x + ab[k] * v + ac[k] * w);
+            }
+          }
+        }
+      }
+    }
+  }
+  const d = sub(p, q);
+  return dot(d, d);
+}
+
+// Faces the tape touches (1), to show it: a corner under a spot, or (a big
+// triangle, on a model with few) any part of the face within a spot.
+export function touchedFaces({ positions: P, indices: I }: { positions: ArrayLike<number>; indices: ArrayLike<number> }, tape: Tape): Uint8Array {
+  const F = I.length / 3;
+  const out = new Uint8Array(F);
+  if (!tape?.length) return out;
+  const under = tapedCorners(P, tape);
+  const big = Math.max(...tape.map((s) => s.r));
+  const cell = Math.max(big, 1e-3);
+  const grid = new Map<string, TapeSpot[]>();
+  for (const s of tape) {
+    const k = `${Math.floor(s.at[0] / cell)},${Math.floor(s.at[1] / cell)},${Math.floor(s.at[2] / cell)}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k)!.push(s);
+  }
+  for (let f = 0; f < F; f++) {
+    const ia = I[f * 3] * 3, ib = I[f * 3 + 1] * 3, ic = I[f * 3 + 2] * 3;
+    if (under[ia / 3] || under[ib / 3] || under[ic / 3]) {
+      out[f] = 1;
+      continue;
+    }
+    const a = [P[ia], P[ia + 1], P[ia + 2]], b = [P[ib], P[ib + 1], P[ib + 2]], c = [P[ic], P[ic + 1], P[ic + 2]];
+    // (A triangle smaller than a spot shows by its corners.)
+    if (Math.max(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]), Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2])) < big) continue;
+    const lo = [0, 1, 2].map((k) => Math.floor((Math.min(a[k], b[k], c[k]) - big) / cell));
+    const hi = [0, 1, 2].map((k) => Math.floor((Math.max(a[k], b[k], c[k]) + big) / cell));
+    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 1e5) continue;
+    search: for (let x = lo[0]; x <= hi[0]; x++)
+      for (let y = lo[1]; y <= hi[1]; y++)
+        for (let z = lo[2]; z <= hi[2]; z++)
+          for (const s of grid.get(`${x},${y},${z}`) ?? [])
+            if (triDist2(s.at, a, b, c) <= s.r * s.r) {
+              out[f] = 1;
+              break search;
+            }
+  }
+  return out;
+}
