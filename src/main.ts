@@ -1771,7 +1771,8 @@ function panelSelect() {
     <div class="hint">Shift adds, Alt takes away.</div>`;
   const selection = `<div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="hint">triangles selected${project!.mirror ? ', mirrored across the centre line' : ''}</div></div>
     <div class="row"><button class="btn sm" data-act="sel-clear">Clear</button><button class="btn sm" data-act="sel-invert">Invert</button></div>
-    <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>`;
+    <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>
+    <button class="btn sm ghost" data-act="sel-tape"${selectedCount ? '' : ' disabled'} title="Masking tape over the selected part: Hollow, window cuts and the other tools leave it as it is">${icon('tape')}Tape the selection</button>`;
   return `${head('Select', 'Pick a selection tool, then work on the car with the left mouse button.')}
     <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
     ${S('tool', 'Tool', pointer ? tools.find(([t]) => t === pointer)![1]!.toLowerCase() : '', tool)}
@@ -4858,6 +4859,69 @@ function addTape(spots: TapeSpot[]) {
   });
 }
 
+// Tape over the selected triangles: spots as wide as the tape brush, laid
+// over every part of them (big triangles too) with no gaps. The selection is
+// already mirrored when Mirror is on.
+function tapeSelection() {
+  if (!selectedCount || !result) return toast('Select something first.');
+  let r = tapeOptions().radius;
+  const P = result.positions,
+    I = result.indices;
+  const pts: number[] = [];
+  const sample = (step: number) => {
+    pts.length = 0;
+    for (let f = 0; f < selection!.length; f++) {
+      if (!selection![f]) continue;
+      const a = I[f * 3]! * 3,
+        b = I[f * 3 + 1]! * 3,
+        c = I[f * 3 + 2]! * 3;
+      const len = Math.max(Math.hypot(P[b]! - P[a]!, P[b + 1]! - P[a + 1]!, P[b + 2]! - P[a + 2]!), Math.hypot(P[c]! - P[a]!, P[c + 1]! - P[a + 1]!, P[c + 2]! - P[a + 2]!), Math.hypot(P[c]! - P[b]!, P[c + 1]! - P[b + 1]!, P[c + 2]! - P[b + 2]!));
+      const k = Math.max(1, Math.min(40, Math.ceil(len / step)));
+      for (let u = 0; u <= k; u++)
+        for (let v = 0; v <= k - u; v++) {
+          const w = k - u - v;
+          for (let q = 0; q < 3; q++) pts.push((P[a + q]! * w + P[b + q]! * u + P[c + q]! * v) / k);
+        }
+    }
+  };
+  // Spots no further apart than 0.8 of their radius, so they overlap; a
+  // selection too big for that many takes wider spots.
+  let spots: TapeSpot[] = [];
+  for (let tries = 0; tries < 6; tries++) {
+    const gap = r * 0.8;
+    sample(gap * 0.5);
+    const grid = new Map<string, Vec3[]>();
+    const key = (x: number, y: number, z: number) => `${Math.floor(x / gap)},${Math.floor(y / gap)},${Math.floor(z / gap)}`;
+    spots = [];
+    for (let i = 0; i < pts.length && spots.length <= 4000; i += 3) {
+      const x = pts[i]!, y = pts[i + 1]!, z = pts[i + 2]!;
+      const gi = Math.floor(x / gap), gj = Math.floor(y / gap), gk = Math.floor(z / gap);
+      let near = false;
+      for (let a = gi - 1; a <= gi + 1 && !near; a++)
+        for (let b = gj - 1; b <= gj + 1 && !near; b++)
+          for (let c = gk - 1; c <= gk + 1 && !near; c++)
+            for (const s2 of grid.get(`${a},${b},${c}`) ?? [])
+              if (Math.hypot(s2[0] - x, s2[1] - y, s2[2] - z) < gap) {
+                near = true;
+                break;
+              }
+      if (near) continue;
+      const at: Vec3 = [round(x, 3), round(y, 3), round(z, 3)];
+      const k = key(x, y, z);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k)!.push(at);
+      spots.push({ at, r });
+    }
+    if (spots.length <= 4000) break;
+    r *= 1.5;
+  }
+  addTape(spots);
+  const n = selectedCount;
+  selection!.fill(0);
+  selectionChanged();
+  toast(`Taped over ${n.toLocaleString()} triangles (${spots.length.toLocaleString()} spots${r > tapeOptions().radius ? `, wider tape for so big a part` : ''}). Hollow, window cuts and the other tools leave it as it is. Shape › Masking tape peels it off.`);
+}
+
 // Peeling: tape spots the brush passed over come off.
 function peelTape(points: TapeSpot[]) {
   const step = tapeStep();
@@ -4894,12 +4958,13 @@ function panelTape(editing?: Step<{ spots?: TapeSpot[] }>) {
       'Tape width',
       fmtLen(o.radius * 2, u, 1),
       `<div class="f">Tape width<div class="row"><input type="range" data-field="tape-radius" min="0.5" max="${round(diag * 0.1, 0)}" step="0.5" value="${o.radius}"><span class="mono" id="tape-radius-val">${fmtLen(o.radius * 2, u, 1)}</span></div></div>
-    <div class="hint">Paint over the part with the left mouse button.${project!.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>`,
+    <div class="hint">Paint over the part with the left mouse button.${project!.mirror ? ' Mirror is on: the other side gets taped too.' : ''}</div>
+    <div class="hint">For a big part, draw round it with <b>Select › Lasso</b> and click <b>Tape the selection</b>.</div>`,
     )}
     <div class="row"><span class="hint">${n} taped spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="tape-clear">Peel it all off</button>' : ''}</div>
     ${ui.pointer === 'tape' ? '<button class="btn sm" data-act="pointer" data-v="look">Done taping</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tape">${icon('tape')}Start taping</button>`}
     ${about(
-      '<div class="hint">Window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</div>',
+      '<div class="hint">Hollow, window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</div>',
       '<div class="hint">A part already cut away comes back when you tape where it was: the steps are done again with the tape on.</div>',
     )}`;
 }
@@ -5396,7 +5461,7 @@ function selectionChanged() {
   viewport.paintSelection(selection);
   const count = $('#sel-count');
   if (count) count.textContent = n.toLocaleString();
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-tape"]')) b.disabled = !n;
   for (const b of document.querySelectorAll<HTMLButtonElement>('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
   renderStatus();
 }
@@ -6921,6 +6986,7 @@ const actions: Record<string, Action> = {
     selectionChanged();
   },
   'sel-delete': deleteSelected,
+  'sel-tape': tapeSelection,
   'measure-scale'() {
     const input = document.querySelector<HTMLInputElement>('[data-field="measure-real"]');
     const real = fromUnits(Number(input?.value), project!.units);

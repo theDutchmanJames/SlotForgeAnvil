@@ -118,6 +118,7 @@ export default [
 <li><b>Delete, leave open</b> takes the selected triangles away and leaves the hole.</li>
 <li><b>Delete and patch</b> closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</li>
 <li><b>Smooth the selection…</b> takes the selection over to <b>Smooth</b> instead.</li>
+<li><b>Tape the selection</b> puts masking tape over it, at the <b>Tape width</b> of the tape brush: Hollow, window cuts and the other tools leave it as it is.</li>
 </ul>
 <p>Each delete is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, the selection works on both sides of the centre line.</p>
 <p class="help-tip"><b>Tip:</b> with <b>Protect outside</b> on, once the body is hollowed only its inside can be selected. Switch it off to select the outside.</p>`,
@@ -127,9 +128,9 @@ export default [
     tool: 'tape',
     title: 'Masking tape',
     note: 'Tape over parts the other tools must leave alone, such as a mirror by a window, a spoiler or a fin.',
-    words: 'mask protect keep shield tape peel',
+    words: 'mask protect keep shield tape peel selection lasso area omit exclude',
     related: ['windows', 'arches', 'smooth', 'hammer'],
-    body: `<p>Window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</p>
+    body: `<p>Hollow, window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</p>
 <ul class="help-list">
 <li><b>Tape</b> paint over the part with the left mouse button.</li>
 <li><b>Peel off</b> takes tape away where you brush (or hold Alt while taping).</li>
@@ -137,6 +138,7 @@ export default [
 <li><b>Start taping</b> and <b>Done taping</b> pick the brush up and put it down.</li>
 <li><b>Peel it all off</b> removes all the tape.</li>
 </ul>
+<p>For a big part, such as a rear deck to keep solid, draw round it with <b>Select › Lasso</b> and click <b>Tape the selection</b>.</p>
 <p>The tape is one step in the Steps list, put just before the first step that cuts or smooths. With <b>Mirror</b> on, the other side gets taped too.</p>
 <p class="help-tip"><b>Tip:</b> a step that comes before the tape does not keep it, and the panel warns you. Click <b>Put the tape first</b> to move it up.</p>
 <details class="help-more"><summary>Can tape bring back something already cut away?</summary><p>Yes. Tape where it was and the steps are done again with the tape on, so the part comes back.</p></details>`,
