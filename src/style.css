@@ -147,7 +147,6 @@ kbd { font: 600 10.5px var(--font-mono); padding: 0 4px; border-radius: 4px; bac
 /* What the selection can do, while there is one. */
 .selbar { left: 50%; top: 12px; transform: translateX(-50%); z-index: 6; padding: 4px 4px 4px 12px; gap: 8px; border: 1px solid color-mix(in srgb, var(--pick) 40%, var(--line)); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); font-size: 12px; }
 .selbar b { color: var(--pick); }
-.busy-pill { right: 14px; top: 14px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 12.5px; color: var(--muted); }
 .sectionbar { left: 64px; bottom: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); gap: 10px; font-size: 12.5px; }
 .sectionbar input[type=range] { width: 220px; }
 .vp-label { position: absolute; transform: translate(-50%, -150%); padding: 3px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); font: 500 12px var(--font-mono); white-space: nowrap; pointer-events: none; }
@@ -358,3 +357,14 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 .sh-op.off { opacity: .55; }
 .sh-op .chk { gap: 8px; }
 .sh-op .sw-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+/* The progress bar: all the work Anvil does in the background. */
+.busy-bar { right: 14px; bottom: 14px; z-index: 7; width: 300px; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); font-size: 12.5px; }
+.busy-text { display: flex; justify-content: space-between; gap: 10px; }
+.busy-text span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#busy-time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.busy-track { position: relative; height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--muted) 22%, transparent); }
+.busy-fill { height: 100%; width: 3%; border-radius: 3px; background: var(--accent); transition: width 0.25s ease-out; }
+/* No measure of how far: a stretch of bar that keeps going across. */
+.busy-fill.loose { position: absolute; width: 35%; animation: busy-loose 1.3s ease-in-out infinite; transition: none; }
+@keyframes busy-loose { from { left: -35%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .busy-fill.loose { animation: none; left: 0; width: 100%; opacity: 0.5; } }

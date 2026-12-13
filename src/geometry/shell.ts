@@ -5,6 +5,7 @@
 import { bounds } from './bounds.ts';
 import { cleanOut } from './cleanout.ts';
 import { wallBody } from './innerwall.ts';
+import { progress } from './progress.ts';
 import { closeOpenings } from './solid.ts';
 import { applySlice } from './engine.ts';
 import { faceFrame, rayCaster, rayCasterFacing, sampleFaces } from './rays.ts';
@@ -293,6 +294,7 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
   // Clean out first (see cleanout.js): what is not the outside goes, and
   // all below the shrunk car, so the shell is empty and open underneath.
   if (o.clean) {
+    progress(0.05, 'cleaning out the inside');
     const thickest = Math.max(o.wall, Number.isFinite(o.top) ? o.top! : 0, ...(o.strokes ?? []).map((s) => s.wall ?? 0));
     const bb = bounds(mesh.positions);
     const cell = o.detail && o.detail !== 'normal' ? Math.min(1, Math.max(0.3, Math.max(...bb.size) / 360)) * DETAIL_SCALE[o.detail] : null;
@@ -488,6 +490,7 @@ export function applyHollow(mesh: Mesh, opts: HollowParams, { tape }: { tape?: T
   // The whole body: close, hollow, reopen (see innerwall.ts).
   const thinnest = Math.min(o.wall, Number.isFinite(o.top) ? o.top! : Infinity, ...(o.strokes ?? []).map((s) => s.wall ?? Infinity));
   const thickest = Math.max(o.wall, Number.isFinite(o.top) ? o.top! : 0, ...(o.strokes ?? []).map((s) => s.wall ?? 0));
+  progress(o.clean ? 0.5 : 0.2, 'building the wall');
   const body = wallBody(
     { positions, indices },
     (p) => thicknessAt(p, o, b.min[2], b.max[2]),

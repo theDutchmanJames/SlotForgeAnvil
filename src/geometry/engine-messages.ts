@@ -1,5 +1,6 @@
 // The messages between the page (src/main.ts) and the geometry worker (engine.worker.ts).
 // Type-only, and apart from the worker, so the page can use them without the worker's globals.
+import type { Progress } from './progress.ts';
 import type { MeshStats, OrientParams, StepReport } from './engine.ts';
 import type { BuckParams } from './buck.ts';
 import type { LensParams } from './lenses.ts';
@@ -40,7 +41,11 @@ export type WorkerMethod = keyof WorkerArgs;
 /** A message from the page: a job number, the method and its arguments. */
 export type WorkerRequest = { [M in WorkerMethod]: { id: number; method: M; args: WorkerArgs[M] } }[WorkerMethod];
 /** The answer: the job number with the method's value, or the error's message. */
-export type WorkerResponse = { id: number; value: unknown; error?: undefined } | { id: number; error: string; value?: undefined };
+export type WorkerResponse =
+  | { id: number; value: unknown; error?: undefined; progress?: undefined }
+  | { id: number; error: string; value?: undefined; progress?: undefined }
+  /** On the way: how far the job is (0 to 1) and what it is doing; the answer follows. */
+  | { id: number; progress: Progress; value?: undefined; error?: undefined };
 /** A built shape, as build and previewSteps send it. */
 export interface BuiltShape {
   positions: Float32Array;

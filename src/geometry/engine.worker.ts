@@ -16,6 +16,7 @@ import { grooves } from './detail.ts';
 import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import type { TapeSpot } from './tape.ts';
+import { onProgress } from './progress.ts';
 import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
@@ -296,11 +297,24 @@ type MethodOut = Partial<Sent<unknown>> | null | undefined;
 onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   const { id, method, args } = data;
   await ready;
+  // How far it is, for the page's progress bar: at most five times a second,
+  // or when it starts on something new.
+  let last = 0,
+    lastLabel = '';
+  onProgress(({ done, label }) => {
+    const now = performance.now();
+    if (now - last < 200 && label === lastLabel) return;
+    last = now;
+    lastLabel = label;
+    postMessage({ id, progress: { done, label } });
+  });
   try {
     const out = (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut)(args);
     if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);
     else postMessage({ id, value: out });
   } catch (e) {
     postMessage({ id, error: (e as Error | null)?.message ?? String(e) });
+  } finally {
+    onProgress(null);
   }
 };

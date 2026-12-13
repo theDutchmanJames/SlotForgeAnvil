@@ -30,6 +30,7 @@ import { closeOpenings } from './solid.ts';
 import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
 import { archesOf, closedIn, closedOutwards, distanceTo, fromSolid, innerSkinOf, isoSurface, openingBlocks, rasterise, solids, toSolid } from './shellwall.ts';
 import type { Tape } from './tape.ts';
+import { progress } from './progress.ts';
 import type { Manifold } from 'manifold-3d';
 import type { Mesh } from './types.ts';
 
@@ -94,6 +95,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   };
 
   // 1. The surface, and the table.
+  progress(0.02, 'setting the car on the table');
   const surf = new Uint8Array(N);
   rasterise(mesh, null, o, h, n, surf);
   const blocked = surf.slice();
@@ -153,6 +155,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
 
   // 2. The clay: where a ball's middle can be (further than its radius from
   // anything), reached from outside; and what it covers.
+  progress(0.1, 'pressing the clay on');
   let dB: Float32Array | null = distanceTo((g) => blocked[g] === 1, n);
   const ballReach = (rc: number) => {
     const reached = new Uint8Array(N);
@@ -206,6 +209,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     return g >= 0 ? dBig![g] : Infinity;
   };
   // The outer skin: the triangles the clay touches, and its outside (+1 as wound, -1 the other way).
+  progress(0.3, 'finding the outer skin');
   const side = new Int8Array(F);
   for (let f = 0; f < F; f++) {
     const a = I[f * 3] * 3,
@@ -264,6 +268,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
   const near = nearestPoint(P, keepT);
 
   // 3. The wall, carved.
+  progress(0.45, 'measuring the wall');
   const spec: WallSpec = { wall, top: params.top ?? null, strokes: params.strokes ?? [] };
   const varies = Number.isFinite(spec.top) || !!spec.strokes?.length;
   const thickest = Math.max(wall, Number.isFinite(spec.top) ? spec.top! : 0, ...(spec.strokes ?? []).map((st) => st.wall));
@@ -318,6 +323,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     }
   };
   try {
+    progress(0.6, 'building the wall');
     let inside: Manifold;
     try {
       inside = keep(toSolid(isoSurface(field, n, o, h), false));
@@ -371,6 +377,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
       }
       for (let g = 0; g < N; g++) field[g] = Math.min(field[g], a[g]);
     }
+    progress(0.7, 'carving the inside');
     let cavity: Manifold;
     try {
       // (Only the specks taken out, a thousandth of a millimetre: the geometry
@@ -384,8 +391,10 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
     // Hollow cuts them: the clay counts a wheel well as outside, and would
     // keep the wheel tub's plate and a wall behind it. A wall deep under the
     // outside seen across an arch (the bonnet beside it, from above) stays.
+    progress(0.78, 'clearing the wheel arches');
     const archCuts = params.arches === false ? [] : openingBlocks(mesh, archesOf(mesh, wall), side.map((x) => (x ? 1 : 0)), { n, o, h }, wallAt, wall, keep).cuts;
     const away = archCuts.length ? keep(w.Manifold.union([cavity, ...archCuts])) : cavity;
+    progress(0.82, 'cutting');
     let cut = keep(solid.subtract(away));
     cut.numTri();
     drop(away, cavity, solid, ...archCuts);
@@ -398,6 +407,7 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
       const spot = keep(w.Manifold.union(spots));
       cut = keep(keep(cut.subtract(spot)).add(keep(body.intersect(spot))));
     }
+    progress(0.92, 'dropping loose bits');
     // Nothing under the car's lowest point, and no loose crumbs.
     const trimmed = keep(cut.trimByPlane([0, 0, 1], b.min[2]));
     drop(cut, body);

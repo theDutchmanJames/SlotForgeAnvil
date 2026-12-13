@@ -29,6 +29,7 @@ import { nearestPoint, rayCaster, rayCasterFacing, rayCounter } from './rays.ts'
 import { closeOpenings } from './solid.ts';
 import { classifySkins, DETAIL_SCALE, thicknessAt, wallEstimate, type HollowDetail, type WallSpec } from './shell.ts';
 import { tapeField, tapedFaces, type Tape } from './tape.ts';
+import { progress } from './progress.ts';
 import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -1536,7 +1537,9 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
   const t = params.wall;
   if (!(t > 0)) throw Error('Enter a wall thickness above 0.');
   const w = solids();
+  progress(0.02, 'finding the openings and the outside');
   const { outside, placed, sealed, leftOut: offs } = outsideOf(mesh, params);
+  progress(0.35, 'building the inside');
   const P = mesh.positions,
     I = mesh.indices,
     F = I.length / 3;
@@ -1662,6 +1665,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     }
     const solid = keep(body.add(inside));
     drop(inside);
+    progress(0.6, 'carving the inside');
     // 2. The cavity: further than the wall from the outer skin, measured exactly
     // near it: the wall comes out as asked, never thinner.
     const extra = 0;
@@ -1712,12 +1716,14 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     } catch (e) {
       throw Error(`The cavity: ${(e as Error).message}`);
     }
+    progress(0.7, 'cutting the openings');
     // 3. The blocks.
     const { cuts: blockCuts, guarded } = openingBlocks(mesh, placed, outside.outer, { n, o, h }, wallAt, t, keep);
     const cuts: Manifold[] = [cavity, ...blockCuts];
     // 4. One cut; then nothing below the car's lowest point (the underside's
     // seal, where its cut is pulled in for the wall, reaches just below it),
     // and no loose crumbs.
+    progress(0.8, 'cutting');
     const all = keep(w.Manifold.union(cuts));
     let cut = keep(solid.subtract(all));
     cut.numTri();
@@ -1738,6 +1744,7 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     // (Read before its parts are freed: it is only put together as it is read.)
     const out = fromSolid(shell);
     for (const p of parts) p.delete();
+    progress(0.92, 'checking');
     // The checks.
     const info = checks(mesh, out, outside, placed, h, guarded, tapeField(tape));
     const kinds: Partial<Record<OpeningKind, number>> = {};

@@ -40,6 +40,8 @@ import type { GlueShape, GlueTab } from './gluetabs.ts';
 import type { TiltedPlane } from './finish.ts';
 import type { Mesh } from './types.ts';
 import type { Step } from '../project.ts';
+import { STEP_NAMES } from '../project.ts';
+import { part, progress } from './progress.ts';
 
 /** A 3 × 3 rotation, by rows. */
 export type Matrix3 = number[][];
@@ -710,15 +712,23 @@ export function replay(source: Mesh, steps: readonly Step[], cache: ReplayCache 
     tapes.push(tape);
     if (step.enabled && step.type === 'tape') tape = [...tape, ...((step.params.spots ?? []) as TapeSpot[])];
   }
+  const todo = steps.slice(start).filter((s) => s.enabled).length;
+  let done = 0;
   for (let i = start; i < steps.length; i++) {
     const step = steps[i];
     if (!step.enabled) results.push({ id: step.id, state: 'off' });
     else {
       const op = OPS[step.type];
+      // On the progress bar: this step's share of the build, under its name.
+      const name = todo > 1 ? `Step ${done + 1} of ${todo}: ${STEP_NAMES[step.type] ?? step.type}` : (STEP_NAMES[step.type] ?? step.type);
+      progress(done / Math.max(1, todo), name);
+      const from = done / Math.max(1, todo),
+        to = (done + 1) / Math.max(1, todo);
+      done++;
       try {
         if (!op) throw Error('Unknown step.');
         const taped = tapes[i].length && (TAPE_CUTS.has(step.type) || TAPE_HOLDS.has(step.type)) ? tapes[i] : null;
-        let next = op(mesh, step.params, taped ? { ...ctx, tape: taped } : ctx);
+        let next = part(from, to, name, () => op(mesh, step.params, taped ? { ...ctx, tape: taped } : ctx));
         if (taped && TAPE_HOLDS.has(step.type)) next = { ...holdTaped(mesh, next, taped).mesh, info: next.info };
         mesh = { positions: next.positions, indices: next.indices };
         if (SHAPES_ONLY.has(step.type)) original = op(original, step.params);

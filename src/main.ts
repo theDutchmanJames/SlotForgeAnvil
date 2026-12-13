@@ -224,6 +224,8 @@ interface EngineAnswers {
 interface Job {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+  /** Its place on the progress bar. */
+  work: number;
 }
 
 /** The buck's settings: BUCK_DEFAULTS, the project's, and the defaults worked out from the body. */
@@ -616,7 +618,7 @@ $('#app').innerHTML = `
     <div class="float selbar" id="selbar" hidden></div>
     <svg class="lasso" id="lasso"><polyline points=""/></svg>
     <div class="float sectionbar" id="sectionbar" hidden></div>
-    <div class="float busy-pill" id="busy" hidden>Working…</div>
+    <div class="float busy-bar" id="busy" hidden role="progressbar" aria-label="Anvil is working"><div class="busy-text"><span id="busy-label">Working…</span><span id="busy-time"></span></div><div class="busy-track"><div class="busy-fill" id="busy-fill"></div></div></div>
     <div class="float legend" id="legend" hidden></div>
     <div class="float fitbar" id="fitbar" hidden></div>
   </div>
@@ -666,12 +668,14 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
     worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
       const job = jobs.get(data.id);
       if (!job) return;
+      if (data.progress) return work.update(job.work, data.progress.done, data.progress.label || undefined);
       jobs.delete(data.id);
+      work.end(job.work);
       if (data.error) job.reject(Error(data.error));
       else job.resolve(data.value);
     };
     worker.onerror = (e) => {
-      for (const job of jobs.values()) job.reject(Error(e.message || 'The geometry worker stopped. Try again.'));
+      for (const job of jobs.values()) job.reject(Error(e.message || 'The geometry worker stopped. Try again.')), work.end(job.work);
       jobs.clear();
       worker!.terminate();
       worker = null;
@@ -680,7 +684,7 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
   }
   return new Promise<EngineAnswers[M]>((resolve, reject) => {
     const id = ++jobId;
-    jobs.set(id, { resolve: resolve as (value: unknown) => void, reject });
+    jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, work: work.start(WORK_LABEL[method] ?? 'Working') });
     worker!.postMessage({ id, method, args });
   });
 }
@@ -740,8 +744,88 @@ function showResult(r: Build) {
 
 function setBusy(on: boolean) {
   ui.busy = on;
-  $('#busy').hidden = !on;
+  if (on) busyWork ??= work.start('Building');
+  else if (busyWork) work.end(busyWork), (busyWork = null);
 }
+let busyWork: number | null = null;
+
+// The progress bar: one for all the work Anvil does in the background (a
+// build, Hollow, the openings, a chassis from Frame). It shows after a
+// moment, so quick work does not flash it; the newest work leads it, with
+// how far it is when the work says so, else a bar that keeps moving.
+const work = (() => {
+  type Item = { label: string; done: number | null; since: number };
+  const items = new Map<number, Item>();
+  let next = 0,
+    timer: number | null = null,
+    shownSince = 0;
+  const lead = () => [...items.values()].pop();
+  const draw = () => {
+    const el = $('#busy');
+    const it = lead();
+    if (!it) {
+      el.hidden = true;
+      shownSince = 0;
+      if (timer != null) clearInterval(timer), (timer = null);
+      return;
+    }
+    const age = performance.now() - Math.min(...[...items.values()].map((x) => x.since));
+    if (age < 250) return;
+    if (el.hidden) (el.hidden = false), (shownSince = performance.now());
+    $('#busy-label').textContent = `${it.label}…`;
+    const secs = Math.floor(age / 1000);
+    $('#busy-time').textContent = secs >= 1 ? `${secs} s` : '';
+    const fill = $('#busy-fill');
+    fill.classList.toggle('loose', it.done == null);
+    fill.style.width = it.done == null ? '' : `${Math.round(Math.max(0.03, it.done) * 100)}%`;
+    el.setAttribute('aria-valuenow', it.done == null ? '' : String(Math.round(it.done * 100)));
+  };
+  return {
+    /** Work starts: its number, to update and end it with. */
+    start(label: string) {
+      const id = ++next;
+      items.set(id, { label, done: null, since: performance.now() });
+      timer ??= window.setInterval(draw, 200);
+      draw();
+      return id;
+    },
+    /** How far the work is (0 to 1), and what it is doing now. */
+    update(id: number, done: number | null, label?: string) {
+      const it = items.get(id);
+      if (!it) return;
+      it.done = done;
+      if (label) it.label = label;
+      draw();
+    },
+    end(id: number) {
+      items.delete(id);
+      draw();
+    },
+    get shown() {
+      return shownSince > 0;
+    },
+  };
+})();
+// What each job of the geometry worker is called on the bar, till it says more.
+const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
+  load: 'Opening the model',
+  build: 'Building',
+  previewSteps: 'Building the preview',
+  variant: 'Building',
+  hollowPreview: 'Finding the outside and the openings',
+  openings: 'Finding the openings',
+  check: 'Checking the model',
+  thickness: 'Measuring the wall',
+  arches: 'Finding the wheel arches',
+  buck: 'Building the buck',
+  trace: 'Tracing',
+  lenses: 'Finding the lenses',
+  skins: 'Finding the outer skin',
+  grooves: 'Finding the panel lines',
+  symmetry: 'Checking the symmetry',
+  solid: 'Making it solid',
+  straighten: 'Straightening',
+};
 
 // ------------------------------------------------------------ projects
 
@@ -2743,6 +2827,7 @@ function drawGhost() {
 const frameKey = (c: Chassis) => JSON.stringify([c.frame!.version, c.frame!.design, (c.posts ?? []).map((p) => [p.along, p.side]), c.guideAhead, c.wheelbase]);
 // notes and error: from the build for the model shown (notesFor), never from another chassis.
 const frameBuild: { worker: Worker | null; id: number; key: string | null; busy: boolean; notes: string[]; error: string | null; notesFor: string | null } = { worker: null, id: 0, key: null, busy: false, notes: [], error: null, notesFor: null };
+let frameWork: number | null = null;
 function frameChassis() {
   const c = project!.chassis;
   if (!c?.frame || !c.stl || !project!.chassisMesh) return;
@@ -2750,6 +2835,7 @@ function frameChassis() {
   if (project!.chassisMesh.builtFor === key || frameBuild.key === key) return;
   frameBuild.key = key;
   frameBuild.busy = true;
+  frameWork ??= work.start('Building the chassis with SlotForge Frame');
   if (!frameBuild.worker) {
     frameBuild.worker = new FrameWorker();
     frameBuild.worker.onmessage = ({ data }: MessageEvent<FrameBuildResult>) => frameBuilt(data);
@@ -2779,6 +2865,7 @@ function frameBuilt(r: FrameBuildResult) {
   if (r.id !== frameBuild.id) return;
   const key = frameBuild.key;
   frameBuild.busy = false;
+  if (frameWork) work.end(frameWork), (frameWork = null);
   frameBuild.key = null;
   const c = project?.chassis;
   if (!c?.frame || !project!.chassisMesh || !key || frameKey(c) !== key) return drawGhost();
