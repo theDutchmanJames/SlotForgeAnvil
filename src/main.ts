@@ -482,6 +482,8 @@ interface Ui {
   section: { axis: 'x' | 'y' | 'z'; at: number; flip: boolean };
   brush: number;
   frontOnly: Record<string, boolean>;
+  /** Connected select: stop at edges sharper than this many degrees (one panel), or 0 for the whole part. */
+  panelAngle: number;
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -562,6 +564,7 @@ const ui: Ui = {
   brush: 4,
   // The brush goes through both skins of a shell; the lasso only takes what faces you.
   frontOnly: { brush: false, lasso: true },
+  panelAngle: 0,
   perspective: false,
   lastView: '3d',
   scale: { mode: 'from', from: null, to: 24, factor: 1, length: null, dim: 0, byReal: false, real: [null, null, null, null], realAt: 32, wheelbase: null, oneDim: 0, oneTo: null },
@@ -1349,6 +1352,8 @@ function renderSelBar() {
   bar.innerHTML = `<b class="mono">${selectedCount.toLocaleString()}</b> triangles selected${project?.mirror ? ' (mirrored)' : ''}
     <button class="btn sm" data-act="sel-delete" title="Delete the selected triangles (Delete)">${icon('trash')}Delete</button>
     <button class="btn sm" data-act="tool" data-v="smooth">${icon('smooth')}Smooth…</button>
+    <button class="btn sm ghost" data-act="sel-grow" title="Take in the triangles beside the selection (+)">${icon('plus')}Grow</button>
+    <button class="btn sm ghost" data-act="sel-shrink" title="Let go of the selection's rim (−)">Shrink</button>
     <button class="btn sm ghost" data-act="sel-clear" title="Clear the selection (Esc)">Clear</button>`;
 }
 
@@ -1916,10 +1921,15 @@ function panelSelect() {
   const tools = [['brush', 'Brush'], ['lasso', 'Lasso'], ['connected', 'Connected']];
   const pointer = tools.some(([t]) => t === ui.pointer) ? ui.pointer : null;
   const tool = `${ui.pointer === 'brush' ? `<div class="f">Brush size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, project!.units, 1)}</span></div></div>` : ''}
-    ${ui.pointer === 'connected' ? '' : `<label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly[ui.pointer] ? 'checked' : ''}>Only surfaces facing me</label>`}
+    ${
+      ui.pointer === 'connected'
+        ? `<label class="chk"><input type="checkbox" data-field="panel-only" ${ui.panelAngle > 0 ? 'checked' : ''}>Stop at sharp edges: one panel</label>
+      ${ui.panelAngle > 0 ? `<div class="f">Sharper than<div class="row"><input type="range" data-field="panel-angle" min="5" max="60" step="1" value="${ui.panelAngle}"><span class="mono" id="panel-angle-val">${ui.panelAngle}°</span></div></div><div class="hint">Click a bonnet, a door or a roof: the selection stops at its shut lines and creases. A lower angle stops at softer edges.</div>` : ''}`
+        : `<label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly[ui.pointer] ? 'checked' : ''}>Only surfaces facing me</label>`
+    }
     <div class="hint">Shift adds, Alt takes away.</div>`;
   const selection = `<div><div class="big-num" id="sel-count">${selectedCount.toLocaleString()}</div><div class="hint">triangles selected${project!.mirror ? ', mirrored across the centre line' : ''}</div></div>
-    <div class="row"><button class="btn sm" data-act="sel-clear">Clear</button><button class="btn sm" data-act="sel-invert">Invert</button></div>
+    <div class="row"><button class="btn sm" data-act="sel-clear">Clear</button><button class="btn sm" data-act="sel-invert">Invert</button><button class="btn sm" data-act="sel-grow"${selectedCount ? '' : ' disabled'}>Grow</button><button class="btn sm" data-act="sel-shrink"${selectedCount ? '' : ' disabled'}>Shrink</button></div>
     <button class="btn sm ghost" data-act="tool" data-v="smooth"${selectedCount ? '' : ' disabled'}>Smooth the selection…</button>`;
   return `${head('Select', 'Pick a selection tool, then work on the car with the left mouse button.')}
     <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
@@ -5714,23 +5724,41 @@ function selectionChanged() {
   viewport.paintSelection(selection);
   const count = $('#sel-count');
   if (count) count.textContent = n.toLocaleString();
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-grow"], [data-act="sel-shrink"]')) b.disabled = !n;
   for (const b of document.querySelectorAll<HTMLButtonElement>('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
   renderStatus();
 }
 
-function connectedFaces(start: number) {
+// A triangle's facing, for telling panels apart by their sharp edges.
+function faceNormal(f: number): Vec3 {
+  const P = result!.positions, T = result!.indices;
+  const [a, b, c] = [T[f * 3] * 3, T[f * 3 + 1] * 3, T[f * 3 + 2] * 3];
+  const u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], w = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+  const n: Vec3 = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+  const l = Math.hypot(...n) || 1;
+  return n.map((x) => x / l) as Vec3;
+}
+
+// Everything joined to a triangle; with an angle, only as far as the edges
+// sharper than it (one panel: a bonnet up to its shut lines and creases).
+function connectedFaces(start: number, sharp = 0) {
   const twins = result!.twins,
     seen = new Uint8Array(selection!.length),
     out = [start],
     stack = [start];
   seen[start] = 1;
+  const limit = sharp > 0 ? Math.cos((sharp * Math.PI) / 180) : -2;
   while (stack.length) {
     const f = stack.pop()!;
+    const nf = sharp > 0 ? faceNormal(f) : null;
     for (let e = f * 3; e < f * 3 + 3; e++) {
       const t = twins[e];
       if (t < 0) continue;
       const g = Math.floor(t / 3);
+      if (nf && !seen[g]) {
+        const ng = faceNormal(g);
+        if (nf[0] * ng[0] + nf[1] * ng[1] + nf[2] * ng[2] < limit) continue;
+      }
       if (!seen[g]) {
         seen[g] = 1;
         out.push(g);
@@ -5739,6 +5767,26 @@ function connectedFaces(start: number) {
     }
   }
   return out;
+}
+
+// Grow: the selection takes in every triangle beside it. Shrink: it lets go of its rim.
+function growSelection(grow: boolean) {
+  if (!selectedCount) return toast('Select something first.');
+  const twins = result!.twins,
+    out: number[] = [];
+  for (let f = 0; f < selection!.length; f++) {
+    if (!selection![f]) continue;
+    for (let e = f * 3; e < f * 3 + 3; e++) {
+      const t = twins[e];
+      const g = t < 0 ? -1 : Math.floor(t / 3);
+      if (grow && g >= 0 && !selection![g]) out.push(g);
+      if (!grow && (g < 0 || !selection![g])) {
+        out.push(f);
+        break;
+      }
+    }
+  }
+  applyFaces(out, grow ? 'add' : 'remove');
 }
 
 function deleteSelected(patch?: string) {
@@ -5917,7 +5965,7 @@ canvas.addEventListener('pointerup', (e) => {
   if (d.moved) return;
   const hit = viewport.pick(e);
   if (ui.pointer === 'connected') {
-    if (hit) applyFaces(connectedFaces(hit.face), d.mode);
+    if (hit) applyFaces(connectedFaces(hit.face, ui.panelAngle), d.mode);
     else if (d.mode === 'replace') applyFaces([], 'replace');
   } else if ((ui.pointer === 'distance' || ui.pointer === 'wall') && hit) measureClick(hit);
   else if (ui.pointer === 'post' && hit) placePost(hit);
@@ -7276,6 +7324,12 @@ const actions: Record<string, Action> = {
     selection?.fill(0);
     selectionChanged();
   },
+  'sel-grow'() {
+    growSelection(true);
+  },
+  'sel-shrink'() {
+    growSelection(false);
+  },
   'sel-invert'() {
     for (let i = 0; i < selection!.length; i++) selection![i] ^= 1;
     selectionChanged();
@@ -7418,6 +7472,9 @@ document.addEventListener('input', (e) => {
   } else if (f === 'brush') {
     ui.brush = v;
     $('#brush-val').textContent = fmtLen(v, project!.units, 1);
+  } else if (f === 'panel-angle') {
+    ui.panelAngle = v;
+    $('#panel-angle-val').textContent = `${v}°`;
   }
 });
 document.addEventListener('change', (e) => {
@@ -7759,6 +7816,10 @@ document.addEventListener('change', (e) => {
     smoothOptions().keepEdges = (e.target as HTMLInputElement).checked;
     return;
   } else if (f === 'front-only') ui.frontOnly[ui.pointer] = (e.target as HTMLInputElement).checked;
+  else if (f === 'panel-only') {
+    ui.panelAngle = (e.target as HTMLInputElement).checked ? 25 : 0;
+    renderPanel();
+  }
   else return;
   if (f.startsWith('scale') || f === 'slice-at') renderPanel();
 });
@@ -7949,6 +8010,8 @@ document.addEventListener('keydown', (e) => {
   }
   if (ui.win.editing && (e.key === 'Escape' || e.key === 'Enter')) return actions['win-done']();
   if (e.key === 'Delete' || e.key === 'Backspace') return deleteSelected();
+  if (selectedCount && (e.key === '+' || e.key === '=')) return growSelection(true);
+  if (selectedCount && (e.key === '-' || e.key === '_')) return growSelection(false);
   if (e.key === 'Escape') {
     if (ui.measure.length || ui.measure.wall) clearMeasure(), renderPanel();
     else if (selectedCount) actions['sel-clear']();

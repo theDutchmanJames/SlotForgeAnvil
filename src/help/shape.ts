@@ -106,15 +106,16 @@ export default [
     tool: 'select',
     title: 'Delete selection',
     note: 'Select a lump, badge or loose bit with the brush or lasso and delete it, leaving the hole open or patching it over.',
-    words: 'select brush lasso connected remove delete patch erase badge lump',
+    words: 'select brush lasso connected remove delete patch erase badge lump grow shrink expand panel sharp edge crease',
     related: ['smooth', 'tape', 'parts', 'cutoff'],
     body: `<p>Pick a selection tool, then work on the car with the left mouse button. The same tools are at the left of the view. Hold <b>Shift</b> to add to the selection and <b>Alt</b> to take away.</p>
 <ul class="help-list">
 <li><b>Brush</b> paint over what you want, with a <b>Brush size</b> to suit.</li>
 <li><b>Lasso</b> draw round an area.</li>
-<li><b>Connected</b> click once to take a whole connected part.</li>
+<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at.</li>
 <li><b>Only surfaces facing me</b> for the brush and lasso: leaves the side turned away from you alone.</li>
 <li><b>Clear</b> and <b>Invert</b> empty the selection or swap it for everything else.</li>
+<li><b>Grow</b> and <b>Shrink</b> (or the <b>+</b> and <b>−</b> keys) take in the triangles round the selection, or let go of its rim, one row at a time. Also on the bar over the view.</li>
 <li><b>Delete, leave open</b> takes the selected triangles away and leaves the hole.</li>
 <li><b>Delete and patch</b> closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</li>
 <li><b>Smooth the selection…</b> takes the selection over to <b>Smooth</b> instead.</li>
