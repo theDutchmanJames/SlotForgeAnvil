@@ -1,11 +1,13 @@
 // The body panel hammer. Each blow pushes the surface in or out along its
 // own facing, strongest under the middle of the head and fading to nothing
 // at its edge. Planishing blows smooth instead of push; flattening blows
-// draw the surface under the head onto one flat plane. A dolly marks areas
+// draw the surface under the head onto one flat plane; crease blows pinch
+// the panel in towards the line they are struck along and raise it into a
+// sharp ridge (or sink it into a groove). A dolly marks areas
 // the hammer leaves alone. Where blows land, long edges are split first, so
 // a stretched panel stays smooth instead of turning into large flat facets.
 //
-// blow: { at: [x,y,z], radius, depth, kind: 'in' | 'out' | 'planish' | 'flatten' }
+// blow: { at: [x,y,z], radius, depth, kind: 'in' | 'out' | 'planish' | 'flatten' | 'ridge' | 'groove' }
 // dolly: { at: [x,y,z], radius }
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -13,7 +15,7 @@ export interface HammerBlow {
   at: Vec3;
   radius: number;
   depth: number;
-  kind: 'in' | 'out' | 'planish' | 'flatten';
+  kind: 'in' | 'out' | 'planish' | 'flatten' | 'ridge' | 'groove';
   /** Flatten: false files to a flat plane; otherwise the panel's own gentle curve (its crown) is kept and only the waves go. */
   curve?: boolean;
 }
@@ -41,7 +43,7 @@ const near = (p: readonly number[], q: readonly number[], r: number) => {
 export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOptions): Mesh & { info: HammerInfo } {
   if (!blows.length) return { positions: mesh.positions, indices: mesh.indices, info: { blows: 0 } };
   for (const b of blows)
-    if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish', 'flatten'].includes(b.kind))
+    if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish', 'flatten', 'ridge', 'groove'].includes(b.kind))
       throw Error('A hammer blow is damaged. Remove the step and hammer again.');
   const { pos, tri, added } = refine(Array.from(mesh.positions), Array.from(mesh.indices), blows);
   const flipped = tidy(pos, tri, blows);
@@ -124,7 +126,8 @@ export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOpti
     return dist;
   };
 
-  for (const blow of blows) {
+  for (let bi = 0; bi < blows.length; bi++) {
+    const blow = blows[bi];
     const r = blow.radius;
     const candidates = around(blow.at, r);
     if (!candidates.length) continue;
@@ -209,6 +212,36 @@ export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOpti
       verts.forEach((v, i) => {
         for (let c = 0; c < 3; c++) pos[v * 3 + c] -= n[c] * moves[i];
       });
+      continue;
+    }
+    if (blow.kind === 'ridge' || blow.kind === 'groove') {
+      // A crease: the panel is drawn in along it towards the middle of the
+      // head (so strokes along a line pinch it into that line) and raised or
+      // sunk with a tight fall-off, so the line comes out crisp, not round.
+      const sign = blow.kind === 'ridge' ? 1 : -1;
+      const c: Vec3 = [...blow.at] as Vec3;
+      // The line it is struck along: from the crease blow before it to the
+      // one after (a drag), so the pinch works only across the line.
+      const along = (j: number) => {
+        const o = blows[j];
+        return o && o.kind === blow.kind && Math.hypot(o.at[0] - c[0], o.at[1] - c[1], o.at[2] - c[2]) < r * 1.5 ? o.at : null;
+      };
+      const a0 = along(bi - 1) ?? c, a1 = along(bi + 1) ?? c;
+      let t = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]];
+      const tn = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+      t = t.map((x, k) => x - tn * n[k]);
+      const tl = Math.hypot(...t);
+      if (tl > 1e-9) t = t.map((x) => x / tl);
+      else t = [0, 0, 0];
+      for (const v of verts) {
+        const w = weight(v);
+        const d = [c[0] - pos[v * 3], c[1] - pos[v * 3 + 1], c[2] - pos[v * 3 + 2]];
+        const dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+        const dt = d[0] * t[0] + d[1] * t[1] + d[2] * t[2];
+        const pinch = 0.35 * w;
+        const lift = w * w * w * blow.depth * sign;
+        for (let k = 0; k < 3; k++) pos[v * 3 + k] += pinch * (d[k] - dn * n[k] - dt * t[k]) + lift * n[k];
+      }
       continue;
     }
     const sign = blow.kind === 'out' ? 1 : -1;

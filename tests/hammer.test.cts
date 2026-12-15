@@ -85,6 +85,27 @@ test('flattening keeps the crown of a curved panel, and only the bump goes', () 
   assert.ok(zAt(flat, 20, 20) < zAt(kept, 20, 20) - 0.05, 'filed flat, the top of the crown is taken down too');
 });
 
+test('a crease struck along a line raises a crisp ridge, not a round bump', () => {
+  const line = (kind: 'ridge' | 'groove' | 'out') => Array.from({ length: 13 }, (_, i) => ({ at: [20, 8 + i * 2, 0] as [number, number, number], radius: 5, depth: 0.15, kind }));
+  const ridge = applyHammer(sheet(16), { blows: line('ridge') });
+  const round = applyHammer(sheet(16), { blows: line('out') });
+  const top = zAt(ridge, 20, 20);
+  assert.ok(top > 0.15, `raised (${top})`);
+  // Crisp: two millimetres off the line it has fallen much further than a plain hammer line of the same height.
+  const fall = (m: Mesh) => 1 - zAt(m, 22, 20) / zAt(m, 20, 20);
+  assert.ok(fall(ridge) > fall(round) + 0.15, `ridge falls ${fall(ridge).toFixed(2)}, hammer ${fall(round).toFixed(2)}`);
+  assert.equal(meshStats(ridge).faultyEdges, 0);
+  // No triangle turned over.
+  const P = ridge.positions, I = ridge.indices;
+  for (let f = 0; f < I.length; f += 3) {
+    const [a, b, c] = [I[f], I[f + 1], I[f + 2]];
+    const nz = (P[b * 3] - P[a * 3]) * (P[c * 3 + 1] - P[a * 3 + 1]) - (P[b * 3 + 1] - P[a * 3 + 1]) * (P[c * 3] - P[a * 3]);
+    assert.ok(nz > 0, 'a triangle turned over');
+  }
+  const groove = applyHammer(sheet(16), { blows: line('groove') });
+  assert.ok(zAt(groove, 20, 20) < -0.15, "a groove sinks");
+});
+
 test('a broken blow is refused', () => {
   assert.throws(() => applyHammer(sheet(), { blows: [{ at: [0, 0, 0], radius: 0, depth: 1, kind: 'out' }] }), /damaged/);
 });

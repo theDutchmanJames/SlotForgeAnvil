@@ -452,7 +452,7 @@ type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean
 type SolidUi = { flat: boolean; bottom: number };
 type SymUi = { keep: SymmetrySide; at: number };
 type RebuildUi = { detail: string };
-type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean };
+type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove' };
 type StretchUi = { length: number; width: number };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined };
@@ -2871,17 +2871,20 @@ function panelHammer(editing?: Step<HammerOptions>) {
   const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const sum = [o.mode === 'hammer' ? (o.side === 'out' ? 'out' : 'in') : '', `${fmtLen(o.radius, u, 1)} head`, o.mode !== 'dolly' ? fmtLen(o.force, u, 2) : ''].filter(Boolean).join(' · ');
   return `${head('Hammer', 'Tap or drag on the body with the left mouse button.')}
-    <span class="seg"><button data-act="hammer-mode" data-v="hammer" class="${o.mode === 'hammer' ? 'on' : ''}">Hammer</button><button data-act="hammer-mode" data-v="dolly" class="${o.mode === 'dolly' ? 'on' : ''}">Dolly</button><button data-act="hammer-mode" data-v="planish" class="${o.mode === 'planish' ? 'on' : ''}">Planish</button><button data-act="hammer-mode" data-v="flatten" class="${o.mode === 'flatten' ? 'on' : ''}">Flatten</button></span>
+    <span class="seg"><button data-act="hammer-mode" data-v="hammer" class="${o.mode === 'hammer' ? 'on' : ''}">Hammer</button><button data-act="hammer-mode" data-v="dolly" class="${o.mode === 'dolly' ? 'on' : ''}">Dolly</button><button data-act="hammer-mode" data-v="planish" class="${o.mode === 'planish' ? 'on' : ''}">Planish</button><button data-act="hammer-mode" data-v="flatten" class="${o.mode === 'flatten' ? 'on' : ''}">Flatten</button><button data-act="hammer-mode" data-v="crease" class="${o.mode === 'crease' ? 'on' : ''}">Crease</button></span>
     ${S('head', 'Head', sum, `<div class="hint">${
       o.mode === 'hammer'
         ? 'Moves the panel out or in.'
         : o.mode === 'dolly'
           ? 'Paint where the hammer must not move anything, like holding a dolly behind the panel.'
+          : o.mode === 'crease'
+            ? 'Drag along a line to pinch the panel into a crisp ridge or groove: a swage line, a fender edge or a crease that came out soft.'
           : o.mode === 'flatten'
             ? 'Files the surface under the head smooth, like a body file: bumps go down, dents come up. Good for a roof, bonnet or door that came out wavy.'
             : 'Smooths out hammer marks under the head.'
     }</div>
     ${o.mode === 'flatten' ? `<label class="chk"><input type="checkbox" data-field="hammer-curve" ${o.curve !== false ? 'checked' : ''}>Keep the panel's curve</label><div class="hint">${o.curve !== false ? 'The gentle curve of a roof or bonnet stays; only the waves and dents go.' : 'Files to a flat plane, like a flat file on a flat panel.'}</div>` : ''}
+    ${o.mode === 'crease' ? `<div class="f">Line<span class="seg"><button data-act="hammer-crease" data-v="ridge" class="${o.crease !== 'groove' ? 'on' : ''}">Ridge</button><button data-act="hammer-crease" data-v="groove" class="${o.crease === 'groove' ? 'on' : ''}">Groove</button></span></div>` : ''}
     ${o.mode === 'hammer' ? `<div class="f">Hit<span class="seg"><button data-act="hammer-side" data-v="out" class="${o.side === 'out' ? 'on' : ''}">From behind: out</button><button data-act="hammer-side" data-v="in" class="${o.side === 'in' ? 'on' : ''}">From outside: in</button></span></div>` : ''}
     <div class="f">Head size<div class="row"><input type="range" data-field="hammer-radius" min="${round(diag * 0.01, 1)}" max="${round(diag * 0.2, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="hammer-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
     ${o.mode !== 'dolly' ? `<div class="f">${o.mode === 'planish' || o.mode === 'flatten' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}`)}
@@ -2903,7 +2906,7 @@ function hammerAt(e: PointerEvent, hit = viewport.pick(e)) {
       drag.dollies!.push({ at: p, radius: o.radius });
       viewport.marker(new (hit.point.constructor as new (...xyz: number[]) => THREE.Vector3)(...p), 0x3b9cff);
     } else {
-      const kind = (o.mode === 'planish' || o.mode === 'flatten' ? o.mode : o.side) as HammerBlow['kind'];
+      const kind = (o.mode === 'planish' || o.mode === 'flatten' ? o.mode : o.mode === 'crease' ? (o.crease ?? 'ridge') : o.side) as HammerBlow['kind'];
       drag.blows!.push({ at: p, radius: o.radius, depth: o.force, kind, ...(kind === 'flatten' ? { curve: o.curve !== false } : {}) });
       if (kind === 'in' || kind === 'out') viewport.previewBlow(p, o.radius, kind === 'out' ? o.force : -o.force);
     }
@@ -7217,6 +7220,10 @@ const actions: Record<string, Action> = {
   },
   'hammer-mode'(v: string) {
     hammerOptions().mode = v;
+    renderPanel();
+  },
+  'hammer-crease'(v: string) {
+    hammerOptions().crease = v === 'groove' ? 'groove' : 'ridge';
     renderPanel();
   },
   'hammer-side'(v: string) {

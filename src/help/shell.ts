@@ -24,7 +24,7 @@ export default [
     tool: 'hammer',
     title: 'Hammer',
     note: 'Knocks panels out or in like on a real body, with a dolly to hold areas still, planishing to smooth the marks away and a file to flatten a wavy panel.',
-    words: 'dent bump push pull panel beat planish dolly bulge flare sculpt flatten file level wavy flat',
+    words: 'dent bump push pull panel beat planish dolly bulge flare sculpt flatten file level wavy flat crease pinch swage line ridge groove sharpen edge',
     related: ['arches', 'hollow', 'tape', 'smooth'],
     body: `<p>Tap or drag on the body with the left mouse button. The right mouse button still turns the view while you work.</p>
 <ul class="help-list">
@@ -33,6 +33,7 @@ export default [
   <li><b>Dolly</b> paint where the hammer must not move anything, like holding a dolly behind the panel. <b>Clear dolly</b> takes the dolly spots away.</li>
   <li><b>Planish</b> smooths out hammer marks under the head.</li>
   <li><b>Flatten</b> files the surface under the head flat, like a body file: bumps go down and dents come up to the panel around them. Good for a roof, bonnet or door that came out wavy. With <b>Keep the panel's curve</b> on (as it starts), the gentle curve of the panel stays and only the waves go; off, it files to a flat plane. Use a head bigger than the dents you file.</li>
+  <li><b>Crease</b> drag along a line to pinch the panel into a crisp <b>Ridge</b> or <b>Groove</b>: a swage line, a fender edge or a crease that came out soft. Force sets how high or deep each stroke goes; a smaller head gives a sharper line.</li>
   <li><b>Head size</b> how big an area each blow covers.</li>
   <li><b>Force (per blow)</b> how far each blow moves the panel. For Planish and Flatten it reads <b>Strength</b>: how much of the way each stroke goes.</li>
   <li><b>Pick up the hammer</b> starts working on the car.</li>
