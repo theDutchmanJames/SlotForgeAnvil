@@ -708,23 +708,11 @@ function place(o: Opening, choice: OpeningChoice | null, wall: number, box: Box,
   const foot = new Uint8Array(W * H);
   for (let p = 0; p < W * H; p++) foot[p] = Number.isFinite(D[p]) ? 1 : 0;
   const outside = reachEdge(foot, W, H);
-  const rIn = Math.ceil((wall + 0.3) / h);
-  const dist = new Float32Array(W * H).fill(Infinity),
-    q: number[] = [];
-  for (let p = 0; p < W * H; p++)
-    if (outside[p]) {
-      dist[p] = 0;
-      q.push(p);
-    }
-  for (let k = 0; k < q.length; k++) {
-    const p = q[k],
-      i = p % W;
-    for (const r of [i > 0 ? p - 1 : -1, i < W - 1 ? p + 1 : -1, p - W, p + W])
-      if (r >= 0 && r < W * H && dist[r] === Infinity) {
-        dist[r] = dist[p] + 1;
-        if (dist[r] < rIn * 1.5) q.push(r);
-      }
-  }
+  // Pulled in by the wall, measured straight (not pixel by pixel along the
+  // rows, which comes out pixels too far on a slant, in steps): so the cut's
+  // edge runs parallel to the car's.
+  const rIn = (wall + 0.3) / h;
+  const dist = distanceTo((p) => outside[p] === 1, [W, H, 1]);
   let D0 = Infinity;
   for (let p = 0; p < W * H; p++) if (D[p] < D0) D0 = D[p];
   // Outside the opening itself a closed floor is cut open: through the wall,
@@ -732,29 +720,96 @@ function place(o: Opening, choice: OpeningChoice | null, wall: number, box: Box,
   // height of its lowest point) a wall's width all round. A side that tucks
   // in under the car does not face down, and stays.
   const floorBand = Math.max(1, (box.max[2] - box.min[2]) / 6);
-  const floorAt = new Float32Array(W * H).fill(Infinity),
-    fq: number[] = [];
-  for (let p = 0; p < W * H; p++)
-    if (!o.mask[p] && !(floor && D[p] < D0 + floorBand && Math.abs(o.map.N[p * 3 + 2]) > 0.85)) {
-      floorAt[p] = 0;
-      fq.push(p);
-    }
-  for (let k = 0; k < fq.length; k++) {
-    const p = fq[k],
-      i = p % W;
-    for (const r of [i > 0 ? p - 1 : -1, i < W - 1 ? p + 1 : -1, p - W, p + W])
-      if (r >= 0 && r < W * H && floorAt[r] === Infinity) {
-        floorAt[r] = floorAt[p] + 1;
-        if (floorAt[r] < rIn) fq.push(r);
+  // Which way the bottom faces, evened out over about a millimetre: a body
+  // made of flat triangles turns in steps, a row of triangles at a time, and
+  // the edge of the floor's cut would step with them. Only neighbours on the
+  // same surface count (at about the same depth): a part lower down, like a
+  // valance in front of the floor, is never mixed with the floor behind it.
+  const facing = new Float32Array(W * H);
+  {
+    const ok = new Uint8Array(W * H);
+    for (let p = 0; p < W * H; p++)
+      if (Number.isFinite(D[p])) {
+        ok[p] = 1;
+        facing[p] = Math.abs(o.map.N[p * 3 + 2]);
       }
+    const r = Math.max(1, Math.round(0.6 / h));
+    const run = (along: boolean) => {
+      const out = new Float32Array(W * H);
+      for (let p = 0; p < W * H; p++) {
+        if (!ok[p]) continue;
+        const i = p % W,
+          j = (p - i) / W;
+        let sum = 0,
+          n = 0;
+        for (let k = -r; k <= r; k++) {
+          const a = along ? i + k : i,
+            b = along ? j : j + k;
+          if (a < 0 || b < 0 || a >= W || b >= H) continue;
+          const q = b * W + a;
+          // (Same surface: no further in depth than a 45° slope and a bit.)
+          if (!ok[q] || Math.abs(D[q] - D[p]) > 0.3 + Math.abs(k) * h) continue;
+          sum += facing[q];
+          n++;
+        }
+        out[p] = sum / n;
+      }
+      facing.set(out);
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      run(true);
+      run(false);
+    }
   }
+  // The floor: low and facing down, in one stretch with no sudden jump in
+  // depth (a step up from a valance, a bumper or a sill to the car behind
+  // it). Only a large stretch is a floor to cut open (a tenth of the car's
+  // outline from below, or more): the underside of a valance, a bumper or a
+  // sill also faces down and lies low, and must stay.
+  const isFloor = new Uint8Array(W * H);
+  if (floor) {
+    const cand = new Uint8Array(W * H);
+    let footN = 0;
+    for (let p = 0; p < W * H; p++) {
+      if (Number.isFinite(D[p])) footN++;
+      if (!o.mask[p] && D[p] < D0 + floorBand && facing[p] > 0.85) cand[p] = 1;
+    }
+    const jump = 0.5 + h;
+    const seen = new Uint8Array(W * H);
+    for (let s = 0; s < W * H; s++) {
+      if (!cand[s] || seen[s]) continue;
+      const part = [s];
+      seen[s] = 1;
+      for (let k = 0; k < part.length; k++) {
+        const p = part[k],
+          i = p % W,
+          j = (p - i) / W;
+        for (const q of [i + 1 < W ? p + 1 : -1, i > 0 ? p - 1 : -1, j + 1 < H ? p + W : -1, j > 0 ? p - W : -1])
+          if (q >= 0 && cand[q] && !seen[q] && Math.abs(D[p] - D[q]) <= jump) {
+            seen[q] = 1;
+            part.push(q);
+          }
+      }
+      if (part.length >= footN * 0.1) for (const p of part) isFloor[p] = 1;
+    }
+  }
+  // (A jump in depth inside the floor is an edge too: the cut keeps a wall's width from it.)
+  const floorAt = distanceTo((p) => {
+    if (o.mask[p]) return false;
+    if (!isFloor[p]) return true;
+    const i = p % W,
+      j = (p - i) / W;
+    for (const q of [i + 1 < W ? p + 1 : -1, i > 0 ? p - 1 : -1, j + 1 < H ? p + W : -1, j > 0 ? p - W : -1])
+      if (q >= 0 && isFloor[q] && Math.abs(D[p] - D[q]) > 0.5 + h) return true;
+    return false;
+  }, [W, H, 1]);
   const cutMask = new Uint8Array(W * H),
     cutDeepAt = new Float32Array(W * H);
   for (let p = 0; p < W * H; p++)
     if (!outside[p] && dist[p] >= rIn && (o.mask[p] || floorAt[p] >= rIn)) {
       cutMask[p] = 1;
-      // (In half millimetres: one block per depth.)
-      cutDeepAt[p] = o.mask[p] ? o.baseAt![p] + 1 : Math.ceil((D[p] + wall + 0.5) * 2) / 2;
+      // (Not in steps: the cut's roof follows the floor smoothly.)
+      cutDeepAt[p] = o.mask[p] ? o.baseAt![p] + 1 : D[p] + wall + 0.5;
     }
   return { ...o, depth: null, deep: o.rim + wall + 1, deepAt, cutMask, cutDeepAt };
 }
@@ -1308,53 +1363,276 @@ export function fromSolid(s: Manifold): Mesh {
   return { positions, indices: new Uint32Array(raw.triVerts) };
 }
 
-// An opening's cut as an outline (rows of pixels joined, the steps smoothed
-// off, grown by most of a pixel so it covers every sealed spot), one per depth.
+// An opening's cut as outlines, one per depth: smooth curves, not the
+// pixels' steps. The picture of the opening is softened by about a pixel and
+// its edge traced where the softened picture is half way, between pixels
+// (marching squares), so the cut's edge runs as smoothly as the opening's
+// own; then grown by most of a pixel so it covers every sealed spot. Where
+// the depth varies (the underside), the outline for a depth holds every
+// pixel at least that deep: the outermost, the edge that shows, is the
+// whole opening, in one smooth curve.
 function cutOutlines(o: Placed): { deep: number; cs: CrossSection }[] {
+  const { W, H } = o.map;
+  const mask = o.cutMask ?? o.mask,
+    deepOf = o.cutMask ? o.cutDeepAt! : o.deepAt;
+  const depths = new Set<number>();
+  for (let p = 0; p < W * H; p++) if (mask[p]) depths.add(deepOf ? deepOf[p] : o.deep);
+  const out: { deep: number; cs: CrossSection }[] = [];
+  for (const deep of [...depths].sort((a, b) => a - b)) {
+    const cs = smoothOutline(o, (p) => mask[p] === 1 && (deepOf ? deepOf[p] : o.deep) >= deep);
+    if (cs) out.push({ deep, cs });
+  }
+  return out;
+}
+// The smooth outline round the pixels of an opening's picture that pass a test.
+function smoothOutline(o: Placed, inside: (p: number) => boolean): CrossSection | null {
   const w = solids();
   const { map } = o,
     { W, H } = map;
-  const mask = o.cutMask ?? o.mask,
-    deepOf = o.cutMask ? o.cutDeepAt! : o.deepAt;
-  const groups = new Map<number, number[][][]>();
-  for (let j = 0; j < H; j++) {
-    let i = 0;
-    while (i < W) {
-      if (!mask[j * W + i]) {
-        i++;
-        continue;
+  // (A picture with a pixel of room all round, so every outline closes.)
+  const W2 = W + 4,
+    H2 = H + 4;
+  const soft = new Float32Array(W2 * H2),
+    tmp = new Float32Array(W2 * H2);
+  {
+    let any = false;
+    for (let j = 0; j < H; j++)
+      for (let i = 0; i < W; i++) {
+        if (inside(j * W + i)) {
+          soft[(j + 2) * W2 + i + 2] = 1;
+          any = true;
+        }
       }
-      const deep = deepOf ? deepOf[j * W + i] : o.deep;
-      let e = i;
-      while (e + 1 < W && mask[j * W + e + 1] && (deepOf ? deepOf[j * W + e + 1] : o.deep) === deep) e++;
-      const x0 = i * map.h,
-        x1 = (e + 1) * map.h,
-        y0 = j * map.h,
-        y1 = (j + 1) * map.h;
-      if (!groups.has(deep)) groups.set(deep, []);
-      groups.get(deep)!.push([
-        [x0, y0],
-        [x1, y0],
-        [x1, y1],
-        [x0, y1],
-      ]);
-      i = e + 1;
+    if (!any) return null;
+    // Softened: a small blur, twice along and twice across.
+    for (let pass = 0; pass < 2; pass++) {
+      for (let j = 0; j < H2; j++)
+        for (let i = 0; i < W2; i++) tmp[j * W2 + i] = ((i > 0 ? soft[j * W2 + i - 1] : 0) + soft[j * W2 + i] * 2 + (i < W2 - 1 ? soft[j * W2 + i + 1] : 0)) / 4;
+      for (let j = 0; j < H2; j++)
+        for (let i = 0; i < W2; i++) soft[j * W2 + i] = ((j > 0 ? tmp[(j - 1) * W2 + i] : 0) + tmp[j * W2 + i] * 2 + (j < H2 - 1 ? tmp[(j + 1) * W2 + i] : 0)) / 4;
     }
+    // Traced at one half, between the pixels' middles.
+    // Then the line itself evened out over long stretches: along a gentle
+    // curve the pixels run straight for many in a row and then step one, and
+    // that step must go too. Each round moves every point towards the middle
+    // of its neighbours, and never more than a pixel from where it was traced: a real corner
+    // stays, only the pixels' steps (never more than a pixel) are ironed out.
+    const loops = traceHalf(soft, W2, H2).map((loop) => {
+      const n = loop.length;
+      let pts = loop.map(([x, y]) => [x, y] as [number, number]);
+      const step = (f: number) => {
+        pts = pts.map(([x, y], k) => {
+          const [ax, ay] = pts[(k + n - 1) % n],
+            [bx, by] = pts[(k + 1) % n];
+          let nx = x + f * ((ax + bx) / 2 - x),
+            ny = y + f * ((ay + by) / 2 - y);
+          const [ox, oy] = loop[k];
+          const d = Math.hypot(nx - ox, ny - oy);
+          if (d > 1) (nx = ox + ((nx - ox) / d) * 1), (ny = oy + ((ny - oy) / d) * 1);
+          return [nx, ny] as [number, number];
+        });
+      };
+      // (Plain averaging, many rounds: it irons out every wave shorter than
+      // a few millimetres. The pixels' steps along a gentle curve come a
+      // millimetre or two apart, and a gentler smoothing that keeps the
+      // shape's longer waves keeps those too.)
+      for (let pass = 0; pass < 700; pass++) step(0.5);
+      return pts.map(([x, y]) => [(x - 2 + 0.5) * map.h, (y - 2 + 0.5) * map.h] as [number, number]);
+    });
+    if (!loops.length) return null;
+    const raw = new w.CrossSection(loops, 'EvenOdd');
+    const cs = raw.offset(map.h * 0.8, 'Round');
+    raw.delete();
+    if (cs.isEmpty()) {
+      cs.delete();
+      return null;
+    }
+    return cs;
   }
-  const out: { deep: number; cs: CrossSection }[] = [];
-  for (const [deep, rects] of groups) {
-    const pieces = rects.map((r) => new w.CrossSection([r as [number, number][]]));
-    const joined = w.CrossSection.union(pieces);
-    for (const p of pieces) p.delete();
-    const a = joined.offset(map.h, 'Round'),
-      b = a.offset(-map.h, 'Round'),
-      c = b.simplify(map.h * 0.6),
-      cs = c.offset(map.h * 0.8, 'Round');
-    for (const x of [joined, a, b, c]) x.delete();
-    if (cs.isEmpty()) cs.delete();
-    else out.push({ deep, cs });
+}
+// The underside's cut as one solid: the whole cut's smooth outline, pushed up
+// to a smooth roof that follows the floor a wall (and a bit) above it,
+// instead of blocks in half-millimetre steps, so the line where the cut meets
+// the inside of the wall runs as smoothly as the floor itself.
+function undersideCut(o: Placed, from = o.front - 0.5): Manifold | null {
+  const w = solids();
+  const { map } = o,
+    { W, H, h } = map;
+  const mask = o.cutMask!,
+    roof = o.cutDeepAt!;
+  const cs = smoothOutline(o, (p) => mask[p] === 1);
+  if (!cs) return null;
+  // The roof over the pixels round the cut (the outline runs up to about a
+  // pixel and a half beyond them): each outside pixel takes the highest of
+  // its neighbours, a few rounds out.
+  let i0 = W,
+    i1 = -1,
+    j0 = H,
+    j1 = -1,
+    top = -Infinity;
+  const f = new Float32Array(W * H).fill(NaN);
+  for (let p = 0; p < W * H; p++)
+    if (mask[p] && Number.isFinite(roof[p])) {
+      f[p] = roof[p];
+      const i = p % W,
+        j = (p - i) / W;
+      i0 = Math.min(i0, i);
+      i1 = Math.max(i1, i);
+      j0 = Math.min(j0, j);
+      j1 = Math.max(j1, j);
+      top = Math.max(top, roof[p]);
+    }
+  if (i1 < 0) {
+    cs.delete();
+    return null;
   }
+  let low = Infinity;
+  for (let p = 0; p < W * H; p++) if (mask[p] && Number.isFinite(roof[p])) low = Math.min(low, roof[p]);
+  from = Math.min(from, low - 0.5);
+  const pad = 4;
+  i0 = Math.max(0, i0 - pad);
+  j0 = Math.max(0, j0 - pad);
+  i1 = Math.min(W - 1, i1 + pad);
+  j1 = Math.min(H - 1, j1 + pad);
+  for (let round = 0; round < pad + 6; round++) {
+    const g = f.slice();
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const p = j * W + i;
+        if (!Number.isNaN(f[p])) continue;
+        let best = NaN;
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+          const a = i + di,
+            b = j + dj;
+          if (a < 0 || b < 0 || a >= W || b >= H) continue;
+          const v = f[b * W + a];
+          if (!Number.isNaN(v) && !(v <= best)) best = v;
+        }
+        g[p] = best;
+      }
+    f.set(g);
+  }
+  // A block on the grid of pixel middles: the roof on top, flat underneath.
+  const nx = i1 - i0 + 1;
+  const pos: number[] = [];
+  const tri: number[] = [];
+  const at = (i: number, j: number) => (j - j0) * nx + (i - i0);
+  for (let j = j0; j <= j1; j++)
+    for (let i = i0; i <= i1; i++) {
+      const v = f[j * W + i];
+      pos.push((i + 0.5) * h, (j + 0.5) * h, (Number.isNaN(v) ? from + 0.1 : v) - from);
+    }
+  for (let j = j0; j < j1; j++)
+    for (let i = i0; i < i1; i++) {
+      const a = at(i, j),
+        b = at(i + 1, j),
+        c = at(i + 1, j + 1),
+        d = at(i, j + 1);
+      tri.push(a, b, c, a, c, d);
+    }
+  // Underneath: the ring round the edge, at the bottom, fanned from a middle point.
+  const ring: number[] = [];
+  for (let i = i0; i < i1; i++) ring.push(at(i, j0));
+  for (let j = j0; j < j1; j++) ring.push(at(i1, j));
+  for (let i = i1; i > i0; i--) ring.push(at(i, j1));
+  for (let j = j1; j > j0; j--) ring.push(at(i0, j));
+  const base = pos.length / 3;
+  for (const k of ring) pos.push(pos[k * 3], pos[k * 3 + 1], 0);
+  const mid = pos.length / 3;
+  pos.push(((i0 + i1) / 2 + 0.5) * h, ((j0 + j1) / 2 + 0.5) * h, 0);
+  const n = ring.length;
+  for (let k = 0; k < n; k++) {
+    const a = ring[k],
+      b = ring[(k + 1) % n],
+      A = base + k,
+      B = base + ((k + 1) % n);
+    // The side: top edge a→b runs with the block on its left.
+    tri.push(b, a, A, b, A, B);
+    tri.push(mid, B, A);
+  }
+  const mesh = new w.Mesh({ numProp: 3, vertProperties: new Float32Array(pos), triVerts: new Uint32Array(tri) });
+  let block = new w.Manifold(mesh);
+  if (block.volume() < 0) {
+    // (Wound the other way: turn it round.)
+    for (let k = 0; k < tri.length; k += 3) [tri[k + 1], tri[k + 2]] = [tri[k + 2], tri[k + 1]];
+    block.delete();
+    block = new w.Manifold(new w.Mesh({ numProp: 3, vertProperties: new Float32Array(pos), triVerts: new Uint32Array(tri) }));
+  }
+  const ext = w.Manifold.extrude(cs, top - from + 1);
+  cs.delete();
+  const local = ext.intersect(block);
+  ext.delete();
+  block.delete();
+  const { r, u, d } = map;
+  const T = [0, 1, 2].map((k) => map.origin[k] + d[k] * from);
+  const out = local.transform([r[0], r[1], r[2], 0, u[0], u[1], u[2], 0, d[0], d[1], d[2], 0, T[0], T[1], T[2], 1]);
+  local.delete();
   return out;
+}
+// The closed lines where a picture (values on a grid) is one half: marching
+// squares, each crossing put where the values between two neighbours pass
+// one half, so the lines are smooth. In pixel units.
+function traceHalf(v: Float32Array, W: number, H: number): [number, number][][] {
+  const at = (i: number, j: number) => v[j * W + i] - 0.5;
+  // A crossing on an edge, keyed by the edge.
+  const pts = new Map<number, [number, number]>();
+  const hKey = (i: number, j: number) => (j * W + i) * 2; // from (i,j) to (i+1,j)
+  const vKey = (i: number, j: number) => (j * W + i) * 2 + 1; // from (i,j) to (i,j+1)
+  const cross = (k: number, i: number, j: number, horizontal: boolean): number => {
+    if (!pts.has(k)) {
+      const a = at(i, j),
+        b = horizontal ? at(i + 1, j) : at(i, j + 1);
+      const t = a / (a - b);
+      pts.set(k, horizontal ? [i + t, j] : [i, j + t]);
+    }
+    return k;
+  };
+  const next = new Map<number, number>();
+  for (let j = 0; j < H - 1; j++)
+    for (let i = 0; i < W - 1; i++) {
+      const a = at(i, j) > 0,
+        b = at(i + 1, j) > 0,
+        c = at(i + 1, j + 1) > 0,
+        d = at(i, j + 1) > 0;
+      const top = () => cross(hKey(i, j), i, j, true),
+        right = () => cross(vKey(i + 1, j), i + 1, j, false),
+        bottom = () => cross(hKey(i, j + 1), i, j + 1, true),
+        left = () => cross(vKey(i, j), i, j, false);
+      // Each segment runs with the inside on its left.
+      const seg = (p: number, q: number) => next.set(p, q);
+      const code = (a ? 1 : 0) | (b ? 2 : 0) | (c ? 4 : 0) | (d ? 8 : 0);
+      const centre = (at(i, j) + at(i + 1, j) + at(i + 1, j + 1) + at(i, j + 1)) / 4 > 0;
+      switch (code) {
+        case 1: seg(left(), top()); break;
+        case 2: seg(top(), right()); break;
+        case 3: seg(left(), right()); break;
+        case 4: seg(right(), bottom()); break;
+        case 5: if (centre) { seg(left(), bottom()); seg(right(), top()); } else { seg(left(), top()); seg(right(), bottom()); } break;
+        case 6: seg(top(), bottom()); break;
+        case 7: seg(left(), bottom()); break;
+        case 8: seg(bottom(), left()); break;
+        case 9: seg(bottom(), top()); break;
+        case 10: if (centre) { seg(top(), left()); seg(bottom(), right()); } else { seg(top(), right()); seg(bottom(), left()); } break;
+        case 11: seg(bottom(), right()); break;
+        case 12: seg(right(), left()); break;
+        case 13: seg(right(), top()); break;
+        case 14: seg(top(), left()); break;
+      }
+    }
+  const loops: [number, number][][] = [];
+  const used = new Set<number>();
+  for (const start of next.keys()) {
+    if (used.has(start)) continue;
+    const loop: [number, number][] = [];
+    let k: number | undefined = start;
+    while (k != null && !used.has(k)) {
+      used.add(k);
+      loop.push(pts.get(k)!);
+      k = next.get(k);
+    }
+    if (loop.length >= 3) loops.push(loop);
+  }
+  return loops;
 }
 // The outline pushed along the view, from in front of the car to its depth, as a solid in the car frame.
 function prism(o: Placed, cs: CrossSection, deep: number, from = o.front - 0.5): Manifold {
@@ -1421,6 +1699,76 @@ function outsideOf(mesh: Mesh, params: PreviewParams) {
   return { outside: memoOutside.outside, placed, sealed: memoOutside.placed, leftOut: memoOutside.placed.filter((o) => params.openings?.[o.key]?.off) };
 }
 
+/**
+ * Slabs that close the slit between the outer skin and the car's inside.
+ * The inside is built a hair behind the outer skin (so it never shows through
+ * it); where the model's own skin is thinner than that hair (a bonnet
+ * modelled as a sheet of nothing), a slit of air is left between the skin and
+ * the wall under it, and the two never join. A thin slab behind each such bit
+ * of skin closes it: only where the skin's back is no outer skin itself (a
+ * fin with the outside on both faces is left as it is) and the car's inside
+ * lies behind. outward: per triangle, 1 outer skin facing as wound, -1 facing
+ * the other way, 0 not outer skin. inside: whether a grid cell is the car's
+ * inside. Options: deep, how far in the slab goes (past where the inside
+ * starts); thin, the thickest skin that gets one; backOuter, the skin's back
+ * may be outer skin too, as long as the car's inside lies behind it.
+ * Null when there is nothing to close.
+ */
+export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g: number) => boolean, grid: { n: readonly number[]; o: Vec3 | number[]; h: number }, { deep = 0.08, thin = 0.1, backOuter = false } = {}): Manifold | null {
+  const w = solids();
+  const P = mesh.positions,
+    I = mesh.indices,
+    F = I.length / 3;
+  const { n, o, h } = grid;
+  const [nx, ny, nz] = n;
+  const cast = rayCasterFacing(P, I);
+  const slabs: Manifold[] = [];
+  let batch: Manifold[] = [];
+  const flush = () => {
+    if (!batch.length) return;
+    slabs.push(w.Manifold.union(batch));
+    for (const x of batch) x.delete();
+    batch = [];
+  };
+  for (let f = 0; f < F; f++) {
+    const side = outward(f);
+    if (!side) continue;
+    const a = I[f * 3] * 3,
+      b = I[f * 3 + 1] * 3,
+      c = I[f * 3 + 2] * 3;
+    const nn = cross([P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]);
+    const l = Math.hypot(...nn);
+    if (l < 1e-9) continue;
+    const nv = nn.map((x) => (x / l) * side);
+    const ctr = [0, 1, 2].map((k) => (P[a + k] + P[b + k] + P[c + k]) / 3);
+    const back = cast([ctr[0] - nv[0] * 1e-4, ctr[1] - nv[1] * 1e-4, ctr[2] - nv[2] * 1e-4], [-nv[0], -nv[1], -nv[2]]);
+    if (!back || back.t >= thin || (!backOuter && outward(back.f))) continue;
+    // (A cell further in than the slab: the cell's centre, not the point, is what is tested.)
+    const at = [ctr[0] - nv[0] * (deep + 0.05 + h), ctr[1] - nv[1] * (deep + 0.05 + h), ctr[2] - nv[2] * (deep + 0.05 + h)];
+    const gi = Math.floor((at[0] - o[0]) / h),
+      gj = Math.floor((at[1] - o[1]) / h),
+      gk = Math.floor((at[2] - o[2]) / h);
+    if (gi < 0 || gj < 0 || gk < 0 || gi >= nx || gj >= ny || gk >= nz || !inside((gk * ny + gj) * nx + gi)) continue;
+    const pts: Vec3[] = [];
+    for (const v of [a, b, c]) {
+      pts.push([P[v], P[v + 1], P[v + 2]]);
+      pts.push([P[v] - nv[0] * deep, P[v + 1] - nv[1] * deep, P[v + 2] - nv[2] * deep]);
+    }
+    try {
+      batch.push(w.Manifold.hull(pts));
+    } catch {
+      /* a sliver too thin to hull: nothing to close */
+    }
+    // (Joined a thousand at a time: many small solids at once run the geometry library out of memory.)
+    if (batch.length >= 1000) flush();
+  }
+  flush();
+  if (!slabs.length) return null;
+  const all = w.Manifold.union(slabs);
+  for (const x of slabs) x.delete();
+  return all;
+}
+
 /** The wheel arches as the stepped Hollow finds them, each placed to the car's centre line. */
 export function archesOf(mesh: Mesh, wall: number): Placed[] {
   const box = bounds(mesh.positions);
@@ -1458,7 +1806,10 @@ export function openingBlocks(
   const groups = new Map<number, Placed[]>();
   for (const q of placed) {
     if (seen && q.kind !== 'underside' && q.guardBy) groups.set(q.guardBy, [...(groups.get(q.guardBy) ?? []), q]);
-    else
+    else if (q.cutMask) {
+      const c = undersideCut(q);
+      if (c) cuts.push(keep(c));
+    } else
       for (const { deep, cs } of cutOutlines(q)) {
         keep(cs);
         cuts.push(keep(prism(q, cs, deep)));
@@ -1650,12 +2001,35 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
         if (!placed.some((q) => q.kind !== 'underside' && inCut(q, p, 0.5))) filled[g] = 1;
       }
     for (let g = 0; g < N; g++) if (filled[g]) airX[g] = 0;
-    const dAir = distanceTo((g) => airX[g] === 1, n);
+    // The air's edge, smooth: the distance to it (in cells, less than nothing
+    // in the air), softened over a couple of cells. Air marked cell by cell
+    // has an edge in steps, and a surface that followed it would too.
+    const softAir = (isAir: (g: number) => boolean) => {
+      const toAir = distanceTo(isAir, n),
+        toRest = distanceTo((g) => !isAir(g), n);
+      const sd = new Float32Array(N);
+      for (let g = 0; g < N; g++) sd[g] = Math.max(-4, Math.min(4, isAir(g) ? 0.5 - toRest[g] : toAir[g] - 0.5));
+      const tmp = new Float32Array(N);
+      for (let pass = 0; pass < 2; pass++)
+        for (const [st, len] of [
+          [1, nx],
+          [nx, ny],
+          [sxy, nz],
+        ]) {
+          for (let g = 0; g < N; g++) {
+            const at = Math.floor(g / st) % len;
+            tmp[g] = ((at > 0 ? sd[g - st] : sd[g]) + sd[g] * 2 + (at < len - 1 ? sd[g + st] : sd[g])) / 4;
+          }
+          sd.set(tmp);
+        }
+      return sd;
+    };
+    const airEdge = softAir((g) => airX[g] === 1);
     // Kept a little in from the air; near the outer skin, from just behind it
     // (so a body that is only a thin skin is filled right up to that skin).
     const field = new Float32Array(N);
     for (let g = 0; g < N; g++)
-      field[g] = airX[g] ? -3 : dSkin[g] <= band ? (behind[g] ? Math.min(3, (dSkin[g] * h - 0.05) / h) : -Math.min(3, dSkin[g] + 0.2)) : Math.min(3, dAir[g] - 1.6);
+      field[g] = Math.max(-3, Math.min(airEdge[g], dSkin[g] <= band ? (behind[g] ? Math.min(3, (dSkin[g] * h - 0.05) / h) : -Math.min(3, dSkin[g] + 0.2)) : Math.min(3, airEdge[g] - 1.6)));
     // (Not simplified: it lies just under the outer skin, and simplifying it would move that.)
     let inside: Manifold;
     try {
@@ -1663,8 +2037,24 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     } catch (e) {
       throw Error(`The car's inside: ${(e as Error).message}`);
     }
-    const solid = keep(body.add(inside));
+    let solid = keep(body.add(inside));
     drop(inside);
+    // The inside starts a hair behind the outer skin; where the skin itself is
+    // thinner than that hair, the slit left between them is closed.
+    {
+      const slabs = slitSlabs(
+        mesh,
+        (f) => (outside.outer[f] ? 1 : 0),
+        (gg) => !airX[gg] && outside.grid.solid[gg] !== 2 && field[gg] > 0,
+        { n, o, h },
+      );
+      if (slabs) {
+        const closed = keep(solid.add(slabs));
+        slabs.delete();
+        drop(solid);
+        solid = closed;
+      }
+    }
     progress(0.6, 'carving the inside');
     // 2. The cavity: further than the wall from the outer skin, measured exactly
     // near it: the wall comes out as asked, never thinner.
@@ -1682,7 +2072,8 @@ export function applySteppedHollow(mesh: Mesh, params: SteppedHollowParams, tape
     // (Also through the open space behind the skin, where there is nothing to
     // cut: so it reaches past the filled part's edge and leaves no film there.)
     const shellModel = !!innerSkinOf(mesh);
-    for (let g = 0; g < N; g++) field[g] = air[g] && !filled[g] && !(shellModel && behind[g]) ? -3 : Math.max(-3, Math.min(3, (dSkin[g] * h - wallAt(g) - extra) / h));
+    const cavityAir = softAir((g) => air[g] === 1 && !filled[g] && !(shellModel && behind[g]));
+    for (let g = 0; g < N; g++) field[g] = Math.max(-3, Math.min(3, cavityAir[g], (dSkin[g] * h - wallAt(g) - extra) / h));
     // Smooth inside: the cavity rounded off (what a ball of the set size
     // cannot reach stays wall), then softened a little. It only ever takes
     // less out: the wall never comes out thinner, only thicker in corners.
@@ -1875,7 +2266,8 @@ export function steppedHollowPreview(mesh: Mesh, params: PreviewParams, tape?: T
     for (const depth of depths) {
       const q = place(o, depth ? { depth } : null, params.wall, box, params.floor !== false);
       // Drawn from the opening's mouth (the near part of the rim round it), not from out in front of the car.
-      const pieces = cutOutlines(q).map(({ deep, cs }) => {
+      const under = q.cutMask ? undersideCut(q, mouthOf(q)) : null;
+      const pieces = under ? [under] : cutOutlines(q).map(({ deep, cs }) => {
         const s = prism(q, cs, deep, Math.min(mouthOf(q), deep - 0.5));
         cs.delete();
         return s;
