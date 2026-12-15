@@ -91,6 +91,8 @@ export interface Blueprint {
   flip: boolean;
   /** Shown see-through over the body instead of behind it. */
   over?: boolean;
+  /** The body shown only as its outline from this view, over the picture. */
+  outline?: boolean;
 }
 const BLUEPRINT_VIEWS: BlueprintView[] = ['side', 'top', 'front', 'rear'];
 const BLUEPRINT_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -362,7 +364,7 @@ export function decodeProjectFile(text: string): Project {
     blueprints: Object.fromEntries(
       Object.entries(data.blueprints ?? {})
         .filter(([v, b]: [string, any]) => BLUEPRINT_VIEWS.includes(v as BlueprintView) && typeof b?.data === 'string' && BLUEPRINT_TYPES.includes(b.type))
-        .map(([v, b]: [string, any]) => [v, { fileName: String(b.fileName || 'blueprint'), type: b.type, bytes: fromBase64(b.data).buffer, size: num(b.size, 0.2, 5, 1), dx: num(b.dx, -1000, 1000, 0), dy: num(b.dy, -1000, 1000, 0), opacity: num(b.opacity, 0.1, 1, 0.6), flip: b.flip === true, over: b.over === true }]),
+        .map(([v, b]: [string, any]) => [v, { fileName: String(b.fileName || 'blueprint'), type: b.type, bytes: fromBase64(b.data).buffer, size: num(b.size, 0.2, 5, 1), dx: num(b.dx, -1000, 1000, 0), dy: num(b.dy, -1000, 1000, 0), opacity: num(b.opacity, 0.1, 1, 0.6), flip: b.flip === true, over: b.over === true, outline: b.outline === true }]),
     ),
     parts: Object.fromEntries(Object.entries(data.parts ?? {}).map(([id, f]: [string, any]) => [id, { fileName: String(f.fileName || 'part.stl'), bytes: fromBase64(f.stl).buffer }])),
     chassisMesh: data.chassisMesh?.stl ? { fileName: String(data.chassisMesh.fileName || 'chassis.stl'), bytes: fromBase64(data.chassisMesh.stl).buffer } : null,

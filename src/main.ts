@@ -291,6 +291,9 @@ interface Drag {
   moveBy?: Vec3;
   /** A straight crease: where the press began, on screen. */
   lineFrom?: { x: number; y: number };
+  /** Blueprint's pull, dragged: the offset so far. */
+  pullDrag?: boolean;
+  pullBy?: Vec3;
   dollies?: Dolly[];
   spots?: TapeSpot[];
   peel?: boolean;
@@ -458,7 +461,7 @@ type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean
 type SolidUi = { flat: boolean; bottom: number };
 type SymUi = { keep: SymmetrySide; at: number };
 type RebuildUi = { detail: string };
-type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean };
+type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean; lock?: 'free' | 'up' | 'across' };
 type StretchUi = { length: number; width: number };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined };
@@ -567,7 +570,7 @@ const ui: Ui = {
   section: { axis: 'y', at: 0, flip: true },
   brush: 4,
   // The brush goes through both skins of a shell; the lasso only takes what faces you.
-  frontOnly: { brush: false, lasso: true },
+  frontOnly: { brush: false, lasso: true, connected: true },
   panelAngle: 0,
   perspective: false,
   lastView: '3d',
@@ -1952,6 +1955,7 @@ function panelSelect() {
     ${
       ui.pointer === 'connected'
         ? `<label class="chk"><input type="checkbox" data-field="panel-only" ${ui.panelAngle > 0 ? 'checked' : ''}>Stop at sharp edges: one panel</label>
+      <label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly.connected ? 'checked' : ''}>Only surfaces facing me</label>
       ${ui.panelAngle > 0 ? `<div class="f">Sharper than<div class="row"><input type="range" data-field="panel-angle" min="5" max="60" step="1" value="${ui.panelAngle}"><span class="mono" id="panel-angle-val">${ui.panelAngle}°</span></div></div><div class="hint">Click a bonnet, a door or a roof: the selection stops at its shut lines and creases. A lower angle stops at softer edges.</div>` : ''}`
         : `<label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly[ui.pointer] ? 'checked' : ''}>Only surfaces facing me</label>`
     }
@@ -2919,7 +2923,7 @@ function panelHammer(editing?: Step<HammerOptions>) {
         : o.mode === 'dolly'
           ? 'Paint where the hammer must not move anything, like holding a dolly behind the panel.'
           : o.mode === 'move'
-            ? 'Take hold of the body and drag: the panel under the head follows the mouse, and the panel around it bends along smoothly. It moves across the view, so turn the view to pull another way: from the side to pull a nose longer, from above to widen a fender.'
+            ? 'Take hold of the body and drag: the panel under the head follows the mouse, and the panel around it bends along smoothly. It moves across the view, so turn the view to pull another way: from the side to pull a nose longer, from above to widen a fender. Hold Shift to keep it straight up and down, or straight across.'
           : o.mode === 'crease'
             ? 'Drag along a line to pinch the panel into a crisp ridge or groove: a swage line, a fender edge or a crease that came out soft.'
           : o.mode === 'flatten'
@@ -2927,6 +2931,7 @@ function panelHammer(editing?: Step<HammerOptions>) {
             : 'Smooths out hammer marks under the head.'
     }</div>
     ${o.mode === 'flatten' ? `<label class="chk"><input type="checkbox" data-field="hammer-curve" ${o.curve !== false ? 'checked' : ''}>Keep the panel's curve</label><div class="hint">${o.curve !== false ? 'The gentle curve of a roof or bonnet stays; only the waves and dents go.' : 'Files to a flat plane, like a flat file on a flat panel.'}</div>` : ''}
+    ${o.mode === 'move' ? `<div class="f">Direction<span class="seg">${[['free', 'Free'], ['up', 'Up and down'], ['across', 'Across']].map(([k, n]) => `<button data-act="hammer-lock" data-v="${k}" class="${(o.lock ?? 'free') === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>` : ''}
     ${o.mode === 'crease' ? `<div class="f">Line<span class="seg"><button data-act="hammer-crease" data-v="ridge" class="${o.crease !== 'groove' ? 'on' : ''}">Ridge</button><button data-act="hammer-crease" data-v="groove" class="${o.crease === 'groove' ? 'on' : ''}">Groove</button></span></div>
     <div class="f">Draw<span class="seg"><button data-act="hammer-straight" data-v="0" class="${o.straight ? '' : 'on'}">Freehand</button><button data-act="hammer-straight" data-v="1" class="${o.straight ? 'on' : ''}">Straight</button></span></div>
     ${o.straight ? '<div class="hint">Press where the line starts and let go where it ends: the crease runs along the surface under the line.</div>' : ''}` : ''}
@@ -2950,7 +2955,18 @@ function hammerAt(e: PointerEvent, hit = viewport.pick(e)) {
     }
     const q = viewport.onViewPlane(e, drag.moveAt);
     if (!q) return;
-    drag.moveBy = q.map((x, k) => round(x - drag!.moveAt![k], 3)) as Vec3;
+    let by = q.map((x, k) => x - drag!.moveAt![k]!) as Vec3;
+    // Direction: straight up and down the screen, or straight across it
+    // (Shift: whichever the drag is more).
+    const lock = o.lock && o.lock !== 'free' ? o.lock : e.shiftKey ? 'either' : null;
+    if (lock) {
+      const { right, up } = viewport.screenAxes();
+      const a = by[0] * right[0] + by[1] * right[1] + by[2] * right[2],
+        b = by[0] * up[0] + by[1] * up[1] + by[2] * up[2];
+      const across = lock === 'across' || (lock === 'either' && Math.abs(a) > Math.abs(b));
+      by = (across ? right.map((x) => x * a) : up.map((x) => x * b)) as Vec3;
+    }
+    drag.moveBy = by.map((x) => round(x, 3)) as Vec3;
     viewport.previewMove(drag.moveAt, o.radius, drag.moveBy, !!project!.mirror);
     return;
   }
@@ -5328,6 +5344,7 @@ function panelBlueprint() {
     <div class="f">See-through<div class="row"><input type="range" data-field="bp-opacity" min="0.1" max="1" step="0.05" value="${b.opacity}"><span class="mono" id="bp-opacity-val">${Math.round(b.opacity * 100)}%</span></div></div>
     <label class="chk"><input type="checkbox" data-field="bp-flip" ${b.flip ? 'checked' : ''}>Turn it round (nose the other way)</label>
     <label class="chk"><input type="checkbox" data-field="bp-over" ${b.over ? 'checked' : ''}>Show it over the body, see-through</label>
+    <label class="chk"><input type="checkbox" data-field="bp-outline" ${b.outline ? 'checked' : ''}>Show the body as its outline only</label>
     <div class="row"><button class="btn sm" data-act="view" data-v="${v}">Look from the ${v}</button><button class="btn sm" data-act="bp-load">Another picture…</button><button class="btn sm ghost" data-act="bp-remove">Remove</button></div>`
     : `<div class="row"><button class="btn primary sm" data-act="bp-load">${icon('open')}Load a picture for the ${v}…</button></div>
     <div class="hint">A drawing or a straight-on photo of the real car from the ${v}: PNG, JPG or WebP.</div>`;
@@ -5339,9 +5356,9 @@ function panelBlueprint() {
     <button class="btn sm" data-act="bp-wheels"${target ? '' : ' disabled'}>${icon('ruler')}${v === 'front' || v === 'rear' ? 'Mark its widest points' : 'Mark its wheel centres'}</button>${target ? '' : '<div class="hint">Finding the wheel arches of the body… try again in a moment.</div>'}`
     : '';
   const pull = b
-    ? `<div class="hint">Click a spot on the body, then click where that spot is on the picture: the area round it moves there, the rest following smoothly. Each pull is a Hammer step, so Undo takes it back.</div>
+    ? `<div class="hint">Press on a spot of the body and drag it to where it is on the picture (or click the spot, then click its place): the area round it moves there, the rest following smoothly. Each pull is a Hammer step, so Undo takes it back.</div>
     <div class="f">Head size<div class="row"><input type="range" data-field="bp-pull-radius" min="${round(Math.hypot(...result!.stats.bounds.size) * 0.01, 1)}" max="${round(Math.hypot(...result!.stats.bounds.size) * 0.3, 1)}" step="0.5" value="${bpPullHead()}"><span class="mono" id="bp-pull-radius-val">${fmtLen(bpPullHead(), u, 1)}</span></div></div>
-    ${ui.pointer === 'bppull' ? `<div class="note">${bpPullAt ? 'Now click where that spot is on the picture.' : 'Click a spot on the body.'}</div><button class="btn sm ghost" data-act="pointer" data-v="look">Done</button>` : `<button class="btn sm primary" data-act="bp-pull">${icon('move')}Pull to the picture</button>`}`
+    ${ui.pointer === 'bppull' ? `<div class="note">${bpPullAt ? 'Now click where that spot is on the picture.' : 'Press on a spot of the body and drag it to the picture.'}</div><button class="btn sm ghost" data-act="pointer" data-v="look">Done</button>` : `<button class="btn sm primary" data-act="bp-pull">${icon('move')}Pull to the picture</button>`}`
     : '';
   return `${head('Blueprint', 'A picture of the real car behind the body, to check and fix its shape and proportions.')}
     ${views}
@@ -5909,8 +5926,10 @@ function faceNormal(f: number): Vec3 {
 }
 
 // Everything joined to a triangle; with an angle, only as far as the edges
-// sharper than it (one panel: a bonnet up to its shut lines and creases).
-function connectedFaces(start: number, sharp = 0) {
+// sharper than it (one panel: a bonnet up to its shut lines and creases);
+// with facing, only triangles turned towards the view (not round the edge of
+// a thin panel onto its underside).
+function connectedFaces(start: number, sharp = 0, facing: Vec3 | null = null) {
   const twins = result!.twins,
     seen = new Uint8Array(selection!.length),
     out = [start],
@@ -5927,6 +5946,10 @@ function connectedFaces(start: number, sharp = 0) {
       if (nf && !seen[g]) {
         const ng = faceNormal(g);
         if (nf[0] * ng[0] + nf[1] * ng[1] + nf[2] * ng[2] < limit) continue;
+      }
+      if (facing && !seen[g]) {
+        const ng = faceNormal(g);
+        if (ng[0] * facing[0] + ng[1] * facing[1] + ng[2] * facing[2] > 0) continue;
       }
       if (!seen[g]) {
         seen[g] = 1;
@@ -6018,6 +6041,14 @@ canvas.addEventListener('pointerdown', (e) => {
     hammerAt(e);
   }
   if (ui.pointer === 'line') lineDown(e);
+  if (ui.pointer === 'bppull' && !bpPullAt) {
+    // Pull in one go: press on the spot, drag it to the picture, let go.
+    const hit = viewport.pick(e);
+    if (hit) {
+      bpPullAt = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+      drag.pullDrag = true;
+    }
+  }
   if (ui.pointer === 'smooth') {
     drag.strokes = [];
     smoothAt(e);
@@ -6049,6 +6080,13 @@ canvas.addEventListener('pointermove', (e) => {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, hammerOptions().radius);
     if (drag) hammerAt(e, hit);
+  }
+  if (ui.pointer === 'bppull' && drag?.pullDrag && bpPullAt) {
+    const q = viewport.onViewPlane(e, bpPullAt);
+    if (q) {
+      drag.pullBy = q.map((x, k) => round(x - bpPullAt![k]!, 3)) as Vec3;
+      viewport.previewMove(bpPullAt, bpPullHead(), drag.pullBy, !!project!.mirror);
+    }
   }
   if (ui.pointer === 'post') viewport.brushRing(viewport.pick(e), postTypeById(postOptions().type).outer / 2);
   if (ui.pointer === 'line') lineMove(e);
@@ -6155,10 +6193,27 @@ canvas.addEventListener('pointerup', (e) => {
     } else if (d.spots?.length) (d.peel ? peelTape : addTape)(d.spots);
     return;
   }
+  if (ui.pointer === 'bppull' && d.pullDrag) {
+    const at = bpPullAt!;
+    bpPullAt = null;
+    if (d.moved && d.pullBy && Math.hypot(...d.pullBy) > 0.01) {
+      viewport.endMove();
+      addBlows([{ at, radius: bpPullHead(), depth: 0, kind: 'move', move: d.pullBy, ...(project!.mirror ? { mirror: true } : {}) }], []);
+      return;
+    }
+    viewport.previewMove(at, 0, null);
+    // A click without a drag: the spot is taken, and the next click says where it goes.
+    if (!d.moved) {
+      bpPullAt = at;
+      viewport.marker({ x: at[0], y: at[1], z: at[2] }, 0xf2b705);
+      renderPanel();
+    }
+    return;
+  }
   if (d.moved) return;
   const hit = viewport.pick(e);
   if (ui.pointer === 'connected') {
-    if (hit) applyFaces(connectedFaces(hit.face, ui.panelAngle), d.mode);
+    if (hit) applyFaces(connectedFaces(hit.face, ui.panelAngle, ui.frontOnly.connected ? viewport.screenAxes().into : null), d.mode);
     else if (d.mode === 'replace') applyFaces([], 'replace');
   } else if ((ui.pointer === 'distance' || ui.pointer === 'wall') && hit) measureClick(hit);
   else if (ui.pointer === 'post' && hit) placePost(hit);
@@ -6167,7 +6222,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
-  else if (ui.pointer === 'bppull') blueprintPull(e, hit);
+  else if (ui.pointer === 'bppull' && bpPullAt) blueprintPull(e, hit);
 });
 
 // Size by the car: two clicks on the picture, matched to the body's wheel
@@ -6191,8 +6246,14 @@ function blueprintMark(e: PointerEvent) {
   // Positions on the picture scale round its middle (dx along, dy up).
   const k = t.length / d;
   const um = (p.across + r.across) / 2 - b.dx;
-  setBlueprint({ size: round(b.size * k, 4), dx: round(t.mid - k * um, 2), dy: round(b.dy + ((p.up + r.up) / 2 - b.dy) * (1 - k), 2) });
-  toast(`The picture is sized to the body: ${Math.round(b.size * k * 100)}%. Use Move up to set its height if needed.`);
+  const vm = (p.up + r.up) / 2 - b.dy;
+  // From the side or the rear: the wheel centres meet the axles' height, when a chassis says where that is.
+  const c = project!.chassis;
+  const bz = result!.stats.bounds;
+  const axleUp = c && v !== 'top' ? groundZ() + c.front.diameter / 2 - (bz.min[2]! + bz.max[2]!) / 2 : null;
+  const dy = axleUp != null && v === 'side' ? axleUp - k * vm : b.dy + vm * (1 - k);
+  setBlueprint({ size: round(b.size * k, 4), dx: round(t.mid - k * um, 2), dy: round(dy, 2) });
+  toast(`The picture is sized to the body: ${Math.round(b.size * k * 100)}%.${axleUp != null && v === 'side' ? ' Its wheel centres are at the chassis axles.' : ' Use Move up to set its height (with a chassis set, the wheel centres go to the axles).'}`);
   renderAll();
 }
 // Where a mark on the picture is, in the scene (on the plane through the body's middle, as the view shows it).
@@ -7548,6 +7609,10 @@ const actions: Record<string, Action> = {
     hammerOptions().mode = v;
     renderPanel();
   },
+  'hammer-lock'(v: string) {
+    hammerOptions().lock = v as HammerUi['lock'];
+    renderPanel();
+  },
   'hammer-straight'(v: string) {
     hammerOptions().straight = v === '1';
     renderPanel();
@@ -8103,8 +8168,8 @@ document.addEventListener('change', (e) => {
     const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (Number.isFinite(v)) ui.solid!.bottom = v;
     return applyGuide();
-  } else if (f === 'bp-flip' || f === 'bp-over') {
-    setBlueprint({ [f === 'bp-flip' ? 'flip' : 'over']: (e.target as HTMLInputElement).checked });
+  } else if (f === 'bp-flip' || f === 'bp-over' || f === 'bp-outline') {
+    setBlueprint({ [f.slice(3)]: (e.target as HTMLInputElement).checked });
     return;
   } else if (f === 'hammer-curve') {
     hammerOptions().curve = (e.target as HTMLInputElement).checked;

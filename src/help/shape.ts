@@ -112,7 +112,7 @@ export default [
 <ul class="help-list">
 <li><b>Brush</b> paint over what you want, with a <b>Brush size</b> to suit.</li>
 <li><b>Lasso</b> draw round an area.</li>
-<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at.</li>
+<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at. <b>Only surfaces facing me</b> (on to start) keeps it from going round the edge of a thin panel onto its underside.</li>
 <li><b>Only surfaces facing me</b> for the brush and lasso: leaves the side turned away from you alone.</li>
 <li><b>Clear</b> and <b>Invert</b> empty the selection or swap it for everything else.</li>
 <li><b>Grow</b> and <b>Shrink</b> (or the <b>+</b> and <b>−</b> keys) take in the triangles round the selection, or let go of its rim, one row at a time. Also on the bar over the view.</li>

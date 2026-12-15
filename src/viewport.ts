@@ -109,6 +109,8 @@ export interface BlueprintShow {
   opacity: number;
   flip: boolean;
   over?: boolean;
+  /** Show the body only as its outline in this view, over the picture. */
+  outline?: boolean;
 }
 
 const VIEWS: Record<string, Vec3> = {
@@ -286,6 +288,8 @@ export class Viewport {
       const at = c.clone().addScaledVector(eye, -(depth / 2 + this.size * 0.02)).addScaledVector(right, b.dx).addScaledVector(up, b.dy);
       mesh.matrix.makeBasis(flipX, up, eye.clone().multiplyScalar(b.flip ? -1 : 1)).setPosition(at);
       mesh.userData.view = eye;
+      mesh.userData.name = b.view;
+      mesh.userData.outline = !!b.outline;
       // Over the body: drawn last, through it; behind: drawn first.
       mesh.renderOrder = b.over ? 10 : -1;
       mesh.raycast = () => {};
@@ -312,7 +316,76 @@ export class Viewport {
   private showBlueprints() {
     const look = new THREE.Vector3();
     this.camera.getWorldDirection(look);
-    for (const m of this.blueprintGroup.children) m.visible = -look.dot(m.userData.view as THREE.Vector3) > 0.97;
+    let outline: BlueprintShow['view'] | null = null;
+    for (const m of this.blueprintGroup.children) {
+      m.visible = -look.dot(m.userData.view as THREE.Vector3) > 0.97;
+      if (m.visible && m.userData.outline) outline = m.userData.name;
+    }
+    // Outline only: the body hidden, its outline as seen from this view drawn instead.
+    if (outline && this.outlineFor !== outline) this.buildOutline(outline);
+    if (this.outlineLines) this.outlineLines.visible = !!outline;
+    if (this.body) this.body.visible = !outline;
+    if (this.inside) this.inside.visible = !outline;
+  }
+  private outlineFor: string | null = null;
+  private outlineLines: THREE.LineSegments | null = null;
+  // The body's outline from one view: edges between a triangle facing the
+  // view and one facing away, and open edges.
+  private buildOutline(view: BlueprintShow['view']) {
+    if (this.outlineLines) {
+      this.scene.remove(this.outlineLines);
+      this.outlineLines.geometry.dispose();
+      (this.outlineLines.material as THREE.Material).dispose();
+      this.outlineLines = null;
+    }
+    this.outlineFor = view;
+    if (!this.indices) return;
+    const eye = new THREE.Vector3(...VIEWS[view]).normalize();
+    const I = this.indices, P = this.positions, N = this.normals, F = I.length / 3, V = P.length / 3;
+    const facing = (f: number) => N[f * 3] * eye.x + N[f * 3 + 1] * eye.y + N[f * 3 + 2] * eye.z > 0;
+    const edges = new Map<number, number>();
+    const out: number[] = [];
+    const push = (a: number, b: number) => out.push(P[a * 3], P[a * 3 + 1], P[a * 3 + 2], P[b * 3], P[b * 3 + 1], P[b * 3 + 2]);
+    for (let f = 0; f < F; f++)
+      for (let k = 0; k < 3; k++) {
+        const a = I[f * 3 + k], b = I[f * 3 + ((k + 1) % 3)];
+        const key = a < b ? a * V + b : b * V + a;
+        const g = edges.get(key);
+        if (g === undefined) edges.set(key, f);
+        else {
+          if (facing(f) !== facing(g)) push(a, b);
+          edges.delete(key);
+        }
+      }
+    for (const [key, f] of edges) if (facing(f)) push(Math.floor(key / V), key % V);
+    // Only the outer outline: an edge with empty space right beside it, as
+    // seen from this view (fold edges inside the car's shape are left out).
+    const kept: number[] = [];
+    if (this.body) {
+      const ray = new THREE.Raycaster();
+      (ray as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
+      const eps = this.size * 0.003, far = this.size * 4;
+      const empty = (q: THREE.Vector3) => {
+        ray.set(q.clone().addScaledVector(eye, far), eye.clone().negate());
+        return !this.bothSides(() => ray.intersectObject(this.body!, false)).length;
+      };
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), m = new THREE.Vector3(), side = new THREE.Vector3();
+      for (let i = 0; i < out.length; i += 6) {
+        a.set(out[i], out[i + 1], out[i + 2]);
+        b.set(out[i + 3], out[i + 4], out[i + 5]);
+        m.addVectors(a, b).multiplyScalar(0.5);
+        side.subVectors(b, a).cross(eye);
+        if (side.lengthSq() < 1e-18) continue;
+        side.normalize().multiplyScalar(eps);
+        if (empty(m.clone().add(side)) || empty(m.clone().sub(side))) kept.push(...out.slice(i, i + 6));
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.body ? kept : out, 3));
+    this.outlineLines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xe5484d, depthTest: false, transparent: true }));
+    this.outlineLines.renderOrder = 20;
+    this.outlineLines.raycast = () => {};
+    this.scene.add(this.outlineLines);
   }
 
   // The theme changed: the 3D view takes the canvas colour its box shows.
@@ -487,6 +560,7 @@ export class Viewport {
 
     const first = !this.box;
     this.box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
+    this.outlineFor = null;
     if (this.blueprintList.length) this.placeBlueprints();
     this.size = Math.max(1, this.box.getSize(new THREE.Vector3()).length());
     this.drawGround();
@@ -1120,6 +1194,15 @@ export class Viewport {
 
   // Quick preview of a hammer blow on the shape on screen, until the real
   // rebuild arrives. Moves everything within the head along the surface's facing.
+  /** The view's own directions in the scene: across the screen, up it, and into it. */
+  screenAxes(): { right: Vec3; up: Vec3; into: Vec3 } {
+    const into = new THREE.Vector3();
+    this.camera.getWorldDirection(into);
+    const up = this.camera.up.clone().projectOnPlane(into).normalize();
+    const right = new THREE.Vector3().crossVectors(into, up).normalize();
+    return { right: right.toArray() as Vec3, up: up.toArray() as Vec3, into: into.toArray() as Vec3 };
+  }
+
   /** Where the mouse is on the plane through a point, square to the view (for dragging a point about). */
   onViewPlane(event: { clientX: number; clientY: number }, through: Vec3): Vec3 | null {
     const r = this.canvas.getBoundingClientRect();

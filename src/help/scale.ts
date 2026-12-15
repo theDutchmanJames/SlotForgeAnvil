@@ -89,12 +89,13 @@ export default [
   <li><b>See-through</b> how solid the picture shows.</li>
   <li><b>Turn it round</b> for a side view drawn with the nose the other way.</li>
   <li><b>Show it over the body, see-through</b> lays the picture over the body instead of behind it, so you see where they differ inside the outline too.</li>
+  <li><b>Show the body as its outline only</b> draws the body's outline from this view in red over the picture, instead of the shaded body: where the two outlines differ is easy to see.</li>
   <li><b>Remove</b> takes the picture away.</li>
 </ul>
 <h4>Size it by the car</h4>
-<p><b>Mark its wheel centres</b>, then click the two wheel centres on the picture: Anvil sizes the picture and moves it so they meet the body's wheel centres (its wheelbase, measured between the wheel arches). From the front or rear, mark the widest points of the car instead, to match the body's width. Set the height with <b>Move up</b> if needed.</p>
+<p><b>Mark its wheel centres</b>, then click the two wheel centres on the picture: Anvil sizes the picture and moves it so they meet the body's wheel centres (its wheelbase, measured between the wheel arches). From the front or rear, mark the widest points of the car instead, to match the body's width. With a chassis set, the picture's wheel centres go to the chassis axles, so it is lined up in height too; without one, set the height with <b>Move up</b>.</p>
 <h4>Pull the body to it</h4>
-<p><b>Pull to the picture</b>: click a spot on the body, such as the tip of the nose, the top of the roof or a fender edge, then click where that spot is on the picture. The area round it moves there and the rest follows smoothly, as with <b>Hammer › Move</b>. <b>Head size</b> sets how much comes along: small for a corner, large to lift a whole roof. Each pull is a Hammer step, so Undo takes it back; with <b>Mirror</b> on both sides move. Click <b>Done</b> when you have finished.</p>
+<p><b>Pull to the picture</b>: press on a spot of the body, such as the tip of the nose, the top of the roof or a fender edge, and drag it to where it is on the picture; you see it move as you drag. (Or click the spot, then click its place.) The area round it moves there and the rest follows smoothly, as with <b>Hammer › Move</b>. <b>Head size</b> sets how much comes along: small for a corner, large to lift a whole roof. Each pull is a Hammer step, so Undo takes it back; with <b>Mirror</b> on both sides move. Click <b>Done</b> when you have finished.</p>
 <p>For a whole size, such as the car being 3% too short, use <b>Scale › One way only</b> instead: it changes the length, width, height or wheelbase exactly.</p>
 <p>The picture shows only when you look from its side (the view buttons over the car), and never changes the body. It is kept with the body and goes into the project file.</p>
 <p class="help-tip"><b>Tip:</b> set the scale of the body first under <b>Scale</b>. Then size the picture by the wheelbase: the distance between the wheel centres is the measure most drawings get right.</p>`,

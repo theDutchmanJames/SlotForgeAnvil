@@ -23,7 +23,7 @@ test('a project file keeps its blueprints, and drops a damaged one', () => {
   const back = decodeProjectFile(text);
   const b = back.blueprints!.side!;
   assert.deepEqual(new Uint8Array(b.bytes), new Uint8Array(png));
-  assert.deepEqual({ ...b, bytes: null }, { fileName: 'side.png', type: 'image/png', bytes: null, size: 1.2, dx: 3, dy: -1, opacity: 0.5, flip: true, over: true });
+  assert.deepEqual({ ...b, bytes: null }, { fileName: 'side.png', type: 'image/png', bytes: null, size: 1.2, dx: 3, dy: -1, opacity: 0.5, flip: true, over: true, outline: false });
   // A blueprint of an unknown kind, or for no view Anvil has, is left out; numbers out of range are brought in.
   const data = JSON.parse(text);
   data.blueprints.front = { ...data.blueprints.side, type: 'text/html' };
