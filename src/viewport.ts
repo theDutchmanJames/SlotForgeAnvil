@@ -98,6 +98,19 @@ const css = (name: string, fallback: string) =>
 
 // The camera's up stays Z, so turning the view always feels the same.
 // Top and under lean a hair off vertical to keep the front on the left.
+/** A blueprint to show: its picture and how it sits (see Blueprint in project.ts). */
+export interface BlueprintShow {
+  view: 'side' | 'top' | 'front' | 'rear';
+  bytes: ArrayBuffer;
+  type: string;
+  size: number;
+  dx: number;
+  dy: number;
+  opacity: number;
+  flip: boolean;
+  over?: boolean;
+}
+
 const VIEWS: Record<string, Vec3> = {
   side: [0, -1, 0],
   top: [0, -1e-4, 1],
@@ -201,6 +214,7 @@ export class Viewport {
       if (!this.needsRender) return;
       this.needsRender = false;
       this.key.position.copy(this.camera.position).add(new THREE.Vector3(0, 0, this.size));
+      this.showBlueprints();
       this.renderer.render(this.scene, this.camera);
       for (const l of this.labels) this.placeLabel(l);
     };
@@ -209,6 +223,96 @@ export class Viewport {
 
   render() {
     this.needsRender = true;
+  }
+
+  // ------------------------------------------------------------ blueprints
+
+  // A picture of the real car behind the body, for each view it was given
+  // for, sized to the body. Each shows only while the view looks its way.
+  private blueprintGroup = new THREE.Group();
+  private blueprintTextures = new Map<ArrayBuffer, { url: string; tex: THREE.Texture; aspect: number }>();
+  private blueprintList: BlueprintShow[] = [];
+  setBlueprints(list: BlueprintShow[]) {
+    if (!this.blueprintGroup.parent) this.scene.add(this.blueprintGroup);
+    this.blueprintList = list;
+    // Pictures no longer used are let go.
+    for (const [bytes, t] of this.blueprintTextures)
+      if (!list.some((b) => b.bytes === bytes)) {
+        t.tex.dispose();
+        URL.revokeObjectURL(t.url);
+        this.blueprintTextures.delete(bytes);
+      }
+    this.placeBlueprints();
+  }
+  private placeBlueprints() {
+    for (const m of [...this.blueprintGroup.children] as THREE.Mesh[]) {
+      this.blueprintGroup.remove(m);
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    if (!this.box) return;
+    const box = this.box,
+      size = box.getSize(new THREE.Vector3()),
+      c = box.getCenter(new THREE.Vector3());
+    for (const b of this.blueprintList) {
+      let t = this.blueprintTextures.get(b.bytes);
+      if (!t) {
+        const url = URL.createObjectURL(new Blob([b.bytes], { type: b.type }));
+        const entry = { url, tex: null as unknown as THREE.Texture, aspect: 1 };
+        entry.tex = new THREE.TextureLoader().load(url, (tex) => {
+          const img = tex.image as { width: number; height: number };
+          entry.aspect = img.height / img.width || 1;
+          this.placeBlueprints();
+          this.render();
+        });
+        entry.tex.colorSpace = THREE.SRGBColorSpace;
+        this.blueprintTextures.set(b.bytes, entry);
+        t = entry;
+      }
+      // Across the screen in this view (as view() turns the camera), up, and towards the camera.
+      const eye = new THREE.Vector3(...VIEWS[b.view]).normalize();
+      const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), eye).normalize();
+      const up = new THREE.Vector3().crossVectors(eye, right).normalize();
+      const across = Math.abs(right.x) * size.x + Math.abs(right.y) * size.y + Math.abs(right.z) * size.z;
+      const depth = Math.abs(eye.x) * size.x + Math.abs(eye.y) * size.y + Math.abs(eye.z) * size.z;
+      const w = across * b.size,
+        h = w * t.aspect;
+      const geo = new THREE.PlaneGeometry(w, h);
+      const mat = new THREE.MeshBasicMaterial({ map: t.tex, transparent: true, opacity: b.opacity, depthWrite: false, depthTest: !b.over, side: THREE.DoubleSide, toneMapped: false });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.matrixAutoUpdate = false;
+      const flipX = right.clone().multiplyScalar(b.flip ? -1 : 1);
+      // Behind the body, a little past its far side.
+      const at = c.clone().addScaledVector(eye, -(depth / 2 + this.size * 0.02)).addScaledVector(right, b.dx).addScaledVector(up, b.dy);
+      mesh.matrix.makeBasis(flipX, up, eye.clone().multiplyScalar(b.flip ? -1 : 1)).setPosition(at);
+      mesh.userData.view = eye;
+      // Over the body: drawn last, through it; behind: drawn first.
+      mesh.renderOrder = b.over ? 10 : -1;
+      mesh.raycast = () => {};
+      this.blueprintGroup.add(mesh);
+    }
+    this.render();
+  }
+  /** Where a click lands on a view's picture: across and up from the body's middle, in mm (as the view shows them). */
+  onBlueprint(event: { clientX: number; clientY: number }, view: BlueprintShow['view']): { across: number; up: number } | null {
+    if (!this.box) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+    this.ray.setFromCamera(ndc, this.camera);
+    const c = this.box.getCenter(new THREE.Vector3());
+    const eye = new THREE.Vector3(...VIEWS[view]).normalize();
+    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), eye).normalize();
+    const up = new THREE.Vector3().crossVectors(eye, right).normalize();
+    const q = this.ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(eye, c), new THREE.Vector3());
+    if (!q) return null;
+    q.sub(c);
+    return { across: q.dot(right), up: q.dot(up) };
+  }
+
+  private showBlueprints() {
+    const look = new THREE.Vector3();
+    this.camera.getWorldDirection(look);
+    for (const m of this.blueprintGroup.children) m.visible = -look.dot(m.userData.view as THREE.Vector3) > 0.97;
   }
 
   // The theme changed: the 3D view takes the canvas colour its box shows.
@@ -383,6 +487,7 @@ export class Viewport {
 
     const first = !this.box;
     this.box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
+    if (this.blueprintList.length) this.placeBlueprints();
     this.size = Math.max(1, this.box.getSize(new THREE.Vector3()).length());
     this.drawGround();
     if (result.original) this.setOriginal(result.original);

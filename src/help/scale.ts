@@ -75,4 +75,28 @@ export default [
 </ul>
 <p class="help-tip"><b>Tip:</b> to change only the distance between the wheels, use <b>One way only › Wheelbase</b>, not <b>Length</b>. Length makes the arches longer too.</p>`,
   },
+  {
+    id: 'blueprint',
+    tool: 'blueprint',
+    title: 'Blueprint',
+    note: 'Shows a drawing or photo of the real car behind the body (or see-through over it), to check and fix its shape and proportions.',
+    words: 'blueprint drawing photo picture reference image compare proportions side top front rear outline restore wheelbase wheel centres pull match fit',
+    related: ['scale', 'orient', 'hammer', 'bodyshape'],
+    body: `<p>Pick the view, <b>Side</b>, <b>Top</b>, <b>Front</b> or <b>Rear</b>, then <b>Load a picture</b>: a drawing or a straight-on photo of the real car from that side, as a PNG, JPG or WebP. Each view can have its own picture; a dot shows which have one.</p>
+<ul class="help-list">
+  <li><b>Size</b> the picture starts as wide as the body is long (side and top) or wide (front and rear). Set it until the car in the picture is the size of the body.</li>
+  <li><b>Move across</b> and <b>Move up</b> line it up, for example wheel centre on wheel centre.</li>
+  <li><b>See-through</b> how solid the picture shows.</li>
+  <li><b>Turn it round</b> for a side view drawn with the nose the other way.</li>
+  <li><b>Show it over the body, see-through</b> lays the picture over the body instead of behind it, so you see where they differ inside the outline too.</li>
+  <li><b>Remove</b> takes the picture away.</li>
+</ul>
+<h4>Size it by the car</h4>
+<p><b>Mark its wheel centres</b>, then click the two wheel centres on the picture: Anvil sizes the picture and moves it so they meet the body's wheel centres (its wheelbase, measured between the wheel arches). From the front or rear, mark the widest points of the car instead, to match the body's width. Set the height with <b>Move up</b> if needed.</p>
+<h4>Pull the body to it</h4>
+<p><b>Pull to the picture</b>: click a spot on the body, such as the tip of the nose, the top of the roof or a fender edge, then click where that spot is on the picture. The area round it moves there and the rest follows smoothly, as with <b>Hammer › Move</b>. <b>Head size</b> sets how much comes along: small for a corner, large to lift a whole roof. Each pull is a Hammer step, so Undo takes it back; with <b>Mirror</b> on both sides move. Click <b>Done</b> when you have finished.</p>
+<p>For a whole size, such as the car being 3% too short, use <b>Scale › One way only</b> instead: it changes the length, width, height or wheelbase exactly.</p>
+<p>The picture shows only when you look from its side (the view buttons over the car), and never changes the body. It is kept with the body and goes into the project file.</p>
+<p class="help-tip"><b>Tip:</b> set the scale of the body first under <b>Scale</b>. Then size the picture by the wheelbase: the distance between the wheel centres is the measure most drawings get right.</p>`,
+  },
 ] satisfies HelpArticle[];

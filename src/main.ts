@@ -90,7 +90,7 @@ import {
 import { renderHome } from './home.ts';
 import './home.css';
 import type { HomeState } from './home.ts';
-import type { BodyListing, Chassis, OrientGuess, Project, Step, StepParams, Units } from './project.ts';
+import type { BodyListing, Blueprint, BlueprintView, Chassis, OrientGuess, Project, Step, StepParams, Units } from './project.ts';
 import type { Axis, CurveItem, CutterPlane, PickHit } from './viewport.ts';
 import type * as THREE from 'three';
 import type { Database } from 'sql.js';
@@ -923,6 +923,7 @@ async function startProject(p: Project, alreadyLoaded = false, panel = 'home') {
   leaveHome();
   touchLocal(p.id).catch(() => {});
   history.clear();
+  showBlueprints();
   resetTools(panel);
   viewport.clear();
   if (!alreadyLoaded) loaded = false;
@@ -1145,7 +1146,7 @@ const MENUS: Menu[] = [
     name: 'Repair',
     tools: [['check', 'checklist', 'Check', 'Check'], ['fix', 'wrench', 'Light fix', 'Check'], ['parts', 'parts', 'Parts', 'Check'], ['openings', 'fill', 'Close openings', 'Fix'], ['rebuild', 'rebuild', 'Rebuild', 'Fix'], ['symmetry', 'mirror', 'Symmetrize', 'Fix'], ['reduce', 'reduce', 'Reduce', 'Lighten'], ['scansmooth', 'smooth', 'Smooth scan', 'Lighten']],
   },
-  { id: 'scale', name: 'Scale', tools: [['orient', 'orient', 'Orient'], ['scale', 'scale', 'Scale']] },
+  { id: 'scale', name: 'Scale', tools: [['orient', 'orient', 'Orient'], ['scale', 'scale', 'Scale'], ['blueprint', 'compare', 'Blueprint']] },
   {
     id: 'shape',
     name: 'Shape',
@@ -1179,7 +1180,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut' };
+const POINTER_NAMES: Record<string, string> = { post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1485,6 +1486,7 @@ function renderPanel() {
     buck: panelBuck,
     lenses: panelLenses,
     smooth: panelSmooth,
+    blueprint: panelBlueprint,
     raise: panelRaise,
     tape: panelTape,
     addpart: panelAddPart,
@@ -5256,6 +5258,75 @@ function panelSmooth(editing?: Step<SmoothParams & { strokes: SmoothStroke[] }>)
     ${about('<div class="hint">Sharp edges stay unless you untick that. Each stroke rebuilds the body. Smoothing comes after everything else, so it works on the body as you see it.</div>')}`;
 }
 
+// ------------------------------------------------------------ blueprints
+
+const BP_VIEWS: [BlueprintView, string][] = [['side', 'Side'], ['top', 'Top'], ['front', 'Front'], ['rear', 'Rear']];
+let blueprintView: BlueprintView = 'side';
+// Size by the wheels: the clicks on the picture so far. Pull: the spot on the body taken hold of.
+let bpMarks: { across: number; up: number }[] = [];
+let bpPullAt: Vec3 | null = null;
+let bpPullRadius = 0;
+const bpPullHead = () => (bpPullRadius ||= round(Math.hypot(...result!.stats.bounds.size) * 0.08, 1));
+// What the two clicks are matched to: the body's wheel centres (side, top), or its width (front, rear).
+function bpTarget(v: BlueprintView): { length: number; mid: number; what: string } | null {
+  const b = result!.stats.bounds;
+  if (v === 'front' || v === 'rear') return { length: b.size[1]!, mid: 0, what: 'the widest points of the car' };
+  const a = lookup('arches');
+  if (a?.arches.length !== 2) return null;
+  const cx = (b.min[0]! + b.max[0]!) / 2;
+  return { length: a.arches[1]!.x - a.arches[0]!.x, mid: (a.arches[0]!.x + a.arches[1]!.x) / 2 - cx, what: 'the two wheel centres' };
+}
+
+// The blueprints, shown behind the body in their views.
+function showBlueprints() {
+  viewport.setBlueprints(Object.entries(project?.blueprints ?? {}).map(([view, b]) => ({ view: view as BlueprintView, ...b! })));
+}
+
+function panelBlueprint() {
+  const v = blueprintView,
+    b = project!.blueprints?.[v],
+    u = project!.units;
+  const views = `<span class="seg">${BP_VIEWS.map(([k, n]) => `<button data-act="bp-view" data-v="${k}" class="${v === k ? 'on' : ''}">${n}${project!.blueprints?.[k] ? ' ●' : ''}</button>`).join('')}</span>`;
+  const settings = b
+    ? `<div class="hint">${esc(b.fileName)}</div>
+    <div class="f">Size<div class="row"><input type="range" data-field="bp-size" min="0.5" max="2" step="0.005" value="${b.size}"><span class="mono" id="bp-size-val">${Math.round(b.size * 100)}%</span></div></div>
+    <div class="f">Move across<div class="row"><input type="range" data-field="bp-dx" min="-40" max="40" step="0.1" value="${b.dx}"><span class="mono" id="bp-dx-val">${fmtLen(b.dx, u, 1)}</span></div></div>
+    <div class="f">Move up<div class="row"><input type="range" data-field="bp-dy" min="-30" max="30" step="0.1" value="${b.dy}"><span class="mono" id="bp-dy-val">${fmtLen(b.dy, u, 1)}</span></div></div>
+    <div class="f">See-through<div class="row"><input type="range" data-field="bp-opacity" min="0.1" max="1" step="0.05" value="${b.opacity}"><span class="mono" id="bp-opacity-val">${Math.round(b.opacity * 100)}%</span></div></div>
+    <label class="chk"><input type="checkbox" data-field="bp-flip" ${b.flip ? 'checked' : ''}>Turn it round (nose the other way)</label>
+    <label class="chk"><input type="checkbox" data-field="bp-over" ${b.over ? 'checked' : ''}>Show it over the body, see-through</label>
+    <div class="row"><button class="btn sm" data-act="view" data-v="${v}">Look from the ${v}</button><button class="btn sm" data-act="bp-load">Another picture…</button><button class="btn sm ghost" data-act="bp-remove">Remove</button></div>`
+    : `<div class="row"><button class="btn primary sm" data-act="bp-load">${icon('open')}Load a picture for the ${v}…</button></div>
+    <div class="hint">A drawing or a straight-on photo of the real car from the ${v}: PNG, JPG or WebP.</div>`;
+  const target = b ? bpTarget(v) : null;
+  const fit = b
+    ? ui.pointer === 'bpwheel'
+      ? `<div class="note">Click ${target?.what ?? 'the two points'} on the picture: ${bpMarks.length} of 2.</div><button class="btn sm ghost" data-act="pointer" data-v="look">Cancel</button>`
+      : `<div class="hint">Click ${v === 'front' || v === 'rear' ? 'the widest points of the car' : 'the two wheel centres'} on the picture, and Anvil sizes and moves it to match the body${v === 'front' || v === 'rear' ? "'s width" : "'s wheelbase"}.</div>
+    <button class="btn sm" data-act="bp-wheels"${target ? '' : ' disabled'}>${icon('ruler')}${v === 'front' || v === 'rear' ? 'Mark its widest points' : 'Mark its wheel centres'}</button>${target ? '' : '<div class="hint">Finding the wheel arches of the body… try again in a moment.</div>'}`
+    : '';
+  const pull = b
+    ? `<div class="hint">Click a spot on the body, then click where that spot is on the picture: the area round it moves there, the rest following smoothly. Each pull is a Hammer step, so Undo takes it back.</div>
+    <div class="f">Head size<div class="row"><input type="range" data-field="bp-pull-radius" min="${round(Math.hypot(...result!.stats.bounds.size) * 0.01, 1)}" max="${round(Math.hypot(...result!.stats.bounds.size) * 0.3, 1)}" step="0.5" value="${bpPullHead()}"><span class="mono" id="bp-pull-radius-val">${fmtLen(bpPullHead(), u, 1)}</span></div></div>
+    ${ui.pointer === 'bppull' ? `<div class="note">${bpPullAt ? 'Now click where that spot is on the picture.' : 'Click a spot on the body.'}</div><button class="btn sm ghost" data-act="pointer" data-v="look">Done</button>` : `<button class="btn sm primary" data-act="bp-pull">${icon('move')}Pull to the picture</button>`}`
+    : '';
+  return `${head('Blueprint', 'A picture of the real car behind the body, to check and fix its shape and proportions.')}
+    ${views}
+    ${S('picture', `From the ${v}`, b ? `${Math.round(b.size * 100)}%` : 'none', settings, { open: true })}
+    ${b ? S('fit', 'Size it by the car', '', fit, { open: true }) : ''}
+    ${b ? S('pull', 'Pull the body to it', '', pull, { open: true }) : ''}
+    ${about('<div class="hint">The picture starts as wide as the body is long (side and top) or wide (front and rear). Set its size and move it until the wheels, or the ends of the car, line up. It shows only when you look from its side, behind the body. It never changes the body, is kept with it, and goes into the project file.</div>')}`;
+}
+
+function setBlueprint(change: Partial<Blueprint> | null) {
+  const v = blueprintView;
+  project!.blueprints ??= {};
+  if (!change) delete project!.blueprints[v];
+  else project!.blueprints[v] = { ...project!.blueprints[v]!, ...change };
+  scheduleSave();
+  showBlueprints();
+}
+
 // ------------------------------------------------------------ raise or sink
 
 function raiseOptions() {
@@ -6018,7 +6089,63 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'textplace' && hit) placeText(hit);
   else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
+  else if (ui.pointer === 'bpwheel') blueprintMark(e);
+  else if (ui.pointer === 'bppull') blueprintPull(e, hit);
 });
+
+// Size by the car: two clicks on the picture, matched to the body's wheel
+// centres (or its width from the front or rear). The picture is sized round
+// its middle and moved so the middle of the two clicks meets the body's.
+function blueprintMark(e: PointerEvent) {
+  const v = blueprintView,
+    b = project!.blueprints?.[v],
+    t = bpTarget(v);
+  const q = viewport.onBlueprint(e, v);
+  if (!b || !t || !q) return;
+  bpMarks.push(q);
+  viewport.marker(markAt(v, q), 0xf2b705);
+  if (bpMarks.length < 2) return renderPanel();
+  const [p, r] = bpMarks as [{ across: number; up: number }, { across: number; up: number }];
+  bpMarks = [];
+  viewport.clearOverlay();
+  setPointer('look');
+  const d = Math.abs(r.across - p.across);
+  if (d < 0.5) return toast('Those two clicks are too close together. Mark them again.', 'bad'), renderAll();
+  // Positions on the picture scale round its middle (dx along, dy up).
+  const k = t.length / d;
+  const um = (p.across + r.across) / 2 - b.dx;
+  setBlueprint({ size: round(b.size * k, 4), dx: round(t.mid - k * um, 2), dy: round(b.dy + ((p.up + r.up) / 2 - b.dy) * (1 - k), 2) });
+  toast(`The picture is sized to the body: ${Math.round(b.size * k * 100)}%. Use Move up to set its height if needed.`);
+  renderAll();
+}
+// Where a mark on the picture is, in the scene (on the plane through the body's middle, as the view shows it).
+function markAt(v: BlueprintView, q: { across: number; up: number }) {
+  const b = result!.stats.bounds,
+    c = [0, 1, 2].map((k) => (b.min[k]! + b.max[k]!) / 2);
+  const right = { side: [1, 0, 0], top: [1, 0, 0], front: [0, -1, 0], rear: [0, 1, 0] }[v],
+    up = v === 'top' ? [0, 1, 0] : [0, 0, 1];
+  const [x, y, z] = [0, 1, 2].map((k) => c[k]! + right[k]! * q.across + up[k]! * q.up);
+  return { x, y, z };
+}
+
+// Pull to the picture: a spot on the body, then where it is on the picture;
+// that area is moved there as one Hammer move (mirrored with Mirror on).
+function blueprintPull(e: PointerEvent, hit: PickHit | null) {
+  if (!bpPullAt) {
+    if (!hit) return;
+    bpPullAt = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+    viewport.marker(hit.point, 0xf2b705);
+    return renderPanel();
+  }
+  const at = bpPullAt;
+  const q = viewport.onViewPlane(e, at);
+  bpPullAt = null;
+  viewport.clearOverlay();
+  if (!q) return renderPanel();
+  const by = q.map((x, k) => round(x - at[k]!, 3)) as Vec3;
+  if (Math.hypot(...by) < 0.01) return renderPanel();
+  addBlows([{ at, radius: bpPullHead(), depth: 0, kind: 'move', move: by, ...(project!.mirror ? { mirror: true } : {}) }], []);
+}
 
 function brushAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit) return;
@@ -7369,6 +7496,34 @@ const actions: Record<string, Action> = {
     selection?.fill(0);
     selectionChanged();
   },
+  'bp-view'(v: string) {
+    blueprintView = v as BlueprintView;
+    viewport.view(v);
+    ui.lastView = v;
+    renderPanel();
+    renderViewChrome();
+  },
+  'bp-wheels'() {
+    bpMarks = [];
+    viewport.view(blueprintView);
+    ui.lastView = blueprintView;
+    setPointer('bpwheel');
+    renderAll();
+  },
+  'bp-pull'() {
+    bpPullAt = null;
+    viewport.view(blueprintView);
+    ui.lastView = blueprintView;
+    setPointer('bppull');
+    renderAll();
+  },
+  'bp-load'() {
+    $('#blueprint-file').click();
+  },
+  'bp-remove'() {
+    setBlueprint(null);
+    renderPanel();
+  },
   'raise-way'(v: string) {
     raiseOptions().out = v !== 'in';
     renderPanel();
@@ -7524,6 +7679,13 @@ document.addEventListener('input', (e) => {
   } else if (f === 'brush') {
     ui.brush = v;
     $('#brush-val').textContent = fmtLen(v, project!.units, 1);
+  } else if (f === 'bp-size' || f === 'bp-dx' || f === 'bp-dy' || f === 'bp-opacity') {
+    const key = f.slice(3) as 'size' | 'dx' | 'dy' | 'opacity';
+    setBlueprint({ [key]: v });
+    $(`#${f}-val`).textContent = key === 'size' || key === 'opacity' ? `${Math.round(v * 100)}%` : fmtLen(v, project!.units, 1);
+  } else if (f === 'bp-pull-radius') {
+    bpPullRadius = v;
+    $('#bp-pull-radius-val').textContent = fmtLen(v, project!.units, 1);
   } else if (f === 'raise-by' || f === 'raise-soft') {
     raiseOptions()[f === 'raise-by' ? 'by' : 'soft'] = v;
     $(`#${f}-val`).textContent = fmtLen(v, project!.units, f === 'raise-by' ? 2 : 1);
@@ -7855,6 +8017,9 @@ document.addEventListener('change', (e) => {
     const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (Number.isFinite(v)) ui.solid!.bottom = v;
     return applyGuide();
+  } else if (f === 'bp-flip' || f === 'bp-over') {
+    setBlueprint({ [f === 'bp-flip' ? 'flip' : 'over']: (e.target as HTMLInputElement).checked });
+    return;
   } else if (f === 'hammer-curve') {
     hammerOptions().curve = (e.target as HTMLInputElement).checked;
     renderPanel();
@@ -8003,6 +8168,20 @@ $('#name').addEventListener('change', (e) => {
 });
 $('#name').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+});
+
+$('#blueprint-file').addEventListener('change', async (e) => {
+  const file = (e.target as HTMLInputElement).files![0];
+  (e.target as HTMLInputElement).value = '';
+  if (!file || !project) return;
+  const type = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ? file.type : '';
+  if (!type) return toast('Use a PNG, JPG or WebP picture.', 'bad');
+  const old = project.blueprints?.[blueprintView];
+  setBlueprint({ fileName: file.name, type, bytes: await file.arrayBuffer(), size: old?.size ?? 1, dx: old?.dx ?? 0, dy: old?.dy ?? 0, opacity: old?.opacity ?? 0.6, flip: old?.flip ?? false });
+  viewport.view(blueprintView);
+  ui.lastView = blueprintView;
+  renderViewChrome();
+  renderPanel();
 });
 
 $('#part-file').addEventListener('change', async (e) => {

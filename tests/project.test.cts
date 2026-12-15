@@ -15,6 +15,25 @@ test('a project file keeps the model and every step', () => {
   assert.equal(back.source.fileName, 'Main3.stl');
 });
 
+test('a project file keeps its blueprints, and drops a damaged one', () => {
+  const p = newProject('a.stl', bytes, { front: '+x', up: '+z' });
+  const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3]).buffer;
+  p.blueprints = { side: { fileName: 'side.png', type: 'image/png', bytes: png, size: 1.2, dx: 3, dy: -1, opacity: 0.5, flip: true, over: true } };
+  const text = encodeProjectFile(p);
+  const back = decodeProjectFile(text);
+  const b = back.blueprints!.side!;
+  assert.deepEqual(new Uint8Array(b.bytes), new Uint8Array(png));
+  assert.deepEqual({ ...b, bytes: null }, { fileName: 'side.png', type: 'image/png', bytes: null, size: 1.2, dx: 3, dy: -1, opacity: 0.5, flip: true, over: true });
+  // A blueprint of an unknown kind, or for no view Anvil has, is left out; numbers out of range are brought in.
+  const data = JSON.parse(text);
+  data.blueprints.front = { ...data.blueprints.side, type: 'text/html' };
+  data.blueprints.inside = data.blueprints.side;
+  data.blueprints.side.size = 99;
+  const odd = decodeProjectFile(JSON.stringify(data));
+  assert.deepEqual(Object.keys(odd.blueprints!), ['side']);
+  assert.equal(odd.blueprints!.side!.size, 5);
+});
+
 test('other files are refused with a plain message', () => {
   assert.throws(() => decodeProjectFile('not json'), /not an Anvil project/);
   assert.throws(() => decodeProjectFile('{"format":"other"}'), /not an Anvil project/);

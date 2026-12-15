@@ -67,9 +67,34 @@ export interface Project {
   buck: BuckSettings | null;
   lenses: LensSettings | null;
   variants?: Variant[];
+  /** Pictures of the real car behind the body, by view (side, top, front, rear). They never change the body. */
+  blueprints?: Partial<Record<BlueprintView, Blueprint>>;
   source: ProjectFile;
   steps: Step[];
 }
+
+export type BlueprintView = 'side' | 'top' | 'front' | 'rear';
+/** A picture of the real car, shown behind the body in its view. */
+export interface Blueprint {
+  fileName: string;
+  /** Its type: image/png, image/jpeg or image/webp. */
+  type: string;
+  bytes: ArrayBuffer;
+  /** Its width as a share of the body's length (side, top) or width (front, rear). */
+  size: number;
+  /** Moved across and up the view, in mm. */
+  dx: number;
+  dy: number;
+  /** How solid it shows, 0.1 to 1. */
+  opacity: number;
+  /** Turned round left to right (a side view drawn nose to the right). */
+  flip: boolean;
+  /** Shown see-through over the body instead of behind it. */
+  over?: boolean;
+}
+const BLUEPRINT_VIEWS: BlueprintView[] = ['side', 'top', 'front', 'rear'];
+const BLUEPRINT_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const num = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
 
 /** Which way the imported file is turned, as first guessed. */
 export interface OrientGuess {
@@ -303,6 +328,7 @@ export function encodeProjectFile(p: Project) {
     buck: p.buck ?? null,
     lenses: p.lenses ?? null,
     variants: p.variants ?? [],
+    blueprints: Object.fromEntries(Object.entries(p.blueprints ?? {}).map(([v, b]) => [v, { ...b, bytes: undefined, data: toBase64(new Uint8Array(b!.bytes)) }])),
     parts: Object.fromEntries(Object.entries(p.parts ?? {}).map(([id, f]) => [id, { fileName: f.fileName, stl: toBase64(new Uint8Array(f.bytes)) }])),
     chassisMesh: p.chassisMesh ? { fileName: p.chassisMesh.fileName, stl: toBase64(new Uint8Array(p.chassisMesh.bytes)) } : null,
     source: { fileName: p.source.fileName, stl: toBase64(new Uint8Array(p.source.bytes)) },
@@ -333,6 +359,11 @@ export function decodeProjectFile(text: string): Project {
     buck: data.buck ?? null,
     lenses: data.lenses ?? null,
     variants: Array.isArray(data.variants) ? data.variants : [],
+    blueprints: Object.fromEntries(
+      Object.entries(data.blueprints ?? {})
+        .filter(([v, b]: [string, any]) => BLUEPRINT_VIEWS.includes(v as BlueprintView) && typeof b?.data === 'string' && BLUEPRINT_TYPES.includes(b.type))
+        .map(([v, b]: [string, any]) => [v, { fileName: String(b.fileName || 'blueprint'), type: b.type, bytes: fromBase64(b.data).buffer, size: num(b.size, 0.2, 5, 1), dx: num(b.dx, -1000, 1000, 0), dy: num(b.dy, -1000, 1000, 0), opacity: num(b.opacity, 0.1, 1, 0.6), flip: b.flip === true, over: b.over === true }]),
+    ),
     parts: Object.fromEntries(Object.entries(data.parts ?? {}).map(([id, f]: [string, any]) => [id, { fileName: String(f.fileName || 'part.stl'), bytes: fromBase64(f.stl).buffer }])),
     chassisMesh: data.chassisMesh?.stl ? { fileName: String(data.chassisMesh.fileName || 'chassis.stl'), bytes: fromBase64(data.chassisMesh.stl).buffer } : null,
     source: { fileName: String(data.source.fileName || 'model.stl'), bytes: fromBase64(data.source.stl).buffer },
@@ -352,7 +383,7 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], parts: p.parts ?? {}, source: p.source, steps: p.steps });
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps });
 const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
 export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {

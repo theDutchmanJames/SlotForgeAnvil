@@ -217,8 +217,9 @@ Each milestone ends in something usable. Feature codes are from [features.md](fe
 
 From a look at Blender, Fusion, Meshmixer, ZBrush/Nomad, Netfabb and the slicers, for restoring, shaping, cutting and adding on a slot car body. Built one at a time, each shown before and after.
 
-- Quick wins: flatten brush; crease / pinch brush; grab / soft move; grow and shrink a selection, and select by sharp edge; raise or sink a selection (bulge, skirt, lip, recess); zebra stripes look; blueprint overlay (a drawing of the real car behind the body).
+- Quick wins: flatten brush; crease / pinch brush; grab / soft move; grow and shrink a selection, and select by sharp edge; raise or sink a selection (bulge, skirt, lip, recess); blueprint overlay (a drawing of the real car behind the body).
 - Medium: chop top and rake (a cage that lowers the roof or tips the nose); cut along a drawn line (convertible, open cockpit, doors); shapes to add or cut (box, cylinder, wedge: air dam, NACA duct, vent); tube along a line (roll bar, cage, exhausts, aerial); detail stamps (louvers, rivets, fuel filler, grilles); round an edge.
+- Dropped: zebra stripes look (tried 15 Dec, James did not want it).
 - To look at together afterwards: braces and struts, lightening, fit to blueprint, sculpting that adds detail as it goes.
 
 ## 6. How we test
