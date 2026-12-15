@@ -106,6 +106,17 @@ test('a crease struck along a line raises a crisp ridge, not a round bump', () =
   assert.ok(zAt(groove, 20, 20) < -0.15, "a groove sinks");
 });
 
+test('a soft move carries the panel under the head and bends the rest along', () => {
+  const r = applyHammer(sheet(16), { blows: [{ at: [20, 20, 0], radius: 10, depth: 0, kind: 'move', move: [0, 0, 2] }] });
+  assert.ok(Math.abs(zAt(r, 20, 20) - 2) < 1e-6, 'the middle goes all the way');
+  assert.ok(zAt(r, 25, 20) > 0.5 && zAt(r, 25, 20) < 1.9, 'part way out from the middle');
+  assert.equal(zAt(r, 35, 35), 0, 'nothing beyond the head');
+  const side = applyHammer(sheet(16), { blows: [{ at: [20, 20, 0], radius: 10, depth: 0, kind: 'move', move: [3, 0, 0] }] });
+  assert.ok(Math.abs(side.positions[0]) < 1e-9, 'a corner far off stays');
+  assert.equal(meshStats(side).faultyEdges, 0);
+  assert.throws(() => applyHammer(sheet(), { blows: [{ at: [0, 0, 0], radius: 5, depth: 0, kind: 'move' }] }), /damaged/, 'a move without its offset is refused');
+});
+
 test('a broken blow is refused', () => {
   assert.throws(() => applyHammer(sheet(), { blows: [{ at: [0, 0, 0], radius: 0, depth: 1, kind: 'out' }] }), /damaged/);
 });

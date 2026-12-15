@@ -1010,6 +1010,50 @@ export class Viewport {
 
   // Quick preview of a hammer blow on the shape on screen, until the real
   // rebuild arrives. Moves everything within the head along the surface's facing.
+  /** Where the mouse is on the plane through a point, square to the view (for dragging a point about). */
+  onViewPlane(event: { clientX: number; clientY: number }, through: Vec3): Vec3 | null {
+    const r = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+    this.ray.setFromCamera(ndc, this.camera);
+    const facing = new THREE.Vector3();
+    this.camera.getWorldDirection(facing);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(facing, new THREE.Vector3(...through));
+    const q = this.ray.ray.intersectPlane(plane, new THREE.Vector3());
+    return q ? (q.toArray() as Vec3) : null;
+  }
+
+  /** Soft move, while dragging: the shown body as it was when the drag began, with the area under the head carried by the offset. */
+  private moveFrom: Float32Array | null = null;
+  /** The drag is over and the change goes into a step: keep the shown body as it is until it is built again. */
+  endMove() {
+    this.moveFrom = null;
+  }
+  previewMove(at: Vec3, radius: number, offset: Vec3 | null, mirror = false) {
+    if (!this.geometry) return;
+    const pos = this.geometry.attributes.position;
+    const p = pos.array as Float32Array;
+    if (!offset) {
+      if (this.moveFrom) p.set(this.moveFrom), (this.moveFrom = null);
+    } else {
+      this.moveFrom ??= p.slice();
+      const o = this.moveFrom, r2 = radius * radius;
+      for (let i = 0; i < p.length; i += 3) {
+        const d2 = (o[i] - at[0]) ** 2 + (o[i + 1] - at[1]) ** 2 + (o[i + 2] - at[2]) ** 2;
+        const e2 = mirror ? (o[i] - at[0]) ** 2 + (o[i + 1] + at[1]) ** 2 + (o[i + 2] - at[2]) ** 2 : Infinity;
+        const other = e2 < d2;
+        const q2 = Math.min(d2, e2);
+        const w = q2 >= r2 ? 0 : (1 - q2 / r2) ** 2;
+        p[i] = o[i] + offset[0] * w;
+        p[i + 1] = o[i + 1] + (other ? -offset[1] : offset[1]) * w;
+        p[i + 2] = o[i + 2] + offset[2] * w;
+      }
+    }
+    pos.needsUpdate = true;
+    this.geometry.computeVertexNormals();
+    this.geometry.boundsTree?.refit();
+    this.render();
+  }
+
   previewBlow(at: Vec3, radius: number, depth: number) {
     if (!this.geometry) return;
     const pos = this.geometry.attributes.position;

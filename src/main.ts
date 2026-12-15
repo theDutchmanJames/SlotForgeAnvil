@@ -285,6 +285,9 @@ interface Drag {
   moved: boolean;
   strokes?: (SmoothStroke & { wall?: number })[];
   blows?: HammerBlow[];
+  /** Soft move: where the drag took hold of the body, and how far it has carried it. */
+  moveAt?: Vec3;
+  moveBy?: Vec3;
   dollies?: Dolly[];
   spots?: TapeSpot[];
   peel?: boolean;
@@ -2871,12 +2874,14 @@ function panelHammer(editing?: Step<HammerOptions>) {
   const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const sum = [o.mode === 'hammer' ? (o.side === 'out' ? 'out' : 'in') : '', `${fmtLen(o.radius, u, 1)} head`, o.mode !== 'dolly' ? fmtLen(o.force, u, 2) : ''].filter(Boolean).join(' · ');
   return `${head('Hammer', 'Tap or drag on the body with the left mouse button.')}
-    <span class="seg"><button data-act="hammer-mode" data-v="hammer" class="${o.mode === 'hammer' ? 'on' : ''}">Hammer</button><button data-act="hammer-mode" data-v="dolly" class="${o.mode === 'dolly' ? 'on' : ''}">Dolly</button><button data-act="hammer-mode" data-v="planish" class="${o.mode === 'planish' ? 'on' : ''}">Planish</button><button data-act="hammer-mode" data-v="flatten" class="${o.mode === 'flatten' ? 'on' : ''}">Flatten</button><button data-act="hammer-mode" data-v="crease" class="${o.mode === 'crease' ? 'on' : ''}">Crease</button></span>
+    <span class="seg"><button data-act="hammer-mode" data-v="hammer" class="${o.mode === 'hammer' ? 'on' : ''}">Hammer</button><button data-act="hammer-mode" data-v="dolly" class="${o.mode === 'dolly' ? 'on' : ''}">Dolly</button><button data-act="hammer-mode" data-v="planish" class="${o.mode === 'planish' ? 'on' : ''}">Planish</button><button data-act="hammer-mode" data-v="flatten" class="${o.mode === 'flatten' ? 'on' : ''}">Flatten</button><button data-act="hammer-mode" data-v="crease" class="${o.mode === 'crease' ? 'on' : ''}">Crease</button><button data-act="hammer-mode" data-v="move" class="${o.mode === 'move' ? 'on' : ''}">Move</button></span>
     ${S('head', 'Head', sum, `<div class="hint">${
       o.mode === 'hammer'
         ? 'Moves the panel out or in.'
         : o.mode === 'dolly'
           ? 'Paint where the hammer must not move anything, like holding a dolly behind the panel.'
+          : o.mode === 'move'
+            ? 'Take hold of the body and drag: the panel under the head follows the mouse, and the panel around it bends along smoothly. It moves across the view, so turn the view to pull another way: from the side to pull a nose longer, from above to widen a fender.'
           : o.mode === 'crease'
             ? 'Drag along a line to pinch the panel into a crisp ridge or groove: a swage line, a fender edge or a crease that came out soft.'
           : o.mode === 'flatten'
@@ -2887,15 +2892,29 @@ function panelHammer(editing?: Step<HammerOptions>) {
     ${o.mode === 'crease' ? `<div class="f">Line<span class="seg"><button data-act="hammer-crease" data-v="ridge" class="${o.crease !== 'groove' ? 'on' : ''}">Ridge</button><button data-act="hammer-crease" data-v="groove" class="${o.crease === 'groove' ? 'on' : ''}">Groove</button></span></div>` : ''}
     ${o.mode === 'hammer' ? `<div class="f">Hit<span class="seg"><button data-act="hammer-side" data-v="out" class="${o.side === 'out' ? 'on' : ''}">From behind: out</button><button data-act="hammer-side" data-v="in" class="${o.side === 'in' ? 'on' : ''}">From outside: in</button></span></div>` : ''}
     <div class="f">Head size<div class="row"><input type="range" data-field="hammer-radius" min="${round(diag * 0.01, 1)}" max="${round(diag * 0.2, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="hammer-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
-    ${o.mode !== 'dolly' ? `<div class="f">${o.mode === 'planish' || o.mode === 'flatten' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}`)}
+    ${o.mode !== 'dolly' && o.mode !== 'move' ? `<div class="f">${o.mode === 'planish' || o.mode === 'flatten' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}`)}
     <div class="row"><span class="hint">${blows} blow${blows === 1 ? '' : 's'}${dollies ? `, ${dollies} dolly spot${dollies === 1 ? '' : 's'}` : ''}${project!.mirror ? ' · mirrored' : ''}</span>${dollies ? '<button class="btn sm ghost" data-act="dolly-clear">Clear dolly</button>' : ''}</div>
     ${ui.pointer === 'hammer' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="hammer">' + icon('hammer') + 'Pick up the hammer</button>'}
     ${about('<div class="hint">Each blow moves the panel a little, most under the middle of the head.</div>', hollow ? '<div class="hint">The hammer works on the outside before Hollow, so the wall is rebuilt evenly behind it. Each stroke rebuilds the body.</div>' : '')}`;
 }
 
 function hammerAt(e: PointerEvent, hit = viewport.pick(e)) {
-  if (!hit || !drag) return;
+  if (!drag) return;
   const o = hammerOptions();
+  if (o.mode === 'move') {
+    // Take hold where the drag starts; then the panel follows the mouse,
+    // across the view (turn the view to pull it another way).
+    if (!drag.moveAt) {
+      if (hit) drag.moveAt = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+      return;
+    }
+    const q = viewport.onViewPlane(e, drag.moveAt);
+    if (!q) return;
+    drag.moveBy = q.map((x, k) => round(x - drag!.moveAt![k], 3)) as Vec3;
+    viewport.previewMove(drag.moveAt, o.radius, drag.moveBy, !!project!.mirror);
+    return;
+  }
+  if (!hit) return;
   const list: { at: Vec3 }[] = o.mode === 'dolly' ? drag.dollies! : drag.blows!;
   const last = list.at(-1);
   if (last && Math.hypot(...last.at.map((x, k) => x - hit.point.getComponent(k))) < o.radius * 0.4) return;
@@ -5851,6 +5870,16 @@ canvas.addEventListener('pointerup', (e) => {
   }
   if (ui.pointer === 'hammer') {
     (viewport.brushRing as (hit: null) => void)(null);
+    if (d.moveAt && d.moveBy && Math.hypot(...d.moveBy) > 0.005) {
+      const o = hammerOptions();
+      const at = d.moveAt, by = d.moveBy;
+      // With Mirror on, the other side is carried the mirrored way, as one move.
+      const blows: HammerBlow[] = [{ at, radius: o.radius, depth: 0, kind: 'move', move: by, ...(project!.mirror ? { mirror: true } : {}) }];
+      viewport.endMove();
+      addBlows(blows, []);
+      return;
+    }
+    if (d.moveAt) viewport.previewMove(d.moveAt, 0, null);
     if (d.blows?.length || d.dollies?.length) addBlows(d.blows!, d.dollies!);
     return;
   }

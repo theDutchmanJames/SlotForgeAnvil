@@ -3,7 +3,9 @@
 // at its edge. Planishing blows smooth instead of push; flattening blows
 // draw the surface under the head onto one flat plane; crease blows pinch
 // the panel in towards the line they are struck along and raise it into a
-// sharp ridge (or sink it into a groove). A dolly marks areas
+// sharp ridge (or sink it into a groove); a move takes hold of the panel
+// under the head and carries it by an offset, the rest following with a
+// smooth fall-off (soft move). A dolly marks areas
 // the hammer leaves alone. Where blows land, long edges are split first, so
 // a stretched panel stays smooth instead of turning into large flat facets.
 //
@@ -15,7 +17,11 @@ export interface HammerBlow {
   at: Vec3;
   radius: number;
   depth: number;
-  kind: 'in' | 'out' | 'planish' | 'flatten' | 'ridge' | 'groove';
+  kind: 'in' | 'out' | 'planish' | 'flatten' | 'ridge' | 'groove' | 'move';
+  /** Move: how far, and which way, the middle of the head is carried. */
+  move?: Vec3;
+  /** Move: the other side of the centre line (y = 0) is carried the mirrored way, as one move. */
+  mirror?: boolean;
   /** Flatten: false files to a flat plane; otherwise the panel's own gentle curve (its crown) is kept and only the waves go. */
   curve?: boolean;
 }
@@ -43,7 +49,7 @@ const near = (p: readonly number[], q: readonly number[], r: number) => {
 export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOptions): Mesh & { info: HammerInfo } {
   if (!blows.length) return { positions: mesh.positions, indices: mesh.indices, info: { blows: 0 } };
   for (const b of blows)
-    if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish', 'flatten', 'ridge', 'groove'].includes(b.kind))
+    if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish', 'flatten', 'ridge', 'groove', 'move'].includes(b.kind) || (b.kind === 'move' && !(Array.isArray(b.move) && b.move.length === 3 && b.move.every(Number.isFinite))))
       throw Error('A hammer blow is damaged. Remove the step and hammer again.');
   const { pos, tri, added } = refine(Array.from(mesh.positions), Array.from(mesh.indices), blows);
   const flipped = tidy(pos, tri, blows);
@@ -129,6 +135,30 @@ export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOpti
   for (let bi = 0; bi < blows.length; bi++) {
     const blow = blows[bi];
     const r = blow.radius;
+    if (blow.kind === 'move') {
+      // Everything within the head comes along, joined to the panel or not
+      // (a roof modelled as a piece of its own stays on its pillars; both
+      // faces of a thin panel move together, so it keeps its thickness).
+      const mv = blow.move!;
+      const heads: [Vec3, Vec3][] = [[blow.at, mv]];
+      if (blow.mirror) heads.push([[blow.at[0], -blow.at[1], blow.at[2]], [mv[0], -mv[1], mv[2]]]);
+      const seen = new Set<number>();
+      for (const [c] of heads) for (const v of around(c, r)) seen.add(v);
+      for (const v of seen) {
+        const p = P(v);
+        // The nearer head carries it (across the centre line, the two blend into one).
+        let best = 0, by: Vec3 = mv;
+        for (const [c, m] of heads) {
+          const g = Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]) / r;
+          if (g >= 1) continue;
+          const w = (1 - g * g) * (1 - g * g);
+          if (w > best) [best, by] = [w, m];
+        }
+        const w = best * free(p);
+        for (let k = 0; k < 3; k++) pos[v * 3 + k] += by[k] * w;
+      }
+      continue;
+    }
     const candidates = around(blow.at, r);
     if (!candidates.length) continue;
     // Start from the corner nearest the middle of the head.
