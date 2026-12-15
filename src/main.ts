@@ -753,6 +753,19 @@ function stopWork() {
   else renderAll();
 }
 
+// Shaping the outside with the hammer (or pulling it to a blueprint): the
+// body is built without Hollow and the steps after it, so each stroke takes
+// seconds instead of building the wall again. Hollow comes back when the
+// hammer is put down.
+const SHAPING = new Set(['hammer', 'bppull']);
+const firstHollow = () => project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
+const shapingQuick = () => SHAPING.has(ui.pointer) && firstHollow() >= 0;
+function buildSteps() {
+  if (!shapingQuick()) return project!.steps;
+  const at = firstHollow();
+  return project!.steps.map((s, i) => (i >= at && s.enabled ? { ...s, enabled: false } : s));
+}
+
 const partsSent = new Set<string>();
 // Export STL on Home: the body opens, and is exported once it is built.
 let exportWhenBuilt = false;
@@ -775,7 +788,7 @@ async function rebuild(takeBack: 'undo' | 'redo' | null = null) {
         await call('setPart', { id, bytes: f.bytes.slice(0) });
         partsSent.add(id);
       }
-    const r = await call('build', { steps: project!.steps });
+    const r = await call('build', { steps: buildSteps() });
     if (token !== buildToken) return;
     result = r;
     selection = new Uint8Array(r.stats.triangles);
@@ -1342,7 +1355,7 @@ function renderViewChrome() {
   const chip = $('#toolchip');
   chip.hidden = !has || ui.pointer === 'look';
   if (!chip.hidden)
-    chip.innerHTML = `<b>${esc(pointerName(ui.pointer))}</b> is on${project?.mirror && ['brush', 'lasso', 'connected', 'hammer', 'paint', 'tape', 'post', 'tab'].includes(ui.pointer) ? ' · Mirror on' : ''}<button class="btn sm ghost" data-act="pointer" data-v="look" title="Back to Turn and look (Esc)">Stop<kbd>Esc</kbd></button>`;
+    chip.innerHTML = `<b>${esc(pointerName(ui.pointer))}</b> is on${project?.mirror && ['brush', 'lasso', 'connected', 'hammer', 'paint', 'tape', 'post', 'tab'].includes(ui.pointer) ? ' · Mirror on' : ''}${project && shapingQuick() ? ' · <span title="So each stroke is quick, the body is shown without Hollow and the steps after it. They are built again when you put the hammer down.">Hollow left out while shaping</span>' : ''}<button class="btn sm ghost" data-act="pointer" data-v="look" title="Back to Turn and look (Esc)">Stop<kbd>Esc</kbd></button>`;
   renderSelBar();
   renderSectionBar();
 }
@@ -5789,7 +5802,10 @@ function applyGuide() {
 
 function setPointer(tool: string) {
   if (ui.pointer !== tool) clearMeasure();
+  const wasQuick = project ? shapingQuick() : false;
   ui.pointer = tool;
+  // Picking up or putting down the hammer on a hollowed body: build the body to match.
+  if (project && result && wasQuick !== shapingQuick()) rebuild();
   viewport.setOrbitButton(tool === 'look' ? 'left' : 'right');
   (viewport.brushRing as (hit: null) => void)(null);
   if (['brush', 'lasso', 'connected'].includes(tool)) {
