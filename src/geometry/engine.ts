@@ -36,6 +36,7 @@ import { applyLights } from './lights.ts';
 import { applySymmetrize } from './symmetry.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped, tapedFaces } from './tape.ts';
+import { applyRaise } from './raise.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -650,6 +651,7 @@ const OPS: Record<string, StepOp> = {
   slice: applySlice,
   cutoff: applyCutoff,
   delete: applyDelete,
+  raise: applyRaise,
   repair: applyRepair,
   fill: applyFill,
   solid: applySolid,
@@ -680,7 +682,7 @@ const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
 const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete']);
-const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer']);
+const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
 // first one that changed, so a slow step (reduce, repair) is not repeated

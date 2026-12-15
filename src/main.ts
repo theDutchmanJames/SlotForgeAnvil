@@ -136,6 +136,7 @@ import type { RebuildParams } from './geometry/rebuild.ts';
 import type { SymmetrizeParams } from './geometry/symmetry.ts';
 import type { SolidParams } from './geometry/solid.ts';
 import type { ScanSmoothParams } from './geometry/denoise.ts';
+import type { RaiseParams } from './geometry/raise.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -484,6 +485,7 @@ interface Ui {
   frontOnly: Record<string, boolean>;
   /** Connected select: stop at edges sharper than this many degrees (one panel), or 0 for the whole part. */
   panelAngle: number;
+  raise?: { out: boolean; by: number; soft: number };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -1147,7 +1149,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1483,6 +1485,7 @@ function renderPanel() {
     buck: panelBuck,
     lenses: panelLenses,
     smooth: panelSmooth,
+    raise: panelRaise,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -1973,8 +1976,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5253,6 +5256,44 @@ function panelSmooth(editing?: Step<SmoothParams & { strokes: SmoothStroke[] }>)
     ${about('<div class="hint">Sharp edges stay unless you untick that. Each stroke rebuilds the body. Smoothing comes after everything else, so it works on the body as you see it.</div>')}`;
 }
 
+// ------------------------------------------------------------ raise or sink
+
+function raiseOptions() {
+  ui.raise ??= { out: true, by: 0.5, soft: 2 };
+  return ui.raise;
+}
+
+function panelRaise(editing?: Step<RaiseParams>) {
+  const o = raiseOptions(),
+    u = project!.units;
+  if (editing)
+    return `${head('Raise or sink', `This step moves ${runCount(editing.params.faces).toLocaleString()} triangles ${editing.params.by >= 0 ? 'out' : 'in'} by ${fmtLen(Math.abs(editing.params.by), u, 2)}${editing.params.soft ? `, with a ${fmtLen(editing.params.soft, u, 1)} soft edge` : ''}.`)}
+      <div class="note">To change it, undo or remove the step, then select and raise again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
+  return `${head('Raise or sink', 'Select an area first, then push it out or in: a bonnet bulge, side skirts, a lip, or a recess for a number plate.')}
+    ${S(
+      'how',
+      'How far',
+      `${o.out ? 'out' : 'in'} ${fmtLen(o.by, u, 2)} · soft edge ${fmtLen(o.soft, u, 1)}`,
+      `<span class="seg"><button data-act="raise-way" data-v="out" class="${o.out ? 'on' : ''}">Out</button><button data-act="raise-way" data-v="in" class="${o.out ? '' : 'on'}">In</button></span>
+    <div class="f">Distance<div class="row"><input type="range" data-field="raise-by" min="0.05" max="5" step="0.05" value="${o.by}"><span class="mono" id="raise-by-val">${fmtLen(o.by, u, 2)}</span></div></div>
+    <div class="f">Soft edge<div class="row"><input type="range" data-field="raise-soft" min="0" max="10" step="0.25" value="${o.soft}"><span class="mono" id="raise-soft-val">${fmtLen(o.soft, u, 1)}</span></div></div>
+    <div class="hint">The soft edge blends the change into the panel round it. At 0 it is a sharp step, like a panel set proud.</div>`,
+      { open: true },
+    )}
+    <div class="row"><button class="btn primary sm" data-act="raise-apply"${selectedCount ? '' : ' disabled'}>${icon('move')}${o.out ? 'Raise' : 'Sink'} the selection (${selectedCount.toLocaleString()})</button>
+      ${selectedCount ? '' : '<button class="btn sm" data-act="tool" data-v="select">Select an area…</button>'}</div>
+    ${about('<div class="hint">The selected area moves the whole way, along the facing of the surface, and the panel round it follows over the soft edge. Round the edge of a thin panel its other face is left alone, and anything under masking tape stays.</div>')}`;
+}
+
+function raiseSelected() {
+  if (!selectedCount) return toast('Select something first.');
+  const o = raiseOptions();
+  const faces: number[] = [];
+  for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
+  const params: RaiseParams = { faces: encodeRuns(faces), by: round(o.out ? o.by : -o.by, 3), soft: o.soft };
+  commit(() => project!.steps.push({ id: newId(), type: 'raise', enabled: true, params: params as unknown as StepParams }));
+}
+
 // ------------------------------------------------------------ add a part
 
 const partMeshes = new Map<string, Mesh | null>(); // id → mesh read from the file (for showing and exporting)
@@ -5499,6 +5540,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'tape') {
     const n = (step.params as { spots?: TapeSpot[] }).spots?.length ?? 0;
     return `${n} taped spot${n === 1 ? '' : 's'}`;
+  }
+  if (step.type === 'raise') {
+    const p = step.params as object as RaiseParams;
+    return `${runCount(p.faces).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
   }
   if (step.type === 'bodyshape') {
     const p = step.params as object as BodyShapeParams,
@@ -7324,6 +7369,13 @@ const actions: Record<string, Action> = {
     selection?.fill(0);
     selectionChanged();
   },
+  'raise-way'(v: string) {
+    raiseOptions().out = v !== 'in';
+    renderPanel();
+  },
+  'raise-apply'() {
+    raiseSelected();
+  },
   'sel-grow'() {
     growSelection(true);
   },
@@ -7472,6 +7524,9 @@ document.addEventListener('input', (e) => {
   } else if (f === 'brush') {
     ui.brush = v;
     $('#brush-val').textContent = fmtLen(v, project!.units, 1);
+  } else if (f === 'raise-by' || f === 'raise-soft') {
+    raiseOptions()[f === 'raise-by' ? 'by' : 'soft'] = v;
+    $(`#${f}-val`).textContent = fmtLen(v, project!.units, f === 'raise-by' ? 2 : 1);
   } else if (f === 'panel-angle') {
     ui.panelAngle = v;
     $('#panel-angle-val').textContent = `${v}°`;

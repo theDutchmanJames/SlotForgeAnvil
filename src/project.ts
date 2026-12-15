@@ -123,10 +123,14 @@ export const FORMAT = 'slotforge-anvil-project';
 // skip without a word; version 4 adds Smooth scan; version 5 adds where a
 // window's glass sits (outside, set in, set back, its own thickness);
 // version 6 adds Hollow's Clean out the inside.
-export const VERSION = 9;
+// Version 10 adds Raise or sink, and the hammer's Flatten, Crease and Move.
+export const VERSION = 10;
+const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
 export const fileVersion = (p: Pick<Project, 'steps'>) =>
-  p.steps.some((s) => s.type === 'mounts' && ((s.params.tabs ?? []) as { kind?: string }[]).some((t) => t.kind === 'afx'))
+  p.steps.some((s) => s.type === 'raise' || newHammer(s))
+    ? 10
+    : p.steps.some((s) => s.type === 'mounts' && ((s.params.tabs ?? []) as { kind?: string }[]).some((t) => t.kind === 'afx'))
     ? 9
     : p.steps.some((s) => s.type === 'scale' && s.params.along)
     ? 8
@@ -179,6 +183,7 @@ export const PRINT_WALLS: Record<string, { wall: number; top: number; min: numbe
 };
 
 export const STEP_NAMES: Record<string, string> = {
+  raise: 'Raise or sink',
   bodyshape: 'Body shaping',
   orient: 'Orient',
   scale: 'Scale',

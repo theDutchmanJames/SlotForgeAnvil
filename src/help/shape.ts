@@ -146,6 +146,23 @@ export default [
 <details class="help-more"><summary>Can tape bring back something already cut away?</summary><p>Yes. Tape where it was and the steps are done again with the tape on, so the part comes back.</p></details>`,
   },
   {
+    id: 'raise',
+    tool: 'raise',
+    title: 'Raise or sink',
+    note: 'Pushes a selected area out or in, with a soft edge that blends it into the panel round it: a bonnet bulge, side skirts, a lip, or a recess for a number plate.',
+    words: 'raise sink push pull extrude offset bulge bump skirt lip recess number plate emboss proud',
+    related: ['select', 'smooth', 'hammer', 'tape'],
+    body: `<p>Select an area first, with the brush, the lasso or <b>Connected</b> (one panel). Then:</p>
+<ul class="help-list">
+  <li><b>Out</b> or <b>In</b> which way the area goes, along the facing of the surface.</li>
+  <li><b>Distance</b> how far the selected area moves.</li>
+  <li><b>Soft edge</b> how wide the blend into the panel round it is. At 0 it is a sharp step, like a panel set proud.</li>
+  <li><b>Raise the selection</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
+</ul>
+<p>Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
+<p class="help-tip"><b>Tip:</b> raise and sink before you hollow the body, so the wall is built evenly behind the new shape. On a body that is already hollow only the face you selected moves, so the wall gets thicker or thinner there. For a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',
