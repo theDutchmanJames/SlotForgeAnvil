@@ -1,10 +1,11 @@
 // The body panel hammer. Each blow pushes the surface in or out along its
 // own facing, strongest under the middle of the head and fading to nothing
-// at its edge. Planishing blows smooth instead of push. A dolly marks areas
+// at its edge. Planishing blows smooth instead of push; flattening blows
+// draw the surface under the head onto one flat plane. A dolly marks areas
 // the hammer leaves alone. Where blows land, long edges are split first, so
 // a stretched panel stays smooth instead of turning into large flat facets.
 //
-// blow: { at: [x,y,z], radius, depth, kind: 'in' | 'out' | 'planish' }
+// blow: { at: [x,y,z], radius, depth, kind: 'in' | 'out' | 'planish' | 'flatten' }
 // dolly: { at: [x,y,z], radius }
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -12,7 +13,9 @@ export interface HammerBlow {
   at: Vec3;
   radius: number;
   depth: number;
-  kind: 'in' | 'out' | 'planish';
+  kind: 'in' | 'out' | 'planish' | 'flatten';
+  /** Flatten: false files to a flat plane; otherwise the panel's own gentle curve (its crown) is kept and only the waves go. */
+  curve?: boolean;
 }
 export interface Dolly {
   at: Vec3;
@@ -38,7 +41,7 @@ const near = (p: readonly number[], q: readonly number[], r: number) => {
 export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOptions): Mesh & { info: HammerInfo } {
   if (!blows.length) return { positions: mesh.positions, indices: mesh.indices, info: { blows: 0 } };
   for (const b of blows)
-    if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish'].includes(b.kind))
+    if (!(b.radius > 0) || !Array.isArray(b.at) || !['in', 'out', 'planish', 'flatten'].includes(b.kind))
       throw Error('A hammer blow is damaged. Remove the step and hammer again.');
   const { pos, tri, added } = refine(Array.from(mesh.positions), Array.from(mesh.indices), blows);
   const flipped = tidy(pos, tri, blows);
@@ -152,6 +155,62 @@ export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOpti
       continue;
     }
     const n = facing(verts.filter((v) => dist.get(v)! < r * 0.5));
+    if (blow.kind === 'flatten') {
+      // Only the face of the panel under the head: round the edge of a thin
+      // sheet its underside faces the other way and is left alone.
+      const facingUp = (v: number) => {
+        const a = normals[v * 3], b = normals[v * 3 + 1], c = normals[v * 3 + 2];
+        return (a * n[0] + b * n[1] + c * n[2]) / (Math.hypot(a, b, c) || 1) > 0.3;
+      };
+      verts.splice(0, verts.length, ...verts.filter(facingUp));
+      if (verts.length < 6) continue;
+      // The surface to file to: through the weighted middle of the panel under
+      // the head, square to its facing; flat, or (keeping the crown) the gentle
+      // bowl that fits the panel best there. Bumps go down to it, dents come up.
+      const m: Vec3 = [0, 0, 0];
+      let ws = 0;
+      for (const v of verts) {
+        const w = weight(v);
+        for (let c = 0; c < 3; c++) m[c] += pos[v * 3 + c] * w;
+        ws += w;
+      }
+      if (!(ws > 0)) continue;
+      for (let c = 0; c < 3; c++) m[c] /= ws;
+      // Two directions along the panel.
+      const t1 = Math.abs(n[0]) < 0.9 ? cross3(n, [1, 0, 0]) : cross3(n, [0, 1, 0]);
+      const l1 = Math.hypot(...t1);
+      for (let c = 0; c < 3; c++) t1[c] /= l1;
+      const t2 = cross3(n, t1);
+      const local = (v: number) => {
+        const d = [pos[v * 3] - m[0], pos[v * 3 + 1] - m[1], pos[v * 3 + 2] - m[2]];
+        return [d[0] * t1[0] + d[1] * t1[1] + d[2] * t1[2], d[0] * t2[0] + d[1] * t2[1] + d[2] * t2[2], d[0] * n[0] + d[1] * n[1] + d[2] * n[2]];
+      };
+      let fit = (_a: number, _b: number) => 0;
+      if (blow.curve !== false) {
+        // Height over the panel as a + b·u + c·w + d·u² + e·u·w + f·w², fitted
+        // by weighted least squares (u, w in head radii, so it stays well set).
+        const A = Array.from({ length: 6 }, () => new Float64Array(6)), y = new Float64Array(6);
+        for (const v of verts) {
+          const [u, w, h] = local(v);
+          const q = [1, u / r, w / r, (u / r) ** 2, (u / r) * (w / r), (w / r) ** 2], wt = weight(v);
+          for (let i = 0; i < 6; i++) {
+            y[i] += wt * q[i] * h;
+            for (let j = 0; j < 6; j++) A[i][j] += wt * q[i] * q[j];
+          }
+        }
+        const co = solve6(A, y);
+        if (co) fit = (u, w) => co[0] + co[1] * (u / r) + co[2] * (w / r) + co[3] * (u / r) ** 2 + co[4] * (u / r) * (w / r) + co[5] * (w / r) ** 2;
+      }
+      const k = Math.min(1, blow.depth > 0 ? blow.depth : 1);
+      const moves = verts.map((v) => {
+        const [u, w, h] = local(v);
+        return weight(v) * k * (h - fit(u, w));
+      });
+      verts.forEach((v, i) => {
+        for (let c = 0; c < 3; c++) pos[v * 3 + c] -= n[c] * moves[i];
+      });
+      continue;
+    }
     const sign = blow.kind === 'out' ? 1 : -1;
     for (const v of verts) {
       const w = weight(v) * blow.depth * sign;
@@ -160,6 +219,25 @@ export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOpti
   }
 
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(tri), info: { blows: blows.length, added, flipped } };
+}
+
+const cross3 = (a: readonly number[], b: readonly number[]): number[] => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+// A 6 × 6 linear system, by elimination with pivoting; null when it is singular (too few corners under the head).
+function solve6(A: Float64Array[], y: Float64Array): number[] | null {
+  const M = A.map((row, i) => [...row, y[i]]);
+  for (let c = 0; c < 6; c++) {
+    let p = c;
+    for (let r = c + 1; r < 6; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < 6; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k < 7; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((row, i) => row[6] / row[i]);
 }
 
 // Split long edges near where blows land, until the surface there is fine

@@ -57,6 +57,34 @@ test('planishing evens out a dent', () => {
   assert.ok(zAt(smoothed, 20, 20) < zAt(dented, 20, 20) * 0.9);
 });
 
+test('flattening files a bump and a dent down to the panel around them', () => {
+  const bumpy = applyHammer(sheet(10), {
+    blows: [
+      { at: [16, 20, 0], radius: 4, depth: 1, kind: 'out' },
+      { at: [24, 20, 0], radius: 4, depth: 1, kind: 'in' },
+    ],
+  });
+  const filed = applyHammer(bumpy, { blows: [{ at: [20, 20, 0], radius: 14, depth: 1, kind: 'flatten' }] });
+  assert.ok(Math.abs(zAt(filed, 16, 20)) < Math.abs(zAt(bumpy, 16, 20)) * 0.5, 'the bump is filed down');
+  assert.ok(Math.abs(zAt(filed, 24, 20)) < Math.abs(zAt(bumpy, 24, 20)) * 0.5, 'the dent comes up');
+  assert.equal(meshStats(filed).faultyEdges, 0);
+  const flat = applyHammer(sheet(), { blows: [{ at: [20, 20, 0], radius: 10, depth: 1, kind: 'flatten' }] });
+  for (let v = 0; v < flat.positions.length / 3; v++) assert.ok(Math.abs(flat.positions[v * 3 + 2]) < 1e-6, 'a flat panel stays flat');
+});
+
+test('flattening keeps the crown of a curved panel, and only the bump goes', () => {
+  // A bonnet-like sheet: 1 mm higher in the middle than at its sides.
+  const crowned = sheet(16);
+  const p = crowned.positions;
+  for (let v = 0; v < p.length / 3; v++) p[v * 3 + 2] = 1 - ((p[v * 3] - 20) / 20) ** 2;
+  const bumpy = applyHammer(crowned, { blows: [{ at: [20, 20, 1], radius: 3, depth: 0.5, kind: 'out' }] });
+  const kept = applyHammer(bumpy, { blows: [{ at: [20, 20, 1], radius: 12, depth: 1, kind: 'flatten' }] });
+  const flat = applyHammer(bumpy, { blows: [{ at: [20, 20, 1], radius: 12, depth: 1, kind: 'flatten', curve: false }] });
+  assert.ok(Math.abs(zAt(kept, 20, 20) - 1) < 0.15, `the bump goes and the crown stays (${zAt(kept, 20, 20)})`);
+  assert.ok(Math.abs(zAt(kept, 12, 20) - zAt(crowned, 12, 20)) < 0.1, 'the curve beside it stays');
+  assert.ok(zAt(flat, 20, 20) < zAt(kept, 20, 20) - 0.05, 'filed flat, the top of the crown is taken down too');
+});
+
 test('a broken blow is refused', () => {
   assert.throws(() => applyHammer(sheet(), { blows: [{ at: [0, 0, 0], radius: 0, depth: 1, kind: 'out' }] }), /damaged/);
 });
