@@ -123,6 +123,7 @@ import type { HammerBlow, HammerOptions, Dolly } from './geometry/hammer.ts';
 import type { FloorParams, HollowDetail, HollowParams, WallStroke } from './geometry/shell.ts';
 import type { OpeningChoice, OpeningDepth, SteppedHollowInfo, SteppedHollowParams, SteppedHollowPreview, SteppedTune } from './geometry/shellwall.ts';
 import type { ClayHollowInfo, ClayHollowParams } from './geometry/clay.ts';
+import type { ShellChassis, ShellHollowInfo, ShellHollowParams } from './geometry/shellhollow/types.ts';
 import type { AddPartParams, PartPlace, SmoothParams, SmoothStroke } from './geometry/finish.ts';
 import type { TapeSpot } from './geometry/tape.ts';
 import type { GuideCutParams, StretchParams } from './geometry/arches.ts';
@@ -420,7 +421,9 @@ interface WinUi {
   smooth?: number[] | null;
 }
 type FixOpts = Record<string, unknown>;
-type HollowKind = 'stepped' | 'clay' | 'classic';
+type HollowKind = 'stepped' | 'clay' | 'shell' | 'classic';
+/** The Shell Hollow's panel: the wall. */
+type ShellUi = { for: string | null; wall: number };
 /** The Clay Hollow's usual clay size (mm across), as in clay.ts. */
 const CLAY_USUAL = 6;
 /** The Clay Hollow's panel: the wall, the clay's size, the detail. */
@@ -439,7 +442,7 @@ type SteppedUi = {
   error: string | null;
   /** Fine-tuning (each left out: as usual). */
   tune: SteppedTune;
-  /** Which Hollow a new step uses: the stepped one (unless set), the clay one or the classic one. */
+  /** Which Hollow a new step uses: the stepped one (unless set), the clay one, the shell one or the classic one. */
   kind?: HollowKind;
 };
 type FloorUi = { mode: string; at: number | null; blend: number; editingId: string | null };
@@ -515,6 +518,7 @@ interface Ui {
   hollow?: HollowUi | null;
   stepped?: SteppedUi | null;
   clay?: ClayUi | null;
+  shell?: ShellUi | null;
   paint?: PaintUi;
   hammerOpts?: HammerUi;
   stretch?: StretchUi;
@@ -2445,6 +2449,8 @@ function tuneSummary(p: object, u: Units) {
     q.smooth && (stepped || q.method === 'clay' ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
     stepped && q.floor === false && 'floor kept',
     q.method === 'clay' && q.arches === false && 'wheel tubs kept',
+    q.method === 'shell' && 'shell',
+    q.method === 'shell' && !(p as { chassis?: unknown }).chassis && 'no arches cut (no chassis)',
   ].filter(Boolean);
   return bits.length ? ` · ${bits.join(', ')}` : '';
 }
@@ -2462,6 +2468,7 @@ function classicTune(o: HollowUi) {
 const HOLLOW_KINDS: [HollowKind, string, string][] = [
   ['stepped', 'Stepped', 'Four steps: the outside, the openings, the wall, the check'],
   ['clay', 'Clay', 'One step: clay pressed on the outside finds it, and the wall is carved behind it. No openings to find: where the clay gets in, it is open'],
+  ['shell', 'Shell', 'One step: the outer skin kept exactly, the wall inwards from it as thick as set, the wheel arches cut out square for your chassis\'s tyres'],
   ['classic', 'Classic', 'One step: an even wall, with Clean out the inside and Lighten the top'],
 ];
 function hollowKind(editing: Step | undefined, kind: HollowKind) {
@@ -2470,14 +2477,78 @@ function hollowKind(editing: Step | undefined, kind: HollowKind) {
 }
 const methodOf = (s: Step): HollowKind => {
   const m = (s.params as { method?: string }).method;
-  return m === 'stepped' || m === 'clay' ? m : 'classic';
+  return m === 'stepped' || m === 'clay' || m === 'shell' ? m : 'classic';
 };
 
 function panelHollow(editing?: Step) {
   const kind = editing ? methodOf(editing) : (ui.stepped?.kind ?? 'stepped');
   if (kind === 'classic') return panelHollowClassic(editing);
   if (kind === 'clay') return panelClay(editing);
+  if (kind === 'shell') return panelShell(editing);
   return panelStepped(editing);
+}
+
+// ------------------------------------------------------------ the Shell Hollow
+
+function shellEditing() {
+  const s = project!.steps.find((x) => x.id === ui.editStep && x.type === 'hollow');
+  return s && methodOf(s) === 'shell' ? (s as unknown as Step<ShellHollowParams>) : undefined;
+}
+function shellOptions(): ShellUi {
+  const editing = shellEditing();
+  const d = PRINT_WALLS[printOf().process];
+  if (editing && ui.shell?.for !== editing.id) ui.shell = { for: editing.id, wall: editing.params.wall };
+  else if (!editing && (!ui.shell || ui.shell.for)) ui.shell = { for: null, wall: snapWall(d.wall) };
+  return ui.shell!;
+}
+/** The wheels Shell cuts the arches for: the project's chassis as it is now, or none. */
+function shellChassis(): ShellChassis | null {
+  const c = project!.chassis;
+  if (!c) return null;
+  const t = (w: { diameter: number; width: number; inOut: number }) => ({ diameter: w.diameter, width: w.width, inOut: w.inOut });
+  return { frontX: c.frontX, wheelbase: c.wheelbase, front: t(c.front), rear: t(c.rear) };
+}
+const sameChassis = (a: ShellChassis | null | undefined, b: ShellChassis | null | undefined) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+function panelShell(editing?: Step) {
+  const o = shellOptions(),
+    u = project!.units;
+  const min = PRINT_WALLS[printOf().process].min;
+  const p = printOf();
+  const step = shellEditing();
+  const rep = step && result!.results.find((r) => r.id === step.id);
+  const info = rep?.state === 'ok' ? (rep.info as ShellHollowInfo | undefined) : undefined;
+  const ch = shellChassis();
+  const stale = !!step && !sameChassis(step.params.chassis, ch);
+  // where a dropped piece was: the front, middle or back of the car (front at low x), low down or not
+  const where = (l: ShellHollowInfo['loose'][number]) => {
+    const bb = result!.stats.bounds, x = (l.from[0] + l.to[0]) / 2, t = (x - bb.min[0]) / (bb.max[0] - bb.min[0] || 1);
+    const low = l.to[2] < bb.min[2] + (bb.max[2] - bb.min[2]) * 0.2;
+    return `${t < 1 / 3 ? 'at the front' : t > 2 / 3 ? 'at the back' : 'in the middle'}${low ? ', low down' : ''}`;
+  };
+  const vol = (mm3: number) => (u === 'in' ? `${round(mm3 / 16387.064, 3)} in³` : `${round(mm3, 1)} mm³`);
+  const archText = ch
+    ? `<div class="hint">Cut for the chassis's tyres: front axle at x ${fmtLen(ch.frontX, u, 1)}, wheelbase ${fmtLen(ch.wheelbase, u, 1)}, tyres ${fmtLen(ch.front.diameter, u, 1)} and ${fmtLen(ch.rear.diameter, u, 1)} across. Each arch is cut square, right across to the middle of the car; the outside round it stays. A tyre standing beside the body (an open wheel) needs no arch.</div>
+      ${stale ? '<div class="note warn" style="font-weight:400">The chassis has changed since this step was made. Update the step to cut the arches for it.</div>' : ''}`
+    : `<div class="note warn" style="font-weight:400">Set a chassis first: Shell cuts the wheel arches for its tyres. Without one, no arch is cut.</div>
+      <div class="row"><button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button></div>
+      <div class="hint">No chassis yet? Make one that matches this body in SlotForge Frame, then load it here: Chassis › Load chassis from Frame.</div>`;
+  const check = !step
+    ? ''
+    : rep?.state === 'error'
+      ? `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`
+      : !info
+        ? '<div class="hint">Building…</div>'
+        : `<div class="kv"><div><span>Outer skin (seen from outside)</span><b>${Math.round((info.outer / info.triangles) * 100)}%</b></div><div><span>Wheel arches cut</span><b>${info.arches.filter((a) => !a.open).length}${info.arches.some((a) => a.open) ? ` (${info.arches.filter((a) => a.open).length} open wheels)` : ''}</b></div><div><span>Loose pieces dropped</span><b>${info.loose.length}</b></div></div>
+          ${info.loose.length ? `<div class="hint">Not joined to the body, so left out: ${info.loose.map((l) => `${vol(l.volume)} ${where(l)}`).join(', ')}.</div>` : ''}`;
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'The outer skin kept exactly; the wall inwards from it, as thick as set; the wheel arches cut out for your chassis.')}${hollowKind(editing, 'shell')}
+    ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
+    ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('shell-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
+      ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
+      <div class="hint">The wall goes inwards from the outer skin, as thick as set; everything further in is taken away. Openings stay open, cut square.</div>`, { open: true })}
+    ${S('arches', 'Wheel arches', ch ? (stale ? 'chassis changed' : 'from the chassis') : 'no chassis', archText, { open: !ch || stale })}
+    ${check}
+    <div class="row"><button class="btn primary sm" data-act="shell-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint"><b>How it works.</b> The outside is found by looking at the car from above and every side. That outer skin stays exactly as it is: a thin layer is built under each of its triangles, and behind it the wall, as thick as set, from a fine grid that follows the skin. Parts thinner than about two walls (pillars, sills) stay solid. Everything further in goes. The wheel arches are cut out as square blocks where the chassis has its tyres, right across to the middle of the car. What is not joined to the body in the end is left out and listed, so the body prints as one piece.</div>')}`;
 }
 
 // ------------------------------------------------------------ the Clay Hollow
@@ -6415,6 +6486,13 @@ const actions: Record<string, Action> = {
     Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL, smooth: 0, arches: true });
     renderPanel();
   },
+  'shell-apply'() {
+    const o = shellOptions();
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
+    addOrUpdateStep('hollow', { method: 'shell', wall: o.wall, chassis: shellChassis(), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    o.for = ui.editStep;
+    if (!ui.look.thickness) actions.look('thickness');
+  },
   'clay-apply'() {
     const o = clayOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
@@ -7389,6 +7467,9 @@ document.addEventListener('change', (e) => {
       const o = steppedOptions();
       o.tune = tuneOf({ ...o.tune, gap: round(fromUnits(v, u), 2) });
     }
+    return renderPanel();
+  } else if (f === 'shell-wall') {
+    if (v > 0) shellOptions().wall = snapWall(fromUnits(v, u));
     return renderPanel();
   } else if (f === 'clay-wall') {
     if (v > 0) clayOptions().wall = snapWall(fromUnits(v, u));

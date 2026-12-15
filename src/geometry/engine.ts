@@ -14,6 +14,8 @@ import { applyScanSmooth } from './denoise.ts';
 import { applyFloor, applyHollow } from './shell.ts';
 import { applySteppedHollow } from './shellwall.ts';
 import { applyClayHollow, type ClayHollowParams } from './clay.ts';
+import { applyShellHollow } from './shellhollow/index.ts';
+import type { ShellHollowParams } from './shellhollow/types.ts';
 import type { SteppedHollowParams } from './shellwall.ts';
 import type { HollowParams } from './shell.ts';
 import { applyHammer } from './hammer.ts';
@@ -655,7 +657,7 @@ const OPS: Record<string, StepOp> = {
   scansmooth: applyScanSmooth,
   floor: applyFloor,
   // method 'stepped': the stepped Hollow (shellwall.ts); without: the Hollow as it was.
-  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams, ctx?.tape) : params.method === 'clay' ? applyClayHollow(mesh, params as ClayHollowParams, ctx?.tape) : applyHollow(mesh, params, ctx ?? {})),
+  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams, ctx?.tape) : params.method === 'clay' ? applyClayHollow(mesh, params as ClayHollowParams, ctx?.tape) : params.method === 'shell' ? applyShellHollow(mesh, params as unknown as ShellHollowParams) : applyHollow(mesh, params, ctx ?? {})),
   hammer: applyHammer,
   stretch: applyStretch,
   arches: applyArchCut,
