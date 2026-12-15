@@ -1168,7 +1168,7 @@ const MENUS: Menu[] = [
   {
     id: 'repair',
     name: 'Repair',
-    tools: [['check', 'checklist', 'Check', 'Check'], ['fix', 'wrench', 'Light fix', 'Check'], ['parts', 'parts', 'Parts', 'Check'], ['openings', 'fill', 'Close openings', 'Fix'], ['rebuild', 'rebuild', 'Rebuild', 'Fix'], ['symmetry', 'mirror', 'Symmetrize', 'Fix'], ['reduce', 'reduce', 'Reduce', 'Lighten'], ['scansmooth', 'smooth', 'Smooth scan', 'Lighten']],
+    tools: [['check', 'checklist', 'Check', 'Check'], ['fix', 'wrench', 'Light fix', 'Check'], ['parts', 'parts', 'Parts', 'Check'], ['openings', 'fill', 'Close openings', 'Fix'], ['eraser', 'trash', 'Eraser', 'Fix'], ['rebuild', 'rebuild', 'Rebuild', 'Fix'], ['symmetry', 'mirror', 'Symmetrize', 'Fix'], ['reduce', 'reduce', 'Reduce', 'Lighten'], ['scansmooth', 'smooth', 'Smooth scan', 'Lighten']],
   },
   { id: 'scale', name: 'Scale', tools: [['orient', 'orient', 'Orient'], ['scale', 'scale', 'Scale'], ['blueprint', 'compare', 'Blueprint']] },
   {
@@ -1204,7 +1204,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1512,6 +1512,7 @@ function renderPanel() {
     buck: panelBuck,
     lenses: panelLenses,
     smooth: panelSmooth,
+    eraser: panelEraser,
     blueprint: panelBlueprint,
     raise: panelRaise,
     tape: panelTape,
@@ -5377,6 +5378,38 @@ function setBlueprint(change: Partial<Blueprint> | null) {
   showBlueprints();
 }
 
+// ------------------------------------------------------------ eraser
+
+// Repair › Eraser: pick triangles with a shape that suits (a circle or square
+// of a set size, a box, a freehand line, single faces or one panel) and erase
+// them, leaving the hole open or patching it over.
+const ERASERS: [string, string, string][] = [
+  ['brush', 'Circle', 'Drag over the body.'],
+  ['square', 'Square', 'Drag over the body.'],
+  ['rect', 'Box', 'Drag a box on the screen.'],
+  ['lasso', 'Freehand', 'Draw round an area.'],
+  ['face', 'Faces', 'Click triangles one by one.'],
+  ['connected', 'One panel', 'Click a panel: it stops at its sharp edges.'],
+];
+function panelEraser() {
+  const u = project!.units;
+  const on = ERASERS.find(([t]) => t === ui.pointer);
+  const sized = ui.pointer === 'brush' || ui.pointer === 'square';
+  const facingKey = ui.pointer === 'face' ? null : ui.pointer;
+  const facing = facingKey ? ui.frontOnly[facingKey] !== false && (facingKey !== 'brush' || ui.frontOnly.brush) : false;
+  return `${head('Eraser', 'Pick the triangles to erase with the shape that suits, then erase them: leave the hole open, or patch it over.')}
+    <span class="seg wrap">${ERASERS.map(([t, n]) => `<button data-act="erase-shape" data-v="${t}" class="${ui.pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
+    ${on ? `<div class="hint">${on[2]} Shift adds, Alt takes away.</div>` : '<div class="hint">Pick a shape to start.</div>'}
+    ${sized ? `<div class="f">Size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, u, 1)}</span></div></div>` : ''}
+    ${ui.pointer === 'connected' ? `<div class="f">Sharper than<div class="row"><input type="range" data-field="panel-angle" min="5" max="60" step="1" value="${ui.panelAngle || 25}"><span class="mono" id="panel-angle-val">${ui.panelAngle || 25}°</span></div></div>` : ''}
+    ${facingKey ? `<label class="chk"><input type="checkbox" data-field="front-only" ${facing ? 'checked' : ''}>Only surfaces facing me</label>` : ''}
+    <div><div class="big-num" data-count="sel">${selectedCount.toLocaleString()}</div><div class="hint">triangles picked${project!.mirror ? ', mirrored across the centre line' : ''}</div></div>
+    <div class="row"><button class="btn sm" data-act="sel-grow"${selectedCount ? '' : ' disabled'}>Grow</button><button class="btn sm" data-act="sel-shrink"${selectedCount ? '' : ' disabled'}>Shrink</button><button class="btn sm ghost" data-act="sel-clear">Clear</button></div>
+    <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Erase, leave open</button><button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount ? '' : ' disabled'}>Erase and patch</button></div>
+    ${protectActive() ? '<div class="hint">Protect outside is on: only the inside of the body can be picked. Switch it off (on the left) to erase on the outside.</div>' : ''}
+    ${about('<div class="hint">Erasing takes away only the triangles you pick, so on a hollowed body it opens one skin. To open a headlight or a window right through the wall with a clean edge, draw its outline under <b>Windows</b> and set it to Open.</div>', '<div class="row"><button class="btn sm ghost" data-act="tool" data-v="windows">Go to Windows…</button></div>')}`;
+}
+
 // ------------------------------------------------------------ raise or sink
 
 function raiseOptions() {
@@ -5861,8 +5894,11 @@ function setPointer(tool: string) {
   viewport.setOrbitButton(tool === 'look' ? 'left' : 'right');
   (viewport.brushRing as (hit: null) => void)(null);
   if (['brush', 'lasso', 'connected'].includes(tool)) {
-    // Selecting for Raise or sink stays in its panel.
-    if (ui.panel !== 'raise') ui.panel = 'select';
+    // Selecting for Raise or sink, or the Eraser, stays in its panel.
+    if (ui.panel !== 'raise' && ui.panel !== 'eraser') ui.panel = 'select';
+    ui.editStep = null;
+  } else if (['square', 'rect', 'face'].includes(tool)) {
+    ui.panel = 'eraser';
     ui.editStep = null;
   } else if (tool === 'paint') {
     ui.panel = 'paint';
@@ -6058,10 +6094,11 @@ canvas.addEventListener('pointerdown', (e) => {
     drag.peel = e.altKey || tapeOptions().mode === 'peel';
     if (tapeBrush()) tapeAt(e);
   }
-  if (ui.pointer === 'brush') {
+  if (ui.pointer === 'brush' || ui.pointer === 'square') {
     drag.mode = e.altKey ? 'remove' : 'add';
     if (!e.shiftKey && !e.altKey && selectedCount === 0) selection!.fill(0);
-    brushAt(e);
+    if (ui.pointer === 'brush') brushAt(e);
+    else squareAt(e);
   }
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -6070,6 +6107,14 @@ canvas.addEventListener('pointermove', (e) => {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, ui.brush);
     if (drag) brushAt(e, hit);
+  }
+  if (ui.pointer === 'square' && drag) squareAt(e);
+  if (ui.pointer === 'rect' && drag) {
+    // The box from where the press began to here.
+    const [x0, y0] = drag.points[0]!;
+    drag.points = [[x0, y0], [e.clientX, y0], [e.clientX, e.clientY], [x0, e.clientY]];
+    const r = canvas.getBoundingClientRect();
+    $('#lasso polyline').setAttribute('points', [...drag.points, drag.points[0]!].map(([x, y]) => `${x - r.left},${y - r.top}`).join(' '));
   }
   if (ui.pointer === 'paint') {
     const hit = viewport.pick(e);
@@ -6116,6 +6161,11 @@ canvas.addEventListener('pointerup', (e) => {
   if (ui.pointer === 'lasso') {
     $('#lasso polyline').setAttribute('points', '');
     if (d.points.length > 2) applyFaces(viewport.facesInPolygon(d.points, ui.frontOnly.lasso), d.mode);
+    return;
+  }
+  if (ui.pointer === 'rect') {
+    $('#lasso polyline').setAttribute('points', '');
+    if (d.points.length === 4) applyFaces(viewport.facesInPolygon(d.points, ui.frontOnly.rect !== false), d.mode);
     return;
   }
   if (ui.pointer === 'paint') {
@@ -6212,7 +6262,9 @@ canvas.addEventListener('pointerup', (e) => {
   }
   if (d.moved) return;
   const hit = viewport.pick(e);
-  if (ui.pointer === 'connected') {
+  if (ui.pointer === 'face') {
+    if (hit) applyFaces([hit.face], d.mode === 'replace' ? 'add' : d.mode);
+  } else if (ui.pointer === 'connected') {
     if (hit) applyFaces(connectedFaces(hit.face, ui.panelAngle, ui.frontOnly.connected ? viewport.screenAxes().into : null), d.mode);
     else if (d.mode === 'replace') applyFaces([], 'replace');
   } else if ((ui.pointer === 'distance' || ui.pointer === 'wall') && hit) measureClick(hit);
@@ -6283,6 +6335,18 @@ function blueprintPull(e: PointerEvent, hit: PickHit | null) {
   const by = q.map((x, k) => round(x - at[k]!, 3)) as Vec3;
   if (Math.hypot(...by) < 0.01) return renderPanel();
   addBlows([{ at, radius: bpPullHead(), depth: 0, kind: 'move', move: by, ...(project!.mirror ? { mirror: true } : {}) }], []);
+}
+
+// The square eraser: a square on screen, Brush size wide (in mm at the body), under the mouse.
+function squareAt(e: PointerEvent) {
+  const hit = viewport.pick(e);
+  if (!hit) return;
+  const p = hit.point.toArray() as Vec3;
+  const { right } = viewport.screenAxes();
+  const a = viewport.screenOf(p), b = viewport.screenOf(p.map((x, k) => x + right[k]! * ui.brush) as Vec3);
+  const h = Math.max(2, Math.hypot(b.x - a.x, b.y - a.y));
+  const pts: [number, number][] = [[e.clientX - h, e.clientY - h], [e.clientX + h, e.clientY - h], [e.clientX + h, e.clientY + h], [e.clientX - h, e.clientY + h]];
+  applyFaces(viewport.facesInPolygon(pts, ui.frontOnly.square !== false), drag!.mode);
 }
 
 function brushAt(e: PointerEvent, hit = viewport.pick(e)) {
@@ -7673,6 +7737,11 @@ const actions: Record<string, Action> = {
   'raise-way'(v: string) {
     raiseOptions().out = v !== 'in';
     renderPanel();
+  },
+  'erase-shape'(v: string) {
+    if (v === 'connected') ui.panelAngle ||= 25;
+    setPointer(v);
+    renderAll();
   },
   'raise-pick'(v: string) {
     if (v === 'connected') ui.panelAngle ||= 25;

@@ -115,6 +115,27 @@ export default [
 <p class="help-tip"><b>Tip:</b> faults on the kept side are copied to the other side too, so run <b>Light fix</b> or <b>Rebuild</b> first. Stand the car straight under <b>Scale › Orient</b> before you mirror it.</p>`,
   },
   {
+    id: 'eraser',
+    tool: 'eraser',
+    title: 'Eraser',
+    note: 'Erases triangles you pick with a circle, square, box, freehand line, single faces or one panel: to open a light, cut out a badge or clear away a bit you do not want.',
+    words: 'eraser erase delete remove rub out cut out hole open light headlight taillight badge faces triangles square circle box rectangle freehand',
+    related: ['select', 'windows', 'openings', 'parts'],
+    body: `<p>Pick a shape, pick the triangles to erase, then erase them.</p>
+<ul class="help-list">
+  <li><b>Circle</b> and <b>Square</b> drag over the body; <b>Size</b> sets how big.</li>
+  <li><b>Box</b> drag a box on the screen: everything inside it.</li>
+  <li><b>Freehand</b> draw round an area.</li>
+  <li><b>Faces</b> click triangles one by one.</li>
+  <li><b>One panel</b> click a panel: it stops at its sharp edges (<b>Sharper than</b>).</li>
+  <li><b>Only surfaces facing me</b> leaves the side turned away from you alone.</li>
+  <li>Hold <b>Shift</b> to add and <b>Alt</b> to take away. <b>Grow</b> and <b>Shrink</b> fine-tune the edge.</li>
+  <li><b>Erase, leave open</b> takes the triangles away and leaves the hole. <b>Erase and patch</b> closes it with a surface that bends with its edge.</li>
+</ul>
+<p>Each erase is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, both sides are erased.</p>
+<p class="help-tip"><b>Tip:</b> the eraser opens only the skin you pick. To open a headlight, taillight or window right through the wall with a clean edge, draw its outline under <b>Windows</b> and set it to <b>Open</b>; for a small LED, use <b>Windows › LED lights</b>.</p>`,
+  },
+  {
     id: 'reduce',
     tool: 'reduce',
     title: 'Reduce',
