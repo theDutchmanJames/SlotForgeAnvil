@@ -55,6 +55,53 @@ test('sinking goes in, and with no soft edge the step is sharp', () => {
   assert.equal(r.info.blended, 0);
 });
 
+// The area as the app keeps it: each selected triangle's three corners.
+function areaOf(m: Mesh, faces: number[]) {
+  return faces.flatMap((f) => [0, 1, 2].flatMap((k) => [0, 1, 2].map((c) => m.positions[m.indices[f * 3 + k] * 3 + c])));
+}
+
+test('an area kept as triangles raises the same, splitting a coarse sheet first so the blend is smooth', () => {
+  const coarse = sheet(4);
+  const area = areaOf(coarse, facesIn(coarse, 15, 25, 15, 25));
+  const r = applyRaise(coarse, { area, by: 1, soft: 6 });
+  assert.ok(r.info.added! > 0, 'long edges were split');
+  assert.ok(Math.abs(zAt(r, 20, 20) - 1) < 1e-6);
+  // Two coarse triangles meet at (20, 20); (24, 24) is 4 mm from both, in the 6 mm blend; (32, 32) is past it.
+  const mid = zAt(r, 24, 24);
+  assert.ok(mid > 0.05 && mid < 0.95, `part way in the soft edge (${mid})`);
+  assert.equal(zAt(r, 32, 32), 0, 'beyond the blend nothing moves');
+  assert.equal(meshStats(r).faultyEdges, 0);
+});
+
+test('with no soft edge it is a real step: a wall round the area, still one closed skin', () => {
+  const m = sheet();
+  const area = areaOf(m, facesIn(m, 14, 26, 14, 26));
+  const r = applyRaise(m, { area, by: 1, soft: 0 });
+  assert.ok(r.info.wall! > 0, 'a wall was built');
+  assert.equal(meshStats(r).faultyEdges, 0, 'every edge is shared the right way round');
+  // Right beside the rim: the panel stays at 0 just outside, the area is at 1 just inside.
+  assert.equal(zAt(r, 20, 28), 0);
+  assert.ok(Math.abs(zAt(r, 20, 20) - 1) < 1e-6);
+  const sunk = applyRaise(m, { area, by: -0.5, soft: 0 });
+  assert.equal(meshStats(sunk).faultyEdges, 0);
+  assert.ok(Math.abs(zAt(sunk, 20, 20) + 0.5) < 1e-6, 'a recess with straight sides');
+});
+
+test('round a thin sheet, the underside under the area is left alone', () => {
+  // Two faces of a 0.3 mm sheet: the top facing up, the bottom facing down.
+  const top = sheet(10);
+  const P = Array.from(top.positions), I = Array.from(top.indices), n = P.length / 3;
+  for (let v = 0; v < n; v++) P.push(P[v * 3], P[v * 3 + 1], -0.3);
+  const F = I.length / 3;
+  for (let f = 0; f < F; f++) I.push(I[f * 3] + n, I[f * 3 + 2] + n, I[f * 3 + 1] + n);
+  const both = { positions: Float32Array.from(P), indices: Uint32Array.from(I) };
+  // The bottom face lies right under the area, 0.3 mm away, facing the other way: it stays.
+  const r = applyRaise(both, { area: areaOf(top, facesIn(top, 14, 26, 14, 26)), by: 1, soft: 3 });
+  let bottomMoved = 0;
+  for (let v = 0; v < r.positions.length / 3; v++) if (r.positions[v * 3 + 2] < -0.2 && Math.abs(r.positions[v * 3 + 2] + 0.3) > 1e-6) bottomMoved++;
+  assert.equal(bottomMoved, 0);
+});
+
 test('a damaged or stale raise is refused', () => {
   assert.throws(() => applyRaise(sheet(), { faces: encodeRuns([0]), by: NaN }), /damaged/);
   assert.throws(() => applyRaise(sheet(2), { faces: encodeRuns([500]), by: 1 }), /no longer matches/);

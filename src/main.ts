@@ -759,7 +759,12 @@ function stopWork() {
 // hammer is put down.
 const SHAPING = new Set(['hammer', 'bppull']);
 const firstHollow = () => project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
-const shapingQuick = () => SHAPING.has(ui.pointer) && firstHollow() >= 0;
+const shapingQuick = () => (SHAPING.has(ui.pointer) || ui.panel === 'raise') && firstHollow() >= 0;
+// The body as last built: with or without Hollow. When that should change, build again.
+let builtQuick = false;
+function syncQuick() {
+  if (project && result && !ui.busy && builtQuick !== shapingQuick()) rebuild();
+}
 function buildSteps() {
   if (!shapingQuick()) return project!.steps;
   const at = firstHollow();
@@ -774,6 +779,7 @@ async function rebuild(takeBack: 'undo' | 'redo' | null = null) {
   editor.stopPreview();
   const token = ++buildToken;
   takeBackBuild = takeBack;
+  builtQuick = shapingQuick();
   setBusy(true);
   try {
     if (!loaded) {
@@ -1445,6 +1451,8 @@ function numField(field: string, value: unknown, units: string, step = 'any', at
 }
 
 function renderPanel() {
+  // Picking up or putting down the hammer, or opening or leaving Raise, on a hollowed body: build the body to match.
+  queueMicrotask(syncQuick);
   const el = $('#panel');
   if (!result) {
     el.innerHTML = project
@@ -5351,7 +5359,7 @@ function panelRaise(editing?: Step<RaiseParams>) {
   const o = raiseOptions(),
     u = project!.units;
   if (editing)
-    return `${head('Raise or sink', `This step moves ${runCount(editing.params.faces).toLocaleString()} triangles ${editing.params.by >= 0 ? 'out' : 'in'} by ${fmtLen(Math.abs(editing.params.by), u, 2)}${editing.params.soft ? `, with a ${fmtLen(editing.params.soft, u, 1)} soft edge` : ''}.`)}
+    return `${head('Raise or sink', `This step moves ${(editing.params.area ? editing.params.area.length / 9 : runCount(editing.params.faces ?? [])).toLocaleString()} triangles ${editing.params.by >= 0 ? 'out' : 'in'} by ${fmtLen(Math.abs(editing.params.by), u, 2)}${editing.params.soft ? `, with a ${fmtLen(editing.params.soft, u, 1)} soft edge` : ''}.`)}
       <div class="note">To change it, undo or remove the step, then select and raise again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
   return `${head('Raise or sink', 'Select an area first, then push it out or in: a bonnet bulge, side skirts, a lip, or a recess for a number plate.')}
     ${S(
@@ -5361,11 +5369,20 @@ function panelRaise(editing?: Step<RaiseParams>) {
       `<span class="seg"><button data-act="raise-way" data-v="out" class="${o.out ? 'on' : ''}">Out</button><button data-act="raise-way" data-v="in" class="${o.out ? '' : 'on'}">In</button></span>
     <div class="f">Distance<div class="row"><input type="range" data-field="raise-by" min="0.05" max="5" step="0.05" value="${o.by}"><span class="mono" id="raise-by-val">${fmtLen(o.by, u, 2)}</span></div></div>
     <div class="f">Soft edge<div class="row"><input type="range" data-field="raise-soft" min="0" max="10" step="0.25" value="${o.soft}"><span class="mono" id="raise-soft-val">${fmtLen(o.soft, u, 1)}</span></div></div>
-    <div class="hint">The soft edge blends the change into the panel round it. At 0 it is a sharp step, like a panel set proud.</div>`,
+    <div class="hint">The soft edge blends the change into the panel round it. At 0 it is a real step with straight sides: a panel set proud, or a recess.</div>`,
       { open: true },
     )}
-    <div class="row"><button class="btn primary sm" data-act="raise-apply"${selectedCount ? '' : ' disabled'}>${icon('move')}${o.out ? 'Raise' : 'Sink'} the selection (${selectedCount.toLocaleString()})</button>
-      ${selectedCount ? '' : '<button class="btn sm" data-act="tool" data-v="select">Select an area…</button>'}</div>
+    ${S(
+      'area',
+      'The area',
+      `${selectedCount.toLocaleString()} triangles`,
+      `<span class="seg">${[['brush', 'Brush'], ['lasso', 'Lasso'], ['connected', 'One panel']].map(([t, n]) => `<button data-act="raise-pick" data-v="${t}" class="${ui.pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
+    ${ui.pointer === 'brush' ? `<div class="f">Brush size<div class="row"><input type="range" data-field="brush" min="0.5" max="30" step="0.5" value="${ui.brush}"><span class="mono" id="brush-val">${fmtLen(ui.brush, u, 1)}</span></div></div>` : ''}
+    <div class="row"><button class="btn sm" data-act="sel-grow"${selectedCount ? '' : ' disabled'}>Grow</button><button class="btn sm" data-act="sel-shrink"${selectedCount ? '' : ' disabled'}>Shrink</button><button class="btn sm ghost" data-act="sel-clear">Clear</button></div>
+    <div class="hint">Shift adds, Alt takes away.${firstHollow() >= 0 ? ' While this is open the body is shown without Hollow, so you select and raise its outside; the wall is built again behind it.' : ''}</div>`,
+      { open: true },
+    )}
+    <div class="row"><button class="btn primary sm" data-act="raise-apply"${selectedCount ? '' : ' disabled'}>${icon('move')}${o.out ? 'Raise' : 'Sink'} the area (<span data-count="sel">${selectedCount.toLocaleString()}</span>)</button></div>
     ${about('<div class="hint">The selected area moves the whole way, along the facing of the surface, and the panel round it follows over the soft edge. Round the edge of a thin panel its other face is left alone, and anything under masking tape stays.</div>')}`;
 }
 
@@ -5374,8 +5391,17 @@ function raiseSelected() {
   const o = raiseOptions();
   const faces: number[] = [];
   for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
-  const params: RaiseParams = { faces: encodeRuns(faces), by: round(o.out ? o.by : -o.by, 3), soft: o.soft };
-  commit(() => project!.steps.push({ id: newId(), type: 'raise', enabled: true, params: params as unknown as StepParams }));
+  // The area as its triangles in space (three corners each), so the step can
+  // sit before Hollow like the hammer and still find its area.
+  const P = result!.positions, T = result!.indices;
+  const area = faces.flatMap((f) => [0, 1, 2].flatMap((k) => [0, 1, 2].map((c) => round(P[T[f * 3 + k]! * 3 + c]!, 4))));
+  const params: RaiseParams = { area, by: round(o.out ? o.by : -o.by, 3), soft: o.soft };
+  commit(() => {
+    const step = { id: newId(), type: 'raise', enabled: true, params: params as unknown as StepParams };
+    const at = firstHollow();
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
+  });
 }
 
 // ------------------------------------------------------------ add a part
@@ -5627,7 +5653,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   }
   if (step.type === 'raise') {
     const p = step.params as object as RaiseParams;
-    return `${runCount(p.faces).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
+    return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
   }
   if (step.type === 'bodyshape') {
     const p = step.params as object as BodyShapeParams,
@@ -5802,14 +5828,12 @@ function applyGuide() {
 
 function setPointer(tool: string) {
   if (ui.pointer !== tool) clearMeasure();
-  const wasQuick = project ? shapingQuick() : false;
   ui.pointer = tool;
-  // Picking up or putting down the hammer on a hollowed body: build the body to match.
-  if (project && result && wasQuick !== shapingQuick()) rebuild();
   viewport.setOrbitButton(tool === 'look' ? 'left' : 'right');
   (viewport.brushRing as (hit: null) => void)(null);
   if (['brush', 'lasso', 'connected'].includes(tool)) {
-    ui.panel = 'select';
+    // Selecting for Raise or sink stays in its panel.
+    if (ui.panel !== 'raise') ui.panel = 'select';
     ui.editStep = null;
   } else if (tool === 'paint') {
     ui.panel = 'paint';
@@ -5827,7 +5851,7 @@ function setPointer(tool: string) {
 
 // Protect the outside: on by default, and only meaningful once the body has
 // an inside (after Hollow). Then selections and smoothing leave the outer skin alone.
-const protectActive = () => project!.protect !== false && project!.steps.some((s) => s.type === 'hollow' && s.enabled);
+const protectActive = () => project!.protect !== false && project!.steps.some((s) => s.type === 'hollow' && s.enabled) && !builtQuick;
 
 function applyFaces(faces: Iterable<number>, mode: string) {
   if (!selection) return;
@@ -5856,7 +5880,8 @@ function selectionChanged() {
   viewport.paintSelection(selection);
   const count = $('#sel-count');
   if (count) count.textContent = n.toLocaleString();
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-grow"], [data-act="sel-shrink"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-grow"], [data-act="sel-shrink"], [data-act="raise-apply"]')) b.disabled = !n;
+  for (const el of document.querySelectorAll('[data-count="sel"]')) el.textContent = n.toLocaleString();
   for (const b of document.querySelectorAll<HTMLButtonElement>('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
   renderStatus();
 }
@@ -7543,6 +7568,11 @@ const actions: Record<string, Action> = {
   'raise-way'(v: string) {
     raiseOptions().out = v !== 'in';
     renderPanel();
+  },
+  'raise-pick'(v: string) {
+    if (v === 'connected') ui.panelAngle ||= 25;
+    setPointer(v);
+    renderAll();
   },
   'raise-apply'() {
     raiseSelected();

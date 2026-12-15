@@ -307,7 +307,7 @@ function solve6(A: Float64Array[], y: Float64Array): number[] | null {
 // enough to bend smoothly. Always the longest edge of a triangle (longest-
 // edge bisection), so triangles stay well shaped instead of turning into
 // slivers.
-function refine(pos: number[], tri: number[], blows: HammerBlow[]): { pos: number[]; tri: number[]; added: number } {
+export function refine(pos: number[], tri: number[], blows: Pick<HammerBlow, 'at' | 'radius'>[], target?: number): { pos: number[]; tri: number[]; added: number } {
   let added = 0;
   const len2 = (a: number, b: number) => (pos[a * 3] - pos[b * 3]) ** 2 + (pos[a * 3 + 1] - pos[b * 3 + 1]) ** 2 + (pos[a * 3 + 2] - pos[b * 3 + 2]) ** 2;
   const reach = Math.max(...blows.map((b) => b.radius)) * 1.3;
@@ -335,7 +335,7 @@ function refine(pos: number[], tri: number[], blows: HammerBlow[]): { pos: numbe
       const a = t3[best], b = t3[(best + 1) % 3];
       const len = Math.sqrt(bl);
       const M = [0, 1, 2].map((c) => (pos[a * 3 + c] + pos[b * 3 + c]) / 2);
-      if (!blows.some((bw) => len > bw.radius / 3 && near(M, bw.at, Math.min(reach, bw.radius * 1.15 + len / 2)))) continue;
+      if (!blows.some((bw) => len > (target ?? bw.radius / 3) && near(M, bw.at, Math.min(reach, bw.radius * 1.15 + len / 2)))) continue;
       const faces = edges.get(key(a, b))!; // every edge of every face is in edges
       if (faces.length > 2 || faces.some((g) => used[g])) continue;
       const m = pos.length / 3;

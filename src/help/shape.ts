@@ -152,15 +152,15 @@ export default [
     note: 'Pushes a selected area out or in, with a soft edge that blends it into the panel round it: a bonnet bulge, side skirts, a lip, or a recess for a number plate.',
     words: 'raise sink push pull extrude offset bulge bump skirt lip recess number plate emboss proud',
     related: ['select', 'smooth', 'hammer', 'tape'],
-    body: `<p>Select an area first, with the brush, the lasso or <b>Connected</b> (one panel). Then:</p>
+    body: `<p>Pick the area in the panel itself, with <b>Brush</b>, <b>Lasso</b> or <b>One panel</b> (a bonnet or door up to its shut lines); <b>Grow</b> and <b>Shrink</b> fine-tune it. Then:</p>
 <ul class="help-list">
   <li><b>Out</b> or <b>In</b> which way the area goes, along the facing of the surface.</li>
-  <li><b>Distance</b> how far the selected area moves.</li>
-  <li><b>Soft edge</b> how wide the blend into the panel round it is. At 0 it is a sharp step, like a panel set proud.</li>
-  <li><b>Raise the selection</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
+  <li><b>Distance</b> how far the area moves.</li>
+  <li><b>Soft edge</b> how wide the blend into the panel round it is. Long edges there are split first, so even a coarse model bends smoothly. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate.</li>
+  <li><b>Raise the area</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
 </ul>
-<p>Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
-<p class="help-tip"><b>Tip:</b> raise and sink before you hollow the body, so the wall is built evenly behind the new shape. On a body that is already hollow only the face you selected moves, so the wall gets thicker or thinner there. For a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
+<p>The step goes before Hollow, so the wall is built evenly behind the new shape. On a body that is already hollowed, the body is shown without Hollow while this panel is open, so you pick and raise its outside; Hollow is built again when you leave. Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
+<p class="help-tip"><b>Tip:</b> for a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
   },
   {
     id: 'smooth',
