@@ -28,7 +28,7 @@ import { bounds } from './bounds.ts';
 import { nearestPoint, rayCaster } from './rays.ts';
 import { closeOpenings } from './solid.ts';
 import { DETAIL_SCALE, thicknessAt, type HollowDetail, type WallSpec } from './shell.ts';
-import { archesOf, closedIn, closedOutwards, distanceTo, fromSolid, innerSkinOf, isoSurface, openingBlocks, rasterise, solids, toSolid } from './shellwall.ts';
+import { archesOf, closedIn, closedOutwards, distanceTo, fromSolid, innerSkinOf, isoSurface, openingBlocks, rasterise, slitSlabs, solids, toSolid } from './shellwall.ts';
 import type { Tape } from './tape.ts';
 import { progress } from './progress.ts';
 import type { Manifold } from 'manifold-3d';
@@ -345,8 +345,24 @@ export function applyClayHollow(mesh: Mesh, params: ClayHollowParams, tape?: Tap
         body = null;
       }
     }
-    const solid = body ? keep(body.add(inside)) : inside;
+    let solid = body ? keep(body.add(inside)) : inside;
     if (body) drop(inside);
+    // Where the skin is thinner than the hair the inside keeps behind it (a
+    // bonnet modelled as a sheet), the slit between them is closed.
+    {
+      // (Deeper than the stepped Hollow's: the clay's inside starts further in.
+      // The sheet's underside may count as outer skin where the clay reached
+      // it; behind it is still the car's inside. On a finely detailed model
+      // whose whole skin is that thin there are too many to join: it is
+      // left as it was.)
+      const slabs = slitSlabs(mesh, (f) => side[f], (g) => !isOut(g) && !open[g] && field[g] > 0, { n, o, h }, { deep: 0.5, thin: 0.45, backOuter: true, most: 10000 });
+      if (slabs) {
+        const closed = keep(solid.add(slabs));
+        slabs.delete();
+        drop(solid);
+        solid = closed;
+      }
+    }
     if (!tape?.length) drop(body), (body = null);
     // The cavity: further than the wall from the outer skin (never thinner
     // than asked), never into the clay's outside.

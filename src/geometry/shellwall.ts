@@ -1711,10 +1711,12 @@ function outsideOf(mesh: Mesh, params: PreviewParams) {
  * the other way, 0 not outer skin. inside: whether a grid cell is the car's
  * inside. Options: deep, how far in the slab goes (past where the inside
  * starts); thin, the thickest skin that gets one; backOuter, the skin's back
- * may be outer skin too, as long as the car's inside lies behind it.
+ * may be outer skin too, as long as the car's inside lies behind it; most,
+ * the most faces that get one (with more, none do: joining that many runs
+ * the geometry library out of memory on finely detailed models).
  * Null when there is nothing to close.
  */
-export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g: number) => boolean, grid: { n: readonly number[]; o: Vec3 | number[]; h: number }, { deep = 0.08, thin = 0.1, backOuter = false } = {}): Manifold | null {
+export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g: number) => boolean, grid: { n: readonly number[]; o: Vec3 | number[]; h: number }, { deep = 0.08, thin = 0.1, backOuter = false, most = Infinity } = {}): Manifold | null {
   const w = solids();
   const P = mesh.positions,
     I = mesh.indices,
@@ -1722,14 +1724,8 @@ export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g
   const { n, o, h } = grid;
   const [nx, ny, nz] = n;
   const cast = rayCasterFacing(P, I);
-  const slabs: Manifold[] = [];
-  let batch: Manifold[] = [];
-  const flush = () => {
-    if (!batch.length) return;
-    slabs.push(w.Manifold.union(batch));
-    for (const x of batch) x.delete();
-    batch = [];
-  };
+  // The faces that get one, with the direction into the car.
+  const picked: { f: number; nv: number[] }[] = [];
   for (let f = 0; f < F; f++) {
     const side = outward(f);
     if (!side) continue;
@@ -1749,6 +1745,21 @@ export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g
       gj = Math.floor((at[1] - o[1]) / h),
       gk = Math.floor((at[2] - o[2]) / h);
     if (gi < 0 || gj < 0 || gk < 0 || gi >= nx || gj >= ny || gk >= nz || !inside((gk * ny + gj) * nx + gi)) continue;
+    picked.push({ f, nv });
+    if (picked.length > most) return null;
+  }
+  const slabs: Manifold[] = [];
+  let batch: Manifold[] = [];
+  const flush = () => {
+    if (!batch.length) return;
+    slabs.push(w.Manifold.union(batch));
+    for (const x of batch) x.delete();
+    batch = [];
+  };
+  for (const { f, nv } of picked) {
+    const a = I[f * 3] * 3,
+      b = I[f * 3 + 1] * 3,
+      c = I[f * 3 + 2] * 3;
     const pts: Vec3[] = [];
     for (const v of [a, b, c]) {
       pts.push([P[v], P[v + 1], P[v + 2]]);
