@@ -12,7 +12,7 @@ export default [
 <h4>Kind</h4>
 <ul class="help-list">
   <li><b>Solid</b> filled all the way through. Most car models are like this; you hollow it later under <b>Shell › Hollow</b>.</li>
-  <li><b>Hollow shell</b> already hollow. The Check says how thick the walls are. To slice it closed all the way across, <b>make it solid</b> first.</li>
+  <li><b>Hollow shell</b> already hollow. The Check says how thick the walls are.</li>
   <li><b>Single skin</b> a surface with no thickness. It cannot be printed as it is.</li>
   <li><b>Many parts</b> several pieces. Side by side they are fine as a set to print, such as clear parts or bucks. If they overlap, keep the body under <b>Parts</b>, or merge everything into one clean piece with <b>Rebuild</b>.</li>
 </ul>
@@ -71,7 +71,7 @@ export default [
     title: 'Close openings',
     note: 'Patches chosen holes in the surface, flat or smooth, while the openings a body needs stay open.',
     words: 'holes fill patch close gaps cap',
-    related: ['check', 'fix', 'solid', 'windows'],
+    related: ['check', 'fix', 'windows'],
     body: `<p>Every opening in the surface is listed, largest first, with how far it is around. They show in amber on the car.</p>
 <ul class="help-list">
   <li><b>Tick the openings to close</b> point at one in the list to find it on the car.</li>
@@ -113,24 +113,6 @@ export default [
   <li><b>Symmetrize</b> adds the step to the Steps list. You can change the side or the line later, or switch it off.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> faults on the kept side are copied to the other side too, so run <b>Light fix</b> or <b>Rebuild</b> first. Stand the car straight under <b>Scale › Orient</b> before you mirror it.</p>`,
-  },
-  {
-    id: 'solid',
-    tool: 'solid',
-    title: 'Make solid',
-    note: 'Turns a hollow shell into a solid, so you can rework it and hollow it again your own way.',
-    words: 'fill solidify close shell inner skin underside flat bottom',
-    related: ['check', 'floor', 'hollow', 'openings'],
-    body: `<p>For a model that is already a hollow shell. The inner skin goes and the windows and underside are closed. Before you go on, the inner skin shows in red, with how much of the model it is and how thick the wall was. Loose pieces left inside the body, such as seats, go too.</p>
-<ul class="help-list">
-  <li><b>Cut the underside off flat</b> everything below the height you set goes, and the body is closed flat there, wheel arches included.</li>
-  <li><b>Flat bottom at</b> the height of that cut. It starts a little above the lowest point.</li>
-  <li>With the box unticked, the underside is closed with walls straight down from its edge to its lowest point.</li>
-  <li><b>Make solid</b> adds the step to the Steps list, where you can change the underside or switch it off.</li>
-</ul>
-<p class="help-tip"><b>Tip:</b> if the red part is more than half of the model, Anvil warns you. Check it really is the inside before going on.</p>
-<h4>Good to know</h4>
-<p>Cut the underside off flat here rather than with a slice afterwards: a slice through a closed-up underside cannot always close it again. To make it a body again later, set a <b>Floor line</b> and <b>Hollow</b> it.</p>`,
   },
   {
     id: 'reduce',

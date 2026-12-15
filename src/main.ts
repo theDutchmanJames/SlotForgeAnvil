@@ -1135,7 +1135,7 @@ const MENUS: Menu[] = [
   {
     id: 'repair',
     name: 'Repair',
-    tools: [['check', 'checklist', 'Check', 'Check'], ['fix', 'wrench', 'Light fix', 'Check'], ['parts', 'parts', 'Parts', 'Check'], ['openings', 'fill', 'Close openings', 'Fix'], ['rebuild', 'rebuild', 'Rebuild', 'Fix'], ['symmetry', 'mirror', 'Symmetrize', 'Fix'], ['solid', 'solid', 'Make solid', 'Fix'], ['reduce', 'reduce', 'Reduce', 'Lighten'], ['scansmooth', 'smooth', 'Smooth scan', 'Lighten']],
+    tools: [['check', 'checklist', 'Check', 'Check'], ['fix', 'wrench', 'Light fix', 'Check'], ['parts', 'parts', 'Parts', 'Check'], ['openings', 'fill', 'Close openings', 'Fix'], ['rebuild', 'rebuild', 'Rebuild', 'Fix'], ['symmetry', 'mirror', 'Symmetrize', 'Fix'], ['reduce', 'reduce', 'Reduce', 'Lighten'], ['scansmooth', 'smooth', 'Smooth scan', 'Lighten']],
   },
   { id: 'scale', name: 'Scale', tools: [['orient', 'orient', 'Orient'], ['scale', 'scale', 'Scale']] },
   {
@@ -2055,7 +2055,7 @@ function panelCheck() {
         : '';
   const kind = `<div class="kinds">${KINDS.map(([k, n, d]) => `<div class="kind${c.kind === k ? ' on' : ''}"><b>${n}</b>${d}</div>`).join('')}</div>
     <div class="verdict">${VERDICT[c.kind]}</div>
-    ${c.kind === 'shell' && c.wall ? `<div class="hint">Walls about ${fmtLen(c.wall, u)} thick. To slice it closed all the way across, <button class="btn sm ghost" data-act="final-go" data-v="solid">make it solid</button> first.</div>` : ''}`;
+    ${c.kind === 'shell' && c.wall ? `<div class="hint">Walls about ${fmtLen(c.wall, u)} thick.</div>` : ''}`;
   return `${head('Check', `${c.triangles.toLocaleString()} triangles`)}
     ${S('kind', 'Kind', KINDS.find(([k]) => k === c.kind)?.[1].toLowerCase() ?? '', kind)}
     ${S('faults', 'Faults', faults ? `${faults} found` : 'none', `<div class="crows">${rows.join('')}</div>`, { open: true })}
