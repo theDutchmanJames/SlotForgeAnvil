@@ -774,14 +774,19 @@ export class Viewport {
       else grid.set(k, [f]);
     }
     const map = new Int32Array(n).fill(-1);
+    // A twin faces the mirrored way too: on a thin skin the nearest triangle
+    // across may be on the other face of the panel, turned the other way.
+    const nm = this.normals;
     for (let f = 0; f < n; f++) {
       const x = c[f * 3], y = -c[f * 3 + 1], z = c[f * 3 + 2];
+      const fx = nm[f * 3], fy = -nm[f * 3 + 1], fz = nm[f * 3 + 2];
       const gx = Math.floor(x / cell), gy = Math.floor(y / cell), gz = Math.floor(z / cell);
       let best = -1, bestD = (cell * 1.5) ** 2;
       for (let i = -1; i <= 1; i++)
         for (let j = -1; j <= 1; j++)
           for (let k = -1; k <= 1; k++)
             for (const g of grid.get(`${gx + i},${gy + j},${gz + k}`) ?? []) {
+              if (nm[g * 3] * fx + nm[g * 3 + 1] * fy + nm[g * 3 + 2] * fz < 0.5) continue;
               const d = (c[g * 3] - x) ** 2 + (c[g * 3 + 1] - y) ** 2 + (c[g * 3 + 2] - z) ** 2;
               if (d < bestD) {
                 bestD = d;
