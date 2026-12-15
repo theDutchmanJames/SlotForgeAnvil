@@ -289,6 +289,8 @@ interface Drag {
   /** Soft move: where the drag took hold of the body, and how far it has carried it. */
   moveAt?: Vec3;
   moveBy?: Vec3;
+  /** A straight crease: where the press began, on screen. */
+  lineFrom?: { x: number; y: number };
   dollies?: Dolly[];
   spots?: TapeSpot[];
   peel?: boolean;
@@ -456,7 +458,7 @@ type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean
 type SolidUi = { flat: boolean; bottom: number };
 type SymUi = { keep: SymmetrySide; at: number };
 type RebuildUi = { detail: string };
-type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove' };
+type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean };
 type StretchUi = { length: number; width: number };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined };
@@ -2925,7 +2927,9 @@ function panelHammer(editing?: Step<HammerOptions>) {
             : 'Smooths out hammer marks under the head.'
     }</div>
     ${o.mode === 'flatten' ? `<label class="chk"><input type="checkbox" data-field="hammer-curve" ${o.curve !== false ? 'checked' : ''}>Keep the panel's curve</label><div class="hint">${o.curve !== false ? 'The gentle curve of a roof or bonnet stays; only the waves and dents go.' : 'Files to a flat plane, like a flat file on a flat panel.'}</div>` : ''}
-    ${o.mode === 'crease' ? `<div class="f">Line<span class="seg"><button data-act="hammer-crease" data-v="ridge" class="${o.crease !== 'groove' ? 'on' : ''}">Ridge</button><button data-act="hammer-crease" data-v="groove" class="${o.crease === 'groove' ? 'on' : ''}">Groove</button></span></div>` : ''}
+    ${o.mode === 'crease' ? `<div class="f">Line<span class="seg"><button data-act="hammer-crease" data-v="ridge" class="${o.crease !== 'groove' ? 'on' : ''}">Ridge</button><button data-act="hammer-crease" data-v="groove" class="${o.crease === 'groove' ? 'on' : ''}">Groove</button></span></div>
+    <div class="f">Draw<span class="seg"><button data-act="hammer-straight" data-v="0" class="${o.straight ? '' : 'on'}">Freehand</button><button data-act="hammer-straight" data-v="1" class="${o.straight ? 'on' : ''}">Straight</button></span></div>
+    ${o.straight ? '<div class="hint">Press where the line starts and let go where it ends: the crease runs along the surface under the line.</div>' : ''}` : ''}
     ${o.mode === 'hammer' ? `<div class="f">Hit<span class="seg"><button data-act="hammer-side" data-v="out" class="${o.side === 'out' ? 'on' : ''}">From behind: out</button><button data-act="hammer-side" data-v="in" class="${o.side === 'in' ? 'on' : ''}">From outside: in</button></span></div>` : ''}
     <div class="f">Head size<div class="row"><input type="range" data-field="hammer-radius" min="${round(diag * 0.01, 1)}" max="${round(diag * 0.2, 1)}" step="0.5" value="${o.radius}"><span class="mono" id="hammer-radius-val">${fmtLen(o.radius, u, 1)}</span></div></div>
     ${o.mode !== 'dolly' && o.mode !== 'move' ? `<div class="f">${o.mode === 'planish' || o.mode === 'flatten' ? 'Strength' : 'Force (per blow)'}<div class="row"><input type="range" data-field="hammer-force" min="0.01" max="${round(diag * 0.01, 2)}" step="0.01" value="${o.force}"><span class="mono" id="hammer-force-val">${fmtLen(o.force, u, 2)}</span></div></div>` : ''}`)}
@@ -2950,6 +2954,13 @@ function hammerAt(e: PointerEvent, hit = viewport.pick(e)) {
     viewport.previewMove(drag.moveAt, o.radius, drag.moveBy, !!project!.mirror);
     return;
   }
+  if (o.mode === 'crease' && o.straight) {
+    // Straight: from where the press began to where it ends, drawn as a line until then.
+    drag.lineFrom ??= { x: e.clientX, y: e.clientY };
+    const r = canvas.getBoundingClientRect();
+    $('#lasso polyline').setAttribute('points', `${drag.lineFrom.x - r.left},${drag.lineFrom.y - r.top} ${e.clientX - r.left},${e.clientY - r.top}`);
+    return;
+  }
   if (!hit) return;
   const list: { at: Vec3 }[] = o.mode === 'dolly' ? drag.dollies! : drag.blows!;
   const last = list.at(-1);
@@ -2964,6 +2975,7 @@ function hammerAt(e: PointerEvent, hit = viewport.pick(e)) {
       const kind = (o.mode === 'planish' || o.mode === 'flatten' ? o.mode : o.mode === 'crease' ? (o.crease ?? 'ridge') : o.side) as HammerBlow['kind'];
       drag.blows!.push({ at: p, radius: o.radius, depth: o.force, kind, ...(kind === 'flatten' ? { curve: o.curve !== false } : {}) });
       if (kind === 'in' || kind === 'out') viewport.previewBlow(p, o.radius, kind === 'out' ? o.force : -o.force);
+      else if (kind === 'flatten' || kind === 'ridge' || kind === 'groove') viewport.previewShape(kind, p, o.radius, o.force);
     }
   }
 }
@@ -6085,6 +6097,30 @@ canvas.addEventListener('pointerup', (e) => {
       return;
     }
     if (d.moveAt) viewport.previewMove(d.moveAt, 0, null);
+    if (d.lineFrom) {
+      // The straight crease: blows along the surface under the line, a little apart.
+      $('#lasso polyline').setAttribute('points', '');
+      const o = hammerOptions();
+      const kind = (o.crease ?? 'ridge') as HammerBlow['kind'];
+      const pts: Vec3[] = [];
+      const steps = Math.max(2, Math.round(Math.hypot(e.clientX - d.lineFrom.x, e.clientY - d.lineFrom.y) / 3));
+      for (let i = 0; i <= steps; i++) {
+        const h = viewport.pick({ clientX: d.lineFrom.x + ((e.clientX - d.lineFrom.x) * i) / steps, clientY: d.lineFrom.y + ((e.clientY - d.lineFrom.y) * i) / steps });
+        if (!h) continue;
+        const p = h.point.toArray().map((x) => round(x, 3)) as Vec3;
+        const last = pts.at(-1);
+        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2]) >= o.radius * 0.4) pts.push(p);
+      }
+      const blows: HammerBlow[] = [];
+      for (const p of pts) {
+        blows.push({ at: p, radius: o.radius, depth: o.force, kind });
+        if (project!.mirror && Math.abs(p[1]) > o.radius * 0.25) blows.push({ at: [p[0], -p[1], p[2]], radius: o.radius, depth: o.force, kind });
+      }
+      // Mirrored blows go after the line's own, so each line stays in order (the crease follows its neighbours).
+      blows.sort((a, b) => Number(a.at[1] < 0 && project!.mirror) - Number(b.at[1] < 0 && project!.mirror));
+      if (blows.length) addBlows(blows, []);
+      return;
+    }
     if (d.blows?.length || d.dollies?.length) addBlows(d.blows!, d.dollies!);
     return;
   }
@@ -7510,6 +7546,10 @@ const actions: Record<string, Action> = {
   },
   'hammer-mode'(v: string) {
     hammerOptions().mode = v;
+    renderPanel();
+  },
+  'hammer-straight'(v: string) {
+    hammerOptions().straight = v === '1';
     renderPanel();
   },
   'hammer-crease'(v: string) {

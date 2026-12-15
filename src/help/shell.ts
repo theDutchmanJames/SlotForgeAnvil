@@ -33,12 +33,13 @@ export default [
   <li><b>Dolly</b> paint where the hammer must not move anything, like holding a dolly behind the panel. <b>Clear dolly</b> takes the dolly spots away.</li>
   <li><b>Planish</b> smooths out hammer marks under the head.</li>
   <li><b>Flatten</b> files the surface under the head flat, like a body file: bumps go down and dents come up to the panel around them. Good for a roof, bonnet or door that came out wavy. With <b>Keep the panel's curve</b> on (as it starts), the gentle curve of the panel stays and only the waves go; off, it files to a flat plane. Use a head bigger than the dents you file.</li>
-  <li><b>Crease</b> drag along a line to pinch the panel into a crisp <b>Ridge</b> or <b>Groove</b>: a swage line, a fender edge or a crease that came out soft. Force sets how high or deep each stroke goes; a smaller head gives a sharper line.</li>
+  <li><b>Crease</b> drag along a line to pinch the panel into a crisp <b>Ridge</b> or <b>Groove</b>: a swage line, a fender edge or a crease that came out soft. Force sets how high or deep each stroke goes; a smaller head gives a sharper line. <b>Draw</b>: <b>Freehand</b> follows your drag; <b>Straight</b> runs from where you press to where you let go, along the surface under the line, for a clean swage line.</li>
   <li><b>Move</b> take hold of the body and drag: the panel under the head follows the mouse, and the panel around it bends along smoothly (a soft move). It moves across the view, so turn the view to pull another way: from the side to pull a nose longer or a roof lower, from above to widen a fender. Head size sets how much of the panel comes along.</li>
   <li><b>Head size</b> how big an area each blow covers.</li>
   <li><b>Force (per blow)</b> how far each blow moves the panel. For Planish and Flatten it reads <b>Strength</b>: how much of the way each stroke goes.</li>
   <li><b>Pick up the hammer</b> starts working on the car.</li>
 </ul>
+<p>While you drag, the panel moves on screen as a quick likeness; the exact result follows when you let go. On a body that is already hollowed, the body is shown without Hollow while the hammer is in your hand, so each stroke takes a moment; Hollow is built again when you put it down.</p>
 <p>The blows go into a <b>Hammer</b> step, placed before Hollow. The hammer works on the outside, and the wall is rebuilt evenly behind it. With <b>Mirror</b> on, each blow lands on both sides. Undo takes blows back.</p>
 <p class="help-tip"><b>Tip:</b> tape over a mirror or a spoiler first with <b>Shape › Masking tape</b>: the hammer leaves anything taped as it is.</p>`,
   },

@@ -1164,6 +1164,41 @@ export class Viewport {
     this.render();
   }
 
+  /** Flatten or crease, while dragging: a quick likeness on the shown body (the step itself is exact). */
+  previewShape(kind: 'flatten' | 'ridge' | 'groove', at: Vec3, radius: number, amount: number) {
+    if (!this.geometry) return;
+    const pos = this.geometry.attributes.position;
+    const nor = this.geometry.attributes.normal;
+    const p = pos.array as Float32Array, n = nor.array as Float32Array;
+    const r2 = radius * radius;
+    // Facing and middle under the head.
+    const f = [0, 0, 0], m = [0, 0, 0];
+    let ws = 0;
+    for (let i = 0; i < p.length; i += 3) {
+      const d2 = (p[i] - at[0]) ** 2 + (p[i + 1] - at[1]) ** 2 + (p[i + 2] - at[2]) ** 2;
+      if (d2 >= r2) continue;
+      if (d2 < r2 * 0.25) for (let c = 0; c < 3; c++) f[c] += n[i + c];
+      const w = (1 - d2 / r2) ** 2;
+      for (let c = 0; c < 3; c++) m[c] += p[i + c] * w;
+      ws += w;
+    }
+    const fl = Math.hypot(f[0], f[1], f[2]);
+    if (!fl || !ws) return;
+    for (let c = 0; c < 3; c++) (f[c] /= fl), (m[c] /= ws);
+    for (let i = 0; i < p.length; i += 3) {
+      const d2 = (p[i] - at[0]) ** 2 + (p[i + 1] - at[1]) ** 2 + (p[i + 2] - at[2]) ** 2;
+      if (d2 >= r2) continue;
+      if (n[i] * f[0] + n[i + 1] * f[1] + n[i + 2] * f[2] < 0.3) continue;
+      const w = (1 - d2 / r2) ** 2;
+      // Flatten: towards the plane through the middle; crease: lifted (or sunk) with a tight fall-off.
+      const move = kind === 'flatten' ? -((p[i] - m[0]) * f[0] + (p[i + 1] - m[1]) * f[1] + (p[i + 2] - m[2]) * f[2]) * w * Math.min(1, amount) : w * w * w * amount * (kind === 'ridge' ? 1 : -1);
+      for (let c = 0; c < 3; c++) p[i + c] += f[c] * move;
+    }
+    pos.needsUpdate = true;
+    this.geometry.boundsTree?.refit();
+    this.render();
+  }
+
   previewBlow(at: Vec3, radius: number, depth: number) {
     if (!this.geometry) return;
     const pos = this.geometry.attributes.position;

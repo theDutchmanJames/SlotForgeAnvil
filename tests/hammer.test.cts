@@ -117,6 +117,15 @@ test('a soft move carries the panel under the head and bends the rest along', ()
   assert.throws(() => applyHammer(sheet(), { blows: [{ at: [0, 0, 0], radius: 5, depth: 0, kind: 'move' }] }), /damaged/, 'a move without its offset is refused');
 });
 
+test('a mirrored crease (its blows taking turns with the other side) is as clean as a single one', () => {
+  const line = Array.from({ length: 13 }, (_, i) => ({ at: [20, 8 + i * 2, 0] as [number, number, number], radius: 5, depth: 0.15, kind: 'ridge' as const }));
+  const other = line.map((b) => ({ ...b, at: [80, b.at[1], 0] as [number, number, number] }));
+  const one = applyHammer(sheet(16), { blows: line });
+  const both = applyHammer(sheet(16), { blows: line.flatMap((b, i) => [b, other[i]!]) });
+  // Along the ridge the height is the same, so no scallops come back.
+  for (const y of [16, 19, 21, 24]) assert.ok(Math.abs(zAt(both, 20, y) - zAt(one, 20, y)) < 1e-3, `at y ${y}`);
+});
+
 test('a broken blow is refused', () => {
   assert.throws(() => applyHammer(sheet(), { blows: [{ at: [0, 0, 0], radius: 0, depth: 1, kind: 'out' }] }), /damaged/);
 });

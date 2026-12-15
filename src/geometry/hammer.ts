@@ -252,11 +252,15 @@ export function applyHammer(mesh: Mesh, { blows = [], dollies = [] }: HammerOpti
       const c: Vec3 = [...blow.at] as Vec3;
       // The line it is struck along: from the crease blow before it to the
       // one after (a drag), so the pinch works only across the line.
-      const along = (j: number) => {
-        const o = blows[j];
-        return o && o.kind === blow.kind && Math.hypot(o.at[0] - c[0], o.at[1] - c[1], o.at[2] - c[2]) < r * 1.5 ? o.at : null;
+      // (A few blows either way: with Mirror on, the other side's blows sit between them.)
+      const along = (dir: number) => {
+        for (let j = bi + dir, k = 0; k < 4 && j >= 0 && j < blows.length; j += dir, k++) {
+          const o = blows[j];
+          if (o.kind === blow.kind && Math.hypot(o.at[0] - c[0], o.at[1] - c[1], o.at[2] - c[2]) < r * 1.5) return o.at;
+        }
+        return null;
       };
-      const a0 = along(bi - 1) ?? c, a1 = along(bi + 1) ?? c;
+      const a0 = along(-1) ?? c, a1 = along(1) ?? c;
       let t = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]];
       const tn = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
       t = t.map((x, k) => x - tn * n[k]);
