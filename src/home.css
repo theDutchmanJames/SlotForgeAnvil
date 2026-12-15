@@ -9,8 +9,7 @@ body.at-home .ws { display: none; }
 body.at-home .pb .end > :is([data-act='home'], [data-act='save'], [data-act='undo'], [data-act='redo'], [data-act='final'], [data-act='export']),
 body.at-home .pb .end > .vline:first-of-type,
 body.at-home .pb .who,
-body.at-home .pb .stages,
-body.at-home .pb .state { display: none; }
+body.at-home .pb .menus { display: none; }
 
 .home { --box: color-mix(in srgb, var(--ink) 6%, var(--panel));
   display: flex; flex-direction: column; gap: 32px; max-width: 1200px; box-sizing: border-box; margin: 0 auto; padding: 24px 24px 32px; }

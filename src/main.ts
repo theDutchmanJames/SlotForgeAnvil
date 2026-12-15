@@ -589,9 +589,8 @@ $('#app').innerHTML = `
 <header class="pb">
   <div class="brand" role="img" aria-label="SlotForge Anvil"><img class="brand-icon" src="${brandIcon}" width="42" height="42" alt=""><span class="brand-copy"><span class="brand-wordmark"><img class="wm-dark" src="${wordmarkDark}" width="408" height="87" alt=""><img class="wm-light" src="${wordmarkLight}" width="408" height="87" alt=""></span><small>${BRAND_SLOGAN}</small></span></div><span class="vline"></span>
   <div class="who"><input class="name" id="name" spellcheck="false" placeholder="Body name" disabled><span class="note" id="note">No model open</span></div>
-  <div class="stages" id="stages" aria-label="Your body, stage by stage"></div>
+  <nav class="menus" id="menus" aria-label="Menus"></nav>
   <div class="end">
-    <span class="state" id="state"></span>
     <button class="btn ghost sm" data-act="home" title="Back to Home: your bodies, and a new one. This body stays kept on this device">${icon('home')}Home</button>
     <span class="vline"></span>
     <button class="btn icon ghost" data-act="undo" title="Undo (Ctrl+Z)">${icon('undo')}</button>
@@ -612,7 +611,7 @@ $('#app').innerHTML = `
     </div>
   </div>
 </header>
-<nav class="tools" id="tools"></nav>
+<nav class="tools" id="tools"><div class="stages" id="stages" aria-label="Your body, stage by stage"></div><span class="vline"></span><div class="sub" id="sub"></div></nav>
 <div class="ws">
   <div class="view" id="view">
     <div class="float views" id="views"></div>
@@ -622,7 +621,7 @@ $('#app').innerHTML = `
     <div class="float selbar" id="selbar" hidden></div>
     <svg class="lasso" id="lasso"><polyline points=""/></svg>
     <div class="float sectionbar" id="sectionbar" hidden></div>
-    <div class="float busy-bar" id="busy" hidden role="progressbar" aria-label="Anvil is working"><div class="busy-text"><span id="busy-label">Working…</span><span id="busy-time"></span></div><div class="busy-track"><div class="busy-fill" id="busy-fill"></div></div></div>
+    <div class="float busy-bar" id="busy" hidden role="progressbar" aria-label="Anvil is working"><div class="busy-text"><span id="busy-label">Working…</span><span id="busy-time"></span></div><div class="busy-row"><div class="busy-track"><div class="busy-fill" id="busy-fill"></div></div><button class="btn sm ghost busy-stop" data-act="stop-work" title="Stop this work. The body goes back to how it was before it">Stop</button></div></div>
     <div class="float legend" id="legend" hidden></div>
     <div class="float fitbar" id="fitbar" hidden></div>
   </div>
@@ -672,7 +671,10 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
     worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
       const job = jobs.get(data.id);
       if (!job) return;
-      if (data.progress) return work.update(job.work, data.progress.done, data.progress.label || undefined);
+      if (data.progress) {
+        if (data.progress.label) lastWorkLabel = data.progress.label;
+        return work.update(job.work, data.progress.done, data.progress.label || undefined);
+      }
       jobs.delete(data.id);
       work.end(job.work);
       if (data.error) job.reject(Error(data.error));
@@ -693,13 +695,64 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
   });
 }
 
+// Stop: the work in the geometry worker ends at once (the worker is closed;
+// a new one starts with the next job). The change that started a build is
+// taken back, and the body shown stays the last one built.
+const STOPPED = 'Stopped.';
+// How to take back the change whose build is running (a change: undo it;
+// Undo: redo it; Redo: undo it), so Stop can put the body back as it was.
+let takeBackBuild: 'undo' | 'redo' | null = null;
+// What the worker last said it was doing ("Step 3 of 4: Hollow: …").
+let lastWorkLabel = '';
+function stopWork() {
+  if (!worker || !jobs.size) return;
+  const takeBack = ui.busy ? takeBackBuild : null;
+  // Stopped while a body opens, nothing built yet: the step it was on is
+  // switched off (undo switches it on again), so the rest of the body opens.
+  let off: Step | undefined;
+  if (ui.busy && !result && project) {
+    const on = project.steps.filter((x) => x.enabled);
+    const m = /^Step (\d+) of \d+/.exec(lastWorkLabel);
+    off = m ? on[Number(m[1]) - 1] : on.length === 1 ? on[0] : undefined;
+  }
+  buildToken++;
+  for (const job of jobs.values()) job.reject(Error(STOPPED)), work.end(job.work);
+  jobs.clear();
+  worker.terminate();
+  worker = null;
+  loaded = false;
+  setBusy(false);
+  takeBackBuild = null;
+  if (takeBack && project) {
+    const snap = takeBack === 'undo' ? history.undo(snapshot(project)) : history.redo(snapshot(project));
+    if (snap) {
+      project = restore(project, snap);
+      ui.editStep = null;
+      scheduleSave();
+    }
+  }
+  lastWorkLabel = '';
+  if (off) {
+    const step = off;
+    commit(() => (step.enabled = false));
+    toast(`Stopped. ${STEP_NAMES[step.type] ?? 'That step'} is switched off so the rest of the body opens; switch it on again in Steps, or Undo.`);
+    return;
+  }
+  toast(takeBack ? `Stopped. The body is back to how it was; ${takeBack === 'undo' ? 'Redo' : 'Undo'} brings the change back.` : 'Stopped.');
+  // The new worker has nothing yet: the body is built again from the model,
+  // as it was before the change (Stop again leaves the last body shown).
+  if (takeBack) rebuild();
+  else renderAll();
+}
+
 const partsSent = new Set<string>();
 // Export STL on Home: the body opens, and is exported once it is built.
 let exportWhenBuilt = false;
-async function rebuild() {
+async function rebuild(takeBack: 'undo' | 'redo' | null = null) {
   if (!project) return;
   editor.stopPreview();
   const token = ++buildToken;
+  takeBackBuild = takeBack;
   setBusy(true);
   try {
     if (!loaded) {
@@ -730,7 +783,7 @@ async function rebuild() {
   } catch (e) {
     if (token === buildToken) toast((e as Error).message, 'bad');
   } finally {
-    if (token === buildToken) setBusy(false);
+    if (token === buildToken) setBusy(false), (takeBackBuild = null);
     renderAll();
     if (token === buildToken) applyHeat();
   }
@@ -1045,7 +1098,7 @@ function commit(change: () => unknown, rebuildAfter = true) {
   history.push(snapshot(project!));
   change();
   scheduleSave();
-  if (rebuildAfter) rebuild();
+  if (rebuildAfter) rebuild('undo');
   else {
     renderAll();
     drawGhost();
@@ -1200,9 +1253,11 @@ function renderProgress() {
   else (v.classList.add('ok'), (v.innerHTML = `${icon('check')}Ready`));
 }
 
+// Saved or not: in the status bar, before the units.
 function renderState() {
-  const el = $('#state');
-  el.className = 'state';
+  const el = document.getElementById('state');
+  if (!el) return;
+  el.className = 'sb end state';
   if (!project) el.innerHTML = '';
   else if (ui.saved === 'saving') {
     el.classList.add('busy');
@@ -1211,11 +1266,14 @@ function renderState() {
   else el.innerHTML = `${icon('check')}Saved on this device`;
 }
 
+// Each menu's icon on the top bar.
+const MENU_ICON: Record<string, string> = { repair: 'wrench', scale: 'scale', shape: 'stretch', chassis: 'tyre', shell: 'shell', windows: 'window', posts: 'post', buck: 'buck' };
+// The menus on the top bar; the tools of the menu that is open on the row under it, after the stages.
 function renderTools() {
   const has = !!result;
-  $('#tools').innerHTML = `<div class="tabs">${MENUS.map(
-    (m, i) => `<button class="tab${ui.menu === m.id ? ' on' : ''}" data-act="menu" data-v="${m.id}"${has ? '' : ' disabled'} title="${m.name} (key ${i + 1})">${m.name}<kbd>${i + 1}</kbd></button>`,
-  ).join('')}</div><span class="vline"></span><div class="sub" id="sub"></div>`;
+  $('#menus').innerHTML = MENUS.map(
+    (m, i) => `<button class="tab${ui.menu === m.id ? ' on' : ''}" data-act="menu" data-v="${m.id}"${has ? '' : ' disabled'} title="${m.name} (key ${i + 1})">${icon(MENU_ICON[m.id] ?? 'more')}${m.name}<kbd>${i + 1}</kbd></button>`,
+  ).join('');
   renderSub();
 }
 
@@ -5528,8 +5586,10 @@ function renderStatus() {
     ${chassisStatus()}
     ${wallStatus()}
     ${alert}
-    <span class="sb end units" role="group" aria-label="Units">${(['mm', 'in'] as const).map((x) => `<button data-act="units" data-v="${x}" class="${u === x ? 'on' : ''}" aria-pressed="${u === x}">${x}</button>`).join('')}</span>
+    <span class="sb end state" id="state"></span>
+    <span class="sb units" role="group" aria-label="Units">${(['mm', 'in'] as const).map((x) => `<button data-act="units" data-v="${x}" class="${u === x ? 'on' : ''}" aria-pressed="${u === x}">${x}</button>`).join('')}</span>
     <span class="sb ver">Anvil ${__ANVIL_VERSION__}</span>${footBrand}`;
+  renderState();
   renderSelBar();
   renderProgress();
 }
@@ -5854,6 +5914,7 @@ const help = createHelp({
 const helpHere = () => (result ? topicOfTool(secPanel) : '') || 'first-body';
 
 const actions: Record<string, Action> = {
+  'stop-work': () => stopWork(),
   help() {
     help.open(help.drawerOpen ? '' : 'home', result ? topicOfTool(secPanel) : '');
   },
@@ -5919,7 +5980,7 @@ const actions: Record<string, Action> = {
     project = restore(project!, snap);
     ui.editStep = null;
     scheduleSave();
-    rebuild();
+    rebuild('redo');
   },
   redo() {
     const snap = history.redo(snapshot(project!));
@@ -5927,7 +5988,7 @@ const actions: Record<string, Action> = {
     project = restore(project!, snap);
     ui.editStep = null;
     scheduleSave();
-    rebuild();
+    rebuild('undo');
   },
   menu(v: string) {
     ui.menu = v;
@@ -7862,6 +7923,7 @@ document.addEventListener('keydown', (e) => {
 // ------------------------------------------------------------ messages
 
 function toast(text: string, kind = '') {
+  if (kind === 'bad' && text === STOPPED) return;
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = text;
