@@ -5284,6 +5284,52 @@ function peelTape(points: TapeSpot[]) {
 const tapeBrush = () => ['tape', 'peel'].includes(tapeOptions().mode);
 
 // The faces the tape touches on the body as it is now, to show in the colour of tape.
+// Round an edge: the edges sharper than the angle set, in orange, so you see
+// which edges a stroke will round before you brush.
+let roundPv: { key: string; segs: Float32Array } | null = null;
+let roundShown = false;
+function roundEdgesPreview() {
+  const o = roundOptions();
+  const key = `${buildToken},${o.angle}`;
+  if (roundPv?.key !== key) {
+    const P = result!.positions, T = result!.indices, tw = result!.twins, F = T.length / 3;
+    const n = new Float32Array(F * 3);
+    for (let f = 0; f < F; f++) {
+      const a = T[f * 3]! * 3, b = T[f * 3 + 1]! * 3, c = T[f * 3 + 2]! * 3;
+      const ux = P[b]! - P[a]!, uy = P[b + 1]! - P[a + 1]!, uz = P[b + 2]! - P[a + 2]!, vx = P[c]! - P[a]!, vy = P[c + 1]! - P[a + 1]!, vz = P[c + 2]! - P[a + 2]!;
+      const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.hypot(x, y, z) || 1;
+      n[f * 3] = x / l;
+      n[f * 3 + 1] = y / l;
+      n[f * 3 + 2] = z / l;
+    }
+    const cosMax = Math.cos((o.angle * Math.PI) / 180), segs: number[] = [];
+    for (let e = 0; e < tw.length; e++) {
+      const t = tw[e]!;
+      if (t < e) continue; // open edges stay where they are, so they are not shown
+      const f = Math.floor(e / 3), g = Math.floor(t / 3);
+      if (n[f * 3]! * n[g * 3]! + n[f * 3 + 1]! * n[g * 3 + 1]! + n[f * 3 + 2]! * n[g * 3 + 2]! > cosMax) continue;
+      const a = T[e]!, b = T[f * 3 + ((e % 3) + 1) % 3]!;
+      segs.push(P[a * 3]!, P[a * 3 + 1]!, P[a * 3 + 2]!, P[b * 3]!, P[b * 3 + 1]!, P[b * 3 + 2]!);
+    }
+    roundPv = { key, segs: Float32Array.from(segs) };
+  }
+  return roundPv.segs;
+}
+// The sharp edges under the brush, as orange lines: the ones a stroke there rounds.
+function roundEdgesAt(hit: PickHit | null) {
+  if (!hit || !result) {
+    if (roundShown) viewport.markEdges(null);
+    roundShown = false;
+    return;
+  }
+  const all = roundEdgesPreview(), r = roundOptions().radius, p = hit.point, near: number[] = [];
+  for (let i = 0; i < all.length; i += 6) {
+    const da = Math.hypot(all[i]! - p.x, all[i + 1]! - p.y, all[i + 2]! - p.z), db = Math.hypot(all[i + 3]! - p.x, all[i + 4]! - p.y, all[i + 5]! - p.z);
+    if (da <= r || db <= r) for (let k = 0; k < 6; k++) near.push(all[i + k]!);
+  }
+  viewport.markEdges(near.length ? Float32Array.from(near) : null);
+  roundShown = true;
+}
 function tapePreview() {
   const spots = tapeStep()?.params.spots ?? [];
   if (!spots.length) return null;
@@ -5831,7 +5877,7 @@ function panelRound(editing?: Step<RoundParams>) {
       ${brushing ? '<div class="note">Drag along the edge: each stroke rounds it. Undo takes a stroke back.</div>' : ''}`, { open: true })}
     ${S('round', 'The round', `${fmtLen(o.size, u, 2)}, edges over ${o.angle}°`, `${slider('round-size', 'Size of the round', 0.1, 3, 0.05, o.size, fmtLen(o.size, u, 2))}
       ${slider('round-angle', 'Edges sharper than', 10, 120, 1, o.angle, `${o.angle}°`)}
-      <div class="hint">Only edges sharper than this under the brush are rounded, so you can brush generously along an edge. Open edges (the rim of an opening in a single skin) stay where they are.</div>`)}
+      <div class="hint">With the brush in hand, the edges under it that are sharper than this show as orange lines: only those are rounded, so you can brush generously along an edge. Open edges (the rim of an opening in a single skin) stay where they are.</div>`)}
     ${sizeNotes('round', { strokes: [], size: o.size })}
     ${about(`<div class="hint">The body is made finer along the edge, then the edge is softened over the size set: on a square edge it comes out as a true round of that size.${project!.mirror ? ' With Mirror on, the other side is rounded too.' : ''}</div>`)}`;
 }
@@ -6550,6 +6596,11 @@ function applyGuide() {
     if (!windowsShown) viewport.curves(null);
   }
   if (!pv && result && lineCutOpen()) pv = lineCutPreview();
+  // Round an edge: the sharp edges under the brush show while brushing (see roundEdgesAt).
+  if (roundShown && !(ui.panel === 'round' && ui.pointer === 'round')) {
+    viewport.markEdges(null);
+    roundShown = false;
+  }
   // Masking tape: the taped faces, in the colour of tape.
   if (!pv && result && (ui.panel === 'tape' || editing?.type === 'tape')) pv = tapePreview();
   if (pv?.faces) {
@@ -6919,6 +6970,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (ui.pointer === 'round') {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, roundOptions().radius);
+    roundEdgesAt(hit);
     if (drag) roundAt(e, hit);
   }
   if (ui.pointer === 'tape' && tapeBrush()) {
@@ -6934,7 +6986,10 @@ canvas.addEventListener('pointermove', (e) => {
     $('#lasso polyline').setAttribute('points', drag.points.map(([x, y]) => `${x - r.left},${y - r.top}`).join(' '));
   }
 });
-canvas.addEventListener('pointerleave', () => (viewport.brushRing as (hit: null) => void)(null));
+canvas.addEventListener('pointerleave', () => {
+  (viewport.brushRing as (hit: null) => void)(null);
+  if (roundShown) roundEdgesAt(null);
+});
 canvas.addEventListener('pointerup', (e) => {
   if (!drag) return;
   const d = drag;
@@ -8834,6 +8889,7 @@ document.addEventListener('input', (e) => {
     const k = f.slice(6) as 'radius' | 'size' | 'angle';
     ui.round[k] = k === 'angle' ? Math.round(v) : v;
     $(`#${f}-val`).textContent = k === 'angle' ? `${Math.round(v)}°` : fmtLen(v, project!.units, k === 'size' ? 2 : 1);
+    if (k === 'angle') applyGuide();
   } else if (f.startsWith('stamp-') && f !== 'stamp-pair' && ui.stamp) {
     const k = f.slice(6) as 'size' | 'height' | 'count' | 'rows' | 'gap' | 'depth' | 'angle';
     const whole = k === 'count' || k === 'rows';

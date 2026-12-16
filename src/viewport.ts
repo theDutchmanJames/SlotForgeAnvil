@@ -401,6 +401,30 @@ export class Viewport {
     this.scene.add(this.outlineLines);
   }
 
+  // Edges to point out (Round an edge: the sharp ones), as lines on the body:
+  // pairs of corners, x y z x y z. Hidden behind the body where it is in front.
+  private markedEdges: THREE.LineSegments | null = null;
+  markEdges(segs: Float32Array | null, color = 0xf59e0b) {
+    if (this.markedEdges) {
+      this.scene.remove(this.markedEdges);
+      this.markedEdges.geometry.dispose();
+      (this.markedEdges.material as THREE.Material).dispose();
+      this.markedEdges = null;
+    }
+    if (!segs?.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+    const mat = new THREE.LineBasicMaterial({ color, polygonOffset: true });
+    // Drawn a hair in front of the surface, so lines on it are not hidden by it.
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  gl_Position.z -= 0.0005 * gl_Position.w;');
+    };
+    this.markedEdges = new THREE.LineSegments(geo, mat);
+    this.markedEdges.renderOrder = 12;
+    this.markedEdges.raycast = () => {};
+    this.scene.add(this.markedEdges);
+  }
+
   // The theme changed: the 3D view takes the canvas colour its box shows.
   retheme() {
     const c = getComputedStyle(this.host).backgroundColor;

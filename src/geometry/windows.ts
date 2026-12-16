@@ -477,8 +477,10 @@ function sinkAll(m: Mesh, list: SinkItem[]): { mesh: Mesh; missed: string[] } {
     return { at: mid, normal: c.d.map((x) => -x) as Vec3, up, polys, mode: 'cut', depth, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}` };
   });
   const out = applyText(m, { texts, grain: 1.5 });
-  // applyText says "Text n is not on the body": name the window instead.
-  const missed = out.info.warnings.map((w) => texts[Number(/Text (\d+)/.exec(w)?.[1]) - 1]?.name ?? 'A window');
+  // applyText says "Text n is not on the body": name the window instead. (Its
+  // other warnings, on the wall left behind, are not misses: the rebate's
+  // wall is checked here, against the wall asked for.)
+  const missed = out.info.warnings.filter((w) => w.includes('is not on the body')).map((w) => texts[Number(/Text (\d+)/.exec(w)?.[1]) - 1]?.name ?? 'A window');
   return { mesh: { positions: out.positions, indices: out.indices }, missed };
 }
 

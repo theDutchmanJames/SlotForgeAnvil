@@ -296,7 +296,7 @@ export default [
 <h4>Brush</h4>
 <ul class="help-list">
   <li><b>Brush the edge</b> then drag along it. Each stroke is added to the step; Undo takes a stroke back. With Mirror on, the other side is rounded too.</li>
-  <li><b>Brush size</b> how wide the brush is. Brush generously: only sharp edges under it are rounded.</li>
+  <li><b>Brush size</b> how wide the brush is. Brush generously: only sharp edges under it are rounded. With the brush in hand, the edges under it that will be rounded show as orange lines.</li>
 </ul>
 <h4>The round</h4>
 <ul class="help-list">

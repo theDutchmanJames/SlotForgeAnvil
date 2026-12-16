@@ -9,7 +9,7 @@ import { rayCaster } from './rays.ts';
 import type { Mesh, Vec2, Vec3 } from './types.ts';
 
 /** Says whether the edge a–b is split; n is the facing of a triangle on it. */
-export type SplitTest = (a: Vec3, b: Vec3, n: Vec3) => boolean;
+export type SplitTest = (a: Vec3, b: Vec3, n: Vec3, ia: number, ib: number) => boolean;
 /** Per corner: how far below the surface round it (0: not a groove), and that surface's normal. */
 export interface Grooves {
   depth: Float32Array;
@@ -93,7 +93,7 @@ export function refine(mesh: Mesh, split: SplitTest, rounds = 12): Mesh {
         const a = tri[i + k], b = tri[i + ((k + 1) % 3)];
         const kk = key(a, b);
         if ((mid.get(kk) as number) >= 0) continue; // not there yet: undefined >= 0 is false
-        if (split(P(a), P(b), n)) {
+        if (split(P(a), P(b), n, a, b)) {
           mid.set(kk, pos.length / 3);
           const pa = P(a), pb = P(b);
           pos.push((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2);
@@ -122,6 +122,65 @@ export function refine(mesh: Mesh, split: SplitTest, rounds = 12): Mesh {
     tri = out;
   }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(tri) };
+}
+
+// refine, but only on the triangles that reach into the box lo..hi: on a big
+// model this is far quicker than going over every triangle each round. The
+// edges where those triangles meet the rest are never split, so the two
+// stay joined; the rest of the model keeps its corners and triangles.
+// keep (optional) narrows the triangles in the box further, given their corners.
+export function refineNear(mesh: Mesh, lo: ArrayLike<number>, hi: ArrayLike<number>, split: SplitTest, rounds = 12, keep?: (a: Vec3, b: Vec3, c: Vec3) => boolean): Mesh {
+  const P = mesh.positions, T = mesh.indices, F = T.length / 3;
+  const inBox = new Uint8Array(F);
+  let count = 0;
+  const corner = (v: number): Vec3 => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+  for (let f = 0; f < F; f++) {
+    let ok = true;
+    for (let c = 0; c < 3 && ok; c++) {
+      const x0 = P[T[f * 3] * 3 + c], x1 = P[T[f * 3 + 1] * 3 + c], x2 = P[T[f * 3 + 2] * 3 + c];
+      if (Math.max(x0, x1, x2) < lo[c] || Math.min(x0, x1, x2) > hi[c]) ok = false;
+    }
+    if (ok && keep) ok = keep(corner(T[f * 3]), corner(T[f * 3 + 1]), corner(T[f * 3 + 2]));
+    if (ok) (inBox[f] = 1), count++;
+  }
+  if (!count) return mesh;
+  // The part in the box, its corners numbered afresh.
+  const local = new Map<number, number>(), back: number[] = [], sub: number[] = [];
+  for (let f = 0; f < F; f++)
+    if (inBox[f])
+      for (let k = 0; k < 3; k++) {
+        const v = T[f * 3 + k];
+        let l = local.get(v);
+        if (l === undefined) local.set(v, (l = back.length)), back.push(v);
+        sub.push(l);
+      }
+  // Its edges that a triangle outside the box also has: left whole.
+  const V0 = back.length, key = (a: number, b: number) => (a < b ? a * V0 + b : b * V0 + a);
+  const outer = new Set<number>(), seen = new Set<number>();
+  for (let f = 0; f < F; f++)
+    if (!inBox[f])
+      for (let k = 0; k < 3; k++) {
+        const a = local.get(T[f * 3 + k]), b = local.get(T[f * 3 + ((k + 1) % 3)]);
+        if (a !== undefined && b !== undefined) seen.add(key(a, b));
+      }
+  for (let i = 0; i < sub.length; i += 3) for (let k = 0; k < 3; k++) {
+    const kk = key(sub[i + k], sub[i + ((k + 1) % 3)]);
+    if (seen.has(kk)) outer.add(kk);
+  }
+  const pos = new Float32Array(V0 * 3);
+  back.forEach((v, l) => pos.set(P.subarray(v * 3, v * 3 + 3), l * 3));
+  const r = refine({ positions: pos, indices: Uint32Array.from(sub) }, (a, b, n, ia, ib) => !(ia < V0 && ib < V0 && outer.has(key(ia, ib))) && split(a, b, n, ia, ib), rounds);
+  // Put back: the old corners as they were, the new ones after them.
+  const V = P.length / 3, added = r.positions.length / 3 - V0;
+  const positions = new Float32Array((V + added) * 3);
+  positions.set(P);
+  positions.set(r.positions.subarray(V0 * 3), V * 3);
+  const glob = (l: number) => (l < V0 ? back[l] : V + l - V0);
+  const indices = new Uint32Array((F - count) * 3 + r.indices.length);
+  let n = 0;
+  for (let f = 0; f < F; f++) if (!inBox[f]) indices.set(T.subarray(f * 3, f * 3 + 3), (n++) * 3);
+  for (let i = 0; i < r.indices.length; i++) indices[n * 3 + i] = glob(r.indices[i]);
+  return { positions, indices };
 }
 
 // ------------------------------------------------------------ panel lines
