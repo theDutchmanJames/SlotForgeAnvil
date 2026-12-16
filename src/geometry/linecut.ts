@@ -183,11 +183,11 @@ function alongCut(p: LineCutParams) {
 // outer and an inner loop run side by side along the same stretch of the cut
 // (along: where on the cut a point lies), and a strip joins them. A loop with
 // no partner is capped flat where the body was solid, else left open.
-export function closeCutEdge(m: Mesh, f: Field, along: (q: ArrayLike<number>) => number, solid: (p: number[]) => boolean): { mesh: Mesh; rims: number; caps: number; open: number } {
+export function closeCutEdge(m: Mesh, f: Field, along: (q: ArrayLike<number>) => number, solid: (p: number[]) => boolean, tol = 1e-3): { mesh: Mesh; rims: number; caps: number; open: number } {
   const P = m.positions;
   const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
   const { twins } = pairEdges(m.indices, P.length / 3, P);
-  const loops = boundaryLoops(m.indices, twins).filter((l) => l.filter((v) => Math.abs(f(pt(v))) < 1e-3).length >= l.length * 0.8);
+  const loops = boundaryLoops(m.indices, twins).filter((l) => l.filter((v) => Math.abs(f(pt(v))) < tol).length >= l.length * 0.8);
   if (!loops.length) return { mesh: m, rims: 0, caps: 0, open: 0 };
   // Each loop's stretch of the cut, in bins.
   const ts = loops.map((l) => l.map((v) => along(pt(v))));

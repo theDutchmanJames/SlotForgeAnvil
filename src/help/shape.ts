@@ -235,6 +235,29 @@ export default [
 <p class="help-tip"><b>Tip:</b> for a vent through a hollow body, cut a box a little deeper than the wall. For a bonnet scoop, add a wedge pointing forwards and cut a smaller box into its mouth.</p>`,
   },
   {
+    id: 'tube',
+    tool: 'tube',
+    title: 'Tube along a line',
+    note: 'Draw a line and a round tube follows it: a roll bar or cage, an exhaust, an aerial. Or cut it away for a channel along the line.',
+    words: 'tube pipe rod roll bar cage hoop exhaust tailpipe aerial antenna wire channel groove sweep line',
+    related: ['addshape', 'linecut', 'addpart'],
+    body: `<p>A round tube swept along a line you draw, like bending a length of rod or wire to shape.</p>
+<h4>The line</h4>
+<ul class="help-list">
+  <li><b>Draw it from</b> Side, Top or Front: the view turns to it. <b>Draw the line</b> then click along it; <b>Finish</b> (or Enter) when it is done, Backspace takes the last point back.</li>
+  <li><b>A smooth curve through the points</b> bends the tube round through them; off, it goes straight from point to point with sharp corners.</li>
+  <li><b>Added</b> makes the tube part of the body; <b>Cut away</b> cuts a channel or a hole along it.</li>
+</ul>
+<h4>The tube</h4>
+<ul class="help-list">
+  <li><b>Diameter</b> how thick it is.</li>
+  <li>Where it lies into the view: <b>Along</b> the car when drawn from the front (where a roll bar's hoop stands), <b>Across</b> from the side (out to the sill for an exhaust), <b>Up</b> from the top.</li>
+  <li><b>Round ends</b> or flat ones; <b>Both sides</b> mirrors it across the centre line.</li>
+</ul>
+<p>The tube shows see-through while you set it: green added, red cut. It is joined to or cut from the body as <b>Add or cut a shape</b> does: cleanly on a closed body, as its own piece (or a walled cut) on an open one.</p>
+<p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, starting and ending a little inside the body so it meets it, then set Along to just behind the seats.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',

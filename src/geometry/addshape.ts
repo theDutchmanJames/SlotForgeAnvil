@@ -9,6 +9,7 @@
 // Car frame: X along (front low), Y across (centre line 0), Z up.
 import { clip } from './arches.ts';
 import { closeCutEdge, dropCrumbs, solidAt } from './linecut.ts';
+import { nearestPoint } from './rays.ts';
 import { fromSolid, toSolid } from './shellwall.ts';
 import { keepTaped } from './tape.ts';
 import { fillLoop } from './fill.ts';
@@ -36,6 +37,7 @@ export interface ShapeInfo {
   open?: number;
   /** Sides (and a floor) were made for the hole from the shape. */
   pocket?: boolean;
+  warnings?: string[];
 }
 
 export function checkShape(p: ShapeParams): void {
@@ -185,6 +187,20 @@ function fillPinholes(m: Mesh, f: Field): { mesh: Mesh; filled: number } {
   return { mesh: { positions: pos.length > P.length ? Float32Array.from(pos) : P, indices: idx }, filled: small.length };
 }
 
+// Whether a piece meets the body: the body's surface comes within it (the
+// nearest point of the body to one of its corners lies inside it), or it
+// comes within 0.1 mm of the body.
+function touches(body: Mesh, piece: Mesh, f: Field): boolean {
+  const near = nearestPoint(body.positions, body.indices);
+  const P = piece.positions, n = P.length / 3;
+  const step = Math.max(1, Math.floor(n / 400));
+  for (let i = 0; i < n; i += step) {
+    const hit = near([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+    if (hit && (hit.d < 0.1 || f(hit.at) > -0.05)) return true;
+  }
+  return false;
+}
+
 const partCount = (m: Mesh) => partsOf(m.indices.length / 3, pairEdges(m.indices, m.positions.length / 3, m.positions).twins).sizes.length;
 
 // Where round the shape a point lies (its angle round the shape's up axis),
@@ -201,7 +217,15 @@ function aroundShape(p: ShapeParams) {
 
 export function applyShape(mesh: Mesh, params: ShapeParams, { tape }: { tape?: Tape } = {}): Mesh & { info: ShapeInfo } {
   checkShape(params);
-  const pieces = shapeMeshes(params);
+  return applyPieces(mesh, shapeMeshes(params), shapeField(params), aroundShape(params), params.mode, tape, 'The shape');
+}
+
+/**
+ * Join closed pieces to the body or cut them out of it (shared by the shapes
+ * and the tubes). f: > 0 inside the pieces; around: where along their outline
+ * a point lies (to pair the outer and inner edges of one opening).
+ */
+export function applyPieces(mesh: Mesh, pieces: Mesh[], f: Field, around: (q: ArrayLike<number>) => number, mode: 'add' | 'cut', tape: Tape | undefined, what: string, tol = 1e-3): Mesh & { info: ShapeInfo } {
   // A closed solid body: joined or cut cleanly.
   let body = null as ReturnType<typeof toSolid> | null;
   if (!tape?.length)
@@ -217,7 +241,7 @@ export function applyShape(mesh: Mesh, params: ShapeParams, { tape }: { tape?: T
       for (const piece of pieces) {
         const s = toSolid(piece);
         made.push(s);
-        out = params.mode === 'add' ? out.add(s) : out.subtract(s);
+        out = mode === 'add' ? out.add(s) : out.subtract(s);
         made.push(out);
       }
       const m = fromSolid(out);
@@ -225,14 +249,16 @@ export function applyShape(mesh: Mesh, params: ShapeParams, { tape }: { tape?: T
       // The library goes over the whole body: where the body touches itself
       // (thin spots far from the shape) it can come apart into loose bits.
       // Then the shape is made where it is only, as on an open body.
-      if (partCount(m) <= partCount(mesh) + (params.mode === 'add' ? pieces.length : 0)) return { ...m, info: { how: 'solid', pieces: pieces.length } };
+      if (partCount(m) <= partCount(mesh) + (mode === 'add' ? pieces.length : 0)) return { ...m, info: { how: 'solid', pieces: pieces.length } };
     } finally {
       for (const s of new Set(made)) s.delete();
     }
   }
-  if (params.mode === 'add') {
+  if (mode === 'add') {
     const m = joinMeshes([mesh, ...pieces]);
-    return { positions: m.positions, indices: m.indices, info: { how: 'piece', pieces: pieces.length } };
+    const loose = pieces.filter((pc) => !touches(mesh, pc, f)).length;
+    const warnings = loose ? [`${what} does not reach the body${pieces.length > 1 ? ` on ${loose === pieces.length ? 'either side' : 'one side'}` : ''}: it would print loose. Move it onto the body.`] : undefined;
+    return { positions: m.positions, indices: m.indices, info: { how: 'piece', pieces: pieces.length, ...(warnings ? { warnings } : {}) } };
   }
   // Not a closed solid (or the library would break it up): the shape is cut
   // where it is only. The body's surface inside the shape goes, and the part
@@ -240,9 +266,8 @@ export function applyShape(mesh: Mesh, params: ShapeParams, { tape }: { tape?: T
   // floor of the hole: a pocket where it stops in the wall, a clean hole with
   // walls where it goes through. On a single skin there is no material, so
   // the hole is left open.
-  const f = shapeField(params);
   const r = clip(mesh, keepTaped(f, tape), true);
-  if (!r.removed) throw Error('The shape does not reach the body. Move it onto the body.');
+  if (!r.removed) throw Error(`${what} does not reach the body. Move it onto the body.`);
   const solid = solidAt(mesh);
   const inMaterial: Field = (q) => (solid([q[0], q[1], q[2]]) ? -1 : 1);
   const walls: Mesh[] = [];
@@ -255,7 +280,7 @@ export function applyShape(mesh: Mesh, params: ShapeParams, { tape }: { tape?: T
     walls.push({ positions: w.positions, indices: idx });
   }
   const joined = joinMeshes([{ positions: r.positions, indices: r.indices }, ...walls]);
-  const closed = closeCutEdge(joined, f, aroundShape(params), () => false);
+  const closed = closeCutEdge(joined, f, around, () => false, tol);
   const tidy = dropCrumbs(closed.mesh, f);
   // Pinholes left along the seam (a triangle or two the material test
   // missed): filled.

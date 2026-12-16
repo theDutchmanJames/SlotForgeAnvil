@@ -143,6 +143,8 @@ import { VIEW_AXES, checkLineCut, lineField } from './geometry/linecut.ts';
 import type { LineCutParams, LineView } from './geometry/linecut.ts';
 import { checkShape, shapeMeshes } from './geometry/addshape.ts';
 import type { ShapeKind, ShapeParams } from './geometry/addshape.ts';
+import { checkTube, tubeMeshes } from './geometry/tube.ts';
+import type { TubeParams } from './geometry/tube.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -501,6 +503,7 @@ interface Ui {
   chop?: ChopParams & { editingId: string | null };
   linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
+  tube?: TubeParams & { editingId: string | null; drawing: boolean };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -782,7 +785,8 @@ const chopOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.i
 // that goes shows in red on the body as it was before the cut.
 const lineCutOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'linecut' : ui.panel === 'linecut');
 const shapeOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'addshape' : ui.panel === 'addshape');
-const chopLeftOut = () => ((chopOpen() || lineCutOpen() || shapeOpen()) && ui.editStep ? ui.editStep : '');
+const tubeOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'tube' : ui.panel === 'tube');
+const chopLeftOut = () => ((chopOpen() || lineCutOpen() || shapeOpen() || tubeOpen()) && ui.editStep ? ui.editStep : '');
 const quickKey = () => `${shapingQuick()}:${chopLeftOut()}`;
 // The body as last built: with or without Hollow. When that should change, build again.
 let builtQuick = false,
@@ -1196,7 +1200,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['tube', 'tube', 'Tube along a line', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1226,7 +1230,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1545,6 +1549,7 @@ function renderPanel() {
     chop: panelChop,
     linecut: panelLineCut,
     addshape: panelShape,
+    tube: panelTube,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -2036,8 +2041,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5716,6 +5721,7 @@ function panelShape(editing?: Step<ShapeParams>) {
   const t = o.turn ?? [0, 0, 0];
   const what = o.kind === 'wedge' ? 'wedge' : o.kind === 'round' ? 'round' : 'box';
   return `${head(editing ? 'Change the shape' : 'Add or cut a shape', 'Put a box, a round or a wedge on the body, and add it (an air dam, a splitter, a block to build on) or cut it away (a vent, a duct, a hole).')}
+    ${madeWarnings('addshape', editing)}
     ${S('kind', 'The shape', `${what[0]!.toUpperCase()}${what.slice(1)}, ${o.mode === 'add' ? 'added' : 'cut'}`, `<div class="f">Shape${seg('shape-kind', SHAPE_KINDS, o.kind)}</div>
       <div class="f">It is${seg('shape-mode', [['add', 'Added'], ['cut', 'Cut away']], o.mode)}</div>
       ${o.kind === 'wedge' ? '<div class="hint">The wedge is low at its front and full height at its rear; turn it to point it another way.</div>' : ''}
@@ -5755,6 +5761,118 @@ function shapeApply() {
 }
 // A new shape goes before what is fitted to the body last.
 const SHAPE_BEFORE = new Set(['posts', 'mounts', 'interior']);
+
+// ------------------------------------------------------------ tube along a line
+
+const TUBE_DEPTH: Record<LineView, string> = { side: 'Across', top: 'Up', front: 'Along' };
+function tubeMiddle(view: LineView) {
+  const b = result!.stats.bounds, id = VIEW_AXES[view][2];
+  return round((b.min[id]! + b.max[id]!) / 2, 2);
+}
+function tubeOptions(editing?: Step<TubeParams>) {
+  if (editing && ui.tube?.editingId !== editing.id) ui.tube = { ...editing.params, points: editing.params.points.map((p) => [...p]), editingId: editing.id, drawing: false };
+  else if (!editing && (!ui.tube || ui.tube.editingId)) {
+    const keep = ui.tube;
+    const view = keep?.view ?? 'front';
+    ui.tube = { view, points: [], depth: keep && keep.view === view ? keep.depth : tubeMiddle(view), diameter: keep?.diameter ?? round(Math.max(0.6, result!.stats.bounds.size[0]! * 0.02), 1), mode: keep?.mode ?? 'add', smooth: keep?.smooth ?? true, round: keep?.round ?? true, pair: keep?.pair ?? false, editingId: null, drawing: false };
+  }
+  return ui.tube!;
+}
+function tubeParams(): TubeParams {
+  const o = ui.tube!;
+  return { view: o.view, points: o.points.map((p) => p.map((x) => round(x, 3))), depth: round(o.depth, 3), diameter: round(o.diameter, 3), mode: o.mode, smooth: !!o.smooth, round: !!o.round, pair: !!o.pair };
+}
+const tubeReady = () => !!ui.tube && !ui.tube.drawing && ui.tube.points.length >= 2;
+// While drawing: the line, at the depth set. Drawn: the tube, see-through.
+function tubeCurves(): CurveItem[] | null {
+  const o = ui.tube;
+  if (!o || !result || !tubeOpen() || !o.drawing || !o.points.length) return null;
+  const [ia, ib, id] = VIEW_AXES[o.view];
+  const p3 = (q: number[]) => {
+    const v = [0, 0, 0];
+    v[ia] = q[0]!;
+    v[ib] = q[1]!;
+    v[id] = o.depth;
+    return v as Vec3;
+  };
+  return [{ points: o.points.map(p3), closed: false, color: o.mode === 'add' ? 0x3ddc84 : 0xe5484d, active: true, handles: o.points.map(p3), first: true }];
+}
+function tubePreview() {
+  if (!result || !tubeOpen() || !tubeReady()) return viewport.showPieces(null);
+  const p = tubeParams();
+  try {
+    checkTube(p);
+  } catch {
+    return viewport.showPieces(null);
+  }
+  const color = p.mode === 'add' ? 0x3ddc84 : 0xe5484d;
+  viewport.showPieces(tubeMeshes(p).map((m) => ({ positions: m.positions, indices: Array.from(m.indices), color, opacity: 0.5 })));
+}
+function panelTube(editing?: Step<TubeParams>) {
+  const o = tubeOptions(editing),
+    b = result!.stats.bounds,
+    u = project!.units,
+    n = o.points.length,
+    id = VIEW_AXES[o.view][2];
+  queueMicrotask(tubePreview);
+  const seg = (act: string, list: [string, string][], on: string) => `<span class="seg">${list.map(([v, label]) => `<button data-act="${act}" data-v="${v}" class="${on === v ? 'on' : ''}">${label}</button>`).join('')}</span>`;
+  const slider = (field: string, label: string, min: number, max: number, step: number, v: number) =>
+    `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${round(min, 2)}" max="${round(max, 2)}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${fmtLen(v, u, 1)}</span></div></div>`;
+  const draw = o.drawing
+    ? `<div class="note">Click along the line in the view: ${n} point${n === 1 ? '' : 's'} so far. Enter or Finish when it is done; Backspace takes the last point back.</div>
+       <div class="row"><button class="btn primary sm" data-act="tube-finish"${n >= 2 ? '' : ' disabled'}>Finish</button><button class="btn sm ghost" data-act="tube-undo"${n ? '' : ' disabled'}>Take back a point</button><button class="btn sm ghost" data-act="tube-cancel">Cancel</button></div>`
+    : `<div class="row"><button class="btn sm${n ? ' ghost' : ' primary'}" data-act="tube-draw">${icon('tube')}${n ? 'Draw it again' : 'Draw the line'}</button></div>`;
+  return `${head(editing ? 'Change the tube' : 'Tube along a line', 'Draw a line and a round tube follows it: a roll bar or cage, an exhaust, an aerial. Or cut it away for a channel along the line.')}
+    ${madeWarnings('tube', editing)}
+    ${S('line', 'The line', n ? `${n} points from the ${o.view}` : 'not drawn yet', `<div class="f">Draw it from${seg('tube-view', LINE_VIEWS, o.view)}</div>
+      <div class="f">It is${seg('tube-mode', [['add', 'Added'], ['cut', 'Cut away']], o.mode)}</div>
+      ${draw}
+      <label class="chk"><input type="checkbox" data-field="tube-smooth" ${o.smooth ? 'checked' : ''}>A smooth curve through the points</label>`, { open: true })}
+    ${S('tube', 'The tube', `${fmtLen(o.diameter, u, 1)} across${o.pair ? ', both sides' : ''}`, `${slider('tube-diameter', 'Diameter', 0.2, 10, 0.1, o.diameter)}
+      ${slider('tube-depth', `${TUBE_DEPTH[o.view]} (where it lies into the view)`, b.min[id]! - 5, b.max[id]! + 5, 0.1, o.depth)}
+      <label class="chk"><input type="checkbox" data-field="tube-round" ${o.round ? 'checked' : ''}>Round ends</label>
+      <label class="chk"><input type="checkbox" data-field="tube-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`, { open: tubeReady() })}
+    <div class="row"><button class="btn primary sm" data-act="tube-apply"${tubeReady() ? '' : ' disabled'}>${icon('tube')}${editing ? 'Update tube' : o.mode === 'add' ? 'Add tube' : 'Cut tube'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about(`<div class="hint">The line is drawn flat in the view, at the depth set (${TUBE_DEPTH[o.view].toLowerCase()}). From the front, draw a roll bar's hoop and set how far along the car it stands; from the side, an exhaust along the sill, set across to the sill. The tube shows see-through: green added, red cut. It is joined to or cut from the body as Add or cut a shape does.</div>`)}`;
+}
+// What the steps of this kind found (a piece that would print loose): the one being changed, or all of them.
+function madeWarnings(type: string, editing?: Step<object>) {
+  return (editing ? [editing] : project!.steps.filter((s) => s.type === type && s.enabled)).map((s) => stepWarnings(s as Step<object>)).join('');
+}
+function tubeApply() {
+  const params = tubeParams();
+  try {
+    checkTube(params);
+  } catch (e) {
+    return toast((e as Error).message);
+  }
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'tube');
+  viewport.showPieces(null);
+  commit(() => {
+    ui.editStep = null;
+    ui.panel = 'tube';
+    if (editing) {
+      editing.params = params as unknown as StepParams;
+      ui.tube!.editingId = editing.id;
+      return;
+    }
+    const step = { id: newId(), type: 'tube', enabled: true, params: params as unknown as StepParams };
+    const at = project!.steps.findIndex((s) => SHAPE_BEFORE.has(s.type));
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
+    ui.tube!.editingId = step.id;
+  });
+  toast(editing ? 'Tube changed.' : `Tube ${params.mode === 'add' ? 'added' : 'cut'}. Click the step in the Steps list to change it.`);
+}
+function tubeClick(e: PointerEvent) {
+  const o = ui.tube;
+  if (!o?.drawing) return;
+  const q = viewport.onAxisPlane(e, o.view);
+  if (!q) return;
+  const [ia, ib] = VIEW_AXES[o.view];
+  o.points.push([round(q[ia]!, 3), round(q[ib]!, 3)]);
+  renderPanel();
+}
 
 // A new line cut goes after Hollow and the arches, before what is fitted to the cut body.
 const LINECUT_BEFORE = new Set(['windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
@@ -6044,6 +6162,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const p = step.params as object as RaiseParams;
     return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
   }
+  if (step.type === 'tube') {
+    const p = step.params as object as TubeParams;
+    return `${fmtLen(p.diameter, project!.units, 1)} tube, ${p.points.length} points from the ${p.view}, ${p.mode === 'add' ? 'added' : 'cut'}${p.pair ? ', both sides' : ''}`;
+  }
   if (step.type === 'addshape') {
     const p = step.params as object as ShapeParams,
       u = project!.units;
@@ -6205,6 +6327,9 @@ function applyGuide() {
   // Glue tabs or the interior about to be made, in amber.
   const glueOwner = !editing && result ? (ui.panel === 'slice' ? 'slice' : ui.panel === 'cutoff' && ui.cutoff.split ? 'cut' : null) : null;
   viewport.showPieces(glueOwner ? (glueNow(glueOwner)?.pieces ?? null) : !editing && ui.panel === 'interior' ? (interiorNow()?.pieces ?? null) : null);
+  // A shape or a tube about to be made, see-through.
+  if (!glueOwner && shapeOpen()) shapePreview();
+  else if (!glueOwner && tubeOpen()) tubePreview();
   // Cut off: the planes with their handles, and the part that goes in red.
   const cutting = result && ((ui.panel === 'cutoff' && !ui.editStep) || editing?.type === 'cutoff');
   const s = ui.cutoff;
@@ -6219,7 +6344,7 @@ function applyGuide() {
   // Symmetrize: the side that goes, in red.
   if (!pv && result && ui.sym && ui.panel === 'symmetry' && !ui.editStep) pv = { faces: symmetryFaces() };
   // Cut along a line: the line, and the part that goes in red.
-  const lc = lineCutCurves();
+  const lc = lineCutCurves() ?? tubeCurves();
   if (lc) {
     viewport.curves(lc);
     lineCurvesShown = true;
@@ -6629,6 +6754,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
   else if (ui.pointer === 'cutline') lineCutClick(e);
   else if (ui.pointer === 'shapeplace' && hit) placeShape(hit);
+  else if (ui.pointer === 'tubeline') tubeClick(e);
   else if (ui.pointer === 'bppull' && bpPullAt) blueprintPull(e, hit);
 });
 
@@ -8103,6 +8229,52 @@ const actions: Record<string, Action> = {
     setPointer(v);
     renderAll();
   },
+  'tube-view'(v: string) {
+    const o = ui.tube!;
+    if (o.view !== v) {
+      o.points = [];
+      o.view = v as LineView;
+      o.depth = tubeMiddle(o.view);
+    }
+    viewport.view(v);
+    ui.lastView = v;
+    if (o.drawing) setPointer('tubeline');
+    renderAll();
+  },
+  'tube-mode'(v: string) {
+    ui.tube!.mode = v as 'add' | 'cut';
+    renderPanel();
+  },
+  'tube-draw'() {
+    const o = ui.tube!;
+    o.points = [];
+    o.drawing = true;
+    viewport.view(o.view);
+    ui.lastView = o.view;
+    setPointer('tubeline');
+    renderAll();
+  },
+  'tube-finish'() {
+    const o = ui.tube!;
+    if (o.points.length < 2) return toast('A tube needs a line of at least 2 points.');
+    o.drawing = false;
+    setPointer('look');
+    renderAll();
+  },
+  'tube-undo'() {
+    ui.tube!.points.pop();
+    renderPanel();
+  },
+  'tube-cancel'() {
+    const o = ui.tube!;
+    o.drawing = false;
+    o.points = [];
+    setPointer('look');
+    renderAll();
+  },
+  'tube-apply'() {
+    tubeApply();
+  },
   'shape-kind'(v: string) {
     ui.shape!.kind = v as ShapeKind;
     renderPanel();
@@ -8326,6 +8498,11 @@ document.addEventListener('input', (e) => {
   } else if (f === 'bp-pull-radius') {
     bpPullRadius = v;
     $('#bp-pull-radius-val').textContent = fmtLen(v, project!.units, 1);
+  } else if ((f === 'tube-diameter' || f === 'tube-depth') && ui.tube) {
+    ui.tube[f === 'tube-diameter' ? 'diameter' : 'depth'] = v;
+    $(`#${f}-val`).textContent = fmtLen(v, project!.units, 1);
+    if (ui.tube.drawing) applyGuide();
+    else tubePreview();
   } else if (f.startsWith('shape-') && ui.shape && /^shape-(size|at|turn)-\d$/.test(f)) {
     const [, k, i] = f.split('-') as [string, 'size' | 'at' | 'turn', string];
     const arr = k === 'turn' ? (ui.shape.turn ??= [0, 0, 0]) : ui.shape[k];
@@ -8685,6 +8862,10 @@ document.addEventListener('change', (e) => {
     hammerOptions().curve = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
+  } else if ((f === 'tube-smooth' || f === 'tube-round' || f === 'tube-pair') && ui.tube) {
+    ui.tube[f === 'tube-smooth' ? 'smooth' : f === 'tube-round' ? 'round' : 'pair'] = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
   } else if (f === 'shape-pair' && ui.shape) {
     ui.shape.pair = (e.target as HTMLInputElement).checked;
     renderPanel();
@@ -8912,6 +9093,11 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') return actions['win-cancel']();
   }
   if (ui.win.editing && (e.key === 'Escape' || e.key === 'Enter')) return actions['win-done']();
+  if (ui.tube?.drawing && tubeOpen()) {
+    if (e.key === 'Backspace' || e.key === 'Delete') return e.preventDefault(), actions['tube-undo']();
+    if (e.key === 'Enter') return actions['tube-finish']();
+    if (e.key === 'Escape') return actions['tube-cancel']();
+  }
   if (ui.linecut?.drawing && lineCutOpen()) {
     if (e.key === 'Backspace' || e.key === 'Delete') return e.preventDefault(), actions['lc-undo']();
     if (e.key === 'Enter') return actions['lc-finish']();

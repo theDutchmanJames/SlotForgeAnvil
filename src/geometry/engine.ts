@@ -40,6 +40,7 @@ import { applyRaise } from './raise.ts';
 import { applyChop } from './chop.ts';
 import { applyLineCut } from './linecut.ts';
 import { applyShape } from './addshape.ts';
+import { applyTube } from './tube.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -658,6 +659,7 @@ const OPS: Record<string, StepOp> = {
   chop: applyChop,
   linecut: applyLineCut,
   addshape: applyShape,
+  tube: applyTube,
   repair: applyRepair,
   fill: applyFill,
   solid: applySolid,
@@ -687,7 +689,7 @@ const OPS: Record<string, StepOp> = {
 const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
-const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'linecut', 'addshape']);
+const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'linecut', 'addshape', 'tube']);
 const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
