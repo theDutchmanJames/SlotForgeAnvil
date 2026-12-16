@@ -273,6 +273,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"fill", applyFill},
       {"repair", applyRepair},
       {"reduce", applyReduce},
+      {"scansmooth", applyScanSmooth},
   };
   return steps;
 }

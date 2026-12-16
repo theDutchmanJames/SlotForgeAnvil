@@ -272,3 +272,18 @@ test('Reduce in the engine: the same mesh as before', { skip: !built && 'engine 
   }
   await assert.rejects(client.step('reduce', { target: 0 }, [], holed), /how many triangles to keep/);
 });
+
+test('Smooth scan in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  // A grainy ball with openings: grain to take out, rims to straighten.
+  const holed = runStep(call('delete', ball(50, 80), { faces: [200, 60, 3000, 150], patch: 'open' }));
+  let seed = 7;
+  const grain = Float32Array.from(holed.positions, (x) => x + (((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5) * 0.04);
+  const grainy = { positions: grain, indices: holed.indices };
+  for (const params of [{}, { strength: 8, tolerance: 0.2 }, { edges: false }, { protect: true }]) {
+    const a = runStep(call('scansmooth', grainy, params)) as { positions: Float32Array; indices: Uint32Array; info: Record<string, number> };
+    const b = await client.step('scansmooth', params, [], grainy);
+    assertSameMesh(a, b);
+    assert.deepEqual(b.info, a.info);
+  }
+  await assert.rejects(client.step('scansmooth', { strength: 11 }, [], grainy), /strength from 1 to 10/);
+});
