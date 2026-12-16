@@ -42,6 +42,7 @@ import { applyLineCut } from './linecut.ts';
 import { applyShape } from './addshape.ts';
 import { applyTube } from './tube.ts';
 import { applyStamp } from './stamps.ts';
+import { applyRound } from './roundedge.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -662,6 +663,7 @@ const OPS: Record<string, StepOp> = {
   addshape: applyShape,
   tube: applyTube,
   stamp: applyStamp,
+  round: applyRound,
   repair: applyRepair,
   fill: applyFill,
   solid: applySolid,

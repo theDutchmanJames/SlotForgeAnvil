@@ -281,6 +281,27 @@ export default [
 <p class="help-tip"><b>Tip:</b> the stamp lies flat, so on a strongly curved panel keep it small or its far ends lift off the surface. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>`,
   },
   {
+    id: 'round',
+    tool: 'round',
+    title: 'Round an edge',
+    note: 'Brush along a sharp edge (a cut, a window, an arch lip, a panel corner) to soften it to a round, so it prints cleanly.',
+    words: 'round rounded edge fillet radius soften bevel chamfer sharp corner cut lip arch window sand',
+    related: ['smooth', 'linecut', 'addshape', 'hammer'],
+    body: `<p>A cut edge straight from the knife is sharp: it prints with a hard corner and looks cut rather than pressed. Rounding it softens it, as a little sanding does on a real body.</p>
+<h4>Brush</h4>
+<ul class="help-list">
+  <li><b>Brush the edge</b> then drag along it. Each stroke is added to the step; Undo takes a stroke back. With Mirror on, the other side is rounded too.</li>
+  <li><b>Brush size</b> how wide the brush is. Brush generously: only sharp edges under it are rounded.</li>
+</ul>
+<h4>The round</h4>
+<ul class="help-list">
+  <li><b>Size of the round</b> on a square edge it comes out as a true round of this size.</li>
+  <li><b>Edges sharper than</b> only edges where the faces meet at more than this are rounded: lower it to round softer edges too.</li>
+</ul>
+<p>The body is made finer along the edge first, so a coarse model rounds smoothly. Open edges (the rim of an opening in a single skin) stay where they are. Click the step in the Steps list to change the size or the angle later.</p>
+<p class="help-tip"><b>Tip:</b> on a hollow body, round the cut edge of a window or a convertible's doors with a round about half the wall's thickness: both corners of the wall come out soft.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',

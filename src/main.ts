@@ -148,6 +148,7 @@ import type { TubeParams } from './geometry/tube.ts';
 import { STAMP_DEFAULTS, checkStamp, stampItems } from './geometry/stamps.ts';
 import type { StampKind, StampParams } from './geometry/stamps.ts';
 import { textFrame } from './geometry/detail.ts';
+import type { RoundParams, RoundStroke } from './geometry/roundedge.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -508,6 +509,7 @@ interface Ui {
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
   tube?: TubeParams & { editingId: string | null; drawing: boolean };
   stamp?: StampParams & { editingId: string | null; placed: boolean };
+  round?: { radius: number; size: number; angle: number; editingId?: string | null };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -1205,7 +1207,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['stamp', 'stamp', 'Detail stamps', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['tube', 'tube', 'Tube along a line', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['round', 'roundedge', 'Round an edge', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['stamp', 'stamp', 'Detail stamps', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['tube', 'tube', 'Tube along a line', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1235,7 +1237,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', round: 'Rounding an edge', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1556,6 +1558,7 @@ function renderPanel() {
     addshape: panelShape,
     tube: panelTube,
     stamp: panelStamp,
+    round: panelRound,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -2047,8 +2050,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5768,6 +5771,61 @@ function shapeApply() {
 // A new shape goes before what is fitted to the body last.
 const SHAPE_BEFORE = new Set(['posts', 'mounts', 'interior']);
 
+// ------------------------------------------------------------ round an edge
+
+function roundOptions() {
+  const diag = Math.hypot(...result!.stats.bounds.size);
+  ui.round ??= { radius: round(diag * 0.02, 1), size: 0.5, angle: 40 };
+  return ui.round;
+}
+// Brush spots go into the last step when it is a round of the same size and
+// angle; otherwise a new one is added at the end.
+function addRound(strokes: RoundStroke[]) {
+  const o = roundOptions();
+  commit(() => {
+    const last = project!.steps.at(-1) as Step<RoundParams> | undefined;
+    if (last?.type === 'round' && last.enabled && last.params.size === o.size && (last.params.angle ?? 40) === o.angle) last.params = { ...last.params, strokes: [...last.params.strokes, ...strokes] };
+    else project!.steps.push({ id: newId(), type: 'round', enabled: true, params: { strokes, size: o.size, angle: o.angle } as unknown as StepParams });
+  });
+}
+function roundAt(e: PointerEvent, hit = viewport.pick(e)) {
+  if (!hit || !drag) return;
+  const r = roundOptions().radius;
+  const last = drag.strokes!.at(-1);
+  const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+  if (last && Math.hypot(...last.at.map((x, k) => x - at[k]!)) < r * 0.4) return;
+  drag.strokes!.push({ at, radius: r });
+  if (project!.mirror && Math.abs(at[1]) > r * 0.25) drag.strokes!.push({ at: [at[0], -at[1], at[2]], radius: r });
+  viewport.marker(hit.point, 0xf2b705);
+}
+function panelRound(editing?: Step<RoundParams>) {
+  const o = roundOptions(),
+    u = project!.units,
+    diag = Math.hypot(...result!.stats.bounds.size);
+  const slider = (field: string, label: string, min: number, max: number, step: number, v: number, show: string) =>
+    `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${show}</span></div></div>`;
+  if (editing) {
+    const p = editing.params;
+    const info = result!.results.find((r) => r.id === editing.id)?.info as { edges?: number } | undefined;
+    ui.round = { ...o, size: o.editingId === editing.id ? o.size : p.size, angle: o.editingId === editing.id ? o.angle : (p.angle ?? 40), editingId: editing.id };
+    const e = ui.round;
+    return `${head('Change the round', `This step rounds the sharp edges under ${p.strokes.length} brush spots${info?.edges !== undefined ? ` (${info.edges.toLocaleString()} edges found)` : ''}.`)}
+      ${slider('round-size', 'Size of the round', 0.1, 3, 0.05, e.size, fmtLen(e.size, u, 2))}
+      ${slider('round-angle', 'Edges sharper than', 10, 120, 1, e.angle, `${e.angle}°`)}
+      ${info?.edges === 0 ? '<div class="note warn">No sharp edge under the brush spots: brush along the edge itself, or lower the angle.</div>' : ''}
+      <div class="row"><button class="btn primary sm" data-act="round-update">${icon('roundedge')}Update round</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
+  }
+  const brushing = ui.pointer === 'round';
+  return `${head('Round an edge', 'Brush along a sharp edge (a cut, a window, an arch lip, a panel corner) to soften it to a round, so it prints cleanly and looks pressed rather than cut.')}
+    ${S('brush', 'Brush', brushing ? 'brushing' : '', `${slider('round-radius', 'Brush size', round(diag * 0.005, 1), round(diag * 0.08, 1), 0.1, o.radius, fmtLen(o.radius, u, 1))}
+      <div class="row"><button class="btn sm${brushing ? ' ghost' : ' primary'}" data-act="pointer" data-v="${brushing ? 'look' : 'round'}">${icon('roundedge')}${brushing ? 'Stop brushing' : 'Brush the edge'}</button></div>
+      ${brushing ? '<div class="note">Drag along the edge: each stroke rounds it. Undo takes a stroke back.</div>' : ''}`, { open: true })}
+    ${S('round', 'The round', `${fmtLen(o.size, u, 2)}, edges over ${o.angle}°`, `${slider('round-size', 'Size of the round', 0.1, 3, 0.05, o.size, fmtLen(o.size, u, 2))}
+      ${slider('round-angle', 'Edges sharper than', 10, 120, 1, o.angle, `${o.angle}°`)}
+      <div class="hint">Only edges sharper than this under the brush are rounded, so you can brush generously along an edge. Open edges (the rim of an opening in a single skin) stay where they are.</div>`)}
+    ${about(`<div class="hint">The body is made finer along the edge, then the edge is softened over the size set: on a square edge it comes out as a true round of that size.${project!.mirror ? ' With Mirror on, the other side is rounded too.' : ''}</div>`)}`;
+}
+
 // ------------------------------------------------------------ detail stamps
 
 const STAMP_KINDS: [StampKind, string][] = [['louvres', 'Louvres'], ['rivets', 'Rivets'], ['filler', 'Filler cap'], ['grille', 'Grille'], ['duct', 'Duct']];
@@ -6270,6 +6328,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const p = step.params as object as RaiseParams;
     return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
   }
+  if (step.type === 'round') {
+    const p = step.params as object as RoundParams;
+    return `${fmtLen(p.size, project!.units, 2)} round, ${p.strokes.length} brush spots`;
+  }
   if (step.type === 'stamp') {
     const p = step.params as object as StampParams;
     return `${STAMP_KINDS.find(([k]) => k === p.kind)?.[1] ?? p.kind}${p.count && p.kind !== 'filler' && p.kind !== 'duct' ? ` × ${p.count * (p.rows ?? 1)}` : ''}, ${p.mode === 'raise' ? 'raised' : 'pressed in'} ${fmtLen(p.depth, project!.units, 2)}${p.pair ? ', both sides' : ''}`;
@@ -6497,6 +6559,9 @@ function setPointer(tool: string) {
     ui.editStep = null;
   } else if (tool === 'tape') {
     ui.panel = 'tape';
+  } else if (tool === 'round') {
+    ui.panel = 'round';
+    ui.editStep = null;
   } else if (tool === 'distance' || tool === 'wall') {
     ui.panel = 'measure';
     ui.editStep = null;
@@ -6679,6 +6744,10 @@ canvas.addEventListener('pointerdown', (e) => {
     drag.strokes = [];
     smoothAt(e);
   }
+  if (ui.pointer === 'round') {
+    drag.strokes = [];
+    roundAt(e);
+  }
   if (ui.pointer === 'tape') {
     drag.spots = [];
     drag.peel = e.altKey || tapeOptions().mode === 'peel';
@@ -6729,6 +6798,11 @@ canvas.addEventListener('pointermove', (e) => {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, smoothOptions().radius);
     if (drag) smoothAt(e, hit);
+  }
+  if (ui.pointer === 'round') {
+    const hit = viewport.pick(e);
+    viewport.brushRing(hit, roundOptions().radius);
+    if (drag) roundAt(e, hit);
   }
   if (ui.pointer === 'tape' && tapeBrush()) {
     const hit = viewport.pick(e);
@@ -6810,6 +6884,12 @@ canvas.addEventListener('pointerup', (e) => {
     (viewport.brushRing as (hit: null) => void)(null);
     viewport.clearOverlay();
     if (d.strokes?.length) addSmooth({ strokes: d.strokes });
+    return;
+  }
+  if (ui.pointer === 'round') {
+    (viewport.brushRing as (hit: null) => void)(null);
+    viewport.clearOverlay();
+    if (d.strokes?.length) addRound(d.strokes as RoundStroke[]);
     return;
   }
   if (ui.pointer === 'tape') {
@@ -8342,6 +8422,12 @@ const actions: Record<string, Action> = {
     setPointer(v);
     renderAll();
   },
+  'round-update'() {
+    const step = project!.steps.find((s) => s.id === ui.editStep && s.type === 'round') as Step<RoundParams> | undefined;
+    if (!step || !ui.round) return;
+    const o = ui.round;
+    commit(() => void (step.params = { ...step.params, size: o.size, angle: o.angle } as RoundParams));
+  },
   'stamp-kind'(v: string) {
     const o = ui.stamp!;
     if (o.kind !== v) Object.assign(o, { height: undefined, count: undefined, rows: undefined, gap: undefined }, STAMP_DEFAULTS[v as StampKind], { kind: v as StampKind });
@@ -8627,6 +8713,10 @@ document.addEventListener('input', (e) => {
   } else if (f === 'bp-pull-radius') {
     bpPullRadius = v;
     $('#bp-pull-radius-val').textContent = fmtLen(v, project!.units, 1);
+  } else if ((f === 'round-radius' || f === 'round-size' || f === 'round-angle') && ui.round) {
+    const k = f.slice(6) as 'radius' | 'size' | 'angle';
+    ui.round[k] = k === 'angle' ? Math.round(v) : v;
+    $(`#${f}-val`).textContent = k === 'angle' ? `${Math.round(v)}°` : fmtLen(v, project!.units, k === 'size' ? 2 : 1);
   } else if (f.startsWith('stamp-') && f !== 'stamp-pair' && ui.stamp) {
     const k = f.slice(6) as 'size' | 'height' | 'count' | 'rows' | 'gap' | 'depth' | 'angle';
     const whole = k === 'count' || k === 'rows';
