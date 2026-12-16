@@ -301,3 +301,24 @@ test('Symmetrize in the engine: the same mesh as before', { skip: !built && 'eng
   }
   await assert.rejects(client.step('symmetrize', { keep: 'middle' }, [], m), /which side to keep/);
 });
+
+test('Rebuild in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  // Two overlapping bumpy balls, one with openings: overlaps merge, the new
+  // corners snap back onto the old surface (three-mesh-bvh's tree, ported).
+  const a1 = ball(40, 64), a2 = runStep(call('delete', ball(30, 48), { faces: [100, 20], patch: 'open' }));
+  const n1 = a1.positions.length / 3;
+  const mesh = {
+    positions: Float32Array.from([...a1.positions, ...a2.positions.map((x, i) => (i % 3 === 0 ? x + 8 : x))]),
+    indices: Uint32Array.from([...a1.indices, ...a2.indices.map((v) => v + n1)]),
+  };
+  const { rebuildCell }: typeof import('../src/geometry/rebuild.ts') = require('../src/geometry/rebuild.ts');
+  const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/geometry/bounds.ts');
+  for (const detail of ['coarse', 'normal']) {
+    const params = { cell: rebuildCell(bounds(mesh.positions), detail) };
+    const a = runStep(call('rebuild', mesh, params)) as { positions: Float32Array; indices: Uint32Array; info: object };
+    const b = await client.step('rebuild', params, [], mesh);
+    assertSameMesh(a, b);
+    assert.deepEqual(b.info, a.info);
+  }
+  await assert.rejects(client.step('rebuild', {}, [], mesh), /Choose a detail level/);
+});
