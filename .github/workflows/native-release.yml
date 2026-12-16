@@ -88,6 +88,17 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      # Anvil's native geometry engine (engine/), built with CMake and linked
+      # in; packaging puts it in the app. The Mac app is universal, so the
+      # engine is built for both processors (electron-builder joins them).
+      - name: Build the native engine (Linux)
+        if: matrix.platform == 'linux'
+        run: npm run engine
+      - name: Build the native engine (macOS)
+        if: matrix.platform == 'mac'
+        run: |
+          npm run engine -- --arch=arm64
+          npm run engine -- --arch=x64
       - name: Unit tests
         run: npm test
       - name: Build the app page

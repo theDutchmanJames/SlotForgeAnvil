@@ -1,0 +1,37 @@
+// The geometry worker's line to the native engine (Anvil 2.0). The desktop
+// side hands each new geometry worker a message port that leads to its own
+// engine program; the engine stops when the worker does (Stop, or a crash).
+import { EngineClient } from './client.ts';
+
+let client: EngineClient | null = null;
+let state: { running: boolean; why: string } = { running: false, why: 'Not connected yet.' };
+
+/** Takes the port the page passed on from the desktop side. */
+export function attachEnginePort(port: MessagePort) {
+  const c = new EngineClient({
+    // Copied, not transferred: Electron's side of the port drops transferred buffers.
+    send: (bytes) => port.postMessage(bytes),
+  });
+  port.onmessage = ({ data }: MessageEvent<Uint8Array | { closed: string }>) => {
+    if (data instanceof Uint8Array) c.receive(data);
+    else if (data && typeof data === 'object' && 'closed' in data) {
+      c.closed(data.closed);
+      if (client === c) {
+        client = null;
+        state = { running: false, why: data.closed };
+      }
+    }
+  };
+  port.start();
+  client = c;
+  state = { running: true, why: '' };
+}
+
+/** The engine, or null when there is none (not in the desktop app, or it stopped). */
+export function nativeEngine(): EngineClient | null {
+  return client;
+}
+
+export function engineState() {
+  return state;
+}

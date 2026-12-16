@@ -35,6 +35,8 @@ export interface WorkerArgs {
   symmetry: undefined;
   solid: undefined;
   openings: undefined;
+  /** The native engine (Anvil 2.0): whether it runs, its version and memory. */
+  engineInfo: undefined;
   hollowPreview: { steps: Step[]; wall: number; openings?: Record<string, OpeningChoice> } & Pick<SteppedTune, 'detail' | 'gap' | 'floor'>;
 }
 export type WorkerMethod = keyof WorkerArgs;

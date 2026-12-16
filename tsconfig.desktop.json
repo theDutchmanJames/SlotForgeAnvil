@@ -10,5 +10,5 @@
     "types": ["node"],
     "resolveJsonModule": true
   },
-  "include": ["desktop/main.cts", "desktop/preload.cts", "desktop/update-check.cts", "desktop/library-folders.cts"]
+  "include": ["desktop/main.cts", "desktop/preload.cts", "desktop/update-check.cts", "desktop/library-folders.cts", "desktop/engine-process.cts"]
 }

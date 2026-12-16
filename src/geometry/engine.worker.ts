@@ -17,6 +17,7 @@ import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import type { TapeSpot } from './tape.ts';
 import { onProgress } from './progress.ts';
+import { attachEnginePort, engineState, nativeEngine } from '../engine-native/link.ts';
 import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
@@ -284,6 +285,12 @@ const methods = {
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
   },
+  async engineInfo() {
+    const engine = nativeEngine();
+    if (!engine) return { running: false, why: engineState().why };
+    const [hello, stats] = await Promise.all([engine.hello(), engine.stats()]);
+    return { running: true, ...hello, peakMemory: stats.peakMemory };
+  },
   openings() {
     if (!current) throw Error('No model is built yet.');
     openings ??= listOpenings(current);
@@ -294,7 +301,9 @@ const methods = {
 // One method's answer: a value, or a value with buffers to hand over (Sent).
 type MethodOut = Partial<Sent<unknown>> | null | undefined;
 
-onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
+onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessagePort }>) => {
+  // The desktop side's line to this worker's own native engine (engine-native/link.ts).
+  if ('enginePort' in data) return attachEnginePort(data.enginePort);
   const { id, method, args } = data;
   await ready;
   // How far it is, for the page's progress bar: at most five times a second,
@@ -309,7 +318,7 @@ onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
     postMessage({ id, progress: { done, label } });
   });
   try {
-    const out = (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut)(args);
+    const out = await (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut | Promise<MethodOut>)(args);
     if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);
     else postMessage({ id, value: out });
   } catch (e) {

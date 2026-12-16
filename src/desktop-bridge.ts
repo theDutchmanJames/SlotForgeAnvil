@@ -44,4 +44,9 @@ export interface DesktopBridge {
   onUpdateChange(callback: () => void): void;
   /** Library folders: get, choose-main, choose-extra, inside, forget, show, scan, read, write, remove, mkdir, rmdir. */
   library(action: string, payload?: unknown): Promise<BridgeAnswer | undefined>;
+  /**
+   * Starts a native engine (Anvil 2.0) for one geometry worker. Its message port
+   * arrives as a window message { slotforgeEnginePort: token } carrying the port.
+   */
+  engineConnect?(token: number): void;
 }

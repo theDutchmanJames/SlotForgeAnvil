@@ -6,12 +6,14 @@
 import type { BrowserWindow as Window, IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
 import type { UpdateCheckModule } from './update-check.cts';
 import type { LibraryFoldersModule } from './library-folders.cts';
-const { app, BrowserWindow, Menu, dialog, shell, session, ipcMain, net }: typeof import('electron') = require('electron');
+import type { EngineProcessModule } from './engine-process.cts';
+const { app, BrowserWindow, Menu, dialog, shell, session, ipcMain, net, MessageChannelMain }: typeof import('electron') = require('electron');
 const fs: typeof import('node:fs') = require('node:fs');
 const path: typeof import('node:path') = require('node:path');
 
 const { UpdateCheck }: UpdateCheckModule = require('./update-check.cts');
 const { LibraryFolders }: LibraryFoldersModule = require('./library-folders.cts');
+const { EngineProcess }: EngineProcessModule = require('./engine-process.cts');
 
 const ROOT = path.resolve(__dirname, '..');
 const HOMEPAGE: string = require('../package.json').homepage;
@@ -170,6 +172,34 @@ if (!app.requestSingleInstanceLock()) {
     return r.filePaths[0];
   };
   // action and its arguments come from the page: untrusted, checked by LibraryFolders.
+  // The native geometry engine (engine/, Anvil 2.0): each geometry worker of
+  // the page gets a message port to an engine program of its own. Bytes pass
+  // straight through; the engine stops when the worker's port closes (Stop,
+  // a new worker, the window closing).
+  ipcMain.on('engine:connect', (event, token: unknown) => {
+    if (!ownPage(event as unknown as IpcMainInvokeEvent) || typeof token !== 'number') return;
+    const { port1, port2 } = new MessageChannelMain();
+    let engine: InstanceType<typeof EngineProcess> | null = null;
+    try {
+      engine = new EngineProcess({
+        resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+        onData: chunk => port1.postMessage(chunk),
+        onExit: why => {
+          engine = null;
+          port1.postMessage({ closed: why });
+        },
+        onLog: line => console.log('[engine]', line),
+      });
+    } catch (e) {
+      port1.postMessage({ closed: (e as Error).message });
+    }
+    port1.on('message', ({ data }) => {
+      if (engine && data instanceof Uint8Array) engine.send(data);
+    });
+    port1.on('close', () => engine?.stop());
+    port1.start();
+    event.sender.postMessage('engine:port', token, [port2]);
+  });
   ipcMain.handle('library:action', async (event, action: string, a: any = {}) => {
     if (!ownPage(event)) return { error: 'Unknown page.' };
     try {

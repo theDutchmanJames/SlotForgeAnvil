@@ -234,7 +234,10 @@ interface EngineAnswers {
   solid: SolidPreview;
   openings: Opening[];
   hollowPreview: SteppedHollowPreview;
+  engineInfo: EngineInfo;
 }
+/** The native engine (Anvil 2.0), as Settings shows it. */
+type EngineInfo = { running: false; why: string } | { running: true; version: string; manifold: string; cores: number; peakMemory: number };
 /** A job sent to the worker, waiting for its answer. */
 interface Job {
   resolve: (value: unknown) => void;
@@ -713,6 +716,7 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
       if (data.error) job.reject(Error(data.error));
       else job.resolve(data.value);
     };
+    connectEngine(worker);
     worker.onerror = (e) => {
       for (const job of jobs.values()) job.reject(Error(e.message || 'The geometry worker stopped. Try again.')), work.end(job.work);
       jobs.clear();
@@ -726,6 +730,25 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
     jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, work: work.start(WORK_LABEL[method] ?? 'Working') });
     worker!.postMessage({ id, method, args });
   });
+}
+
+// The native engine (Anvil 2.0, engine/): in the desktop app each geometry
+// worker gets a message port to its own engine program, which stops with it.
+// The token keeps a port meant for a worker that has since been stopped away
+// from the next one.
+let engineToken = 0;
+function connectEngine(w: Worker) {
+  const connect = (globalThis as { slotforgeDesktop?: DesktopBridge }).slotforgeDesktop?.engineConnect;
+  if (!connect) return;
+  const token = ++engineToken;
+  const take = (e: MessageEvent) => {
+    if (e.source !== window || e.data?.slotforgeEnginePort !== token || !e.ports[0]) return;
+    removeEventListener('message', take);
+    if (w === worker) w.postMessage({ enginePort: e.ports[0] }, [e.ports[0]]);
+    else e.ports[0].close();
+  };
+  addEventListener('message', take);
+  connect(token);
 }
 
 // Stop: the work in the geometry worker ends at once (the worker is closed;
@@ -8201,6 +8224,7 @@ const actions: Record<string, Action> = {
   settings() {
     const d = settingsDialog();
     if (!d.open) d.showModal();
+    renderEngineSettings();
   },
   'final-go'(v: string) {
     if (TOOL_MENU[v]) ui.menu = TOOL_MENU[v];
@@ -9583,6 +9607,7 @@ function settingsDialog() {
   settingsBox.querySelector<HTMLButtonElement>('.btn.quiet')!.onclick = () => settingsBox!.close();
   settingsBox.querySelector('.settings-body')!.append(updatesHolder);
   if (libraryOnDisk) settingsBox.querySelector('.settings-body')!.append(librarySettings);
+  settingsBox.querySelector('.settings-body')!.append(engineSettings);
   library()
     .then(() => renderLibrarySettings())
     .catch(() => {});
@@ -9608,6 +9633,22 @@ function renderLibrarySettings() {
     ${diskState.unreadable.length ? `<p class="ss-note warn">Not chassis files Anvil can read: ${diskState.unreadable.map(esc).join(', ')}.</p>` : ''}
     <p class="ss-note">In a folder, each chassis is its own .anvilchassis file and each part its own STL, in sub-folders like the library's folders. Back it up, sync it with Dropbox or OneDrive, or put files in by hand: Anvil reads the folders again whenever you come back to it.</p>`;
 }
+// Settings → Engine: the native geometry engine (Anvil 2.0) and whether it runs.
+const engineSettings = document.createElement('section');
+engineSettings.className = 'update-card ss-section';
+function renderEngineSettings() {
+  const show = (what: string, desc: string) =>
+    (engineSettings.innerHTML = `<h2>Engine</h2><div class="ss-sheet"><div class="ss-row"><div class="ss-t"><b>${what}</b><span class="ss-desc">${desc}</span></div></div></div>`);
+  show('Checking…', '');
+  call('engineInfo').then(
+    (e) =>
+      e.running
+        ? show(`Anvil engine ${esc(e.version)}`, `Manifold ${esc(e.manifold)} · ${e.cores} cores · ${(e.peakMemory / 2 ** 20).toFixed(0)} MB used at most`)
+        : show('Not running', esc(e.why)),
+    (err: Error) => show('Not running', esc(err.message)),
+  );
+}
+
 // Back in Anvil: the library folders may have changed meanwhile.
 let lastLook = 0;
 window.addEventListener('focus', () => {

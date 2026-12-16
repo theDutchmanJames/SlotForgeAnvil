@@ -20,10 +20,11 @@
     "test": "node --test tests/*.test.cts desktop/*.test.cts",
     "start": "npm run build && electron .",
     "test:desktop": "node desktop/smoke.cts",
-    "dist:win": "npm run build && electron-builder --win --publish never",
-    "dist:zip": "npm run build && electron-builder --win zip --publish never",
-    "dist:mac": "npm run build && electron-builder --mac --publish never",
-    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "engine": "node scripts/build-engine.cts",
+    "dist:win": "npm run engine && npm run build && electron-builder --win --publish never",
+    "dist:zip": "npm run engine && npm run build && electron-builder --win zip --publish never",
+    "dist:mac": "npm run engine -- --arch=x64 && npm run engine -- --arch=arm64 && npm run build && electron-builder --mac --publish never",
+    "dist:linux": "npm run engine && npm run build && electron-builder --linux --publish never",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.desktop.json && tsc -p tsconfig.tools.json"
   },
   "dependencies": {
@@ -83,7 +84,16 @@
       ],
       "icon": "desktop/build/icon.ico",
       "signExecutable": false,
-      "artifactName": "SlotForgeAnvil-${version}-Windows-${arch}.${ext}"
+      "artifactName": "SlotForgeAnvil-${version}-Windows-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "engine/bin/win32-${arch}",
+          "to": "engine",
+          "filter": [
+            "anvil-engine*"
+          ]
+        }
+      ]
     },
     "portable": {
       "artifactName": "SlotForgeAnvil-${version}-Portable-${arch}.${ext}",
@@ -115,7 +125,16 @@
       "identity": "-",
       "hardenedRuntime": false,
       "notarize": false,
-      "artifactName": "SlotForgeAnvil-${version}-mac-${arch}.${ext}"
+      "artifactName": "SlotForgeAnvil-${version}-mac-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "engine/bin/darwin-${arch}",
+          "to": "engine",
+          "filter": [
+            "anvil-engine*"
+          ]
+        }
+      ]
     },
     "dmg": {
       "title": "SlotForge Anvil ${version}"
@@ -129,7 +148,16 @@
       "icon": "desktop/build/icon.png",
       "maintainer": "theDutchmanJames",
       "synopsis": "Turn any car model into a printable slotcar body",
-      "artifactName": "SlotForgeAnvil-${version}-linux-${arch}.${ext}"
+      "artifactName": "SlotForgeAnvil-${version}-linux-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "engine/bin/linux-${arch}",
+          "to": "engine",
+          "filter": [
+            "anvil-engine*"
+          ]
+        }
+      ]
     }
   }
 }
