@@ -149,7 +149,7 @@ export class EngineClient {
   }
 
   async hello() {
-    return (await this.request('hello')).header as { version: string; manifold: string; cores: number; steps: string[] };
+    return (await this.request('hello')).header as { version: string; manifold: string; cores: number; steps: string[]; queries: string[] };
   }
 
   /** One of Anvil's steps, run in the engine: the mesh in, the new mesh and the step's info out. */
@@ -169,6 +169,12 @@ export class EngineClient {
   async hulls(points: Float64Array, starts: Uint32Array) {
     const r = await this.request('hulls', {}, [points, starts]);
     return new Uint32Array(r.buffers[0]);
+  }
+
+  /** A question about a body (engine/src/queries.cpp): its answer, and any buffers that come with it. */
+  async query(name: string, mesh: { positions: Float32Array; indices: Uint32Array }, params: object = {}) {
+    const r = await this.request('query', { name, params }, [mesh.positions, mesh.indices]);
+    return { value: r.header.value as unknown, buffers: r.buffers };
   }
 
   async union(handles: ArrayLike<number>) {

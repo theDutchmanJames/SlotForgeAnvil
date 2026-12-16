@@ -17,7 +17,7 @@ import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import type { TapeSpot } from './tape.ts';
 import { onProgress } from './progress.ts';
-import { attachEnginePort, engineState, nativeEngine, nativeSteps } from '../engine-native/link.ts';
+import { attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps } from '../engine-native/link.ts';
 import { replayNative } from '../engine-native/replay.ts';
 import { asStl, joinPieces } from '../engine-native/join.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
@@ -48,6 +48,7 @@ let lastSteps: Step[] | null = null;
 let cache: ReplayCache = new Map();
 const ctx: { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id
 let variantCache: ReplayCache = new Map();
+let buildSeq = 0;
 // One solid (engine-native/join.ts), for the final check and the export: the
 // built body with its posts, parts and the like joined in. The body being
 // worked on keeps its pieces (the tools pick them); each built mesh is joined
@@ -123,7 +124,14 @@ const methods = {
   },
   async build({ steps }) {
     if (!source) throw Error('No model is loaded.');
+    // Builds can overlap while the engine works (the page starts a new one on
+    // each change and keeps the newest): only the newest sets the body here.
+    const seq = ++buildSeq;
     const { mesh, original, results } = await replayNative(source, steps, cache, ctx, nativeEngine(), await nativeSteps());
+    if (seq !== buildSeq) {
+      const stats = meshStats(mesh);
+      return { value: { positions: copy(mesh.positions), indices: copy(mesh.indices), twins: stats.twins, original: { positions: copy(original.positions), indices: copy(original.indices) }, results, stats: { ...stats, twins: undefined } }, transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer] };
+    }
     current = mesh;
     lastSteps = steps;
     // The body without its posts, for finding the arches: a post hanging below
@@ -148,10 +156,20 @@ const methods = {
     };
   },
   // What is wrong with the shape as it stands now.
-  check() {
+  async check() {
     if (!current) throw Error('No model is built yet.');
-    checked ??= checkModel(current);
-    return { value: { ...checked, partOf: copy(checked.partOf) }, transfer: (v: ModelCheck) => [v.partOf.buffer] };
+    // (The body may be built again while the engine answers: keep the answer only for the body it is about.)
+    const mesh = current;
+    let c = checked;
+    if (!c) {
+      const engine = await engineFor('check');
+      if (engine) {
+        const r = await engine.query('check', mesh);
+        c = { ...(r.value as Omit<ModelCheck, 'partOf'>), partOf: new Int32Array(r.buffers[0]) };
+      } else c = checkModel(mesh);
+      if (current === mesh) checked = c;
+    }
+    return { value: { ...c, partOf: copy(c.partOf) }, transfer: (v: ModelCheck) => [v.partOf.buffer] };
   },
   // Wall thickness at every corner of the shape.
   thickness() {
@@ -286,10 +304,16 @@ const methods = {
     return { value: { faces, count }, transfer: (v: { faces: Uint8Array }) => [v.faces.buffer] };
   },
   // How well the two sides match, and where the centre line fits best.
-  symmetry() {
+  async symmetry() {
     if (!current) throw Error('No model is built yet.');
-    symmetryView ??= symmetryReport(current);
-    return symmetryView;
+    const mesh = current;
+    let v = symmetryView;
+    if (!v) {
+      const engine = await engineFor('symmetry');
+      v = engine ? ((await engine.query('symmetry', mesh)).value as SymmetryReport) : symmetryReport(mesh);
+      if (current === mesh) symmetryView = v;
+    }
+    return v;
   },
   // Make solid: which triangles would go (the inner skin), or why none.
   solid() {
@@ -331,10 +355,21 @@ const methods = {
     const [hello, stats] = await Promise.all([engine.hello(), engine.stats()]);
     return { running: true, ...hello, peakMemory: stats.peakMemory };
   },
-  openings() {
+  async openings() {
     if (!current) throw Error('No model is built yet.');
-    openings ??= listOpenings(current);
-    return { value: openings.map((o) => ({ ...o, points: copy(o.points) })), transfer: (v: Opening[]) => v.map((o) => o.points.buffer) };
+    const mesh = current;
+    let list = openings;
+    if (!list) {
+      const engine = await engineFor('openings');
+      if (engine) {
+        const r = await engine.query('openings', mesh);
+        const all = new Float32Array(r.buffers[0]);
+        let at = 0;
+        list = (r.value as Omit<Opening, 'points'>[]).map((o) => ({ ...o, points: all.slice(at, (at += o.edges * 3)) }));
+      } else list = listOpenings(mesh);
+      if (current === mesh) openings = list;
+    }
+    return { value: list.map((o) => ({ ...o, points: copy(o.points) })), transfer: (v: Opening[]) => v.map((o) => o.points.buffer) };
   },
 } satisfies { [M in WorkerMethod]: (args: WorkerArgs[M]) => unknown };
 

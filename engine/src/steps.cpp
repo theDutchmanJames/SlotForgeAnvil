@@ -6,6 +6,7 @@
 
 #include "fill.h"
 #include "rays.h"
+#include "repair.h"
 
 namespace anvil {
 
@@ -93,12 +94,9 @@ StepOut applyFill(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
   return {std::move(m), {{"closed", chosen.size()}}};
 }
 
-// ------------------------------------------------------------ Light fix (repair.ts)
+}  // namespace
 
-// A speck: a part smaller than 1.5% of the car's diagonal.
-constexpr double kSpeck = 0.015;
-// A small hole: shorter around than 4% of the car's diagonal.
-constexpr double kSmallHole = 0.04;
+// ------------------------------------------------------------ Light fix (repair.ts)
 
 double diagonal(const std::vector<float>& pos) {
   const Bounds b = boundsOf(pos);
@@ -115,13 +113,6 @@ double loopArea(const std::vector<double>& p, const std::vector<uint32_t>& loop)
   }
   return jsHypot(n[0], n[1], n[2]) / 2;
 }
-
-struct PartInfo {
-  int id;
-  int triangles;
-  double size[3];
-  uint32_t open;
-};
 
 std::vector<PartInfo> partList(const std::vector<float>& pos, const std::vector<uint32_t>& idx, const std::vector<int32_t>& twins, std::vector<int32_t>& part) {
   Parts ps = partsOf(idx.size() / 3, twins);
@@ -264,8 +255,6 @@ StepOut applyRepair(const Mesh& mesh, const nlohmann::json& params, const Tape&)
   Compacted out = compact(pos, idx);
   return {std::move(out.mesh), {{"collapsed", collapsed}, {"doubled", doubled}, {"flipped", flipped}, {"split", split}, {"specks", specks}, {"holes", holes}}};
 }
-
-}  // namespace
 
 const std::map<std::string, StepFn>& engineSteps() {
   static const std::map<std::string, StepFn> steps = {

@@ -16,6 +16,7 @@
 
 #include "protocol.h"
 #include "steps.h"
+#include "queries.h"
 
 namespace anvil {
 void memoryUse(uint64_t& now, uint64_t& peak);
@@ -177,6 +178,26 @@ Frame opStep(const Frame& req) {
   return reply;
 }
 
+// A question about a body (queries.cpp): the mesh in, the answer out.
+Frame opQuery(const Frame& req) {
+  const std::string name = req.header.at("name").get<std::string>();
+  const auto& qs = anvil::engineQueries();
+  auto it = qs.find(name);
+  if (it == qs.end()) throw std::runtime_error("The engine has no query " + name + ".");
+  const Buffer& pos = buffer(req, 0, "positions");
+  const Buffer& tri = buffer(req, 1, "triangles");
+  anvil::Mesh mesh;
+  mesh.pos.assign(pos.as<float>(), pos.as<float>() + pos.count<float>());
+  mesh.idx.assign(tri.as<uint32_t>(), tri.as<uint32_t>() + tri.count<uint32_t>());
+  for (uint32_t v : mesh.idx)
+    if (v >= mesh.vertexCount()) throw std::runtime_error("a triangle names a vertex that does not exist");
+  anvil::QueryOut out = it->second(mesh, req.header.value("params", json::object()));
+  Frame reply;
+  reply.header = {{"value", out.value}};
+  reply.buffers = std::move(out.buffers);
+  return reply;
+}
+
 json opStats() {
   uint64_t now, peak;
   anvil::memoryUse(now, peak);
@@ -205,7 +226,9 @@ int main() {
       {
         json names = json::array();
         for (const auto& [name, _] : anvil::engineSteps()) names.push_back(name);
-        reply.header = {{"version", ANVIL_ENGINE_VERSION}, {"manifold", "4.0.0"}, {"cores", cores()}, {"steps", names}};
+        json queries = json::array();
+        for (const auto& [name, _] : anvil::engineQueries()) queries.push_back(name);
+        reply.header = {{"version", ANVIL_ENGINE_VERSION}, {"manifold", "4.0.0"}, {"cores", cores()}, {"steps", names}, {"queries", queries}};
       }
       else if (op == "solid") reply.header = opSolid(req);
       else if (op == "hulls") reply = opHulls(req);
@@ -217,6 +240,7 @@ int main() {
       else if (op == "free") reply.header = opFree(req);
       else if (op == "stats") reply.header = opStats();
       else if (op == "step") reply = opStep(req);
+      else if (op == "query") reply = opQuery(req);
       else if (op == "quit") reply.header = json::object(), quit = true;
       else throw std::runtime_error("unknown op: " + op);
     } catch (const anvil::StepError& e) {

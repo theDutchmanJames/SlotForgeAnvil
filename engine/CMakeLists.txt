@@ -49,7 +49,7 @@ add_executable(anvil-engine
   src/mesh.cpp src/fill.cpp src/tape.cpp src/rays.cpp src/steps.cpp src/reduce.cpp
   src/jsmath.cpp src/skins.cpp src/scansmooth.cpp
   src/slice.cpp src/symmetry.cpp
-  src/bvh.cpp src/rebuild.cpp)
+  src/bvh.cpp src/rebuild.cpp src/queries.cpp)
 target_compile_definitions(anvil-engine PRIVATE ANVIL_ENGINE_VERSION="${PROJECT_VERSION}")
 target_link_libraries(anvil-engine PRIVATE manifold::manifold nlohmann_json::nlohmann_json)
 if(MSVC)

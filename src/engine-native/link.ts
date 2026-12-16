@@ -6,6 +6,7 @@ import { EngineClient } from './client.ts';
 let client: EngineClient | null = null;
 // The steps the engine runs itself (its hello), as Anvil moves over.
 let ported: ReadonlySet<string> = new Set();
+let portedQueries: ReadonlySet<string> = new Set();
 let ready: Promise<void> = Promise.resolve();
 let state: { running: boolean; why: string } = { running: false, why: 'Not connected yet.' };
 
@@ -29,8 +30,8 @@ export function attachEnginePort(port: MessagePort) {
   client = c;
   state = { running: true, why: '' };
   ready = c.hello().then(
-    (h) => void (ported = new Set(h.steps ?? [])),
-    () => void (ported = new Set()),
+    (h) => void ((ported = new Set(h.steps ?? [])), (portedQueries = new Set(h.queries ?? []))),
+    () => void ((ported = new Set()), (portedQueries = new Set())),
   );
 }
 
@@ -43,6 +44,12 @@ export function nativeEngine(): EngineClient | null {
 export async function nativeSteps(): Promise<ReadonlySet<string>> {
   await ready;
   return client ? ported : new Set();
+}
+
+/** The engine, if it answers this question itself (queries.cpp); waits for its first answer. */
+export async function engineFor(query: string): Promise<EngineClient | null> {
+  await ready;
+  return client && portedQueries.has(query) ? client : null;
 }
 
 export function engineState() {

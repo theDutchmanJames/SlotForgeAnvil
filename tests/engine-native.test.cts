@@ -322,3 +322,24 @@ test('Rebuild in the engine: the same mesh as before', { skip: !built && 'engine
   }
   await assert.rejects(client.step('rebuild', {}, [], mesh), /Choose a detail level/);
 });
+
+test('Check, the openings list and the symmetry report in the engine: the same as before', { skip: !built && 'engine not built' }, async () => {
+  const { checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
+  const { symmetryReport }: typeof import('../src/geometry/symmetry.ts') = require('../src/geometry/symmetry.ts');
+  const holed = runStep(call('delete', ball(40, 64), { faces: [100, 30, 1500, 200], patch: 'open' }));
+  const speck = box([30, 0, 0], [30.05, 0.05, 0.05]);
+  const n0 = holed.positions.length / 3;
+  const mesh = { positions: Float32Array.from([...holed.positions, ...speck.positions]), indices: Uint32Array.from([...holed.indices, ...speck.triangles.map((v) => v + n0)]) };
+  const a = checkModel(mesh);
+  const r = await client.query('check', mesh);
+  assert.deepStrictEqual({ ...(r.value as object), partOf: [...new Int32Array(r.buffers[0])] }, { ...a, partOf: [...a.partOf] });
+  const oa = listOpenings(mesh);
+  const ro = await client.query('openings', mesh);
+  const all = new Float32Array(ro.buffers[0]);
+  let at = 0;
+  assert.deepStrictEqual(
+    (ro.value as { edges: number }[]).map((o) => ({ ...o, points: [...all.slice(at, (at += o.edges * 3))] })),
+    oa.map((o) => ({ ...o, points: [...o.points] })),
+  );
+  assert.deepStrictEqual((await client.query('symmetry', ball())).value, symmetryReport(ball()));
+});
