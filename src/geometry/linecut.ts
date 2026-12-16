@@ -28,6 +28,8 @@ export interface LineCutParams {
   mirror?: boolean;
   /** Close the cut edge (default on). */
   rim?: boolean;
+  /** A smooth curve through the points (else straight from point to point). */
+  smooth?: boolean;
 }
 export interface LineCutResult extends Mesh {
   info: { removed: number; rims: number; caps: number; open: number; crumbs: number };
@@ -56,9 +58,31 @@ const unit = (x: number, y: number): [number, number] => {
   return [x / l, y / l];
 };
 
+/** A smooth curve (Catmull-Rom) through the points, in steps of about `step` mm; round to the start when closed. */
+export function smoothLine(pts: number[][], closed: boolean, step = 0.5): number[][] {
+  const n = pts.length;
+  if (n < 3) return pts.map((q) => [q[0], q[1]]);
+  const at = (i: number) => (closed ? pts[(i + n) % n] : pts[Math.max(0, Math.min(n - 1, i))]);
+  const out: number[][] = [[pts[0][0], pts[0][1]]];
+  const last = closed ? n : n - 1;
+  for (let i = 0; i < last; i++) {
+    const p0 = at(i - 1), a = at(i), b = at(i + 1), p3 = at(i + 2);
+    const m = Math.max(1, Math.min(64, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step)));
+    for (let k = 1; k <= m; k++) {
+      if (closed && i === n - 1 && k === m) break; // back at the start
+      const t = k / m, t2 = t * t, t3 = t2 * t;
+      out.push([0, 1].map((c) => 0.5 * (2 * a[c] + (-p0[c] + b[c]) * t + (2 * p0[c] - 5 * a[c] + 4 * b[c] - p3[c]) * t2 + (-p0[c] + 3 * a[c] - 3 * b[c] + p3[c]) * t3)));
+    }
+  }
+  return out;
+}
+
+/** The line as it cuts: the points, or a smooth curve through them. */
+export const cutLine = (p: LineCutParams): number[][] => (p.smooth ? smoothLine(p.points, !!p.closed) : p.points.map((q) => [q[0], q[1]]));
+
 /** The area that goes, as closed polygons in the view's coordinates. */
 export function cutRegions(p: LineCutParams): number[][][] {
-  const pts = p.points.map((q) => [q[0], q[1]]);
+  const pts = cutLine(p);
   let poly: number[][];
   if (p.closed) poly = pts;
   else {

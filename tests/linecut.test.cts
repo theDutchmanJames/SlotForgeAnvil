@@ -1,7 +1,7 @@
 'use strict';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { applyLineCut, checkLineCut, lineField }: typeof import('../src/geometry/linecut.ts') = require('../src/geometry/linecut.ts');
+const { applyLineCut, checkLineCut, lineField, smoothLine, cutLine }: typeof import('../src/geometry/linecut.ts') = require('../src/geometry/linecut.ts');
 const { boundaryLoops, pairEdges }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
 const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
@@ -108,4 +108,28 @@ test('line cut refuses a damaged or missing line, and a line off the body', () =
 
 test('a project with a line cut saves as version 10', () => {
   assert.equal(fileVersion({ steps: [{ id: 'a', type: 'linecut', enabled: true, params: {} }] } as never), 10);
+});
+
+test('a smooth cut line runs through its points and rounds the corners', () => {
+  const pts = [[0, 0], [10, 10], [20, 0], [30, 10]];
+  const open = smoothLine(pts, false);
+  for (const q of pts) assert.ok(open.some((r) => Math.hypot(r[0] - q[0], r[1] - q[1]) < 1e-9), `through ${q}`);
+  assert.ok(open.length > 40, 'in small steps');
+  // Between two points it leaves the straight line, to come round the corner smoothly.
+  assert.ok(open.some((r) => r[0] > 1 && r[0] < 9 && Math.abs(r[1] - r[0]) > 0.3), 'rounds the corner');
+  // A closed outline comes round to its start without doubling it.
+  const sq = [[0, 0], [10, 0], [10, 10], [0, 10]];
+  const closed = smoothLine(sq, true);
+  const last = closed[closed.length - 1];
+  assert.ok(Math.hypot(last[0] - sq[0][0], last[1] - sq[0][1]) > 0.1);
+  for (const q of sq) assert.ok(closed.some((r) => Math.hypot(r[0] - q[0], r[1] - q[1]) < 1e-9));
+  // Without smooth the line is the points; with it, the cut follows the curve.
+  const p = { view: 'side' as const, points: pts, closed: false };
+  assert.deepEqual(cutLine(p), pts);
+  assert.ok(cutLine({ ...p, smooth: true }).length > pts.length);
+  const straight = lineField(p), smooth = lineField({ ...p, smooth: true });
+  // Near the corners the two cut differently.
+  let differ = 0;
+  for (let x = 1; x < 30; x += 0.5) for (let y = 0; y < 11; y += 0.5) if (Math.sign(straight([x, 0, y])) !== Math.sign(smooth([x, 0, y]))) differ++;
+  assert.ok(differ > 5, `the smooth cut follows the curve (${differ})`);
 });

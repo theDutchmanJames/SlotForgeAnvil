@@ -140,11 +140,11 @@ import type { ScanSmoothParams } from './geometry/denoise.ts';
 import type { RaiseParams } from './geometry/raise.ts';
 import { checkChop, chopMover } from './geometry/chop.ts';
 import type { ChopParams } from './geometry/chop.ts';
-import { VIEW_AXES, checkLineCut, lineField } from './geometry/linecut.ts';
+import { VIEW_AXES, checkLineCut, cutLine, lineField } from './geometry/linecut.ts';
 import type { LineCutParams, LineView } from './geometry/linecut.ts';
 import { checkShape, shapeMeshes } from './geometry/addshape.ts';
 import type { ShapeKind, ShapeParams } from './geometry/addshape.ts';
-import { checkTube, tubeMeshes } from './geometry/tube.ts';
+import { checkTube, tubeMeshes, tubePath } from './geometry/tube.ts';
 import type { TubeParams } from './geometry/tube.ts';
 import { STAMP_DEFAULTS, checkStamp, stampItems } from './geometry/stamps.ts';
 import type { StampKind, StampParams } from './geometry/stamps.ts';
@@ -5585,7 +5585,7 @@ function lineCutOptions(editing?: Step<LineCutParams>) {
 }
 function lineCutParams(): LineCutParams {
   const o = ui.linecut!;
-  return { view: o.view, points: o.points.map((p) => p.map((x) => round(x, 3))), closed: !!o.closed, flip: !!o.flip, mirror: o.view !== 'side' && !!o.mirror, rim: o.rim !== false };
+  return { view: o.view, points: o.points.map((p) => p.map((x) => round(x, 3))), closed: !!o.closed, flip: !!o.flip, mirror: o.view !== 'side' && !!o.mirror, rim: o.rim !== false, ...(o.smooth ? { smooth: true } : {}) };
 }
 const lineCutReady = () => !!ui.linecut && !ui.linecut.drawing && ui.linecut.points.length >= (ui.linecut.closed ? 3 : 2);
 // The line in the view, on the plane through the body's middle (drawn over the body).
@@ -5601,9 +5601,11 @@ function lineCutCurves(): CurveItem[] | null {
     v[id] = (b.min[id]! + b.max[id]!) / 2;
     return v as Vec3;
   };
-  const list: CurveItem[] = [{ points: o.points.map(p3), closed: !!o.closed && !o.drawing, color: 0xe5484d, active: true, handles: o.points.map(p3), first: o.drawing }];
+  // Drawn: the line as it cuts (a smooth curve when asked), its points as handles to drag.
+  const line = o.drawing ? o.points : cutLine(lineCutParams());
+  const list: CurveItem[] = [{ points: line.map(p3), closed: !!o.closed && !o.drawing, color: 0xe5484d, active: true, handles: o.points.map(p3), first: o.drawing }];
   if (o.mirror && o.view !== 'side') {
-    const m = o.points.map((q) => (o.view === 'top' ? [q[0]!, -q[1]!] : [-q[0]!, q[1]!]));
+    const m = line.map((q) => (o.view === 'top' ? [q[0]!, -q[1]!] : [-q[0]!, q[1]!]));
     list.push({ points: m.map(p3), closed: !!o.closed && !o.drawing, color: 0xe5484d });
   }
   return list;
@@ -5648,7 +5650,9 @@ function panelLineCut(editing?: Step<LineCutParams>) {
   return `${head(editing ? 'Change the cut' : 'Cut along a line', 'Draw a line on the body from the side, the top or the front, and cut straight through along it: take the roof off for a convertible, open a cockpit, or trim the body to a shape.')}
     ${S('line', 'The line', n ? `${n} points from the ${o.view}` : 'not drawn yet', `<div class="f">Draw it from${views}</div>
       <label class="chk"><input type="checkbox" data-field="lc-closed" ${o.closed ? 'checked' : ''}>A closed outline (cut out what is inside)</label>
-      ${draw}`, { open: true })}
+      ${draw}
+      <label class="chk"><input type="checkbox" data-field="lc-smooth" ${o.smooth ? 'checked' : ''}>A smooth curve through the points</label>
+      ${!o.drawing && n ? '<div class="hint">Drag a point to move it. Shift-click on the line puts a point in; Alt-click a point takes it out.</div>' : ''}`, { open: true })}
     ${S('side', 'What goes', lineCutReady() ? `${what}, in red` : '', `<div class="note">${what}: it shows in red.${share > 0.6 ? ' <b>That is most of the body:</b> swap the side.' : ''}</div>
       <div class="row"><button class="btn sm ghost" data-act="lc-flip">Swap the side that goes</button></div>
       ${o.view === 'side' ? '' : `<label class="chk"><input type="checkbox" data-field="lc-mirror" ${o.mirror ? 'checked' : ''}>The same on the other side (mirrors)</label>`}
@@ -5959,7 +5963,7 @@ const tubeReady = () => !!ui.tube && !ui.tube.drawing && ui.tube.points.length >
 // While drawing: the line, at the depth set. Drawn: the tube, see-through.
 function tubeCurves(): CurveItem[] | null {
   const o = ui.tube;
-  if (!o || !result || !tubeOpen() || !o.drawing || !o.points.length) return null;
+  if (!o || !result || !tubeOpen() || !o.points.length) return null;
   const [ia, ib, id] = VIEW_AXES[o.view];
   const p3 = (q: number[]) => {
     const v = [0, 0, 0];
@@ -5968,7 +5972,9 @@ function tubeCurves(): CurveItem[] | null {
     v[id] = o.depth;
     return v as Vec3;
   };
-  return [{ points: o.points.map(p3), closed: false, color: o.mode === 'add' ? 0x3ddc84 : 0xe5484d, active: true, handles: o.points.map(p3), first: true }];
+  // Drawn: the tube's middle line, its points as handles to drag.
+  const line = o.drawing || o.points.length < 2 ? o.points.map(p3) : tubePath(tubeParams());
+  return [{ points: line, closed: false, color: o.mode === 'add' ? 0x3ddc84 : 0xe5484d, active: true, handles: o.points.map(p3), first: o.drawing }];
 }
 function tubePreview() {
   if (!result || !tubeOpen() || !tubeReady()) return viewport.showPieces(null);
@@ -6000,7 +6006,8 @@ function panelTube(editing?: Step<TubeParams>) {
     ${S('line', 'The line', n ? `${n} points from the ${o.view}` : 'not drawn yet', `<div class="f">Draw it from${seg('tube-view', LINE_VIEWS, o.view)}</div>
       <div class="f">It is${seg('tube-mode', [['add', 'Added'], ['cut', 'Cut away']], o.mode)}</div>
       ${draw}
-      <label class="chk"><input type="checkbox" data-field="tube-smooth" ${o.smooth ? 'checked' : ''}>A smooth curve through the points</label>`, { open: true })}
+      <label class="chk"><input type="checkbox" data-field="tube-smooth" ${o.smooth ? 'checked' : ''}>A smooth curve through the points</label>
+      ${!o.drawing && n ? '<div class="hint">Drag a point to move it. Shift-click on the line puts a point in; Alt-click a point takes it out.</div>' : ''}`, { open: true })}
     ${S('tube', 'The tube', `${fmtLen(o.diameter, u, 1)} across${o.pair ? ', both sides' : ''}`, `${slider('tube-diameter', 'Diameter', 0.2, 10, 0.1, o.diameter)}
       ${slider('tube-depth', `${TUBE_DEPTH[o.view]} (where it lies into the view)`, b.min[id]! - 5, b.max[id]! + 5, 0.1, o.depth)}
       <label class="chk"><input type="checkbox" data-field="tube-round" ${o.round ? 'checked' : ''}>Round ends</label>
@@ -6733,6 +6740,100 @@ function measureClick(hit: PickHit) {
 
 const canvas = viewport.canvas;
 let drag: Drag | null = null;
+// A drawn line (Cut along a line, Tube along a line): drag its points to move
+// them, Shift-click on the line to put one in, Alt-click a point to take it out.
+// Listened for first (capture), so the view does not turn while a point moves.
+function editableLine() {
+  const b = result?.stats.bounds;
+  if (!b || ui.busy) return null;
+  const lc = ui.linecut;
+  if (lc && lineCutOpen() && !lc.drawing && lc.points.length) {
+    const id = VIEW_AXES[lc.view][2];
+    return { o: lc as { view: LineView; points: number[][] }, depth: (b.min[id]! + b.max[id]!) / 2, closed: !!lc.closed, least: lc.closed ? 3 : 2 };
+  }
+  const t = ui.tube;
+  if (t && tubeOpen() && !t.drawing && t.points.length) return { o: t as { view: LineView; points: number[][] }, depth: t.depth, closed: false, least: 2 };
+  return null;
+}
+type EditLine = NonNullable<ReturnType<typeof editableLine>>;
+const lineScreen = (L: EditLine) =>
+  L.o.points.map((q) => {
+    const [ia, ib, id] = VIEW_AXES[L.o.view];
+    const v = [0, 0, 0];
+    v[ia] = q[0]!;
+    v[ib] = q[1]!;
+    v[id] = L.depth;
+    return viewport.screenOf(v as Vec3);
+  });
+let pointDrag: { L: EditLine; i: number } | null = null;
+function lineEdited() {
+  lineCutPv = null;
+  renderPanel();
+}
+canvas.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (e.button !== 0 || !result) return;
+    const L = editableLine();
+    if (!L) return;
+    const sp = lineScreen(L);
+    let i = -1, best = 10;
+    sp.forEach((s, k) => {
+      const d = Math.hypot(s.x - e.clientX, s.y - e.clientY);
+      if (!s.behind && d < best) (best = d), (i = k);
+    });
+    const [ia, ib] = VIEW_AXES[L.o.view];
+    if (e.shiftKey && i < 0) {
+      // Put a point in on the nearest stretch of the line, within 10 px.
+      let at = -1, near = 10;
+      const n = sp.length, segs = L.closed ? n : n - 1;
+      for (let k = 0; k < segs; k++) {
+        const a = sp[k]!, c = sp[(k + 1) % n]!, ex = c.x - a.x, ey = c.y - a.y;
+        const t = Math.max(0, Math.min(1, ((e.clientX - a.x) * ex + (e.clientY - a.y) * ey) / (ex * ex + ey * ey || 1)));
+        const d = Math.hypot(e.clientX - a.x - t * ex, e.clientY - a.y - t * ey);
+        if (d < near) (near = d), (at = k + 1);
+      }
+      const q = at > 0 ? viewport.onAxisPlane(e, L.o.view) : null;
+      if (!q) return;
+      e.stopImmediatePropagation();
+      L.o.points.splice(at, 0, [round(q[ia]!, 3), round(q[ib]!, 3)]);
+      return lineEdited();
+    }
+    if (i < 0) return;
+    e.stopImmediatePropagation();
+    if (e.altKey) {
+      if (L.o.points.length <= L.least) return toast(L.closed ? 'An outline needs at least 3 points.' : 'A line needs at least 2 points.');
+      L.o.points.splice(i, 1);
+      return lineEdited();
+    }
+    canvas.setPointerCapture(e.pointerId);
+    pointDrag = { L, i };
+  },
+  true,
+);
+canvas.addEventListener(
+  'pointermove',
+  (e) => {
+    if (!pointDrag) return;
+    e.stopImmediatePropagation();
+    const q = viewport.onAxisPlane(e, pointDrag.L.o.view);
+    if (!q) return;
+    const [ia, ib] = VIEW_AXES[pointDrag.L.o.view];
+    pointDrag.L.o.points[pointDrag.i] = [round(q[ia]!, 3), round(q[ib]!, 3)];
+    applyGuide();
+  },
+  true,
+);
+canvas.addEventListener(
+  'pointerup',
+  (e) => {
+    if (!pointDrag) return;
+    e.stopImmediatePropagation();
+    pointDrag = null;
+    lineEdited();
+  },
+  true,
+);
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !result || ui.pointer === 'look' || ui.busy) return;
   canvas.setPointerCapture(e.pointerId);
@@ -9115,8 +9216,8 @@ document.addEventListener('change', (e) => {
     ui.shape.pair = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
-  } else if ((f === 'lc-closed' || f === 'lc-mirror' || f === 'lc-rim') && ui.linecut) {
-    ui.linecut[f === 'lc-closed' ? 'closed' : f === 'lc-mirror' ? 'mirror' : 'rim'] = (e.target as HTMLInputElement).checked;
+  } else if ((f === 'lc-closed' || f === 'lc-mirror' || f === 'lc-rim' || f === 'lc-smooth') && ui.linecut) {
+    ui.linecut[f === 'lc-closed' ? 'closed' : f === 'lc-mirror' ? 'mirror' : f === 'lc-smooth' ? 'smooth' : 'rim'] = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
   } else if (f === 'cut-mirror' || f === 'cut-open') {

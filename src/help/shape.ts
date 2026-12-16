@@ -201,6 +201,8 @@ export default [
   <li><b>Draw it from</b> Side, Top or Front: the view turns to it. The cut goes straight through the whole body along that view, so a line drawn from the side cuts both sides of the car at once.</li>
   <li><b>Draw the line</b> then click along it in the view. Start and end an open line outside the body, so it cuts right across. <b>Finish</b> (or Enter) when it is done; Backspace takes the last point back.</li>
   <li><b>A closed outline</b> cuts out what is inside it: an open cockpit, drawn from the top.</li>
+  <li><b>A smooth curve through the points</b> rounds the line between its points, for a soft door line or a round cockpit.</li>
+  <li>Once drawn, <b>drag a point</b> to move it; <b>Shift-click</b> on the line puts a point in, <b>Alt-click</b> a point takes it out. The red shows the change straight away.</li>
 </ul>
 <h4>What goes</h4>
 <ul class="help-list">
@@ -253,6 +255,7 @@ export default [
   <li><b>Diameter</b> how thick it is.</li>
   <li>Where it lies into the view: <b>Along</b> the car when drawn from the front (where a roll bar's hoop stands), <b>Across</b> from the side (out to the sill for an exhaust), <b>Up</b> from the top.</li>
   <li><b>Round ends</b> or flat ones; <b>Both sides</b> mirrors it across the centre line.</li>
+  <li>Once drawn, <b>drag a point</b> to move it; <b>Shift-click</b> on the line puts a point in, <b>Alt-click</b> a point takes it out.</li>
 </ul>
 <p>The tube shows see-through while you set it: green added, red cut. It is joined to or cut from the body as <b>Add or cut a shape</b> does: cleanly on a closed body, as its own piece (or a walled cut) on an open one.</p>
 <p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, starting and ending a little inside the body so it meets it, then set Along to just behind the seats.</p>
