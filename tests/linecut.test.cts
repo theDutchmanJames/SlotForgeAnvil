@@ -1,0 +1,95 @@
+'use strict';
+const { test }: typeof import('node:test') = require('node:test');
+const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+const { applyLineCut, checkLineCut, lineField }: typeof import('../src/geometry/linecut.ts') = require('../src/geometry/linecut.ts');
+const { boundaryLoops, pairEdges }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
+const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+import type { Mesh } from '../src/geometry/types.ts';
+
+const loops = (m: Mesh) => boundaryLoops(m.indices, pairEdges(m.indices, m.positions.length / 3, m.positions).twins).length;
+const maxZ = (m: Mesh) => {
+  let z = -Infinity;
+  for (let i = 0; i < m.indices.length; i++) z = Math.max(z, m.positions[m.indices[i] * 3 + 2]);
+  return z;
+};
+// A straight line across the shell from the side, 20 mm up (the shell is 30 high).
+const roofLine = { view: 'side' as const, points: [[-10, 20], [50, 20], [110, 20]] };
+
+test('line cut from the side: the roof goes, and the cut edge of a hollow body is closed into a wall', () => {
+  const s = shell();
+  const r = applyLineCut(s, roofLine);
+  assert.ok(r.info.removed > 0);
+  assert.ok(maxZ(r) < 20.01, `nothing above the line (${maxZ(r)})`);
+  assert.ok(r.info.rims >= 1, 'outer and inner skins joined');
+  assert.equal(r.info.caps, 0, 'no lid on a hollow body');
+  assert.equal(loops(r), loops(s), 'no new openings: only the ones the shell had');
+});
+
+test('line cut through a solid body: the cut is capped flat, so it stays closed', () => {
+  const b = box(100, 40, 30, 10);
+  for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;
+  const r = applyLineCut(b, roofLine);
+  assert.ok(maxZ(r) < 20.01);
+  assert.equal(r.info.caps, 1);
+  assert.equal(loops(r), 0, 'closed');
+});
+
+test('line cut through a single skin (a game model): no lid is put over the opening', () => {
+  // A box with no bottom: one skin, open underneath.
+  const b = box(100, 40, 30, 10);
+  const keep: number[] = [];
+  for (let f = 0; f < b.indices.length; f += 3) {
+    const zs = [0, 1, 2].map((k) => b.positions[b.indices[f + k] * 3 + 2]);
+    if (!zs.every((z) => z === 0)) keep.push(b.indices[f], b.indices[f + 1], b.indices[f + 2]);
+  }
+  for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;
+  const r = applyLineCut({ positions: b.positions, indices: Uint32Array.from(keep) }, roofLine);
+  assert.equal(r.info.caps, 0, 'no lid');
+  assert.equal(r.info.rims, 0);
+  assert.equal(r.info.open, 1);
+});
+
+test('line cut, left open: the edge stays open when asked', () => {
+  const s = shell();
+  const r = applyLineCut(s, { ...roofLine, rim: false });
+  assert.ok(loops(r) > loops(s));
+});
+
+test('a closed outline from the top opens a cockpit through the roof, with a clean wall round it', () => {
+  const s = shell();
+  const r = applyLineCut(s, { view: 'top', closed: true, points: [[30, -10], [70, -10], [70, 10], [30, 10]] });
+  const P = r.positions, T = r.indices;
+  for (let f = 0; f < T.length; f += 3) {
+    const c = [0, 1, 2].map((k) => (P[T[f] * 3 + k] + P[T[f + 1] * 3 + k] + P[T[f + 2] * 3 + k]) / 3);
+    assert.ok(!(c[0] > 31 && c[0] < 69 && c[1] > -9 && c[1] < 9), `nothing left inside the outline (${c})`);
+  }
+  assert.equal(r.info.rims, 1);
+  assert.equal(loops(r), loops(s));
+});
+
+test('mirror: an outline on one side is cut on the other side too', () => {
+  const f = lineField({ view: 'top', closed: true, mirror: true, points: [[30, 5], [70, 5], [70, 15], [30, 15]] });
+  assert.ok(f([50, 10, 30]) > 0, 'its own side');
+  assert.ok(f([50, -10, 30]) > 0, 'the other side');
+  assert.ok(f([50, 0, 30]) < 0, 'the middle stays');
+});
+
+test('swap: an open line takes away the other side; a closed one everything outside it', () => {
+  assert.ok(lineField(roofLine)([50, 0, 25]) > 0, 'above goes');
+  assert.ok(lineField({ ...roofLine, flip: true })([50, 0, 25]) < 0, 'swapped: above stays');
+  const s = shell();
+  assert.throws(() => applyLineCut(s, { view: 'top', closed: true, flip: true, points: [[45, -5], [55, -5], [55, 5], [45, 5]] }), /most of the body/);
+});
+
+test('line cut refuses a damaged or missing line, and a line off the body', () => {
+  assert.throws(() => checkLineCut({ view: 'side', points: [[0, 0]] }), /at least 2/);
+  assert.throws(() => checkLineCut({ view: 'top', closed: true, points: [[0, 0], [1, 1]] }), /at least 3/);
+  assert.throws(() => checkLineCut({ view: 'side', points: [[0, 0], [Number.NaN, 1]] }), /damaged/);
+  assert.throws(() => checkLineCut({ view: 'nope' as 'side', points: [[0, 0], [9, 9]] }), /view/);
+  assert.throws(() => applyLineCut(shell(), { view: 'side', points: [[-10, 50], [110, 50]] }), /does not cut/);
+});
+
+test('a project with a line cut saves as version 10', () => {
+  assert.equal(fileVersion({ steps: [{ id: 'a', type: 'linecut', enabled: true, params: {} }] } as never), 10);
+});

@@ -1,0 +1,291 @@
+// Cut along a line: a line drawn on the body from the side, the top or the
+// front, cut straight through the body along the view. An open line takes
+// away everything on one side of it (the roof, for a convertible); a closed
+// outline takes away what is inside it (an open cockpit). The cut edge is
+// closed into a clean wall where the body is hollow (the outer and inner
+// skins joined along the cut), and capped flat where it is solid.
+// Car frame: X along (front low), Y across (centre line 0), Z up.
+import { clip } from './arches.ts';
+import { fillLoop } from './fill.ts';
+import { BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
+import { MeshBVH } from 'three-mesh-bvh';
+import { keepTaped } from './tape.ts';
+import { boundaryLoops, loopLength, pairEdges, partsOf } from './topology.ts';
+import { zip } from './windows.ts';
+import type { Field, Tape } from './tape.ts';
+import type { Mesh } from './types.ts';
+
+export type LineView = 'side' | 'top' | 'front';
+/** The cut: the view it was drawn in, its points in that view (see VIEW_AXES), and how it cuts. */
+export interface LineCutParams {
+  view: LineView;
+  points: number[][];
+  /** A closed outline: what is inside it goes. */
+  closed?: boolean;
+  /** Take away the other side. */
+  flip?: boolean;
+  /** The same line on the other side of the centre line too (top and front only). */
+  mirror?: boolean;
+  /** Close the cut edge (default on). */
+  rim?: boolean;
+}
+export interface LineCutResult extends Mesh {
+  info: { removed: number; rims: number; caps: number; open: number; crumbs: number };
+}
+
+/** Which coordinates a view's points are in: [across the screen, up it, into it]. */
+export const VIEW_AXES: Record<LineView, [number, number, number]> = { side: [0, 2, 1], top: [0, 1, 2], front: [1, 2, 0] };
+// An open line runs on this far past its ends, and the side it takes away
+// reaches this far: well past any body.
+const FAR = 5000;
+// Two cut edges further apart than this are not the two skins of one wall.
+const MAX_WALL = 6;
+
+export function checkLineCut(p: LineCutParams): void {
+  if (!(p.view in VIEW_AXES)) throw Error('Choose the view the line is drawn in.');
+  const pts = p.points ?? [];
+  if (!pts.every((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite))) throw Error('The line is damaged: draw it again.');
+  if (pts.length < (p.closed ? 3 : 2)) throw Error(p.closed ? 'An outline needs at least 3 points.' : 'A line needs at least 2 points.');
+  let length = 0;
+  for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  if (!(length > 0.5)) throw Error('The line is too short: draw it across the body.');
+}
+
+const unit = (x: number, y: number): [number, number] => {
+  const l = Math.hypot(x, y) || 1;
+  return [x / l, y / l];
+};
+
+/** The area that goes, as closed polygons in the view's coordinates. */
+export function cutRegions(p: LineCutParams): number[][][] {
+  const pts = p.points.map((q) => [q[0], q[1]]);
+  let poly: number[][];
+  if (p.closed) poly = pts;
+  else {
+    const n = pts.length;
+    const d0 = unit(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+    const d1 = unit(pts[n - 1][0] - pts[n - 2][0], pts[n - 1][1] - pts[n - 2][1]);
+    const a = [pts[0][0] + d0[0] * FAR, pts[0][1] + d0[1] * FAR];
+    const b = [pts[n - 1][0] + d1[0] * FAR, pts[n - 1][1] + d1[1] * FAR];
+    // The side that goes: up the screen to start with (the roof, from the side).
+    let side = unit(-(b[1] - a[1]), b[0] - a[0]);
+    if (side[1] < 0 || (side[1] === 0 && side[0] < 0)) side = [-side[0], -side[1]];
+    if (p.flip) side = [-side[0], -side[1]];
+    poly = [a, ...pts, b, [b[0] + side[0] * FAR * 2, b[1] + side[1] * FAR * 2], [a[0] + side[0] * FAR * 2, a[1] + side[1] * FAR * 2]];
+  }
+  const out = [poly];
+  if (p.mirror && p.view !== 'side') {
+    // Y is up the screen from the top, across it from the front.
+    const k = p.view === 'top' ? 1 : 0;
+    out.push(poly.map((q) => (k ? [q[0], -q[1]] : [-q[0], q[1]])).reverse());
+  }
+  return out;
+}
+
+/** A polygon's distance and inside test, in the plane. */
+function signed(poly: number[][], x: number, y: number): number {
+  let odd = false, best = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) odd = !odd;
+    const ex = xi - xj, ey = yi - yj;
+    const t = Math.max(0, Math.min(1, ((x - xj) * ex + (y - yj) * ey) / (ex * ex + ey * ey || 1)));
+    best = Math.min(best, Math.hypot(x - xj - t * ex, y - yj - t * ey));
+  }
+  return odd ? best : -best;
+}
+
+/** > 0 where the cut takes the body away, by the distance to the cut. */
+export function lineField(p: LineCutParams): Field {
+  const regions = cutRegions(p);
+  const [ia, ib] = VIEW_AXES[p.view];
+  const inside = (x: number, y: number) => regions.reduce((m, r) => Math.max(m, signed(r, x, y)), -Infinity);
+  // A closed outline swapped: everything outside it goes.
+  const s = p.closed && p.flip ? -1 : 1;
+  return (q) => s * inside(q[ia], q[ib]);
+}
+
+const totalArea = (P: ArrayLike<number>, T: ArrayLike<number>) => {
+  let a = 0;
+  for (let f = 0; f < T.length; f += 3) {
+    const i = T[f] * 3, j = T[f + 1] * 3, k = T[f + 2] * 3;
+    const ux = P[j] - P[i], uy = P[j + 1] - P[i + 1], uz = P[j + 2] - P[i + 2];
+    const vx = P[k] - P[i], vy = P[k + 1] - P[i + 1], vz = P[k + 2] - P[i + 2];
+    a += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+  }
+  return a;
+};
+
+export function applyLineCut(mesh: Mesh, params: LineCutParams, { tape }: { tape?: Tape } = {}): LineCutResult {
+  checkLineCut(params);
+  const f0 = lineField(params);
+  const r = clip(mesh, keepTaped(f0, tape), true);
+  if (!r.removed) throw Error('The line does not cut the body. Draw it right across the body, starting and ending outside it.');
+  if (totalArea(r.positions, r.indices) < totalArea(mesh.positions, mesh.indices) * 0.25)
+    throw Error('This would take away most of the body. Swap the side that goes, or draw the line again.');
+  let m: Mesh = { positions: r.positions, indices: r.indices };
+  let rims = 0, caps = 0, open = 0;
+  if (params.rim !== false) ({ mesh: m, rims, caps, open } = closeEdge(m, params, f0, solidAt(mesh)));
+  const crumbs = dropCrumbs(m, f0);
+  return { ...crumbs.mesh, info: { removed: r.removed, rims, caps, open, crumbs: crumbs.dropped } };
+}
+
+// Whether a point lies inside the body as it was before the cut: rays from it
+// cross the surface an odd number of times whichever way they go. Inside a
+// hollow or open body some way out crosses nothing (or twice). A ray through
+// a shared edge meets each triangle there: those count once.
+function solidAt(mesh: Mesh): (p: number[]) => boolean {
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(mesh.positions, 3));
+  geo.setIndex(new BufferAttribute(Uint32Array.from(mesh.indices), 1));
+  const bvh = new MeshBVH(geo);
+  const ray = new Ray(), o = new Vector3(), d = new Vector3();
+  const dirs = [[0.12, 0.34, 0.93], [-0.13, -0.31, -0.94], [0.95, 0.21, -0.17], [-0.93, -0.27, 0.19], [0.22, 0.96, 0.11], [-0.18, -0.95, -0.24]];
+  const crossings = (p: number[], dir: number[]) => {
+    ray.set(o.set(p[0], p[1], p[2]), d.set(dir[0], dir[1], dir[2]).normalize());
+    const ts = bvh.raycast(ray, DoubleSide).map((h) => h.distance).sort((a, b) => a - b);
+    let n = 0, last = -Infinity;
+    for (const t of ts) if (t - last > 1e-4) (n++, (last = t));
+    return n;
+  };
+  return (p) => dirs.every((dir) => crossings(p, dir) % 2 === 1);
+}
+
+// Where along the cut a point lies: how far round the cut's outline (to tell
+// which loops run along the same stretch of the cut).
+function alongCut(p: LineCutParams) {
+  const regions = cutRegions(p);
+  const [ia, ib] = VIEW_AXES[p.view];
+  let offset = 0;
+  const segs: { ax: number; ay: number; ex: number; ey: number; t0: number; len: number }[] = [];
+  for (const poly of regions) {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      segs.push({ ax: a[0], ay: a[1], ex: b[0] - a[0], ey: b[1] - a[1], t0: offset, len });
+      offset += len;
+    }
+    offset += FAR; // a gap between a line and its mirror copy
+  }
+  return (q: ArrayLike<number>) => {
+    const x = q[ia], y = q[ib];
+    let best = Infinity, t = 0;
+    for (const s of segs) {
+      const k = Math.max(0, Math.min(1, ((x - s.ax) * s.ex + (y - s.ay) * s.ey) / (s.ex * s.ex + s.ey * s.ey || 1)));
+      const d = Math.hypot(x - s.ax - k * s.ex, y - s.ay - k * s.ey);
+      if (d < best) (best = d), (t = s.t0 + k * s.len);
+    }
+    return t;
+  };
+}
+
+// The openings the cut made: where the body is hollow, an outer and an inner
+// loop run side by side along the same stretch of the cut, and a strip joins
+// them. A loop with no partner (a solid body) is capped flat.
+function closeEdge(m: Mesh, params: LineCutParams, f: Field, solid: (p: number[]) => boolean): { mesh: Mesh; rims: number; caps: number; open: number } {
+  const P = m.positions;
+  const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+  const { twins } = pairEdges(m.indices, P.length / 3, P);
+  const loops = boundaryLoops(m.indices, twins).filter((l) => l.filter((v) => Math.abs(f(pt(v))) < 1e-3).length >= l.length * 0.8);
+  if (!loops.length) return { mesh: m, rims: 0, caps: 0, open: 0 };
+  // Each loop's stretch of the cut, in bins.
+  const along = alongCut(params);
+  const ts = loops.map((l) => l.map((v) => along(pt(v))));
+  let lo = Infinity, hi = -Infinity;
+  for (const t of ts) for (const x of t) (lo = Math.min(lo, x)), (hi = Math.max(hi, x));
+  const BINS = 240;
+  const bins = ts.map((t) => new Set(t.map((x) => Math.min(BINS - 1, Math.floor(((x - lo) / (hi - lo || 1)) * BINS)))));
+  // How far apart two loops run: from points along one to the nearest corner of the other.
+  const gap = (a: number[], b: number[]) => {
+    const step = Math.max(1, Math.floor(a.length / 120));
+    let sum = 0, n = 0;
+    for (let i = 0; i < a.length; i += step) {
+      const p = pt(a[i]);
+      let best = Infinity;
+      for (const v of b) {
+        const q = pt(v);
+        best = Math.min(best, (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2);
+      }
+      sum += Math.sqrt(best);
+      n++;
+    }
+    return sum / n;
+  };
+  const pairs: { i: number; j: number; g: number }[] = [];
+  for (let i = 0; i < loops.length; i++)
+    for (let j = i + 1; j < loops.length; j++) {
+      let both = 0;
+      for (const x of bins[i]) if (bins[j].has(x)) both++;
+      if (both < Math.min(bins[i].size, bins[j].size) * 0.6) continue;
+      const li = loopLength(P, loops[i]), lj = loopLength(P, loops[j]);
+      if (Math.max(li, lj) > Math.min(li, lj) * 2.5) continue;
+      // A wall's width apart: not the two sides of the car.
+      const g = Math.max(gap(loops[i], loops[j]), gap(loops[j], loops[i]));
+      if (g <= MAX_WALL) pairs.push({ i, j, g });
+    }
+  pairs.sort((a, b) => a.g - b.g);
+  const used = new Set<number>();
+  const faces: number[] = [];
+  let rims = 0, caps = 0, open = 0;
+  for (const { i, j } of pairs) {
+    if (used.has(i) || used.has(j)) continue;
+    used.add(i);
+    used.add(j);
+    faces.push(...zip(P, loops[i], loops[j]));
+    rims++;
+  }
+  const pos = Array.from(P);
+  // A loop with no partner is capped only where the body was solid: on an
+  // open skin a cap would be a lid over the opening.
+  for (let i = 0; i < loops.length; i++) {
+    if (used.has(i)) continue;
+    const before = pos.length;
+    const patch = fillLoop(pos, loops[i], 'flat');
+    let inside = false;
+    if (patch.length) {
+      let best = -1, at: number[] = [];
+      for (const t of patch) {
+        const a = t.map((v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]]);
+        const u = a[1].map((x, k) => x - a[0][k]), w = a[2].map((x, k) => x - a[0][k]);
+        const area = Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]);
+        if (area > best) (best = area), (at = [0, 1, 2].map((k) => (a[0][k] + a[1][k] + a[2][k]) / 3));
+      }
+      inside = best > 0 && solid(at);
+    }
+    if (!inside) {
+      pos.length = before;
+      open++;
+      continue;
+    }
+    for (const t of patch) faces.push(...t);
+    caps++;
+  }
+  const idx = new Uint32Array(m.indices.length + faces.length);
+  idx.set(m.indices);
+  idx.set(faces, m.indices.length);
+  return { mesh: { positions: pos.length > P.length ? Float32Array.from(pos) : P, indices: idx }, rims, caps, open };
+}
+
+// Crumbs the cut left loose (a few triangles at the cut): they go. Parts the
+// body had elsewhere stay, however small.
+function dropCrumbs(m: Mesh, f: Field): { mesh: Mesh; dropped: number } {
+  const { twins } = pairEdges(m.indices, m.positions.length / 3, m.positions);
+  const { part, sizes } = partsOf(m.indices.length / 3, twins);
+  if (sizes.length < 2) return { mesh: m, dropped: 0 };
+  const total = m.indices.length / 3;
+  const near = new Uint8Array(sizes.length);
+  const P = m.positions, T = m.indices;
+  for (let t = 0; t < part.length; t++) {
+    const v = T[t * 3] * 3;
+    if (Math.abs(f([P[v], P[v + 1], P[v + 2]])) < 1) near[part[t]] = 1;
+  }
+  const small = sizes.map((x, i) => x < Math.max(24, total * 2e-4) && !!near[i]);
+  if (!small.some(Boolean)) return { mesh: m, dropped: 0 };
+  const keep: number[] = [];
+  let dropped = 0;
+  for (let t = 0; t < part.length; t++) {
+    if (small[part[t]]) dropped++;
+    else keep.push(T[t * 3], T[t * 3 + 1], T[t * 3 + 2]);
+  }
+  return { mesh: { positions: P, indices: Uint32Array.from(keep) }, dropped };
+}

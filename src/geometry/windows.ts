@@ -805,7 +805,7 @@ function earClip(pts: Vec2[]): number[] | null {
 // A strip of triangles between two loops running round the same opening.
 // Loops come from boundaryLoops (each runs the way a new face must run along
 // it); the second one is walked backwards, so both go the same way round.
-function zip(P: ArrayLike<number>, A: number[], Bloop: number[]): number[] {
+export function zip(P: ArrayLike<number>, A: number[], Bloop: number[]): number[] {
   const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
   let B = Bloop.slice().reverse();
   // Start B at the point nearest A's first point.

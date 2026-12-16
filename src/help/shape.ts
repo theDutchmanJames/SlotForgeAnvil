@@ -189,6 +189,29 @@ export default [
 <p class="help-tip"><b>Tip:</b> windows, lights and posts placed already do not follow the roof, and a rear wing above the roof edge comes down with it. Chop first, then fit them.</p>`,
   },
   {
+    id: 'linecut',
+    tool: 'linecut',
+    title: 'Cut along a line',
+    note: 'Draw a line on the body from the side, the top or the front, and cut straight through along it: a convertible, an open cockpit, a body trimmed to shape.',
+    words: 'cut line draw convertible roadster cabrio open top cockpit trim roof off remove speedster barchetta outline',
+    related: ['cutoff', 'eraser', 'windows', 'hollow'],
+    body: `<p>Draw where the cut goes, as you would mark a real body with a pen, and the body is cut straight through along it.</p>
+<h4>The line</h4>
+<ul class="help-list">
+  <li><b>Draw it from</b> Side, Top or Front: the view turns to it. The cut goes straight through the whole body along that view, so a line drawn from the side cuts both sides of the car at once.</li>
+  <li><b>Draw the line</b> then click along it in the view. Start and end an open line outside the body, so it cuts right across. <b>Finish</b> (or Enter) when it is done; Backspace takes the last point back.</li>
+  <li><b>A closed outline</b> cuts out what is inside it: an open cockpit, drawn from the top.</li>
+</ul>
+<h4>What goes</h4>
+<ul class="help-list">
+  <li>The part that goes shows in red. An open line takes away the side up the screen to start with (the roof, from the side); <b>Swap the side that goes</b> takes the other. Swapped, a closed outline keeps only what is inside it.</li>
+  <li><b>The same on the other side</b> (from the top or front) cuts the mirrored line too, so you draw one side only.</li>
+  <li><b>Close the cut edge</b> joins the outer and inner skins of a hollow body along the cut, so the edge is a clean wall; a solid body is closed flat. Off, the cut is left open.</li>
+</ul>
+<p><b>Cut</b> adds the step after Hollow and before windows, posts and the details. Click the step in the Steps list to change the line later: the part that goes shows in red again.</p>
+<p class="help-tip"><b>Tip:</b> for a convertible, look from the side and draw from in front of the windscreen, along the top of the doors, to behind the seats. Masking tape keeps an area from being cut.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',

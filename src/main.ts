@@ -139,6 +139,8 @@ import type { ScanSmoothParams } from './geometry/denoise.ts';
 import type { RaiseParams } from './geometry/raise.ts';
 import { checkChop, chopMover } from './geometry/chop.ts';
 import type { ChopParams } from './geometry/chop.ts';
+import { VIEW_AXES, checkLineCut, lineField } from './geometry/linecut.ts';
+import type { LineCutParams, LineView } from './geometry/linecut.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -495,6 +497,7 @@ interface Ui {
   raise?: { out: boolean; by: number; soft: number };
   /** Chop top: the settings being tried, for a new step (editingId null) or the one being changed. */
   chop?: ChopParams & { editingId: string | null };
+  linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -772,7 +775,10 @@ const shapingQuick = () => (SHAPING.has(ui.pointer) || ui.panel === 'raise' || c
 // Chop top open: the step being changed is left out too, so the preview
 // moves the body as it was before it.
 const chopOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'chop' : ui.panel === 'chop');
-const chopLeftOut = () => (chopOpen() && ui.editStep ? ui.editStep : '');
+// Cut along a line open on its step: that step is left out, so the part
+// that goes shows in red on the body as it was before the cut.
+const lineCutOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'linecut' : ui.panel === 'linecut');
+const chopLeftOut = () => ((chopOpen() || lineCutOpen()) && ui.editStep ? ui.editStep : '');
 const quickKey = () => `${shapingQuick()}:${chopLeftOut()}`;
 // The body as last built: with or without Hollow. When that should change, build again.
 let builtQuick = false,
@@ -1186,7 +1192,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1216,7 +1222,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1533,6 +1539,7 @@ function renderPanel() {
     blueprint: panelBlueprint,
     raise: panelRaise,
     chop: panelChop,
+    linecut: panelLineCut,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -2024,8 +2031,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5546,6 +5553,132 @@ function chopApply() {
 // After the hammer and Raise, whose strokes are kept as places on the body.
 const CHOP_BEFORE = new Set(['floor', 'hollow', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
 
+// ------------------------------------------------------------ cut along a line
+
+const LINE_VIEWS: [LineView, string][] = [['side', 'Side'], ['top', 'Top'], ['front', 'Front']];
+function lineCutOptions(editing?: Step<LineCutParams>) {
+  if (editing && ui.linecut?.editingId !== editing.id) ui.linecut = { ...editing.params, points: editing.params.points.map((p) => [...p]), editingId: editing.id, drawing: false };
+  else if (!editing && (!ui.linecut || ui.linecut.editingId)) ui.linecut = { view: 'side', points: [], closed: false, flip: false, mirror: false, rim: true, editingId: null, drawing: false };
+  return ui.linecut!;
+}
+function lineCutParams(): LineCutParams {
+  const o = ui.linecut!;
+  return { view: o.view, points: o.points.map((p) => p.map((x) => round(x, 3))), closed: !!o.closed, flip: !!o.flip, mirror: o.view !== 'side' && !!o.mirror, rim: o.rim !== false };
+}
+const lineCutReady = () => !!ui.linecut && !ui.linecut.drawing && ui.linecut.points.length >= (ui.linecut.closed ? 3 : 2);
+// The line in the view, on the plane through the body's middle (drawn over the body).
+function lineCutCurves(): CurveItem[] | null {
+  const o = ui.linecut;
+  if (!o || !result || !lineCutOpen() || !o.points.length) return null;
+  const b = result.stats.bounds;
+  const [ia, ib, id] = VIEW_AXES[o.view];
+  const p3 = (q: number[]) => {
+    const v = [0, 0, 0];
+    v[ia] = q[0]!;
+    v[ib] = q[1]!;
+    v[id] = (b.min[id]! + b.max[id]!) / 2;
+    return v as Vec3;
+  };
+  const list: CurveItem[] = [{ points: o.points.map(p3), closed: !!o.closed && !o.drawing, color: 0xe5484d, active: true, handles: o.points.map(p3), first: o.drawing }];
+  if (o.mirror && o.view !== 'side') {
+    const m = o.points.map((q) => (o.view === 'top' ? [q[0]!, -q[1]!] : [-q[0]!, q[1]!]));
+    list.push({ points: m.map(p3), closed: !!o.closed && !o.drawing, color: 0xe5484d });
+  }
+  return list;
+}
+// The part that goes, in red: the faces whose middle lies on the side that goes.
+let lineCutPv: { key: string; token: number; faces: Uint8Array } | null = null;
+let lineCurvesShown = false;
+function lineCutPreview(): { faces: Uint8Array } | null {
+  if (!result || !lineCutReady()) return null;
+  const params = lineCutParams();
+  const key = JSON.stringify(params);
+  if (lineCutPv?.key === key && lineCutPv.token === buildToken) return { faces: lineCutPv.faces };
+  let f: (p: ArrayLike<number>) => number;
+  try {
+    checkLineCut(params);
+    f = lineField(params);
+  } catch {
+    return null;
+  }
+  const P = result.positions, T = result.indices, n = T.length / 3;
+  const faces = new Uint8Array(n);
+  const c = [0, 0, 0];
+  for (let t = 0; t < n; t++) {
+    for (let k = 0; k < 3; k++) c[k] = (P[T[t * 3]! * 3 + k]! + P[T[t * 3 + 1]! * 3 + k]! + P[T[t * 3 + 2]! * 3 + k]!) / 3;
+    if (f(c) > 0) faces[t] = 1;
+  }
+  lineCutPv = { key, token: buildToken, faces };
+  return { faces };
+}
+function panelLineCut(editing?: Step<LineCutParams>) {
+  const o = lineCutOptions(editing),
+    n = o.points.length,
+    need = o.closed ? 3 : 2;
+  const views = `<span class="seg">${LINE_VIEWS.map(([v, label]) => `<button data-act="lc-view" data-v="${v}" class="${o.view === v ? 'on' : ''}">${label}</button>`).join('')}</span>`;
+  const draw = o.drawing
+    ? `<div class="note">Click along the line in the view${o.closed ? ', all round the outline' : ', starting and ending outside the body'}: ${n} point${n === 1 ? '' : 's'} so far. Enter or Finish when it is done; Backspace takes the last point back.</div>
+       <div class="row"><button class="btn primary sm" data-act="lc-finish"${n >= need ? '' : ' disabled'}>Finish</button><button class="btn sm ghost" data-act="lc-undo"${n ? '' : ' disabled'}>Take back a point</button><button class="btn sm ghost" data-act="lc-cancel">Cancel</button></div>`
+    : `<div class="row"><button class="btn sm${n ? ' ghost' : ' primary'}" data-act="lc-draw">${icon('cutline')}${n ? 'Draw it again' : 'Draw the line'}</button></div>`;
+  const pv = lineCutPreview();
+  const share = pv ? pv.faces.reduce((a, x) => a + x, 0) / pv.faces.length : 0;
+  const what = o.closed ? (o.flip ? 'Everything outside the outline goes' : 'What is inside the outline goes') : 'One side of the line goes';
+  return `${head(editing ? 'Change the cut' : 'Cut along a line', 'Draw a line on the body from the side, the top or the front, and cut straight through along it: take the roof off for a convertible, open a cockpit, or trim the body to a shape.')}
+    ${S('line', 'The line', n ? `${n} points from the ${o.view}` : 'not drawn yet', `<div class="f">Draw it from${views}</div>
+      <label class="chk"><input type="checkbox" data-field="lc-closed" ${o.closed ? 'checked' : ''}>A closed outline (cut out what is inside)</label>
+      ${draw}`, { open: true })}
+    ${S('side', 'What goes', lineCutReady() ? `${what}, in red` : '', `<div class="note">${what}: it shows in red.${share > 0.6 ? ' <b>That is most of the body:</b> swap the side.' : ''}</div>
+      <div class="row"><button class="btn sm ghost" data-act="lc-flip">Swap the side that goes</button></div>
+      ${o.view === 'side' ? '' : `<label class="chk"><input type="checkbox" data-field="lc-mirror" ${o.mirror ? 'checked' : ''}>The same on the other side (mirrors)</label>`}
+      <label class="chk"><input type="checkbox" data-field="lc-rim" ${o.rim !== false ? 'checked' : ''}>Close the cut edge</label>
+      <div class="hint">Where the body is hollow the outer and inner skins are joined along the cut, so the edge is a clean wall; where it is solid the cut is closed flat.</div>`, { open: lineCutReady() })}
+    <div class="row"><button class="btn primary sm" data-act="lc-apply"${lineCutReady() ? '' : ' disabled'}>${icon('cutline')}${editing ? 'Update cut' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about(`<div class="hint">The cut goes straight through the whole body along the view, so a line drawn from the side cuts both sides of the car. Start and end an open line outside the body. The step goes before windows, posts and the details, after Hollow, so the wall shows along the cut.</div>`)}`;
+}
+function lineCutApply() {
+  const params = lineCutParams();
+  try {
+    checkLineCut(params);
+  } catch (e) {
+    return toast((e as Error).message);
+  }
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'linecut');
+  // Done with this line: the cut body shows, and the panel is ready for the next one.
+  commit(() => {
+    ui.editStep = null;
+    ui.panel = 'linecut';
+    if (editing) {
+      editing.params = params as unknown as StepParams;
+      ui.linecut!.editingId = editing.id;
+      return;
+    }
+    const step = { id: newId(), type: 'linecut', enabled: true, params: params as unknown as StepParams };
+    const at = project!.steps.findIndex((s) => LINECUT_BEFORE.has(s.type));
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
+    ui.linecut!.editingId = step.id;
+  });
+  toast(editing ? 'Cut changed.' : 'Cut. Click the step in the Steps list to change it.');
+}
+// A new line cut goes after Hollow and the arches, before what is fitted to the cut body.
+const LINECUT_BEFORE = new Set(['windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
+function lineCutClick(e: PointerEvent) {
+  const o = ui.linecut;
+  if (!o?.drawing) return;
+  const q = viewport.onAxisPlane(e, o.view);
+  if (!q) return;
+  const [ia, ib] = VIEW_AXES[o.view];
+  o.points.push([round(q[ia]!, 3), round(q[ib]!, 3)]);
+  renderPanel();
+}
+function lineCutFinish() {
+  const o = ui.linecut!;
+  if (o.points.length < (o.closed ? 3 : 2)) return toast(o.closed ? 'An outline needs at least 3 points.' : 'A line needs at least 2 points.');
+  o.drawing = false;
+  setPointer('look');
+  renderAll();
+}
+
 function raiseSelected() {
   if (!selectedCount) return toast('Select something first.');
   const o = raiseOptions();
@@ -5815,6 +5948,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const p = step.params as object as RaiseParams;
     return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
   }
+  if (step.type === 'linecut') {
+    const p = step.params as object as LineCutParams;
+    return `${p.closed ? 'outline' : 'line'} from the ${p.view}, ${p.points.length} points${p.flip ? ', swapped' : ''}${p.mirror ? ', mirrored' : ''}${p.rim === false ? ', left open' : ''}`;
+  }
   if (step.type === 'chop') {
     const p = step.params as object as ChopParams,
       u = project!.units;
@@ -5980,6 +6117,16 @@ function applyGuide() {
   if (!pv && result && ui.panel === 'panellines' && !ui.editStep) pv = groovesNow();
   // Symmetrize: the side that goes, in red.
   if (!pv && result && ui.sym && ui.panel === 'symmetry' && !ui.editStep) pv = { faces: symmetryFaces() };
+  // Cut along a line: the line, and the part that goes in red.
+  const lc = lineCutCurves();
+  if (lc) {
+    viewport.curves(lc);
+    lineCurvesShown = true;
+  } else if (lineCurvesShown) {
+    lineCurvesShown = false;
+    if (!windowsShown) viewport.curves(null);
+  }
+  if (!pv && result && lineCutOpen()) pv = lineCutPreview();
   // Masking tape: the taped faces, in the colour of tape.
   if (!pv && result && (ui.panel === 'tape' || editing?.type === 'tape')) pv = tapePreview();
   if (pv?.faces) {
@@ -6379,6 +6526,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
+  else if (ui.pointer === 'cutline') lineCutClick(e);
   else if (ui.pointer === 'bppull' && bpPullAt) blueprintPull(e, hit);
 });
 
@@ -7853,6 +8001,45 @@ const actions: Record<string, Action> = {
     setPointer(v);
     renderAll();
   },
+  'lc-view'(v: string) {
+    const o = ui.linecut!;
+    if (o.view !== v) o.points = [];
+    o.view = v as LineView;
+    viewport.view(v);
+    ui.lastView = v;
+    if (o.drawing) setPointer('cutline');
+    renderAll();
+  },
+  'lc-draw'() {
+    const o = ui.linecut!;
+    o.points = [];
+    o.drawing = true;
+    viewport.view(o.view);
+    ui.lastView = o.view;
+    setPointer('cutline');
+    renderAll();
+  },
+  'lc-finish'() {
+    lineCutFinish();
+  },
+  'lc-undo'() {
+    ui.linecut!.points.pop();
+    renderPanel();
+  },
+  'lc-cancel'() {
+    const o = ui.linecut!;
+    o.drawing = false;
+    o.points = [];
+    setPointer('look');
+    renderAll();
+  },
+  'lc-flip'() {
+    ui.linecut!.flip = !ui.linecut!.flip;
+    renderPanel();
+  },
+  'lc-apply'() {
+    lineCutApply();
+  },
   'chop-apply'() {
     chopApply();
   },
@@ -8371,6 +8558,10 @@ document.addEventListener('change', (e) => {
     hammerOptions().curve = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
+  } else if ((f === 'lc-closed' || f === 'lc-mirror' || f === 'lc-rim') && ui.linecut) {
+    ui.linecut[f === 'lc-closed' ? 'closed' : f === 'lc-mirror' ? 'mirror' : 'rim'] = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
   } else if (f === 'cut-mirror' || f === 'cut-open') {
     ui.cutoff[f === 'cut-mirror' ? 'mirror' : 'open'] = (e.target as HTMLInputElement).checked;
     renderPanel();
@@ -8590,6 +8781,11 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') return actions['win-cancel']();
   }
   if (ui.win.editing && (e.key === 'Escape' || e.key === 'Enter')) return actions['win-done']();
+  if (ui.linecut?.drawing && lineCutOpen()) {
+    if (e.key === 'Backspace' || e.key === 'Delete') return e.preventDefault(), actions['lc-undo']();
+    if (e.key === 'Enter') return actions['lc-finish']();
+    if (e.key === 'Escape') return actions['lc-cancel']();
+  }
   if (e.key === 'Delete' || e.key === 'Backspace') return deleteSelected();
   if (selectedCount && (e.key === '+' || e.key === '=')) return growSelection(true);
   if (selectedCount && (e.key === '-' || e.key === '_')) return growSelection(false);

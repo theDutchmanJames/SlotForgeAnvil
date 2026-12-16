@@ -297,6 +297,16 @@ export class Viewport {
     }
     this.render();
   }
+  /** Where a click lands on the plane through the body's middle, square to a named view (Side, Top, Front, Rear), whichever way the camera has turned. */
+  onAxisPlane(event: { clientX: number; clientY: number }, view: string): Vec3 | null {
+    if (!this.box || !VIEWS[view]) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+    this.ray.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(...VIEWS[view]).normalize(), this.box.getCenter(new THREE.Vector3()));
+    const q = this.ray.ray.intersectPlane(plane, new THREE.Vector3());
+    return q ? (q.toArray() as Vec3) : null;
+  }
   /** Where a click lands on a view's picture: across and up from the body's middle, in mm (as the view shows them). */
   onBlueprint(event: { clientX: number; clientY: number }, view: BlueprintShow['view']): { across: number; up: number } | null {
     if (!this.box) return null;
