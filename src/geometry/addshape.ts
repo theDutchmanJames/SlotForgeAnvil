@@ -8,12 +8,11 @@
 // the wall where the shape meets it, with the edge closed as for Cut along a line.
 // Car frame: X along (front low), Y across (centre line 0), Z up.
 import { clip } from './arches.ts';
-import { closeCutEdge, dropCrumbs, solidAt } from './linecut.ts';
+import { closeCutEdge, dropCrumbs, fillPinholes, solidAt } from './linecut.ts';
 import { nearestPoint } from './rays.ts';
 import { fromSolid, toSolid } from './shellwall.ts';
 import { keepTaped } from './tape.ts';
-import { fillLoop } from './fill.ts';
-import { boundaryLoops, joinMeshes, pairEdges, partsOf } from './topology.ts';
+import { joinMeshes, pairEdges, partsOf } from './topology.ts';
 import type { Field, Tape } from './tape.ts';
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -169,22 +168,6 @@ function evenly(m: Mesh): Mesh {
     tri = out;
   }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(tri) };
-}
-
-function fillPinholes(m: Mesh, f: Field): { mesh: Mesh; filled: number } {
-  const P = m.positions;
-  const small = boundaryLoops(m.indices, pairEdges(m.indices, P.length / 3, P).twins).filter((l) => {
-    if (l.length > 12) return false;
-    const c = [0, 1, 2].map((k) => l.reduce((a, v) => a + P[v * 3 + k], 0) / l.length);
-    return f(c) > -0.5;
-  });
-  if (!small.length) return { mesh: m, filled: 0 };
-  const pos = Array.from(P), faces: number[] = [];
-  for (const l of small) for (const t of fillLoop(pos, l, 'flat')) faces.push(...t);
-  const idx = new Uint32Array(m.indices.length + faces.length);
-  idx.set(m.indices);
-  idx.set(faces, m.indices.length);
-  return { mesh: { positions: pos.length > P.length ? Float32Array.from(pos) : P, indices: idx }, filled: small.length };
 }
 
 // Whether a piece meets the body: the body's surface comes within it (the

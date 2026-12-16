@@ -26,6 +26,22 @@ test('line cut from the side: the roof goes, and the cut edge of a hollow body i
   assert.equal(loops(r), loops(s), 'no new openings: only the ones the shell had');
 });
 
+test('a closed body whose wall the cut meets in several pieces is closed all the same', async () => {
+  // A closed box with two rooms inside (a wall down the middle): cut across,
+  // the wall's section is one area with two holes, which no pairing of loops closes.
+  const Module = (await import('manifold-3d')).default;
+  const wasm = await Module();
+  wasm.setup();
+  const cube = (x: number, y: number, z: number, at: number[]) => wasm.Manifold.cube([x, y, z]).translate(at as [number, number, number]);
+  const s = cube(100, 40, 30, [0, -20, 0]).subtract(cube(48, 38, 28, [1, -19, 1])).subtract(cube(48, 38, 28, [51, -19, 1]));
+  const raw = s.getMesh();
+  const mesh = { positions: Float32Array.from(raw.vertProperties), indices: Uint32Array.from(raw.triVerts) };
+  const r = applyLineCut(mesh, roofLine);
+  assert.equal(loops(r), 0, 'no open edges');
+  assert.equal(r.info.open, 0);
+  assert.ok(maxZ(r) < 20.01);
+});
+
 test('line cut through a solid body: the cut is capped flat, so it stays closed', () => {
   const b = box(100, 40, 30, 10);
   for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;

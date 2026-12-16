@@ -7,7 +7,7 @@
 // Car frame: X along (front low), Y across (centre line 0), Z up.
 import { clip } from './arches.ts';
 import { fillLoop } from './fill.ts';
-import { BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, DoubleSide, Ray, ShapeUtils, Vector2, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { keepTaped } from './tape.ts';
 import { boundaryLoops, loopLength, pairEdges, partsOf } from './topology.ts';
@@ -125,9 +125,20 @@ export function applyLineCut(mesh: Mesh, params: LineCutParams, { tape }: { tape
     throw Error('This would take away most of the body. Swap the side that goes, or draw the line again.');
   let m: Mesh = { positions: r.positions, indices: r.indices };
   let rims = 0, caps = 0, open = 0;
-  if (params.rim !== false) ({ mesh: m, rims, caps, open } = closeCutEdge(m, f0, alongCut(params), solidAt(mesh)));
+  if (params.rim !== false) {
+    const along = alongCut(params);
+    const depth = VIEW_AXES[params.view][2];
+    // The cut laid flat: how far along the line, and how deep into the view.
+    const sheet = { flat: (q: ArrayLike<number>): [number, number] => [along(q), q[depth]], period: params.closed && !params.mirror ? along.period : 0 };
+    // A body closed all round: what the cut leaves inside its outline is its
+    // own material, so no rays are needed (they can be fooled in a thin spot).
+    const closedBody = pairEdges(mesh.indices, mesh.positions.length / 3, mesh.positions).twins.every((t) => t >= 0);
+    const solid = solidAt(mesh);
+    ({ mesh: m, rims, caps, open } = closeCutEdge(m, f0, along, solid, 1e-3, { ...sheet, solid: closedBody ? () => true : solid }));
+  }
   const crumbs = dropCrumbs(m, f0);
-  return { ...crumbs.mesh, info: { removed: r.removed, rims, caps, open, crumbs: crumbs.dropped } };
+  const sealed = params.rim !== false ? fillPinholes(crumbs.mesh, f0) : { mesh: crumbs.mesh, filled: 0 };
+  return { ...sealed.mesh, info: { removed: r.removed, rims, caps, open: Math.max(0, open - sealed.filled), crumbs: crumbs.dropped } };
 }
 
 // Whether a point lies inside the body as it was before the cut: rays from it
@@ -167,7 +178,7 @@ function alongCut(p: LineCutParams) {
     }
     offset += FAR; // a gap between a line and its mirror copy
   }
-  return (q: ArrayLike<number>) => {
+  const at = (q: ArrayLike<number>) => {
     const x = q[ia], y = q[ib];
     let best = Infinity, t = 0;
     for (const s of segs) {
@@ -177,18 +188,33 @@ function alongCut(p: LineCutParams) {
     }
     return t;
   };
+  // Once round the first outline (for a closed one).
+  let period = 0;
+  for (let i = 0; i < regions[0].length; i++) period += Math.hypot(regions[0][(i + 1) % regions[0].length][0] - regions[0][i][0], regions[0][(i + 1) % regions[0].length][1] - regions[0][i][1]);
+  return Object.assign(at, { period });
 }
 
 // The openings a cut made (where |f| is 0): where the body is hollow, an
 // outer and an inner loop run side by side along the same stretch of the cut
 // (along: where on the cut a point lies), and a strip joins them. A loop with
 // no partner is capped flat where the body was solid, else left open.
-export function closeCutEdge(m: Mesh, f: Field, along: (q: ArrayLike<number>) => number, solid: (p: number[]) => boolean, tol = 1e-3): { mesh: Mesh; rims: number; caps: number; open: number } {
+export function closeCutEdge(
+  m: Mesh,
+  f: Field,
+  along: (q: ArrayLike<number>) => number,
+  solid: (p: number[]) => boolean,
+  tol = 1e-3,
+  sheet?: { flat: (q: ArrayLike<number>) => [number, number]; period: number; solid?: (p: number[]) => boolean },
+): { mesh: Mesh; rims: number; caps: number; open: number } {
   const P = m.positions;
   const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
   const { twins } = pairEdges(m.indices, P.length / 3, P);
   const loops = boundaryLoops(m.indices, twins).filter((l) => l.filter((v) => Math.abs(f(pt(v))) < tol).length >= l.length * 0.8);
   if (!loops.length) return { mesh: m, rims: 0, caps: 0, open: 0 };
+  // The cut laid flat: where the body was solid (a solid body, or the wall of
+  // a closed hollow one), the areas the loops bound are filled, holes and all.
+  // However the wall's section breaks up, it is closed exactly.
+  const filled = sheet ? fillSections(P, loops, sheet, sheet.solid ?? solid) : { faces: [] as number[], used: new Set<number>(), rims: 0, caps: 0 };
   // Each loop's stretch of the cut, in bins.
   const ts = loops.map((l) => l.map((v) => along(pt(v))));
   let lo = Infinity, hi = -Infinity;
@@ -224,9 +250,9 @@ export function closeCutEdge(m: Mesh, f: Field, along: (q: ArrayLike<number>) =>
       if (g <= MAX_WALL) pairs.push({ i, j, g });
     }
   pairs.sort((a, b) => a.g - b.g);
-  const used = new Set<number>();
-  const faces: number[] = [];
-  let rims = 0, caps = 0, open = 0;
+  const used = new Set<number>(filled.used);
+  const faces: number[] = [...filled.faces];
+  let rims = filled.rims, caps = filled.caps, open = 0;
   for (const { i, j } of pairs) {
     if (used.has(i) || used.has(j)) continue;
     used.add(i);
@@ -264,6 +290,158 @@ export function closeCutEdge(m: Mesh, f: Field, along: (q: ArrayLike<number>) =>
   idx.set(m.indices);
   idx.set(faces, m.indices.length);
   return { mesh: { positions: pos.length > P.length ? Float32Array.from(pos) : P, indices: idx }, rims, caps, open };
+}
+
+// The triangulation leaves out points on a straight stretch of a loop (they
+// add nothing flat), but each is a corner of the body there: a triangle along
+// that stretch is fanned out through them, so the loop's every edge is met.
+// rings: how many points each loop has, in order (as the triangles count them).
+function restore(tris: number[][], rings: number[]): number[][] {
+  const start: number[] = [];
+  let n = 0;
+  for (const r of rings) start.push(n), (n += r);
+  const ringOf = (i: number) => {
+    let k = rings.length - 1;
+    while (start[k] > i) k--;
+    return k;
+  };
+  const seen = new Uint8Array(n);
+  for (const t of tris) for (const i of t) seen[i] = 1;
+  if (seen.every(Boolean)) return tris;
+  // The points left out between a and b, going along their loop from a.
+  const between = (a: number, b: number): number[] | null => {
+    const k = ringOf(a);
+    if (ringOf(b) !== k) return null;
+    const len = rings[k], s0 = start[k];
+    const out: number[] = [];
+    for (let i = (a - s0 + 1) % len; i !== b - s0; i = (i + 1) % len) {
+      if (seen[s0 + i]) return null;
+      out.push(s0 + i);
+      if (out.length > len) return null;
+    }
+    return out.length ? out : null;
+  };
+  const out: number[][] = [];
+  for (const t of tris) {
+    let done = false;
+    for (let e = 0; e < 3 && !done; e++) {
+      const a = t[e], b = t[(e + 1) % 3], c = t[(e + 2) % 3];
+      const mid = between(a, b) ?? between(b, a)?.slice().reverse() ?? null;
+      if (!mid) continue;
+      const chain = [a, ...mid, b];
+      for (let i = 0; i + 1 < chain.length; i++) out.push([chain[i], chain[i + 1], c]);
+      for (const m of mid) seen[m] = 1;
+      done = true;
+    }
+    if (!done) out.push(t);
+  }
+  return out;
+}
+
+// The cut's loops laid flat on the cut (sheet.flat), nested: a loop inside an
+// odd number of others is a hole in the one round it. Each area (an outer
+// loop and its holes) is filled when a point inside it lies in the body's
+// material. A loop that winds round a closed outline (sheet.period) has no
+// inside here: it is left to be paired.
+function fillSections(P: ArrayLike<number>, loops: number[][], sheet: { flat: (q: ArrayLike<number>) => [number, number]; period: number }, solid: (p: number[]) => boolean) {
+  const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+  const T = sheet.period;
+  const flat = loops.map((l) => {
+    let prev: number | null = null, shift = 0, turn = 0;
+    const pts = l.map((v) => {
+      let [t, s] = sheet.flat(pt(v));
+      if (T > 0 && prev !== null) {
+        while (t + shift - prev > T / 2) shift -= T;
+        while (t + shift - prev < -T / 2) shift += T;
+      }
+      t += shift;
+      if (prev !== null) turn += t - prev;
+      prev = t;
+      return [t, s];
+    });
+    if (T > 0) {
+      let back = pts[0][0] - prev!;
+      while (back > T / 2) back -= T;
+      while (back < -T / 2) back += T;
+      turn += back;
+    }
+    return { pts, winds: T > 0 && Math.abs(turn) > T / 2 };
+  });
+  const area2 = (q: number[][]) => {
+    let a = 0;
+    for (let i = 0; i < q.length; i++) a += q[i][0] * q[(i + 1) % q.length][1] - q[(i + 1) % q.length][0] * q[i][1];
+    return a / 2;
+  };
+  const inside = (q: number[][], x: number, y: number) => {
+    let odd = false;
+    for (let i = 0, j = q.length - 1; i < q.length; j = i++) if (q[i][1] > y !== q[j][1] > y && x < ((q[j][0] - q[i][0]) * (y - q[i][1])) / (q[j][1] - q[i][1]) + q[i][0]) odd = !odd;
+    return odd;
+  };
+  const ids = loops.map((_, i) => i).filter((i) => !flat[i].winds && loops[i].length >= 3);
+  // Which loops each lies in (tested at its first corner, nudged off the line).
+  const within = new Map<number, number[]>();
+  for (const i of ids) {
+    const [x, y] = flat[i].pts[0];
+    within.set(i, ids.filter((j) => j !== i && inside(flat[j].pts, x + 1e-7, y + 1e-7)));
+  }
+  const faces: number[] = [], used = new Set<number>();
+  let rims = 0, caps = 0;
+  for (const i of ids) {
+    if (within.get(i)!.length % 2) continue; // a hole: filled with the loop round it
+    // Its holes: the loops just one deeper, inside it.
+    const holes = ids.filter((j) => within.get(j)!.length === within.get(i)!.length + 1 && within.get(j)!.includes(i));
+    const contour = flat[i].pts.map(([x, y]) => new Vector2(x, y));
+    const hs = holes.map((h) => flat[h].pts.map(([x, y]) => new Vector2(x, y)));
+    let tris: number[][];
+    try {
+      tris = restore(ShapeUtils.triangulateShape(contour, hs), [contour.length, ...hs.map((h) => h.length)]);
+    } catch {
+      continue;
+    }
+    if (!tris.length) continue;
+    const order = [loops[i], ...holes.map((h) => loops[h])].flat();
+    const flatAll = [flat[i].pts, ...holes.map((h) => flat[h].pts)].flat();
+    // Inside the material? At the middle of the biggest triangle.
+    let best = -1, at: number[] = [];
+    for (const t of tris) {
+      const a = flatAll[t[0]], b = flatAll[t[1]], c = flatAll[t[2]];
+      const ar = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]));
+      if (ar > best) (best = ar), (at = [0, 1, 2].map((k) => (pt(order[t[0]])[k] + pt(order[t[1]])[k] + pt(order[t[2]])[k]) / 3));
+    }
+    if (!(best > 0) || !solid(at)) continue;
+    // Running the way the outer loop asks (its own order).
+    const sign = Math.sign(area2(flat[i].pts));
+    for (const t of tris) {
+      const a = flatAll[t[0]], b = flatAll[t[1]], c = flatAll[t[2]];
+      const s = Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]));
+      if (s === sign) faces.push(order[t[0]], order[t[1]], order[t[2]]);
+      else faces.push(order[t[0]], order[t[2]], order[t[1]]);
+    }
+    used.add(i);
+    for (const h of holes) used.add(h);
+    if (holes.length) rims++;
+    else caps++;
+  }
+  return { faces, used, rims, caps };
+}
+
+// Pinholes along a cut (a few corners each, where the closing missed a
+// triangle or two): filled flat.
+export function fillPinholes(m: Mesh, f: Field): { mesh: Mesh; filled: number } {
+  const P = m.positions;
+  const small = boundaryLoops(m.indices, pairEdges(m.indices, P.length / 3, P).twins).filter((l) => {
+    // A few corners, or a hole well under a millimetre round.
+    if (l.length > 12 && !(l.length <= 60 && loopLength(P, l) < 1.5)) return false;
+    const c = [0, 1, 2].map((k) => l.reduce((a, v) => a + P[v * 3 + k], 0) / l.length);
+    return f(c) > -0.5;
+  });
+  if (!small.length) return { mesh: m, filled: 0 };
+  const pos = Array.from(P), faces: number[] = [];
+  for (const l of small) for (const t of fillLoop(pos, l, 'flat')) faces.push(...t);
+  const idx = new Uint32Array(m.indices.length + faces.length);
+  idx.set(m.indices);
+  idx.set(faces, m.indices.length);
+  return { mesh: { positions: pos.length > P.length ? Float32Array.from(pos) : P, indices: idx }, filled: small.length };
 }
 
 // Crumbs the cut left loose (a few triangles at the cut): they go. Parts the
