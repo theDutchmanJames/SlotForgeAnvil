@@ -230,3 +230,32 @@ test('Close openings (fill) in the engine: the same mesh as before', { skip: !bu
   }
   await assert.rejects(client.step('fill', { loops: [0], count: 99 }, [], holed), /no longer matches/);
 });
+
+test('Light fix (repair) in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  // A ball with holes, doubled and broken triangles, a speck, and a big open
+  // cap facing inwards (its triangles all turned round), which only the rays tell.
+  const holed = runStep(call('delete', ball(), { faces: [100, 6, 1500, 12, 3000, 8], patch: 'open' }));
+  const cap = ball(10, 24);
+  const capFaces: number[] = [];
+  for (let f = 0; f < cap.indices.length / 3 / 2; f++) capFaces.push(cap.indices[f * 3], cap.indices[f * 3 + 2], cap.indices[f * 3 + 1]);
+  const speck = box([30, 0, 0], [30.05, 0.05, 0.05]);
+  const n0 = holed.positions.length / 3, n1 = n0 + cap.positions.length / 3;
+  const positions = Float32Array.from([...holed.positions, ...cap.positions.map((x, i) => (i % 3 === 0 ? x + 25 : x) * 0.5), ...speck.positions]);
+  const indices = Uint32Array.from([
+    ...holed.indices,
+    ...holed.indices.slice(0, 30), // doubled
+    0, 0, 1, // broken
+    ...capFaces.map((v) => v + n0),
+    ...speck.triangles.map((v) => v + n1),
+  ]);
+  const mesh = { positions, indices };
+  for (const params of [{}, { untangle: false }, { holes: false, specks: false }]) {
+    const a = runStep(call('repair', mesh, params)) as { positions: Float32Array; indices: Uint32Array; info: Record<string, number> };
+    const b = await client.step('repair', params, [], mesh);
+    assertSameMesh(a, b);
+    assert.deepEqual(b.info, a.info);
+  }
+  const fixed = runStep(call('repair', mesh, {})) as unknown as { info: Record<string, number> };
+  // Something was turned round, doubled and dropped; small holes are covered on the test cars.
+  assert.ok(fixed.info.flipped > 0 && fixed.info.doubled > 0 && fixed.info.specks > 0, JSON.stringify(fixed.info));
+});

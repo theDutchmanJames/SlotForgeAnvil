@@ -78,6 +78,30 @@ Compacted compact(const std::vector<float>& pos, const std::vector<uint32_t>& id
 
 double loopLength(const std::vector<double>& pos, const std::vector<uint32_t>& loop);
 
+/** cleanFaces: drops triangles with a repeated corner and doubles (same-way doubles keep one; opposite doubles cancel). */
+struct Cleaned {
+  std::vector<uint32_t> idx;
+  int collapsed = 0, doubled = 0;
+};
+Cleaned cleanFaces(const std::vector<uint32_t>& idx);
+
+/** consistentFlips: a flip flag per triangle so each part's triangles agree with their neighbours. */
+struct Flips {
+  std::vector<uint8_t> flip;
+  int changed = 0;
+};
+Flips consistentFlips(const std::vector<uint32_t>& idx, const std::vector<int32_t>& twins);
+std::vector<uint32_t> applyFlips(const std::vector<uint32_t>& idx, const std::vector<uint8_t>& flip);
+
+/** detachCrowded: where an edge still carries more than two triangles, keeps one opposite pair. */
+std::vector<uint32_t> detachCrowded(const std::vector<uint32_t>& idx, size_t vertexCount, int& detached);
+
+/** The extent of a set of points, per axis: bounds.ts. */
+struct Bounds {
+  double min[3], max[3], size[3];
+};
+Bounds boundsOf(const std::vector<float>& pos);
+
 // ---------------------------------------------------------------- insertion order
 // JavaScript's Map and Set go round their entries in the order they were put
 // in; where the old code's result depends on that order, these keep it.

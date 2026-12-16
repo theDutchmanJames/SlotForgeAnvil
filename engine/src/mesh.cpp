@@ -272,6 +272,141 @@ Compacted compact(const std::vector<float>& pos, const std::vector<uint32_t>& id
   return out;
 }
 
+Cleaned cleanFaces(const std::vector<uint32_t>& idx) {
+  const size_t F = idx.size() / 3;
+  std::vector<uint8_t> keep(F, 1);
+  Cleaned out;
+  struct Key {
+    uint32_t a, b, c;
+    bool operator==(const Key& o) const { return a == o.a && b == o.b && c == o.c; }
+  };
+  struct Hash {
+    size_t operator()(const Key& k) const { return (size_t(k.a) * 73856093) ^ (size_t(k.b) * 19349663) ^ (size_t(k.c) * 83492791); }
+  };
+  std::unordered_map<Key, uint32_t, Hash> seen;
+  for (size_t f = 0; f < F; ++f) {
+    const uint32_t a = idx[f * 3], b = idx[f * 3 + 1], c = idx[f * 3 + 2];
+    if (a == b || b == c || a == c) {
+      keep[f] = 0;
+      out.collapsed++;
+      continue;
+    }
+    uint32_t s[3] = {a, b, c};
+    std::sort(s, s + 3);
+    auto [it, fresh] = seen.emplace(Key{s[0], s[1], s[2]}, (uint32_t)f);
+    if (fresh) continue;
+    const uint32_t other = it->second;
+    const uint32_t o[3] = {idx[other * 3], idx[other * 3 + 1], idx[other * 3 + 2]};
+    const int i = o[0] == a ? 0 : o[1] == a ? 1 : o[2] == a ? 2 : -1;
+    const bool same = o[(i + 1) % 3] == b;
+    keep[f] = 0;
+    out.doubled++;
+    if (!same && keep[other]) {
+      keep[other] = 0;
+      out.doubled++;
+    }
+  }
+  for (size_t f = 0; f < F; ++f)
+    if (keep[f]) out.idx.insert(out.idx.end(), idx.begin() + f * 3, idx.begin() + f * 3 + 3);
+  return out;
+}
+
+Flips consistentFlips(const std::vector<uint32_t>& idx, const std::vector<int32_t>& twins) {
+  const size_t n = idx.size() / 3;
+  Flips out;
+  out.flip.assign(n, 0);
+  std::vector<uint8_t> seen(n);
+  std::vector<int> stack, members;
+  for (size_t root = 0; root < n; ++root) {
+    if (seen[root]) continue;
+    seen[root] = 1;
+    stack.push_back((int)root);
+    members.clear();
+    while (!stack.empty()) {
+      const int f = stack.back();
+      stack.pop_back();
+      members.push_back(f);
+      for (int e = f * 3; e < f * 3 + 3; ++e) {
+        const int t = twins[e];
+        if (t < 0) continue;
+        const int g = faceOf(t);
+        const bool sameDir = idx[e] == idx[t];
+        const uint8_t want = out.flip[f] ^ (sameDir ? 1 : 0);
+        if (!seen[g]) {
+          seen[g] = 1;
+          out.flip[g] = want;
+          stack.push_back(g);
+        }
+      }
+    }
+    size_t flipped = 0;
+    for (int f : members) flipped += out.flip[f];
+    if (flipped * 2 > members.size())
+      for (int f : members) out.flip[f] ^= 1;
+    for (int f : members) out.changed += out.flip[f];
+  }
+  return out;
+}
+
+std::vector<uint32_t> applyFlips(const std::vector<uint32_t>& idx, const std::vector<uint8_t>& flip) {
+  std::vector<uint32_t> out = idx;
+  for (size_t f = 0; f < flip.size(); ++f)
+    if (flip[f]) std::swap(out[f * 3 + 1], out[f * 3 + 2]);
+  return out;
+}
+
+std::vector<uint32_t> detachCrowded(const std::vector<uint32_t>& idx, size_t V, int& detached) {
+  std::unordered_map<uint64_t, std::vector<int>> groups;
+  std::vector<uint64_t> order;
+  for (size_t e = 0; e < idx.size(); ++e) {
+    const uint64_t a = idx[e], b = idx[nextEdge((int)e)];
+    const uint64_t key = a < b ? a * V + b : b * V + a;
+    auto& g = groups[key];
+    if (g.empty()) order.push_back(key);
+    g.push_back((int)e);
+  }
+  std::unordered_set<int> drop;
+  std::vector<int> live;
+  for (uint64_t key : order) {
+    const auto& g = groups[key];
+    if (g.size() <= 2) continue;
+    live.clear();
+    for (int e : g)
+      if (!drop.count(faceOf(e))) live.push_back(e);
+    if (live.empty()) continue;
+    const int first = live[0];
+    int partner = -1;
+    for (int e : live)
+      if (idx[e] != idx[first]) {
+        partner = e;
+        break;
+      }
+    for (int e : live)
+      if (e != first && e != partner) drop.insert(faceOf(e));
+  }
+  detached = (int)drop.size();
+  if (drop.empty()) return idx;
+  std::vector<uint32_t> out;
+  for (size_t f = 0; f < idx.size() / 3; ++f)
+    if (!drop.count((int)f)) out.insert(out.end(), idx.begin() + f * 3, idx.begin() + f * 3 + 3);
+  return out;
+}
+
+Bounds boundsOf(const std::vector<float>& pos) {
+  Bounds b;
+  for (int k = 0; k < 3; ++k) b.min[k] = INFINITY, b.max[k] = -INFINITY;
+  for (size_t i = 0; i < pos.size(); i += 3)
+    for (int k = 0; k < 3; ++k) {
+      const double v = pos[i + k];
+      if (v < b.min[k]) b.min[k] = v;
+      if (v > b.max[k]) b.max[k] = v;
+    }
+  if (pos.empty())
+    for (int k = 0; k < 3; ++k) b.min[k] = b.max[k] = 0;
+  for (int k = 0; k < 3; ++k) b.size[k] = b.max[k] - b.min[k];
+  return b;
+}
+
 double loopLength(const std::vector<double>& p, const std::vector<uint32_t>& loop) {
   double s = 0;
   for (size_t i = 0; i < loop.size(); ++i) {
