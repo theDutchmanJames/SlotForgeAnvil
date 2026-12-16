@@ -4205,7 +4205,7 @@ function panelText(editing?: Step<{ texts: BodyText[] }>) {
     ${texts.length ? S('list', 'On the body', `${texts.length} text${texts.length === 1 ? '' : 's'}`, `<div class="plist">${texts
       .map((t, i) => `<div class="prow"><span><b>${esc(t.label)}</b><small>${esc(t.font)} · ${fmtLen(t.height, u, 1)} · ${t.mode === 'cut' ? 'cut in' : 'raised'} ${fmtLen(t.depth, u, 2)}${t.flip ? ' · other side' : ''}</small></span><button class="btn sm icon ghost" data-act="tx-remove" data-v="${i}" title="Remove this text">${icon('trash')}</button></div>`)
       .join('')}</div>`, { open: true }) : ''}
-    ${editing ? stepWarnings(editing) : ''}
+    ${editing ? stepWarnings(editing) : textStep() ? stepWarnings(textStep()! as Step<object>) : ''}
     ${placing ? '<div class="note">Click on the body where the middle of the text goes.</div>' : ''}
     <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Cancel</button>' : `<button class="btn primary sm" data-act="pointer" data-v="textplace">${icon('text')}Place on the body</button>`}</div>
     ${about('<div class="hint">The text follows the curve of the body. Type the text, then click on the body where it goes.</div>')}`;
@@ -6252,6 +6252,13 @@ function finalRows(): FinalRow[] {
   if (!ps) row(c ? 'warn' : 'info', 'Posts', 'No body posts yet.', 'posts', 'Add posts');
   else if (postInfo?.warnings?.length) row('warn', 'Posts', postInfo.warnings.join('; '), 'posts', 'Look');
   else row('ok', 'Posts', `${ps.params.posts!.length} × ${esc(ps.params.type?.name ?? 'post')}.`);
+  // Details that would not print well: cut in too deep, or not on the body.
+  const detailed = project!.steps.filter((s) => s.enabled && ['text', 'stamp', 'addshape', 'tube'].includes(s.type));
+  const detailWarns = detailed.flatMap((s) => (result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []) as string[]);
+  if (detailWarns.length) {
+    const first = detailed.find((s) => (result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []).length)!;
+    row('warn', 'Details', detailWarns.join('; '), STEP_PANEL[first.type], 'Look');
+  } else if (detailed.length) row('ok', 'Details', `${detailed.length} detail${detailed.length === 1 ? '' : 's'}, all on the body, with wall left behind what is cut in.`);
   grp = 'Glazing';
   const win = windowsStep();
   const winInfo = win && result!.results.find((r) => r.id === win.id)?.info;

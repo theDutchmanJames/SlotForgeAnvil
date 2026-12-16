@@ -121,8 +121,8 @@ export function stampItems(p: StampParams): TextItem[] {
 
 export function applyStamp(mesh: Mesh, params: StampParams): Mesh & { info: { moved: number; warnings: string[] } } {
   checkStamp(params);
-  const r = applyText(mesh, { texts: stampItems(params) });
-  // Text's own words: here it is a stamp.
-  const warnings = r.info.warnings.length ? [`The stamp is not on the body${params.pair ? ' (or its mirror copy)' : ''}: place it again.`] : [];
+  const r = applyText(mesh, { texts: stampItems(params), name: () => 'The stamp' });
+  // Its mirror copy and its parts say the same: once is enough.
+  const warnings = [...new Set(r.info.warnings)];
   return { positions: r.positions, indices: r.indices, info: { moved: r.info.moved, warnings } };
 }

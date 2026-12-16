@@ -3,7 +3,7 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { STAMP_DEFAULTS, applyStamp, checkStamp, stampOutlines }: typeof import('../src/geometry/stamps.ts') = require('../src/geometry/stamps.ts');
 const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
-const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 import type { Mesh } from '../src/geometry/types.ts';
 import type { StampKind } from '../src/geometry/stamps.ts';
 
@@ -60,6 +60,19 @@ test('a stamp off the body says so; damaged settings are refused', () => {
   assert.throws(() => checkStamp(on('rivets', { depth: 0 })), /depth/);
   assert.throws(() => checkStamp(on('rivets', { normal: [0, 0, 0] })), /Place the stamp/);
   assert.throws(() => checkStamp(on('star' as StampKind)), /Choose a stamp/);
+});
+
+test('pressed in: the wall left behind is checked (1 mm wall)', () => {
+  const s = shell();
+  const at = { at: [50, 0, 30], normal: [0, 0, 1] };
+  const ok = applyStamp(s, { ...on('grille', { mode: 'cut', depth: 0.3 }), ...at });
+  assert.deepEqual(ok.info.warnings, [], '0.7 mm left: fine');
+  const thin = applyStamp(s, { ...on('grille', { mode: 'cut', depth: 0.7 }), ...at });
+  assert.match(thin.info.warnings[0] ?? '', /leaves only 0\.3\d mm of wall/);
+  const through = applyStamp(s, { ...on('grille', { mode: 'cut', depth: 1.2 }), ...at });
+  assert.match(through.info.warnings[0] ?? '', /breaks through/);
+  const raised = applyStamp(s, { ...on('grille', { mode: 'raise', depth: 1.2 }), ...at });
+  assert.deepEqual(raised.info.warnings, [], 'raised: nothing to check');
 });
 
 test('a project with a stamp saves as version 10', () => {

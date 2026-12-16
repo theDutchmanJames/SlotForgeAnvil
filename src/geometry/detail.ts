@@ -5,6 +5,7 @@
 //   Text:        numbers and letters raised out of the surface or cut into
 //                it, following its curve. The body's triangles are made fine
 //                under the text first, finest where the outline runs.
+import { rayCaster } from './rays.ts';
 import type { Mesh, Vec2, Vec3 } from './types.ts';
 
 /** Says whether the edge a–b is split; n is the facing of a triangle on it. */
@@ -41,6 +42,10 @@ export interface TextOptions {
   texts?: TextItem[];
   grain?: number | null;
   edge?: number;
+  /** Less wall than this left behind something cut in is warned about (mm). */
+  minWall?: number;
+  /** What a warning calls item i (Text 1, Text 2… to start with). */
+  name?: (i: number) => string;
 }
 /** A text's frame: middle o, facing n, letters along u, upright along v. */
 export interface TextFrame {
@@ -265,7 +270,7 @@ function insideText(polys: Vec2[][], x: number, y: number): boolean {
 // given). edge: how fine along the outline, which is how steep the letters'
 // sides come out (0.1 mm: steeper than any printer shows). Only edges that
 // cross the outline are made that fine: inside a letter, all moves together.
-export function applyText(mesh: Mesh, { texts = [], grain = null, edge = 0.1 }: TextOptions): Mesh & { info: { moved: number; warnings: string[] } } {
+export function applyText(mesh: Mesh, { texts = [], grain = null, edge = 0.1, minWall = 0.5, name = (i) => `Text ${i + 1}` }: TextOptions): Mesh & { info: { moved: number; warnings: string[] } } {
   let m: Mesh = mesh;
   const warnings: string[] = [];
   let moved = 0;
@@ -302,6 +307,24 @@ export function applyText(mesh: Mesh, { texts = [], grain = null, edge = 0.1 }: 
     const N = normals(P, m.indices);
     const sign = t.mode === 'cut' ? -1 : 1;
     let count = 0;
+    // Cut in: how much wall is left behind it. Measured over a grid of spots
+    // inside the outline, before it moves: a ray from outside, along the way
+    // it moves, to the outer skin and on to the next surface behind it.
+    const walls: number[] = [];
+    if (t.mode === 'cut') {
+      const cast = rayCaster(P, m.indices);
+      const step = Math.max(0.15, Math.min(0.5, Math.max(hi[0] - lo[0], hi[1] - lo[1]) / 24));
+      const back = [-fr.n[0], -fr.n[1], -fr.n[2]];
+      for (let x = lo[0] + step / 2; x < hi[0]; x += step)
+        for (let y = lo[1] + step / 2; y < hi[1]; y += step) {
+          if (!insideText(polys, x, y)) continue;
+          const o = [0, 1, 2].map((k) => fr.o[k] + fr.u[k] * x + fr.v[k] * y + fr.n[k] * reach);
+          const t1 = cast(o, back);
+          if (!Number.isFinite(t1) || t1 > reach * 2) continue;
+          const t2 = cast(o.map((c, k) => c + back[k] * (t1 + 0.02)), back);
+          if (Number.isFinite(t2)) walls.push(t2 + 0.02);
+        }
+    }
     for (let v = 0; v < P.length / 3; v++) {
       const p: Vec3 = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
       const q = local(p);
@@ -312,7 +335,13 @@ export function applyText(mesh: Mesh, { texts = [], grain = null, edge = 0.1 }: 
       for (let k = 0; k < 3; k++) P[v * 3 + k] += fr.n[k] * sign * t.depth;
       count++;
     }
-    if (!count) warnings.push(`Text ${i + 1} is not on the body: place it again.`);
+    // The thin end of the wall under it, past the odd spot on a crease.
+    walls.sort((a, b) => a - b);
+    const wallThere = walls.length ? walls[Math.floor(walls.length * 0.05)] : Infinity;
+    const thinnest = wallThere - t.depth;
+    if (!count) warnings.push(`${name(i)} is not on the body: place it again.`);
+    else if (thinnest < 0.05) warnings.push(`${name(i)} goes in ${t.depth} mm, deeper than the wall (${wallThere.toFixed(2)} mm there): it breaks through. Make it shallower.`);
+    else if (thinnest < minWall) warnings.push(`${name(i)} leaves only ${thinnest.toFixed(2)} mm of wall behind it (the wall is ${wallThere.toFixed(2)} mm there): under ${minWall} mm it may break when printed. Make it shallower.`);
     moved += count;
     m = { positions: P, indices: m.indices };
   }
