@@ -88,15 +88,18 @@ export default [
     note: 'For a badly broken model: Anvil makes it again as one clean, closed piece.',
     words: 'remesh voxel merge overlapping broken watertight manifold',
     related: ['fix', 'check', 'parts', 'reduce'],
-    body: `<p>Try <b>Light fix</b> first. When that is not enough, because of holes, overlapping parts, or doubled and tangled triangles, Rebuild gets rid of them all. Overlapping parts merge into one. A hollow shell stays a shell.</p>
+    body: `<p>Try <b>Light fix</b> first. When that is not enough, because of holes, cracks, overlapping parts, or doubled and tangled triangles, Rebuild makes the model again as one clean, closed piece. Overlapping parts merge into one; a hollow shell stays a shell. Inside and outside are told by how much the surface wraps round each point, so a hole does not fool it, and the new surface is put back on the original, so edges and panel lines stay.</p>
 <ul class="help-list">
-  <li><b>Detail</b> <b>Coarse</b>, <b>Normal</b> or <b>Fine</b>. The panel shows the grid size each one uses for your car.</li>
-  <li>Detail finer than the grid softens, and walls need to be at least two and a half grid squares thick to come through.</li>
-  <li>Finer takes longer: from a few seconds to half a minute.</li>
-  <li><b>Rebuild</b> adds the step. After it runs, the panel says how many triangles it made, and how many specks it left out.</li>
+  <li><b>Detail</b> <b>Coarse</b>, <b>Normal</b> or <b>Fine</b>, or type your own <b>Grid</b> size. Detail finer than the grid softens. Finer takes longer: from a few seconds to a minute or two on a big model.</li>
+  <li><b>Close gaps and cracks up to</b> seals slots between loose panels and cracks narrower than this. 0 leaves them.</li>
+  <li><b>Keep thin parts at least</b> holds sheets thinner than the grid (a thin wing or a paper-thin panel), as thick as this at least. 0 lets them go.</li>
+  <li><b>Keep the original surface</b> puts the new surface back on the original where it is close. Turn it off for a very noisy scan, and use <b>Smooth</b> for grain.</li>
+  <li><b>Triangles</b> <b>Fewer</b> for a lighter file, <b>More</b> for every grid step kept.</li>
+  <li><b>Drop loose bits smaller than</b> leaves out crumbs of that size.</li>
+  <li><b>Rebuild</b> adds the step. After it runs, the panel says how many triangles it made, how many corners went back on the original, and how many loose bits it left out.</li>
 </ul>
-<p>The step goes in right after Orient, Scale and the repair steps, so everything after works on the rebuilt model. You can change its detail, or switch it off, in the Steps list.</p>
-<p class="help-tip"><b>Tip:</b> the original stays under <b>Look › Original</b>, so you can compare the two and see what softened.</p>`,
+<p>The step goes in right after Orient, Scale and the repair steps, so everything after works on the rebuilt model. You can change its settings, or switch it off, in the Steps list.</p>
+<p class="help-tip"><b>Tip:</b> the original stays under <b>Look › Original</b>, so you can compare the two.</p>`,
   },
   {
     id: 'symmetry',

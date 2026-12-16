@@ -58,7 +58,6 @@ import {
 } from './library-db.ts';
 import { POST_TYPES, checkPostType, fitTestPiece, loosePost } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
-import { REBUILD_DETAIL, rebuildCell } from './geometry/rebuild.ts';
 import { GLASS_DEFAULTS, glassOf, pillarWarnings, windowOutlines, windowState } from './geometry/windows.ts';
 import { mirrorPoint, sampleClosedCurve } from './geometry/curve.ts';
 import { BUCK_DEFAULTS } from './geometry/buck.ts';
@@ -478,7 +477,8 @@ type ReduceUi = { keep: number; tolerance: number | null };
 type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean };
 type SolidUi = { flat: boolean; bottom: number };
 type SymUi = { keep: SymmetrySide; at: number };
-type RebuildUi = { detail: string };
+/** Rebuild's settings in the panel (Anvil 2.0: engine/src/rebuild.cpp reads all of them). */
+type RebuildUi = { detail: string; cell: number | null; gap: number; thin: number | null; snap: boolean; triangles: string; smooth: number; drop: number | null };
 type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean; lock?: 'free' | 'up' | 'across' };
 type StretchUi = { length: number; width: number };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
@@ -2268,27 +2268,52 @@ const solidDefault = () => {
   return { flat: true, bottom: round(b.min[2] + b.size[2] * 0.1, 2) };
 };
 
-function panelRebuild(editing?: Step<RebuildParams>) {
-  const u = project!.units;
-  const b = editing ? null : result!.stats.bounds;
-  ui.rebuild ??= { detail: 'normal' };
+// Rebuild's detail levels (Anvil 2.0): grid sizes as a share of the body's
+// diagonal. The engine has no grid cap, so Normal is finer than Anvil 1's.
+const REBUILD_LEVELS: Record<string, number> = { coarse: 300, normal: 500, fine: 800 };
+const rebuildGridFor = (b: { size: number[] }, detail: string) => Math.hypot(...b.size) / (REBUILD_LEVELS[detail] ?? REBUILD_LEVELS.normal);
+
+function rebuildOptions(editing?: Step<RebuildParams>): RebuildUi {
+  const fresh = (): RebuildUi => ({ detail: 'normal', cell: null, gap: 0, thin: null, snap: true, triangles: 'normal', smooth: 0, drop: null });
   if (editing && ui.rebuildFor !== editing.id) {
     ui.rebuildFor = editing.id;
-    // The detail level whose grid size is nearest the step's.
-    const bb = result!.stats.bounds;
-    ui.rebuild!.detail = Object.keys(REBUILD_DETAIL).reduce((best, k) => (Math.abs(rebuildCell(bb, k) - editing.params.cell) < Math.abs(rebuildCell(bb, best) - editing.params.cell) ? k : best), 'normal');
+    const p = editing.params as RebuildParams & Partial<{ gap: number; thin: number; snap: boolean; triangles: string; smooth: number; drop: number }>;
+    // The level whose grid this is, if one is; else the step's own grid.
+    const level = Object.keys(REBUILD_LEVELS).find((k) => Math.abs(rebuildGridFor(result!.stats.bounds, k) - p.cell) < 1e-3) ?? 'custom';
+    ui.rebuild = { ...fresh(), detail: level, cell: p.cell, gap: p.gap ?? 0, thin: p.thin ?? null, snap: p.snap !== false, triangles: p.triangles ?? 'normal', smooth: p.smooth ?? 0, drop: p.drop ?? null };
   }
   if (!editing) ui.rebuildFor = null;
-  const cell = rebuildCell(b ?? result!.stats.bounds, ui.rebuild!.detail);
+  if (!ui.rebuild || !('snap' in ui.rebuild)) ui.rebuild = fresh();
+  return ui.rebuild;
+}
+
+function panelRebuild(editing?: Step<RebuildParams>) {
+  const u = project!.units;
+  const o = rebuildOptions(editing);
+  const b = result!.stats.bounds;
+  const cell = o.detail === 'custom' && o.cell ? o.cell : rebuildGridFor(b, o.detail);
+  const thin = o.thin ?? cell;
+  const drop = o.drop ?? Math.hypot(...b.size) * 0.01;
   const info = editing && result!.results.find((r) => r.id === editing.id)?.info;
-  const names: Record<string, string> = { coarse: 'Coarse', normal: 'Normal', fine: 'Fine' };
+  const names: Record<string, string> = { coarse: 'Coarse', normal: 'Normal', fine: 'Fine', custom: 'Own' };
+  const seg = (act: string, list: [string, string][], on: string) => `<span class="seg">${list.map(([k, n]) => `<button data-act="${act}" data-v="${k}" class="${on === k ? 'on' : ''}">${n}</button>`).join('')}</span>`;
   return `${head(editing ? 'Change rebuild' : 'Rebuild', 'Makes the model again as one clean, closed piece.')}
-    ${S('detail', 'Detail', `${names[ui.rebuild!.detail]!.toLowerCase()} · ${fmtLen(cell, u, 2)} grid`, `<div class="f">Detail<span class="seg">${Object.keys(REBUILD_DETAIL).map((k) => `<button data-act="rebuild-detail" data-v="${k}" class="${ui.rebuild!.detail === k ? 'on' : ''}">${names[k]}</button>`).join('')}</span>
-      <span class="hint">A ${fmtLen(cell, u, 2)} grid: detail finer than that softens, and walls need to be at least ${fmtLen(cell * 2.5, u, 1)} thick to come through. Finer takes longer: from a few seconds to half a minute.</span></div>`)}
-    ${info ? `<div class="note">${info.triangles!.toLocaleString()} triangles, on a ${fmtLen(info.cell!, u, 2)} grid${info.specks ? `; ${info.specks} speck${info.specks === 1 ? '' : 's'} left out` : ''}.</div>` : ''}
+    ${S('detail', 'Detail', `${names[o.detail]!.toLowerCase()} · ${fmtLen(cell, u, 2)} grid`, `<div class="f">Detail${seg('rebuild-detail', [['coarse', 'Coarse'], ['normal', 'Normal'], ['fine', 'Fine']], o.detail)}</div>
+      <div class="f">Grid<div class="row">${numField('rebuild-cell', round(toUnits(cell, u), 4), u)}</div>
+      <span class="hint">Detail finer than the grid softens. Finer takes longer: from a few seconds to a minute or two on a big model.</span></div>`, { open: true })}
+    ${S('gaps', 'Gaps and thin parts', `${o.gap ? `gaps up to ${fmtLen(o.gap, u, 2)} closed` : 'gaps left'} · thin parts ${thin ? `at least ${fmtLen(thin, u, 2)}` : 'as they are'}`, `<div class="f">Close gaps and cracks up to<div class="row">${numField('rebuild-gap', round(toUnits(o.gap, u), 4), u)}</div>
+      <span class="hint">0 leaves them. Closes slots between loose panels and cracks narrower than this.</span></div>
+      <div class="f">Keep thin parts at least<div class="row">${numField('rebuild-thin', round(toUnits(thin, u), 4), u)}</div>
+      <span class="hint">A sheet thinner than the grid would vanish; this holds it, as thick as this at least. 0 lets thin parts go.</span></div>`)}
+    ${S('surface', 'Surface', `${o.snap ? 'on the original' : 'from the grid'} · ${o.triangles} triangles${o.smooth ? ` · smoothed ${o.smooth}` : ''}`, `<label class="chk"><input type="checkbox" data-field="rebuild-snap" ${o.snap ? 'checked' : ''}>Keep the original surface (edges and detail)</label>
+      <span class="hint">Puts the new surface back on the original where it is close. Turn off for a very noisy scan.</span>
+      <div class="f">Triangles${seg('rebuild-tris', [['fewer', 'Fewer'], ['normal', 'Normal'], ['more', 'More']], o.triangles)}</div>
+      <div class="f">Smooth${seg('rebuild-smooth', [['0', 'Off'], ['1', 'A little'], ['2', 'More'], ['3', 'Most']], String(o.smooth))}<span class="hint">For grainy scans.</span></div>`)}
+    ${S('bits', 'Loose bits', `smaller than ${fmtLen(drop, u, 1)} go`, `<div class="f">Drop loose bits smaller than<div class="row">${numField('rebuild-drop', round(toUnits(drop, u), 3), u)}</div></div>`)}
+    ${info ? `<div class="note">${info.triangles!.toLocaleString()} triangles, on a ${fmtLen(info.cell!, u, 2)} grid${info.snapped ? `; ${info.snapped.toLocaleString()} corners put back on the original` : ''}${info.specks ? `; ${info.specks} loose bit${info.specks === 1 ? '' : 's'} left out` : ''}.</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="rebuild-apply">${icon('rebuild')}${editing ? 'Update step' : 'Rebuild'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about(
-      '<div class="hint">Holes, overlapping parts, doubled and tangled triangles are gone. Overlapping parts merge into one. A hollow shell stays a shell.</div>',
+      '<div class="hint">Holes, cracks, overlapping parts, doubled and tangled triangles are gone; overlapping parts merge into one. Inside and outside are told by how much the surface wraps round each point, so a hole does not fool it.</div>',
       editing ? '' : '<div class="note">It goes in right after Orient, Scale and the repair steps, so everything after works on the rebuilt model. The original stays under Look › Original.</div>',
     )}`;
 }
@@ -6532,7 +6557,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
   if (step.type === 'text') return p.texts.map((t) => `${esc(t.label)}${t.mode === 'cut' ? ' cut in' : ' raised'}`).join(', ');
   if (step.type === 'symmetrize') return `${p.keep} side kept and mirrored${Math.abs(p.at) > 0.001 ? ` · line at ${fmtLen(p.at, u, 2)}` : ''}`;
-  if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${info ? ` · ${info.triangles!.toLocaleString()} triangles` : ''}`;
+  if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${(p as unknown as { gap?: number }).gap ? ` · gaps up to ${fmtLen((p as unknown as { gap: number }).gap, u, 2)} closed` : ''}${info ? ` · ${info.triangles!.toLocaleString()} triangles` : ''}`;
   if (step.type === 'solid')
     return `${info ? `${info.removed!.toLocaleString()} triangles of inner skin removed` : 'inner skin removed'}${p.bottom != null ? ` · flat bottom at ${fmtLen(p.bottom, u)}` : ''}`;
   if (step.type === 'fill') return `${p.loops.length} opening${p.loops.length === 1 ? '' : 's'} · ${p.mode}`;
@@ -7770,19 +7795,30 @@ const actions: Record<string, Action> = {
     addOrUpdateStep('symmetrize', { keep: o.keep, at: round(o.at, 4) });
   },
   'rebuild-detail'(v: string) {
-    ui.rebuild!.detail = v;
+    rebuildOptions().detail = v;
+    renderPanel();
+  },
+  'rebuild-tris'(v: string) {
+    rebuildOptions().triangles = v;
+    renderPanel();
+  },
+  'rebuild-smooth'(v: string) {
+    rebuildOptions().smooth = Number(v);
     renderPanel();
   },
   'rebuild-apply'() {
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'rebuild');
     // The grid from the model's size where the step goes (before any shaping).
-    const cell = round(rebuildCell(result!.stats.bounds, ui.rebuild!.detail), 4);
-    if (editing) return addOrUpdateStep('rebuild', { cell });
+    const o = rebuildOptions(editing as Step<RebuildParams> | undefined);
+    const b = result!.stats.bounds;
+    const cell = round(o.detail === 'custom' && o.cell ? o.cell : rebuildGridFor(b, o.detail), 4);
+    const params = { cell, gap: round(o.gap, 4), thin: round(o.thin ?? cell, 4), snap: o.snap, triangles: o.triangles, smooth: o.smooth, drop: round(o.drop ?? Math.hypot(...b.size) * 0.01, 4) };
+    if (editing) return addOrUpdateStep('rebuild', params);
     commit(() => {
       const early = ['orient', 'scale', 'repair', 'fill', 'delete', 'reduce'];
       let at = 0;
       while (at < project!.steps.length && early.includes(project!.steps[at].type)) at++;
-      const step = { id: newId(), type: 'rebuild', enabled: true, params: { cell } };
+      const step = { id: newId(), type: 'rebuild', enabled: true, params };
       project!.steps.splice(at, 0, step);
       ui.editStep = step.id;
     });
@@ -9170,6 +9206,21 @@ document.addEventListener('change', (e) => {
     return;
   } else if (f === 'reduce-keep') {
     ui.reduce!.keep = Math.min(95, Math.max(5, v));
+    return renderPanel();
+  } else if (f === 'rebuild-cell') {
+    if (v > 0) Object.assign(rebuildOptions(), { detail: 'custom', cell: fromUnits(v, u) });
+    return renderPanel();
+  } else if (f === 'rebuild-gap') {
+    if (v >= 0) rebuildOptions().gap = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'rebuild-thin') {
+    if (v >= 0) rebuildOptions().thin = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'rebuild-drop') {
+    if (v >= 0) rebuildOptions().drop = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'rebuild-snap') {
+    rebuildOptions().snap = (e.target as HTMLInputElement).checked;
     return renderPanel();
   } else if (f === 'scan-tol') {
     if (v > 0) ui.scan!.tolerance = round(fromUnits(v, u), 4);

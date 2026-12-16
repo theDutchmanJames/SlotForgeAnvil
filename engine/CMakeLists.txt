@@ -17,9 +17,23 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 include(FetchContent)
 
+# oneTBB: the multi-core library both Manifold and OpenVDB build on, fetched
+# once and handed to both (find_package(TBB) finds this one).
+set(TBB_TEST OFF CACHE INTERNAL "")
+set(TBB_STRICT OFF CACHE INTERNAL "")
+set(TBB_EXAMPLES OFF CACHE INTERNAL "")
+FetchContent_Declare(
+  TBB
+  GIT_REPOSITORY https://github.com/uxlfoundation/oneTBB.git
+  GIT_TAG v2022.3.0
+  GIT_SHALLOW TRUE
+  OVERRIDE_FIND_PACKAGE
+)
+FetchContent_MakeAvailable(TBB)
+
 # Manifold: exact solid booleans and hulls, with its multi-core (TBB) backend.
 set(MANIFOLD_PAR ON CACHE BOOL "" FORCE)
-set(MANIFOLD_USE_BUILTIN_TBB ON CACHE BOOL "" FORCE)
+set(MANIFOLD_USE_BUILTIN_TBB OFF CACHE BOOL "" FORCE)
 set(MANIFOLD_TEST OFF CACHE BOOL "" FORCE)
 set(MANIFOLD_CBIND OFF CACHE BOOL "" FORCE)
 set(MANIFOLD_PYBIND OFF CACHE BOOL "" FORCE)
@@ -42,18 +56,41 @@ FetchContent_Declare(
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 
-FetchContent_MakeAvailable(manifold json)
+# OpenVDB: sparse volumes and level sets (distance fields), for Rebuild and,
+# later, the Hollow. Core library only, no compression or file formats.
+set(OPENVDB_BUILD_CORE ON CACHE BOOL "" FORCE)
+set(OPENVDB_CORE_SHARED OFF CACHE BOOL "" FORCE)
+set(OPENVDB_CORE_STATIC ON CACHE BOOL "" FORCE)
+set(OPENVDB_BUILD_BINARIES OFF CACHE BOOL "" FORCE)
+set(OPENVDB_BUILD_UNITTESTS OFF CACHE BOOL "" FORCE)
+set(OPENVDB_BUILD_PYTHON_MODULE OFF CACHE BOOL "" FORCE)
+set(OPENVDB_FUTURE_DEPRECATION OFF CACHE BOOL "" FORCE)
+set(USE_BLOSC OFF CACHE BOOL "" FORCE)
+set(USE_ZLIB OFF CACHE BOOL "" FORCE)
+set(USE_ZSTD OFF CACHE BOOL "" FORCE)
+set(USE_CCACHE OFF CACHE BOOL "" FORCE)
+set(USE_EXPLICIT_INSTANTIATION OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  openvdb
+  GIT_REPOSITORY https://github.com/AcademySoftwareFoundation/openvdb.git
+  GIT_TAG v14.0.0
+  GIT_SHALLOW TRUE
+  PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-openvdb.cmake
+  UPDATE_DISCONNECTED TRUE
+)
+
+FetchContent_MakeAvailable(manifold json openvdb)
 
 add_executable(anvil-engine
   src/main.cpp src/protocol.cpp src/memory.cpp
   src/mesh.cpp src/fill.cpp src/tape.cpp src/rays.cpp src/steps.cpp src/reduce.cpp
   src/jsmath.cpp src/skins.cpp src/scansmooth.cpp
   src/slice.cpp src/symmetry.cpp
-  src/bvh.cpp src/rebuild.cpp src/queries.cpp)
+  src/bvh.cpp src/rebuild.cpp src/queries.cpp src/winding.cpp)
 target_compile_definitions(anvil-engine PRIVATE ANVIL_ENGINE_VERSION="${PROJECT_VERSION}")
-target_link_libraries(anvil-engine PRIVATE manifold::manifold nlohmann_json::nlohmann_json)
+target_link_libraries(anvil-engine PRIVATE manifold::manifold nlohmann_json::nlohmann_json openvdb_static TBB::tbb)
 if(MSVC)
-  target_compile_options(anvil-engine PRIVATE /W3 /permissive- /utf-8)
+  target_compile_options(anvil-engine PRIVATE /W3 /permissive- /utf-8 /bigobj)
   target_link_libraries(anvil-engine PRIVATE psapi)
 else()
   target_compile_options(anvil-engine PRIVATE -Wall -Wextra)

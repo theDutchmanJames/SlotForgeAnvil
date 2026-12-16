@@ -19,7 +19,7 @@ npm install
 
 Anvil 2.0's geometry runs in a native program, `anvil-engine` (`engine/`, C++), on every core and with all of the computer's memory. The desktop app starts one for each geometry worker and stops it with the worker; Settings › Engine shows whether it runs. The messages are in `engine/PROTOCOL.md`; Anvil's side is `src/engine-native/` and `desktop/engine-process.cts`.
 
-Building it needs CMake and a C++ compiler: on Windows, Visual Studio Build Tools 2022 with its C++ workload; on macOS, Xcode's command line tools; on Linux, `build-essential`. The libraries (Manifold, oneTBB, nlohmann/json) are fetched from their own sources at fixed versions and linked in, so the program needs nothing else installed. The `dist:` scripts build it first, and packaging puts it in the app's `resources/engine/`. The engine's tests (`tests/engine-native.test.cts`) are skipped when it has not been built.
+Building it needs CMake and a C++ compiler: on Windows, Visual Studio Build Tools 2022 with its C++ workload; on macOS, Xcode's command line tools; on Linux, `build-essential`. The libraries (Manifold, OpenVDB, oneTBB, nlohmann/json) are fetched from their own sources at fixed versions and linked in, so the program needs nothing else installed. The `dist:` scripts build it first, and packaging puts it in the app's `resources/engine/`. The engine's tests (`tests/engine-native.test.cts`) are skipped when it has not been built.
 
 ## Downloads and builds
 

@@ -15,6 +15,7 @@ Anvil's native geometry engine (anvil-engine) includes:
 
   Manifold 4.0.0             Apache License 2.0   https://github.com/elalish/manifold
   oneTBB 2022.3.0            Apache License 2.0   https://github.com/uxlfoundation/oneTBB
+  OpenVDB 14.0.0             Apache License 2.0   https://www.openvdb.org
   nlohmann/json 3.12.0       MIT License          https://github.com/nlohmann/json
   Barlow Condensed (font)   SIL Open Font License 1.1
   Roboto Mono (font)        SIL Open Font License 1.1
@@ -134,7 +135,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-manifold-3d, and Manifold and oneTBB in Anvil's engine (the same license)
+manifold-3d, and Manifold, oneTBB and OpenVDB in Anvil's engine (the same license)
 ------------------------------------------------------------------------
 
 Apache License

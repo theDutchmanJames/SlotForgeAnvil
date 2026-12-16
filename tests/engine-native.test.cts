@@ -302,25 +302,40 @@ test('Symmetrize in the engine: the same mesh as before', { skip: !built && 'eng
   await assert.rejects(client.step('symmetrize', { keep: 'middle' }, [], m), /which side to keep/);
 });
 
-test('Rebuild in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
-  // Two overlapping bumpy balls, one with openings: overlaps merge, the new
-  // corners snap back onto the old surface (three-mesh-bvh's tree, ported).
+// ------------------------------------------------------------ Rebuild (Anvil 2.0: engine/src/rebuild.cpp)
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+
+test('Rebuild: overlapping and holed parts become one closed body on the original surface', { skip: !built && 'engine not built' }, async () => {
   const a1 = ball(40, 64), a2 = runStep(call('delete', ball(30, 48), { faces: [100, 20], patch: 'open' }));
   const n1 = a1.positions.length / 3;
   const mesh = {
     positions: Float32Array.from([...a1.positions, ...a2.positions.map((x, i) => (i % 3 === 0 ? x + 8 : x))]),
     indices: Uint32Array.from([...a1.indices, ...a2.indices.map((v) => v + n1)]),
   };
-  const { rebuildCell }: typeof import('../src/geometry/rebuild.ts') = require('../src/geometry/rebuild.ts');
-  const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/geometry/bounds.ts');
-  for (const detail of ['coarse', 'normal']) {
-    const params = { cell: rebuildCell(bounds(mesh.positions), detail) };
-    const a = runStep(call('rebuild', mesh, params)) as { positions: Float32Array; indices: Uint32Array; info: object };
-    const b = await client.step('rebuild', params, [], mesh);
-    assertSameMesh(a, b);
-    assert.deepEqual(b.info, a.info);
+  const r = await client.step('rebuild', { cell: 0.25 }, [], mesh);
+  const s = meshStats(r);
+  assert.equal(s.openEdges, 0, 'closed');
+  assert.equal(s.faultyEdges, 0);
+  assert.equal(s.parts, 1, 'one piece');
+  // Where the balls show, the new surface lies on them (the snap), well within a grid cell.
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const before = rayCaster(mesh.positions, mesh.indices), after = rayCaster(r.positions, r.indices);
+  for (const [o, d] of [[[-20, 0, 0], [1, 0, 0]], [[30, 0, 0], [-1, 0, 0]], [[0, 0, 20], [0, 0, -1]], [[0, -20, 0], [0, 1, 0]]] as const) {
+    assert.ok(Math.abs(before([...o], [...d]) - after([...o], [...d])) < 0.05, `from ${o}: ${before([...o], [...d])} against ${after([...o], [...d])}`);
   }
   await assert.rejects(client.step('rebuild', {}, [], mesh), /Choose a detail level/);
+});
+
+test('Rebuild: gaps close when asked; thin sheets are kept', { skip: !built && 'engine not built' }, async () => {
+  // Two blocks 0.8 mm apart (a gap narrower than about two grid cells cannot stay open anyway).
+  const two = anvilMesh([box([0, 0, 0], [10, 10, 10]), box([10.8, 0, 0], [20, 10, 10])]);
+  assert.equal(meshStats(await client.step('rebuild', { cell: 0.2 }, [], two)).parts, 2);
+  assert.equal(meshStats(await client.step('rebuild', { cell: 0.2, gap: 1.0 }, [], two)).parts, 1);
+  // A 0.08 mm plate on a block, thinner than the 0.2 mm grid and between its points.
+  const plate = anvilMesh([box([0, 0, 0], [10, 10, 10]), box([2, 2.06, 10], [8, 2.14, 16])]);
+  const tall = (m: { positions: Float32Array }) => Math.max(...m.positions.filter((_, i) => i % 3 === 2));
+  assert.ok(tall(await client.step('rebuild', { cell: 0.2 }, [], plate)) > 15.5, 'the plate stays');
+  assert.ok(tall(await client.step('rebuild', { cell: 0.2, thin: 0 }, [], plate)) < 10.5, 'without holding, the plate goes');
 });
 
 test('Check, the openings list and the symmetry report in the engine: the same as before', { skip: !built && 'engine not built' }, async () => {
