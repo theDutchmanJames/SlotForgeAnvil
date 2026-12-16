@@ -255,7 +255,8 @@ export default [
   <li><b>Round ends</b> or flat ones; <b>Both sides</b> mirrors it across the centre line.</li>
 </ul>
 <p>The tube shows see-through while you set it: green added, red cut. It is joined to or cut from the body as <b>Add or cut a shape</b> does: cleanly on a closed body, as its own piece (or a walled cut) on an open one.</p>
-<p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, starting and ending a little inside the body so it meets it, then set Along to just behind the seats.</p>`,
+<p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, starting and ending a little inside the body so it meets it, then set Along to just behind the seats.</p>
+<p>Anvil warns when a tube is too thin to print: under two nozzle widths for FDM, or 0.6 mm in resin (a channel cut away only has to be wider than one line).</p>`,
   },
   {
     id: 'stamp',
@@ -278,7 +279,8 @@ export default [
   <li>How far it <b>stands out</b> or <b>goes in</b>, and its <b>Turn on the surface</b>.</li>
 </ul>
 <p>The outline shows on the body while you set it: green raised, red pressed in. Only the outside under it moves, as with Text, and the body is made finer there so its edges come out crisp.</p>
-<p class="help-tip"><b>Tip:</b> the stamp lies flat, so on a strongly curved panel keep it small or its far ends lift off the surface. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>`,
+<p class="help-tip"><b>Tip:</b> the stamp lies flat, so on a strongly curved panel keep it small or its far ends lift off the surface. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>
+<p>Anvil warns when a stamp is smaller than your printer shows (set under <b>Shell › Hollow › Printing</b>): slots, rivets or gaps under the nozzle for FDM or about 0.3 mm in resin, or a stamp shallower than about a layer. Pressed in, it also warns when it would leave under 0.5 mm of wall or break through.</p>`,
   },
   {
     id: 'round',

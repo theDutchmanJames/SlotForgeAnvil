@@ -52,6 +52,9 @@ export function checkStamp(p: StampParams): void {
   if (p.mode !== 'raise' && p.mode !== 'cut') throw Error('Choose raised or pressed in.');
 }
 
+/** The width of the groove round a filler cap: wide enough for a resin printer's finest line. */
+export const fillerGroove = (size: number) => Math.max(0.3, (size / 2) * 0.1);
+
 const circle = (cx: number, cy: number, r: number, n = 24): Vec2[] => Array.from({ length: n }, (_, i) => [cx + Math.cos((i / n) * Math.PI * 2) * r, cy + Math.sin((i / n) * Math.PI * 2) * r] as Vec2);
 // A slot with round ends, long along x.
 function slot(cx: number, cy: number, len: number, h: number): Vec2[] {
@@ -82,7 +85,7 @@ export function stampOutlines(p: StampParams): { polys: Vec2[][]; mode: 'raise' 
   }
   if (p.kind === 'filler') {
     // A cap with a groove round it, a little in from its edge.
-    const r = p.size / 2, g = Math.max(0.15, r * 0.08);
+    const r = p.size / 2, g = fillerGroove(p.size);
     const other = p.mode === 'raise' ? 'cut' : 'raise';
     return [
       { polys: [circle(0, 0, r, 40)], mode: p.mode, depth: p.depth },

@@ -90,6 +90,7 @@ import {
 import { renderHome } from './home.ts';
 import './home.css';
 import type { HomeState } from './home.ts';
+import { sizeWarnings } from './geometry/printsize.ts';
 import type { BodyListing, Blueprint, BlueprintView, Chassis, OrientGuess, Project, Step, StepParams, Units } from './project.ts';
 import type { Axis, CurveItem, CutterPlane, PickHit } from './viewport.ts';
 import type * as THREE from 'three';
@@ -1840,6 +1841,8 @@ function splitOptions(o: SplitOptions) {
 }
 
 // A step's warnings, as notes.
+// Details set below what the printer shows (see printsize.ts), from the Printing setting.
+const sizeNotes = (type: string, params: unknown) => sizeWarnings(type, params, printOf()).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
 const stepWarnings = (step: Step<object>) => (result!.results.find((r) => r.id === step.id)?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
 
 function cutoffParams() {
@@ -5736,6 +5739,7 @@ function panelShape(editing?: Step<ShapeParams>) {
       ${o.kind === 'wedge' ? '<div class="hint">The wedge is low at its front and full height at its rear; turn it to point it another way.</div>' : ''}
       ${place}`, { open: true })}
     ${o.placed ? `${S('size', 'Size', `${fmtLen(o.size[0]!, u, 1)} × ${fmtLen(o.size[1]!, u, 1)} × ${fmtLen(o.size[2]!, u, 1)}`, `${slider('shape-size-0', o.kind === 'round' ? 'Across, one way' : 'Length', 0.5, big, 0.1, o.size[0]!)}${slider('shape-size-1', o.kind === 'round' ? 'Across, the other way' : 'Width', 0.5, big, 0.1, o.size[1]!)}${slider('shape-size-2', o.kind === 'round' ? 'Deep' : 'Height', 0.5, big, 0.1, o.size[2]!)}`)}
+    ${sizeNotes('addshape', shapeParams())}
     ${S('where', 'Where', o.pair ? 'both sides' : '', `${slider('shape-at-0', 'Along', b.min[0]! - 5, b.max[0]! + 5, 0.1, o.at[0]!)}${slider('shape-at-1', 'Across', b.min[1]! - 5, b.max[1]! + 5, 0.1, o.at[1]!)}${slider('shape-at-2', 'Up', b.min[2]! - 5, b.max[2]! + 5, 0.1, o.at[2]!)}
       <label class="chk"><input type="checkbox" data-field="shape-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}
     ${S('turn', 'Turn', t.some((x) => x) ? `${t.map((x) => `${round(x, 0)}°`).join(' · ')}` : 'straight', `${slider('shape-turn-2', 'Turn (round up)', -180, 180, 1, t[2]!, true)}${slider('shape-turn-1', 'Tilt (nose up or down)', -90, 90, 1, t[1]!, true)}${slider('shape-turn-0', 'Lean (to a side)', -90, 90, 1, t[0]!, true)}
@@ -5812,6 +5816,7 @@ function panelRound(editing?: Step<RoundParams>) {
     return `${head('Change the round', `This step rounds the sharp edges under ${p.strokes.length} brush spots${info?.edges !== undefined ? ` (${info.edges.toLocaleString()} edges found)` : ''}.`)}
       ${slider('round-size', 'Size of the round', 0.1, 3, 0.05, e.size, fmtLen(e.size, u, 2))}
       ${slider('round-angle', 'Edges sharper than', 10, 120, 1, e.angle, `${e.angle}°`)}
+      ${sizeNotes('round', { strokes: [], size: e.size })}
       ${info?.edges === 0 ? '<div class="note warn">No sharp edge under the brush spots: brush along the edge itself, or lower the angle.</div>' : ''}
       <div class="row"><button class="btn primary sm" data-act="round-update">${icon('roundedge')}Update round</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
   }
@@ -5823,6 +5828,7 @@ function panelRound(editing?: Step<RoundParams>) {
     ${S('round', 'The round', `${fmtLen(o.size, u, 2)}, edges over ${o.angle}°`, `${slider('round-size', 'Size of the round', 0.1, 3, 0.05, o.size, fmtLen(o.size, u, 2))}
       ${slider('round-angle', 'Edges sharper than', 10, 120, 1, o.angle, `${o.angle}°`)}
       <div class="hint">Only edges sharper than this under the brush are rounded, so you can brush generously along an edge. Open edges (the rim of an opening in a single skin) stay where they are.</div>`)}
+    ${sizeNotes('round', { strokes: [], size: o.size })}
     ${about(`<div class="hint">The body is made finer along the edge, then the edge is softened over the size set: on a square edge it comes out as a true round of that size.${project!.mirror ? ' With Mirror on, the other side is rounded too.' : ''}</div>`)}`;
 }
 
@@ -5899,7 +5905,8 @@ function panelStamp(editing?: Step<StampParams>) {
       ${d.gap !== undefined ? len('stamp-gap', 'Gap between them', 0, 10, o.gap ?? d.gap) : ''}
       ${len('stamp-depth', o.mode === 'raise' ? 'Stands out' : 'Goes in', 0.05, 2, o.depth)}`)}
     ${S('where', 'Turn and sides', `${round(o.angle ?? 0, 0)}°${o.pair ? ', both sides' : ''}`, `${slider('stamp-angle', 'Turn on the surface', -180, 180, 1, o.angle ?? 0, `${o.angle ?? 0}°`)}
-      <label class="chk"><input type="checkbox" data-field="stamp-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}` : ''}
+      <label class="chk"><input type="checkbox" data-field="stamp-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}
+    ${sizeNotes('stamp', stampParams())}` : ''}
     <div class="row"><button class="btn primary sm" data-act="stamp-apply"${o.placed ? '' : ' disabled'}>${icon('stamp')}${editing ? 'Update stamp' : 'Stamp it'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about(`<div class="hint">The stamp lies flat on the surface where you click, its outline shown on the body: green raised, red pressed in. Only the outside under it moves, as with Text; on a curved panel keep stamps small, or the far ends lift off the surface. On a coarse model the body is made finer under the stamp so its edges come out crisp.</div>`)}`;
 }
@@ -5998,6 +6005,7 @@ function panelTube(editing?: Step<TubeParams>) {
       ${slider('tube-depth', `${TUBE_DEPTH[o.view]} (where it lies into the view)`, b.min[id]! - 5, b.max[id]! + 5, 0.1, o.depth)}
       <label class="chk"><input type="checkbox" data-field="tube-round" ${o.round ? 'checked' : ''}>Round ends</label>
       <label class="chk"><input type="checkbox" data-field="tube-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`, { open: tubeReady() })}
+    ${sizeNotes('tube', tubeParams())}
     <div class="row"><button class="btn primary sm" data-act="tube-apply"${tubeReady() ? '' : ' disabled'}>${icon('tube')}${editing ? 'Update tube' : o.mode === 'add' ? 'Add tube' : 'Cut tube'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about(`<div class="hint">The line is drawn flat in the view, at the depth set (${TUBE_DEPTH[o.view].toLowerCase()}). From the front, draw a roll bar's hoop and set how far along the car it stands; from the side, an exhaust along the sill, set across to the sill. The tube shows see-through: green added, red cut. It is joined to or cut from the body as Add or cut a shape does.</div>`)}`;
 }
@@ -6252,13 +6260,14 @@ function finalRows(): FinalRow[] {
   if (!ps) row(c ? 'warn' : 'info', 'Posts', 'No body posts yet.', 'posts', 'Add posts');
   else if (postInfo?.warnings?.length) row('warn', 'Posts', postInfo.warnings.join('; '), 'posts', 'Look');
   else row('ok', 'Posts', `${ps.params.posts!.length} × ${esc(ps.params.type?.name ?? 'post')}.`);
-  // Details that would not print well: cut in too deep, or not on the body.
-  const detailed = project!.steps.filter((s) => s.enabled && ['text', 'stamp', 'addshape', 'tube'].includes(s.type));
-  const detailWarns = detailed.flatMap((s) => (result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []) as string[]);
+  // Details that would not print well: cut in too deep, not on the body, or smaller than the printer shows.
+  const detailed = project!.steps.filter((s) => s.enabled && ['text', 'stamp', 'addshape', 'tube', 'round'].includes(s.type));
+  const warnsOf = (s: Step) => [...((result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []) as string[]), ...sizeWarnings(s.type, s.params, printOf())];
+  const detailWarns = detailed.flatMap(warnsOf);
   if (detailWarns.length) {
-    const first = detailed.find((s) => (result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []).length)!;
+    const first = detailed.find((s) => warnsOf(s).length)!;
     row('warn', 'Details', detailWarns.join('; '), STEP_PANEL[first.type], 'Look');
-  } else if (detailed.length) row('ok', 'Details', `${detailed.length} detail${detailed.length === 1 ? '' : 's'}, all on the body, with wall left behind what is cut in.`);
+  } else if (detailed.length) row('ok', 'Details', `${detailed.length} detail${detailed.length === 1 ? '' : 's'}, all on the body and big enough to print, with wall left behind what is cut in.`);
   grp = 'Glazing';
   const win = windowsStep();
   const winInfo = win && result!.results.find((r) => r.id === win.id)?.info;
