@@ -1,0 +1,264 @@
+// Add or cut a shape: a box, a round (cylinder) or a wedge, placed on the
+// body. Added, it becomes part of the body (an air dam, a splitter, a bulge
+// to build on); cut, it takes the body away where it reaches (a vent, a
+// duct, a scoop's mouth, a hole).
+// Where the body is a closed solid the shape is joined or cut cleanly by the
+// geometry library. On an open or hollow body an added shape is kept as its
+// own piece overlapping the body (the slicer joins them), and a cut opens
+// the wall where the shape meets it, with the edge closed as for Cut along a line.
+// Car frame: X along (front low), Y across (centre line 0), Z up.
+import { clip } from './arches.ts';
+import { closeCutEdge, dropCrumbs, solidAt } from './linecut.ts';
+import { fromSolid, toSolid } from './shellwall.ts';
+import { keepTaped } from './tape.ts';
+import { fillLoop } from './fill.ts';
+import { boundaryLoops, joinMeshes, pairEdges, partsOf } from './topology.ts';
+import type { Field, Tape } from './tape.ts';
+import type { Mesh, Vec3 } from './types.ts';
+
+export type ShapeKind = 'box' | 'round' | 'wedge';
+export interface ShapeParams {
+  kind: ShapeKind;
+  mode: 'add' | 'cut';
+  /** Its middle. */
+  at: number[];
+  /** Length (along the car), width (across), height, before it is turned. */
+  size: number[];
+  /** Turned round Z, then tilted round Y, then leant round X, in degrees. */
+  turn?: number[];
+  /** The same on the other side of the centre line. */
+  pair?: boolean;
+}
+export interface ShapeInfo {
+  how: 'solid' | 'piece' | 'opening';
+  pieces: number;
+  rims?: number;
+  open?: number;
+  /** Sides (and a floor) were made for the hole from the shape. */
+  pocket?: boolean;
+}
+
+export function checkShape(p: ShapeParams): void {
+  if (!['box', 'round', 'wedge'].includes(p.kind)) throw Error('Choose a box, a round or a wedge.');
+  if (p.mode !== 'add' && p.mode !== 'cut') throw Error('Choose whether the shape is added or cut.');
+  if (!(p.at?.length === 3 && p.at.every(Number.isFinite))) throw Error('Place the shape on the body first.');
+  if (!(p.size?.length === 3 && p.size.every((x) => Number.isFinite(x) && x >= 0.2 && x <= 500))) throw Error('Give the shape a length, width and height between 0.2 and 500 mm.');
+  if (p.turn && !(p.turn.length === 3 && p.turn.every((x) => Number.isFinite(x) && Math.abs(x) <= 360))) throw Error('The turn of the shape is damaged: set it again.');
+}
+
+// The shape's own frame: unit axes (along, across, up) after turning.
+function frame(turn: number[] = [0, 0, 0]): [Vec3, Vec3, Vec3] {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const [cx, sx] = [Math.cos(rad(turn[0])), Math.sin(rad(turn[0]))];
+  const [cy, sy] = [Math.cos(rad(turn[1])), Math.sin(rad(turn[1]))];
+  const [cz, sz] = [Math.cos(rad(turn[2])), Math.sin(rad(turn[2]))];
+  // As Add part turns a part: round Z, then Y, then X.
+  const rot = (p: Vec3): Vec3 => {
+    let q: Vec3 = [p[0] * cz - p[1] * sz, p[0] * sz + p[1] * cz, p[2]];
+    q = [q[0] * cy + q[2] * sy, q[1], -q[0] * sy + q[2] * cy];
+    return [q[0], q[1] * cx - q[2] * sx, q[1] * sx + q[2] * cx];
+  };
+  return [rot([1, 0, 0]), rot([0, 1, 0]), rot([0, 0, 1])];
+}
+
+const SIDES = 48;
+/** The shape as a closed mesh, placed (one, or two with pair). */
+export function shapeMeshes(p: ShapeParams): Mesh[] {
+  const [hx, hy, hz] = p.size.map((x) => x / 2);
+  const local: number[][] = [], tris: number[] = [];
+  if (p.kind === 'round') {
+    for (let i = 0; i < SIDES; i++) {
+      const a = (i / SIDES) * Math.PI * 2;
+      local.push([Math.cos(a) * hx, Math.sin(a) * hy, -hz], [Math.cos(a) * hx, Math.sin(a) * hy, hz]);
+    }
+    const bot = local.push([0, 0, -hz]) - 1, top = local.push([0, 0, hz]) - 1;
+    for (let i = 0; i < SIDES; i++) {
+      const j = (i + 1) % SIDES;
+      tris.push(i * 2, j * 2, j * 2 + 1, i * 2, j * 2 + 1, i * 2 + 1, bot, j * 2, i * 2, top, i * 2 + 1, j * 2 + 1);
+    }
+  } else if (p.kind === 'wedge') {
+    // Low and sharp at the front, full height at the rear: a ramp.
+    local.push([-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz], [-hx, hy, -hz], [hx, -hy, hz], [hx, hy, hz]);
+    tris.push(0, 2, 1, 0, 3, 2, 1, 2, 5, 1, 5, 4, 0, 1, 4, 3, 5, 2, 0, 4, 5, 0, 5, 3);
+  } else {
+    for (const z of [-hz, hz]) for (const [x, y] of [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]) local.push([x, y, z]);
+    tris.push(0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7);
+  }
+  const [u, v, w] = frame(p.turn);
+  const place = (mirror: boolean): Mesh => {
+    const pos = new Float32Array(local.length * 3);
+    local.forEach((q, i) => {
+      for (let k = 0; k < 3; k++) pos[i * 3 + k] = p.at[k] + q[0] * u[k] + q[1] * v[k] + q[2] * w[k];
+      if (mirror) pos[i * 3 + 1] = -pos[i * 3 + 1];
+    });
+    const idx = Uint32Array.from(tris);
+    if (mirror) for (let f = 0; f < idx.length; f += 3) [idx[f + 1], idx[f + 2]] = [idx[f + 2], idx[f + 1]];
+    return { positions: pos, indices: idx };
+  };
+  return p.pair ? [place(false), place(true)] : [place(false)];
+}
+
+/** > 0 inside the shape (or its pair), by about the distance to its surface. */
+export function shapeField(p: ShapeParams): Field {
+  const [hx, hy, hz] = p.size.map((x) => x / 2);
+  const [u, v, w] = frame(p.turn);
+  const slope = Math.hypot(2 * hx, 2 * hz) || 1;
+  // The round's sides: a corner and the outward facing of each.
+  const ring: number[][] = [];
+  for (let i = 0; i < SIDES; i++) {
+    const a = (i / SIDES) * Math.PI * 2, b = ((i + 1) / SIDES) * Math.PI * 2;
+    const ax = Math.cos(a) * hx, ay = Math.sin(a) * hy, bx = Math.cos(b) * hx, by = Math.sin(b) * hy;
+    const l = Math.hypot(by - ay, ax - bx) || 1;
+    ring.push([ax, ay, (by - ay) / l, (ax - bx) / l]);
+  }
+  const one = (q: ArrayLike<number>, my: number) => {
+    const d = [q[0] - p.at[0], q[1] * my - p.at[1], q[2] - p.at[2]];
+    const x = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+    const y = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+    const z = d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+    const box = Math.min(hx - Math.abs(x), hy - Math.abs(y), hz - Math.abs(z));
+    if (p.kind === 'box') return box;
+    if (p.kind === 'round') {
+      // The same many-sided outline as the mesh, so its sides read as on it.
+      let side = Infinity;
+      for (const [vx, vy, nx, ny] of ring) side = Math.min(side, (vx - x) * nx + (vy - y) * ny);
+      return Math.min(hz - Math.abs(z), side);
+    }
+    // Under the ramp: from the bottom at the front to the top at the rear.
+    const under = ((2 * hz * (x + hx)) / (2 * hx) - (z + hz)) * ((2 * hx) / slope);
+    return Math.min(box, under);
+  };
+  return p.pair ? (q) => Math.max(one(q, 1), one(q, -1)) : (q) => one(q, 1);
+}
+
+// The shape cut into small even triangles (the sides of the hole follow
+// the body's surface closely where they meet it).
+function evenly(m: Mesh): Mesh {
+  let pos = Array.from(m.positions), tri = Array.from(m.indices);
+  let area = 0;
+  const at = (v: number) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  for (let i = 0; i < tri.length; i += 3) {
+    const a = at(tri[i]), b = at(tri[i + 1]), c = at(tri[i + 2]);
+    const u = b.map((x, k) => x - a[k]), w = c.map((x, k) => x - a[k]);
+    area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2;
+  }
+  const cell = Math.max(0.25, Math.sqrt(area / 8000));
+  for (let round = 0; round < 10; round++) {
+    const mid = new Map<string, number>();
+    const len = (a: number, b: number) => Math.hypot(...at(a).map((x, k) => x - at(b)[k]));
+    const split = (a: number, b: number) => {
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      let id = mid.get(key);
+      if (id === undefined) {
+        id = pos.length / 3;
+        pos.push(...at(a).map((x, k) => (x + at(b)[k]) / 2));
+        mid.set(key, id);
+      }
+      return id;
+    };
+    if (!tri.some((_, i) => i % 3 === 0 && Math.max(len(tri[i], tri[i + 1]), len(tri[i + 1], tri[i + 2]), len(tri[i + 2], tri[i])) > cell)) break;
+    // Every triangle in four, so neighbours stay joined.
+    const out: number[] = [];
+    for (let i = 0; i < tri.length; i += 3) {
+      const [a, b, c] = [tri[i], tri[i + 1], tri[i + 2]];
+      const ab = split(a, b), bc = split(b, c), ca = split(c, a);
+      out.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+    }
+    tri = out;
+  }
+  return { positions: Float32Array.from(pos), indices: Uint32Array.from(tri) };
+}
+
+function fillPinholes(m: Mesh, f: Field): { mesh: Mesh; filled: number } {
+  const P = m.positions;
+  const small = boundaryLoops(m.indices, pairEdges(m.indices, P.length / 3, P).twins).filter((l) => {
+    if (l.length > 12) return false;
+    const c = [0, 1, 2].map((k) => l.reduce((a, v) => a + P[v * 3 + k], 0) / l.length);
+    return f(c) > -0.5;
+  });
+  if (!small.length) return { mesh: m, filled: 0 };
+  const pos = Array.from(P), faces: number[] = [];
+  for (const l of small) for (const t of fillLoop(pos, l, 'flat')) faces.push(...t);
+  const idx = new Uint32Array(m.indices.length + faces.length);
+  idx.set(m.indices);
+  idx.set(faces, m.indices.length);
+  return { mesh: { positions: pos.length > P.length ? Float32Array.from(pos) : P, indices: idx }, filled: small.length };
+}
+
+const partCount = (m: Mesh) => partsOf(m.indices.length / 3, pairEdges(m.indices, m.positions.length / 3, m.positions).twins).sizes.length;
+
+// Where round the shape a point lies (its angle round the shape's up axis),
+// to tell the outer and inner edges of one opening.
+function aroundShape(p: ShapeParams) {
+  const [u, v] = frame(p.turn);
+  return (q: ArrayLike<number>) => {
+    const my = p.pair && q[1] * p.at[1] < 0 ? -1 : 1;
+    const d = [q[0] - p.at[0], q[1] * my - p.at[1], q[2] - p.at[2]];
+    const a = Math.atan2(d[0] * v[0] + d[1] * v[1] + d[2] * v[2], d[0] * u[0] + d[1] * u[1] + d[2] * u[2]);
+    return a + (my < 0 ? 10 : 0);
+  };
+}
+
+export function applyShape(mesh: Mesh, params: ShapeParams, { tape }: { tape?: Tape } = {}): Mesh & { info: ShapeInfo } {
+  checkShape(params);
+  const pieces = shapeMeshes(params);
+  // A closed solid body: joined or cut cleanly.
+  let body = null as ReturnType<typeof toSolid> | null;
+  if (!tape?.length)
+    try {
+      body = toSolid(mesh);
+    } catch {
+      body = null;
+    }
+  if (body) {
+    const made: ReturnType<typeof toSolid>[] = [body];
+    try {
+      let out = body;
+      for (const piece of pieces) {
+        const s = toSolid(piece);
+        made.push(s);
+        out = params.mode === 'add' ? out.add(s) : out.subtract(s);
+        made.push(out);
+      }
+      const m = fromSolid(out);
+      if (!m.indices.length) throw Error('This would take away all of the body.');
+      // The library goes over the whole body: where the body touches itself
+      // (thin spots far from the shape) it can come apart into loose bits.
+      // Then the shape is made where it is only, as on an open body.
+      if (partCount(m) <= partCount(mesh) + (params.mode === 'add' ? pieces.length : 0)) return { ...m, info: { how: 'solid', pieces: pieces.length } };
+    } finally {
+      for (const s of new Set(made)) s.delete();
+    }
+  }
+  if (params.mode === 'add') {
+    const m = joinMeshes([mesh, ...pieces]);
+    return { positions: m.positions, indices: m.indices, info: { how: 'piece', pieces: pieces.length } };
+  }
+  // Not a closed solid (or the library would break it up): the shape is cut
+  // where it is only. The body's surface inside the shape goes, and the part
+  // of the shape that lies within the body's material becomes the sides and
+  // floor of the hole: a pocket where it stops in the wall, a clean hole with
+  // walls where it goes through. On a single skin there is no material, so
+  // the hole is left open.
+  const f = shapeField(params);
+  const r = clip(mesh, keepTaped(f, tape), true);
+  if (!r.removed) throw Error('The shape does not reach the body. Move it onto the body.');
+  const solid = solidAt(mesh);
+  const inMaterial: Field = (q) => (solid([q[0], q[1], q[2]]) ? -1 : 1);
+  const walls: Mesh[] = [];
+  for (const piece of pieces) {
+    const w = clip(evenly(piece), inMaterial, false);
+    if (!w.indices.length) continue;
+    const idx = Uint32Array.from(w.indices);
+    // Facing out of the material: into the hole.
+    for (let k = 0; k < idx.length; k += 3) [idx[k + 1], idx[k + 2]] = [idx[k + 2], idx[k + 1]];
+    walls.push({ positions: w.positions, indices: idx });
+  }
+  const joined = joinMeshes([{ positions: r.positions, indices: r.indices }, ...walls]);
+  const closed = closeCutEdge(joined, f, aroundShape(params), () => false);
+  const tidy = dropCrumbs(closed.mesh, f);
+  // Pinholes left along the seam (a triangle or two the material test
+  // missed): filled.
+  const sealed = fillPinholes(tidy.mesh, f);
+  return { ...sealed.mesh, info: { how: 'opening', pieces: pieces.length, rims: closed.rims, open: Math.max(0, closed.open - sealed.filled), pocket: walls.length > 0 } };
+}

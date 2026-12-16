@@ -212,6 +212,29 @@ export default [
 <p class="help-tip"><b>Tip:</b> for a convertible, look from the side and draw from in front of the windscreen, along the top of the doors, to behind the seats. Masking tape keeps an area from being cut.</p>`,
   },
   {
+    id: 'addshape',
+    tool: 'addshape',
+    title: 'Add or cut a shape',
+    note: 'Put a box, a round or a wedge on the body, and add it (an air dam, a splitter, a block to build on) or cut it away (a vent, a duct, a hole).',
+    words: 'shape box cube round cylinder wedge ramp add cut vent duct naca scoop air dam splitter block hole intake boolean',
+    related: ['addpart', 'linecut', 'hammer', 'raise'],
+    body: `<p>Simple shapes to build on or cut into the body, the way a modeller adds a block of styrene or drills a vent.</p>
+<h4>The shape</h4>
+<ul class="help-list">
+  <li><b>Box</b>, <b>Round</b> (a cylinder, or an oval one) or <b>Wedge</b> (low and sharp at its front, full height at its rear: a ramp, the start of a duct).</li>
+  <li><b>Added</b> makes it part of the body; <b>Cut away</b> takes the body away where the shape reaches.</li>
+  <li><b>Place it on the body</b> then click where it goes. It stands square to the surface there, half in and half out. Placed off the centre line it is put on both sides to start with.</li>
+</ul>
+<h4>Size, where and turn</h4>
+<ul class="help-list">
+  <li><b>Length</b>, <b>Width</b> and <b>Height</b> (for a round: across both ways and how deep) before it is turned.</li>
+  <li><b>Along</b>, <b>Across</b> and <b>Up</b> move it; <b>Both sides</b> mirrors it across the centre line.</li>
+  <li><b>Turn</b>, <b>Tilt</b> and <b>Lean</b> point it; <b>Straight</b> squares it to the car again.</li>
+</ul>
+<p>The shape shows see-through while you set it: green added, red cut. Where the body is a closed solid, or a closed wall after Hollow, the shape is joined or cut cleanly. On an open body an added shape is kept as its own piece overlapping the body (the slicer joins them), and a cut opens the wall where the shape meets it, with the edge closed as for <b>Cut along a line</b>.</p>
+<p class="help-tip"><b>Tip:</b> for a vent through a hollow body, cut a box a little deeper than the wall. For a bonnet scoop, add a wedge pointing forwards and cut a smaller box into its mouth.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',

@@ -125,7 +125,7 @@ export function applyLineCut(mesh: Mesh, params: LineCutParams, { tape }: { tape
     throw Error('This would take away most of the body. Swap the side that goes, or draw the line again.');
   let m: Mesh = { positions: r.positions, indices: r.indices };
   let rims = 0, caps = 0, open = 0;
-  if (params.rim !== false) ({ mesh: m, rims, caps, open } = closeEdge(m, params, f0, solidAt(mesh)));
+  if (params.rim !== false) ({ mesh: m, rims, caps, open } = closeCutEdge(m, f0, alongCut(params), solidAt(mesh)));
   const crumbs = dropCrumbs(m, f0);
   return { ...crumbs.mesh, info: { removed: r.removed, rims, caps, open, crumbs: crumbs.dropped } };
 }
@@ -134,7 +134,7 @@ export function applyLineCut(mesh: Mesh, params: LineCutParams, { tape }: { tape
 // cross the surface an odd number of times whichever way they go. Inside a
 // hollow or open body some way out crosses nothing (or twice). A ray through
 // a shared edge meets each triangle there: those count once.
-function solidAt(mesh: Mesh): (p: number[]) => boolean {
+export function solidAt(mesh: Mesh): (p: number[]) => boolean {
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(mesh.positions, 3));
   geo.setIndex(new BufferAttribute(Uint32Array.from(mesh.indices), 1));
@@ -179,17 +179,17 @@ function alongCut(p: LineCutParams) {
   };
 }
 
-// The openings the cut made: where the body is hollow, an outer and an inner
-// loop run side by side along the same stretch of the cut, and a strip joins
-// them. A loop with no partner (a solid body) is capped flat.
-function closeEdge(m: Mesh, params: LineCutParams, f: Field, solid: (p: number[]) => boolean): { mesh: Mesh; rims: number; caps: number; open: number } {
+// The openings a cut made (where |f| is 0): where the body is hollow, an
+// outer and an inner loop run side by side along the same stretch of the cut
+// (along: where on the cut a point lies), and a strip joins them. A loop with
+// no partner is capped flat where the body was solid, else left open.
+export function closeCutEdge(m: Mesh, f: Field, along: (q: ArrayLike<number>) => number, solid: (p: number[]) => boolean): { mesh: Mesh; rims: number; caps: number; open: number } {
   const P = m.positions;
   const pt = (v: number) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
   const { twins } = pairEdges(m.indices, P.length / 3, P);
   const loops = boundaryLoops(m.indices, twins).filter((l) => l.filter((v) => Math.abs(f(pt(v))) < 1e-3).length >= l.length * 0.8);
   if (!loops.length) return { mesh: m, rims: 0, caps: 0, open: 0 };
   // Each loop's stretch of the cut, in bins.
-  const along = alongCut(params);
   const ts = loops.map((l) => l.map((v) => along(pt(v))));
   let lo = Infinity, hi = -Infinity;
   for (const t of ts) for (const x of t) (lo = Math.min(lo, x)), (hi = Math.max(hi, x));
@@ -268,7 +268,7 @@ function closeEdge(m: Mesh, params: LineCutParams, f: Field, solid: (p: number[]
 
 // Crumbs the cut left loose (a few triangles at the cut): they go. Parts the
 // body had elsewhere stay, however small.
-function dropCrumbs(m: Mesh, f: Field): { mesh: Mesh; dropped: number } {
+export function dropCrumbs(m: Mesh, f: Field): { mesh: Mesh; dropped: number } {
   const { twins } = pairEdges(m.indices, m.positions.length / 3, m.positions);
   const { part, sizes } = partsOf(m.indices.length / 3, twins);
   if (sizes.length < 2) return { mesh: m, dropped: 0 };

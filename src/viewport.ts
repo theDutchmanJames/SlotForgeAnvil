@@ -50,6 +50,9 @@ export interface GuideTilt {
 export interface PieceMesh {
   positions: ArrayLike<number>;
   indices: number[];
+  /** Its colour and how solid it shows (amber, 0.85 to start). */
+  color?: number;
+  opacity?: number;
 }
 /** One cutting plane of Cut off. */
 export interface CutterPlane {
@@ -1117,9 +1120,15 @@ export class Viewport {
       geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(p.positions), 3));
       geo.setIndex(p.indices);
       geo.computeVertexNormals();
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf2a33a, transparent: true, opacity: 0.85, depthTest: false }));
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: p.color ?? 0xf2a33a, transparent: true, opacity: p.opacity ?? 0.85, depthTest: false }));
       m.renderOrder = 22;
       this.pieceGroup.add(m);
+      if (p.color !== undefined) {
+        // Its edges, so its shape reads through the body.
+        const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: p.color, depthTest: false }));
+        e.renderOrder = 23;
+        this.pieceGroup.add(e);
+      }
     }
     this.render();
   }

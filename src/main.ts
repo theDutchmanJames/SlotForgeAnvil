@@ -141,6 +141,8 @@ import { checkChop, chopMover } from './geometry/chop.ts';
 import type { ChopParams } from './geometry/chop.ts';
 import { VIEW_AXES, checkLineCut, lineField } from './geometry/linecut.ts';
 import type { LineCutParams, LineView } from './geometry/linecut.ts';
+import { checkShape, shapeMeshes } from './geometry/addshape.ts';
+import type { ShapeKind, ShapeParams } from './geometry/addshape.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -498,6 +500,7 @@ interface Ui {
   /** Chop top: the settings being tried, for a new step (editingId null) or the one being changed. */
   chop?: ChopParams & { editingId: string | null };
   linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
+  shape?: ShapeParams & { editingId: string | null; placed: boolean };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -778,7 +781,8 @@ const chopOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.i
 // Cut along a line open on its step: that step is left out, so the part
 // that goes shows in red on the body as it was before the cut.
 const lineCutOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'linecut' : ui.panel === 'linecut');
-const chopLeftOut = () => ((chopOpen() || lineCutOpen()) && ui.editStep ? ui.editStep : '');
+const shapeOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'addshape' : ui.panel === 'addshape');
+const chopLeftOut = () => ((chopOpen() || lineCutOpen() || shapeOpen()) && ui.editStep ? ui.editStep : '');
 const quickKey = () => `${shapingQuick()}:${chopLeftOut()}`;
 // The body as last built: with or without Hollow. When that should change, build again.
 let builtQuick = false,
@@ -1192,7 +1196,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1222,7 +1226,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1540,6 +1544,7 @@ function renderPanel() {
     raise: panelRaise,
     chop: panelChop,
     linecut: panelLineCut,
+    addshape: panelShape,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -2031,8 +2036,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5660,6 +5665,97 @@ function lineCutApply() {
   });
   toast(editing ? 'Cut changed.' : 'Cut. Click the step in the Steps list to change it.');
 }
+// ------------------------------------------------------------ add or cut a shape
+
+const SHAPE_KINDS: [ShapeKind, string][] = [['box', 'Box'], ['round', 'Round'], ['wedge', 'Wedge']];
+function shapeOptions(editing?: Step<ShapeParams>) {
+  if (editing && ui.shape?.editingId !== editing.id) ui.shape = { ...editing.params, at: [...editing.params.at], size: [...editing.params.size], turn: [...(editing.params.turn ?? [0, 0, 0])], editingId: editing.id, placed: true };
+  else if (!editing && (!ui.shape || ui.shape.editingId)) {
+    const L = result!.stats.bounds.size[0]!;
+    const keep = ui.shape;
+    ui.shape = { kind: keep?.kind ?? 'box', mode: keep?.mode ?? 'add', at: [0, 0, 0], size: [round(L * 0.1, 1), round(L * 0.06, 1), round(L * 0.04, 1)], turn: [0, 0, 0], pair: false, editingId: null, placed: false };
+  }
+  return ui.shape!;
+}
+function shapeParams(): ShapeParams {
+  const o = ui.shape!;
+  return { kind: o.kind, mode: o.mode, at: o.at.map((x) => round(x, 3)), size: o.size.map((x) => round(x, 3)), turn: (o.turn ?? [0, 0, 0]).map((x) => round(x, 2)), pair: !!o.pair };
+}
+// The shape about to be made, see-through: green added, red cut.
+function shapePreview() {
+  const o = ui.shape;
+  if (!result || !o?.placed || !shapeOpen()) return viewport.showPieces(null);
+  const color = o.mode === 'add' ? 0x3ddc84 : 0xe5484d;
+  viewport.showPieces(shapeMeshes(shapeParams()).map((m) => ({ positions: m.positions, indices: Array.from(m.indices), color, opacity: 0.45 })));
+}
+function placeShape(hit: PickHit) {
+  const o = ui.shape!;
+  const n = hit.normal.clone().normalize();
+  o.at = hit.point.toArray().map((x) => round(x, 3));
+  // Square to the surface: its height along the surface's facing.
+  const ry = Math.asin(Math.max(-1, Math.min(1, n.x))), rx = Math.atan2(-n.y, n.z);
+  o.turn = [round((rx * 180) / Math.PI, 1), round((ry * 180) / Math.PI, 1), 0];
+  o.pair = Math.abs(o.at[1]!) > 1 ? true : !!o.pair && false;
+  o.placed = true;
+  setPointer('look');
+  renderAll();
+}
+function panelShape(editing?: Step<ShapeParams>) {
+  const o = shapeOptions(editing),
+    b = result!.stats.bounds,
+    u = project!.units,
+    L = b.size[0]!;
+  queueMicrotask(shapePreview);
+  const seg = (act: string, list: [string, string][], on: string) => `<span class="seg">${list.map(([v, label]) => `<button data-act="${act}" data-v="${v}" class="${on === v ? 'on' : ''}">${label}</button>`).join('')}</span>`;
+  const slider = (field: string, label: string, min: number, max: number, step: number, v: number, deg = false) =>
+    `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${round(min, 2)}" max="${round(max, 2)}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${deg ? `${v}°` : fmtLen(v, u, 1)}</span></div></div>`;
+  const big = Math.max(20, L * 0.6);
+  const place = ui.pointer === 'shapeplace'
+    ? `<div class="note">Click the body where the shape goes.</div><button class="btn sm ghost" data-act="pointer" data-v="look">Cancel</button>`
+    : `<div class="row"><button class="btn sm${o.placed ? ' ghost' : ' primary'}" data-act="shape-place">${icon('target')}${o.placed ? 'Place it again' : 'Place it on the body'}</button></div>`;
+  const t = o.turn ?? [0, 0, 0];
+  const what = o.kind === 'wedge' ? 'wedge' : o.kind === 'round' ? 'round' : 'box';
+  return `${head(editing ? 'Change the shape' : 'Add or cut a shape', 'Put a box, a round or a wedge on the body, and add it (an air dam, a splitter, a block to build on) or cut it away (a vent, a duct, a hole).')}
+    ${S('kind', 'The shape', `${what[0]!.toUpperCase()}${what.slice(1)}, ${o.mode === 'add' ? 'added' : 'cut'}`, `<div class="f">Shape${seg('shape-kind', SHAPE_KINDS, o.kind)}</div>
+      <div class="f">It is${seg('shape-mode', [['add', 'Added'], ['cut', 'Cut away']], o.mode)}</div>
+      ${o.kind === 'wedge' ? '<div class="hint">The wedge is low at its front and full height at its rear; turn it to point it another way.</div>' : ''}
+      ${place}`, { open: true })}
+    ${o.placed ? `${S('size', 'Size', `${fmtLen(o.size[0]!, u, 1)} × ${fmtLen(o.size[1]!, u, 1)} × ${fmtLen(o.size[2]!, u, 1)}`, `${slider('shape-size-0', o.kind === 'round' ? 'Across, one way' : 'Length', 0.5, big, 0.1, o.size[0]!)}${slider('shape-size-1', o.kind === 'round' ? 'Across, the other way' : 'Width', 0.5, big, 0.1, o.size[1]!)}${slider('shape-size-2', o.kind === 'round' ? 'Deep' : 'Height', 0.5, big, 0.1, o.size[2]!)}`)}
+    ${S('where', 'Where', o.pair ? 'both sides' : '', `${slider('shape-at-0', 'Along', b.min[0]! - 5, b.max[0]! + 5, 0.1, o.at[0]!)}${slider('shape-at-1', 'Across', b.min[1]! - 5, b.max[1]! + 5, 0.1, o.at[1]!)}${slider('shape-at-2', 'Up', b.min[2]! - 5, b.max[2]! + 5, 0.1, o.at[2]!)}
+      <label class="chk"><input type="checkbox" data-field="shape-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}
+    ${S('turn', 'Turn', t.some((x) => x) ? `${t.map((x) => `${round(x, 0)}°`).join(' · ')}` : 'straight', `${slider('shape-turn-2', 'Turn (round up)', -180, 180, 1, t[2]!, true)}${slider('shape-turn-1', 'Tilt (nose up or down)', -90, 90, 1, t[1]!, true)}${slider('shape-turn-0', 'Lean (to a side)', -90, 90, 1, t[0]!, true)}
+      <div class="row"><button class="btn sm ghost" data-act="shape-straight">Straight</button></div>`)}` : ''}
+    <div class="row"><button class="btn primary sm" data-act="shape-apply"${o.placed ? '' : ' disabled'}>${icon('shapes')}${editing ? 'Update shape' : o.mode === 'add' ? 'Add shape' : 'Cut shape'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about(`<div class="hint">Placed on the body, the shape stands square to the surface, half in and half out: move it out with Up, or in to sink it. Where the body is a closed solid (or a closed wall) the shape is joined or cut cleanly. On an open body an added shape is kept as its own piece overlapping the body (the slicer joins them), and a cut opens the wall where the shape meets it, its edge closed.</div>`)}`;
+}
+function shapeApply() {
+  const params = shapeParams();
+  try {
+    checkShape(params);
+  } catch (e) {
+    return toast((e as Error).message);
+  }
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'addshape');
+  viewport.showPieces(null);
+  commit(() => {
+    ui.editStep = null;
+    ui.panel = 'addshape';
+    if (editing) {
+      editing.params = params as unknown as StepParams;
+      ui.shape!.editingId = editing.id;
+      return;
+    }
+    const step = { id: newId(), type: 'addshape', enabled: true, params: params as unknown as StepParams };
+    const at = project!.steps.findIndex((s) => SHAPE_BEFORE.has(s.type));
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
+    ui.shape!.editingId = step.id;
+  });
+  toast(editing ? 'Shape changed.' : `Shape ${params.mode === 'add' ? 'added' : 'cut'}. Click the step in the Steps list to change it.`);
+}
+// A new shape goes before what is fitted to the body last.
+const SHAPE_BEFORE = new Set(['posts', 'mounts', 'interior']);
+
 // A new line cut goes after Hollow and the arches, before what is fitted to the cut body.
 const LINECUT_BEFORE = new Set(['windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
 function lineCutClick(e: PointerEvent) {
@@ -5947,6 +6043,11 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'raise') {
     const p = step.params as object as RaiseParams;
     return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
+  }
+  if (step.type === 'addshape') {
+    const p = step.params as object as ShapeParams,
+      u = project!.units;
+    return `${p.kind === 'round' ? 'round' : p.kind} ${p.size.map((x) => fmtLen(x, u, 1)).join(' × ')} ${p.mode === 'add' ? 'added' : 'cut'}${p.pair ? ', both sides' : ''}`;
   }
   if (step.type === 'linecut') {
     const p = step.params as object as LineCutParams;
@@ -6527,6 +6628,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
   else if (ui.pointer === 'cutline') lineCutClick(e);
+  else if (ui.pointer === 'shapeplace' && hit) placeShape(hit);
   else if (ui.pointer === 'bppull' && bpPullAt) blueprintPull(e, hit);
 });
 
@@ -8001,6 +8103,25 @@ const actions: Record<string, Action> = {
     setPointer(v);
     renderAll();
   },
+  'shape-kind'(v: string) {
+    ui.shape!.kind = v as ShapeKind;
+    renderPanel();
+  },
+  'shape-mode'(v: string) {
+    ui.shape!.mode = v as 'add' | 'cut';
+    renderPanel();
+  },
+  'shape-place'() {
+    setPointer('shapeplace');
+    renderAll();
+  },
+  'shape-straight'() {
+    ui.shape!.turn = [0, 0, 0];
+    renderPanel();
+  },
+  'shape-apply'() {
+    shapeApply();
+  },
   'lc-view'(v: string) {
     const o = ui.linecut!;
     if (o.view !== v) o.points = [];
@@ -8205,6 +8326,12 @@ document.addEventListener('input', (e) => {
   } else if (f === 'bp-pull-radius') {
     bpPullRadius = v;
     $('#bp-pull-radius-val').textContent = fmtLen(v, project!.units, 1);
+  } else if (f.startsWith('shape-') && ui.shape && /^shape-(size|at|turn)-\d$/.test(f)) {
+    const [, k, i] = f.split('-') as [string, 'size' | 'at' | 'turn', string];
+    const arr = k === 'turn' ? (ui.shape.turn ??= [0, 0, 0]) : ui.shape[k];
+    arr[+i] = v;
+    $(`#${f}-val`).textContent = k === 'turn' ? `${v}°` : fmtLen(v, project!.units, 1);
+    shapePreview();
   } else if (f.startsWith('chop-') && ui.chop) {
     const k = f.slice(5) as 'belt' | 'top' | 'front' | 'rear' | 'rake';
     ui.chop[k] = v;
@@ -8556,6 +8683,10 @@ document.addEventListener('change', (e) => {
     return;
   } else if (f === 'hammer-curve') {
     hammerOptions().curve = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
+  } else if (f === 'shape-pair' && ui.shape) {
+    ui.shape.pair = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
   } else if ((f === 'lc-closed' || f === 'lc-mirror' || f === 'lc-rim') && ui.linecut) {
