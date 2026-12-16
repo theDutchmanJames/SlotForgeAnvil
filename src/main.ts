@@ -64,7 +64,7 @@ import { mirrorPoint, sampleClosedCurve } from './geometry/curve.ts';
 import { BUCK_DEFAULTS } from './geometry/buck.ts';
 import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.ts';
 import { joinMeshes } from './geometry/topology.ts';
-import { touchedFaces } from './geometry/tape.ts';
+import { tapeField, touchedFaces } from './geometry/tape.ts';
 import {
   DEFAULT_PRINT,
   MATERIALS,
@@ -5183,7 +5183,7 @@ function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
 // ------------------------------------------------------------ masking tape
 
 // The steps that leave what is taped alone (see TAPE_CUTS and TAPE_HOLDS in engine.js).
-const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer'];
+const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube'];
 function tapeOptions() {
   ui.tape ??= { mode: 'tape', radius: round(Math.hypot(...result!.stats.bounds.size) * 0.02, 1) };
   return ui.tape;
@@ -5557,6 +5557,12 @@ function chopOptions(editing?: Step<ChopParams>) {
   }
   return ui.chop!;
 }
+// The masking tape the chop sees: the Tape steps before it (or before where a new one goes).
+function chopTape(): TapeSpot[] {
+  const steps = project!.steps, editing = steps.findIndex((s) => s.id === ui.chop?.editingId);
+  const at = editing >= 0 ? editing : steps.findIndex((s) => CHOP_BEFORE.has(s.type));
+  return (at < 0 ? steps : steps.slice(0, at)).filter((s) => s.enabled && s.type === 'tape').flatMap((s) => ((s.params as { spots?: TapeSpot[] }).spots ?? []));
+}
 // The preview: the shown body moved exactly as the step will, and the band.
 function chopPreview() {
   if (!result || !chopOpen() || !ui.chop) {
@@ -5569,7 +5575,9 @@ function chopPreview() {
   viewport.bandGuide([o.belt, o.top]);
   try {
     checkChop(o);
-    viewport.previewWarp(o.front || o.rear || o.rake ? chopMover(o, b.min[0]!, b.max[0]!) : null);
+    const move = chopMover(o, b.min[0]!, b.max[0]!), tape = tapeField(chopTape());
+    // Taped corners stay where they are, as in the step.
+    viewport.previewWarp(o.front || o.rear || o.rake ? (tape ? (out, i) => tape([out[i]!, out[i + 1]!, out[i + 2]!]) > 0 && move(out, i) : move) : null);
   } catch {
     viewport.previewWarp(null);
   }
@@ -5586,6 +5594,7 @@ function panelChop(editing?: Step<ChopParams>) {
     `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${fmtLen(v, u, d)}</span></div></div>`;
   const arches = lookup('arches')?.arches.length === 2;
   return `${head(editing ? 'Change chop top' : 'Chop top', 'Bring the roof down by cutting the pillars shorter, as with a real chopped roof, and rake the body nose down.')}
+    ${chopTape().length ? '<div class="note">Parts under masking tape stay where they are.</div>' : ''}
     ${S('band', 'The windows', `${fmtLen(o.belt - lo, u, 1)} to ${fmtLen(o.top - lo, u, 1)} up`, `${slider('chop-belt', 'Window line (blue)', lo, hi, 0.05, o.belt)}${slider('chop-top', 'Roof edge (red)', lo, hi, 0.05, o.top)}
     <div class="hint">Look from the side and set the blue level just under the side windows and the red one just over them. Below blue nothing moves; above red the roof moves down whole; the pillars in between get shorter.</div>`, { open: true })}
     ${S('lower', 'Lower the roof', `${fmtLen(o.front, u, 1)} front · ${fmtLen(o.rear, u, 1)} rear`, `${slider('chop-front', 'At the front', 0, round(room, 2), 0.05, Math.min(o.front, room))}${slider('chop-rear', 'At the rear', 0, round(room, 2), 0.05, Math.min(o.rear, room))}
@@ -5594,7 +5603,7 @@ function panelChop(editing?: Step<ChopParams>) {
     ${S('rake', 'Rake', o.rake ? `nose ${o.rake > 0 ? 'down' : 'up'} ${fmtLen(Math.abs(o.rake), u, 1)}` : 'none', `${slider('chop-rake', 'Nose down (minus: up)', -10, 10, 0.05, o.rake)}
     <div class="hint">The whole body turns about the rear axle${arches ? '' : ' (no wheel arches found, so a point three quarters of the way back)'}, so the nose comes down by this much. The chassis stays where it is: check the front wheels with Clearance afterwards.</div>`)}
     <div class="row"><button class="btn primary sm" data-act="chop-apply"${o.front || o.rear || o.rake ? '' : ' disabled'}>${icon('chop')}${editing ? 'Update chop' : 'Chop'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    ${about(`<div class="hint">What you see is what you get: the body in the view moves exactly as the step will.${firstHollow() >= 0 ? ' While this is open the body is shown without Hollow; the wall is built again on the chopped body.' : ''} The step goes before Hollow and the fitted details. Windows, lights and posts placed before do not follow the roof: check them afterwards. A rear wing or anything else above the roof edge comes down with the roof.</div>`)}`;
+    ${about(`<div class="hint">What you see is what you get: the body in the view moves exactly as the step will.${firstHollow() >= 0 ? ' While this is open the body is shown without Hollow; the wall is built again on the chopped body.' : ''} The step goes before Hollow and the fitted details. Windows, lights and posts placed before do not follow the roof: check them afterwards. A rear wing or anything else above the roof edge comes down with the roof: put <b>Masking tape</b> on it first and it stays where it is.</div>`)}`;
 }
 
 function chopApply() {

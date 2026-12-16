@@ -186,7 +186,7 @@ export default [
   <li><b>Nose down</b> turns the whole body about the rear axle so the nose comes down by this much (minus brings it up). The axle comes from the wheel arches. The chassis stays where it is, so check the front wheels with <b>Clearance</b> afterwards.</li>
 </ul>
 <p>The body in the view moves exactly as the step will, while you slide. <b>Chop</b> adds the step before Hollow and the fitted details, so the wall is built on the chopped body; on a hollowed body the panel shows it without Hollow while it is open. Click the step in the Steps list to change it later, or switch it off.</p>
-<p class="help-tip"><b>Tip:</b> windows, lights and posts placed already do not follow the roof, and a rear wing above the roof edge comes down with it. Chop first, then fit them.</p>`,
+<p class="help-tip"><b>Tip:</b> windows, lights and posts placed already do not follow the roof: chop first, then fit them. A rear wing above the roof edge comes down with the roof; put <b>Masking tape</b> on it first and it stays where it is.</p>`,
   },
   {
     id: 'linecut',

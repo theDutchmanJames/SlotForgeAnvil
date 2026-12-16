@@ -3,6 +3,7 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { applyChop, checkChop }: typeof import('../src/geometry/chop.ts') = require('../src/geometry/chop.ts');
 const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
+const { replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 
 // Points standing for a car side-on: a sill at z 2, a window line at 10,
 // a pillar point at 14, the roof at 20 and 21; nose at x 0, tail at x 100.
@@ -56,4 +57,15 @@ test('chop: settings that cannot work are refused', () => {
 
 test('a project with a chop saves as version 10', () => {
   assert.equal(fileVersion({ steps: [{ id: 'a', type: 'chop', enabled: true, params: base }] }), 10);
+});
+
+test('chop: what is under masking tape (a rear wing) stays where it is', () => {
+  const steps = [
+    { id: 't', type: 'tape', enabled: true, params: { spots: [{ at: [80, 0, 21], r: 1 }] } },
+    { id: 'c', type: 'chop', enabled: true, params: { ...base, front: 4, rear: 4 } },
+  ];
+  const r = replay(car(), steps);
+  const out = r.mesh as { positions: Float32Array };
+  assert.deepEqual(at(out, 4), [80, 0, 21], 'the taped roof point stays');
+  assert.deepEqual(at(out, 3), [20, 0, 16], 'the rest of the roof comes down');
 });

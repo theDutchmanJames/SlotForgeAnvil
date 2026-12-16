@@ -694,7 +694,7 @@ const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
 const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'linecut', 'addshape', 'tube']);
-const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise']);
+const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise', 'chop']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
 // first one that changed, so a slow step (reduce, repair) is not repeated
