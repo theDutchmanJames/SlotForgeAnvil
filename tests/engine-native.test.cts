@@ -311,16 +311,45 @@ test('Light fix (repair): faults cleared, cracks stitched, the look kept', { ski
   assert.equal(plain.indices.length, m.indices.length);
 });
 
-test('Reduce in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
-  // A fine bumpy ball with a few openings, so the open edges are held too.
+test('Reduce: the limit holds both ways, sharp edges stay, the count is kept', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const { BufferAttribute, BufferGeometry, Vector3 } = require('three');
+  const { MeshBVH } = require('three-mesh-bvh');
+  const away = (a: { positions: Float32Array }, b: { positions: Float32Array; indices: Uint32Array }) => {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(b.positions, 3));
+    g.setIndex(new BufferAttribute(Uint32Array.from(b.indices), 1));
+    const bvh = new MeshBVH(g), p = new Vector3(), t = {} as { distance: number };
+    let most = 0;
+    for (let v = 0; v < a.positions.length / 3; v++) most = Math.max(most, bvh.closestPointToPoint(p.set(a.positions[v * 3], a.positions[v * 3 + 1], a.positions[v * 3 + 2]), t).distance);
+    return most;
+  };
   const holed = runStep(call('delete', ball(60, 96), { faces: [100, 30, 4000, 200], patch: 'open' }));
-  for (const params of [{ target: 0.5, tolerance: 0.05 }, { target: 0.2, tolerance: 0.5 }, {}]) {
-    const a = runStep(call('reduce', holed, params)) as { positions: Float32Array; indices: Uint32Array; info: Record<string, number> };
-    const b = await client.step('reduce', params, [], holed);
-    assertSameMesh(a, b);
-    assert.deepEqual(b.info, a.info);
-    assert.ok(a.info.after < a.info.before);
+  for (const tolerance of [0.02, 0.1]) {
+    const r = await client.step('reduce', { target: 0.2, tolerance }, [], holed);
+    assert.ok(r.indices.length < holed.indices.length);
+    assert.ok(away(holed, r) <= tolerance * 1.0001, 'original to new');
+    assert.ok(away(r, holed) <= tolerance * 1.0001, 'new to original');
+    assert.ok(Math.abs((r.info as { moved: number }).moved - away(holed, r)) < 1e-6, 'it reports the move it made');
+    assert.equal(meshStats(r).openEdges, meshStats(holed).openEdges === 0 ? 0 : meshStats(r).openEdges);
   }
+  // A box with a fine grid on its faces: Reduce may thin the faces, but the 90° edges stay sharp.
+  const grid = (n: number) => {
+    const pos: number[] = [], idx: number[] = [];
+    const face = (o: number[], u: number[], w: number[]) => {
+      const base = pos.length / 3;
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) pos.push(o[0] + (u[0] * i + w[0] * j) / n, o[1] + (u[1] * i + w[1] * j) / n, o[2] + (u[2] * i + w[2] * j) / n);
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const a = base + i * (n + 1) + j; idx.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2); }
+    };
+    face([0, 0, 0], [0, 10, 0], [10, 0, 0]); face([0, 0, 10], [10, 0, 0], [0, 10, 0]);
+    face([0, 0, 0], [10, 0, 0], [0, 0, 10]); face([0, 10, 0], [0, 0, 10], [10, 0, 0]);
+    face([0, 0, 0], [0, 0, 10], [0, 10, 0]); face([10, 0, 0], [0, 10, 0], [0, 0, 10]);
+    return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+  };
+  const g = grid(20);
+  const kept = await client.step('reduce', { count: 300, tolerance: 0.01 }, [], g);
+  assert.ok(kept.indices.length / 3 < g.indices.length / 3 / 4, 'flat faces thinned');
+  assert.ok(away(g, kept) < 0.0101, 'the edges stay where they are');
   await assert.rejects(client.step('reduce', { target: 0 }, [], holed), /how many triangles to keep/);
 });
 

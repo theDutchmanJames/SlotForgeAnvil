@@ -22,6 +22,7 @@ struct StepOut {
 using StepFn = std::function<StepOut(const Mesh&, const nlohmann::json& params, const Tape& tape)>;
 
 StepOut applyReduce(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyScanSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySymmetrize(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

@@ -150,11 +150,12 @@ export default [
     related: ['check', 'rebuild', 'scansmooth'],
     body: `<p>Use it first on a heavy model. Over a million triangles every step is slow, and a printer cannot show that much detail at slot car size anyway. The Check tells you when it is worth it.</p>
 <ul class="help-list">
-  <li><b>Keep</b> the share of triangles to keep, from 5% to 95%. The panel shows about how many that is.</li>
-  <li><b>The shape may move at most</b> Anvil stops early rather than move the surface further than this.</li>
-  <li><b>Reduce</b> adds the step. The panel then shows the triangles before and after.</li>
+  <li><b>Keep</b> the share of triangles to keep, from 5% to 95%, or <b>Or keep this many triangles</b> for an exact number.</li>
+  <li><b>The shape may move at most</b> no point of the surface ends up further than this from where it was, either way. Anvil keeps more triangles rather than break it.</li>
+  <li><b>Keep sharp edges crisp</b> panel edges and creases sharper than <b>Edges sharper than</b> stay where they are.</li>
+  <li><b>Reduce</b> adds the step. The panel then shows the triangles before and after, and how far the surface really moved.</li>
 </ul>
-<p>It becomes a step in the Steps list, where you can change it or switch it off. Openings keep their outline.</p>`,
+<p>It becomes a step in the Steps list, where you can change it or switch it off. Openings keep their outline, and anything under masking tape keeps every triangle.</p>`,
   },
   {
     id: 'scansmooth',

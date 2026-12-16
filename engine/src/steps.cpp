@@ -178,7 +178,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"delete", applyDelete},
       {"fill", applyFill},
       {"repair", applyLightFix},
-      {"reduce", applyReduce},
+      {"reduce", applyReduceNew},
       {"scansmooth", applyScanSmooth},
       {"symmetrize", applySymmetrize},
       {"rebuild", applyRebuild},

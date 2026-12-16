@@ -473,7 +473,8 @@ type SteppedUi = {
 };
 type FloorUi = { mode: string; at: number | null; blend: number; editingId: string | null };
 type PaintUi = { dir: string; wall: number | null; radius: number | null };
-type ReduceUi = { keep: number; tolerance: number | null };
+/** Reduce's settings: keep a share (keep, %) or a triangle count (count); sharp edges kept from an angle. */
+type ReduceUi = { keep: number; tolerance: number | null; count?: number | null; sharp?: boolean; angle?: number };
 type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean };
 type SolidUi = { flat: boolean; bottom: number };
 type SymUi = { keep: SymmetrySide; at: number };
@@ -2465,9 +2466,10 @@ function panelScanSmooth(editing?: Step<ScanSmoothParams>) {
 }
 
 function panelReduce(editing?: Step<ReduceOptions>) {
-  ui.reduce ??= { keep: 50, tolerance: null };
+  ui.reduce ??= { keep: 50, tolerance: null, count: null, sharp: true, angle: 35 };
   if (editing && ui.reduceFor !== editing.id) {
-    ui.reduce = { keep: Math.round(editing.params.target! * 100), tolerance: editing.params.tolerance! };
+    const p = editing.params as ReduceOptions & { count?: number; sharp?: boolean; angle?: number };
+    ui.reduce = { keep: Math.round((p.target ?? 0.5) * 100), tolerance: p.tolerance!, count: p.count ?? null, sharp: p.sharp !== false, angle: p.angle ?? 35 };
     ui.reduceFor = editing.id;
   }
   if (!editing) ui.reduceFor = null;
@@ -2476,9 +2478,12 @@ function panelReduce(editing?: Step<ReduceOptions>) {
     u = project!.units;
   return `${head(editing ? 'Change reduce step' : 'Reduce', 'Fewer triangles where the surface is flat, so heavy files stay quick.')}
     ${S('keep', 'Triangles', `keep ${ui.reduce.keep}% · at most ${fmtLen(reduceTolerance(), u)}`, `<div class="f">Keep<input type="range" data-field="reduce-keep-range" min="5" max="95" step="5" value="${ui.reduce.keep}"><span class="mono" id="reduce-keep-val" style="font-size:12px;font-weight:400">${ui.reduce.keep}% · about ${Math.round((n * ui.reduce.keep) / 100).toLocaleString()} triangles</span></div>
+    <div class="f">Or keep this many triangles<div class="row">${numField('reduce-count', ui.reduce.count ?? '', '', '1', 'placeholder="(share above)"')}</div></div>
     <div class="f">The shape may move at most<div class="row">${numField('reduce-tol', round(toUnits(reduceTolerance(), u), 4), u)}</div>
-      <div class="hint">Anvil stops early rather than move the surface further than this.</div></div>`)}
-    <div class="note">${done ? `Before this step: ${n.toLocaleString()} triangles. After: ${done.after!.toLocaleString()}.`
+      <div class="hint">No point of the surface moves further than this, either way: Anvil keeps more triangles rather than break it.</div></div>`)}
+    ${S('sharp', 'Sharp edges', ui.reduce.sharp !== false ? `kept from ${ui.reduce.angle ?? 35}°` : 'not held', `<label class="chk"><input type="checkbox" data-field="reduce-sharp" ${ui.reduce.sharp !== false ? 'checked' : ''}>Keep sharp edges crisp</label>
+      ${ui.reduce.sharp !== false ? `<div class="f sub">Edges sharper than<div class="row">${numField('reduce-angle', ui.reduce.angle ?? 35, '°', '1')}</div><span class="hint">Panel edges and creases at least this sharp stay where they are.</span></div>` : ''}`)}
+    <div class="note">${done ? `Before this step: ${n.toLocaleString()} triangles. After: ${done.after!.toLocaleString()}; the surface moved at most ${fmtLen(done.moved ?? 0, u, 3)}.`
  : `Now ${n.toLocaleString()} triangles.`}</div>
     <div class="row"><button class="btn primary sm" data-act="reduce-apply">${editing ? 'Update step' : 'Reduce'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Openings keep their outline.</div>')}`;
@@ -7865,7 +7870,8 @@ const actions: Record<string, Action> = {
     });
   },
   'reduce-apply'() {
-    addOrUpdateStep('reduce', { target: ui.reduce!.keep / 100, tolerance: reduceTolerance() });
+    const r = ui.reduce!;
+    addOrUpdateStep('reduce', { target: r.keep / 100, ...(r.count ? { count: r.count } : {}), tolerance: reduceTolerance(), sharp: r.sharp !== false, angle: r.angle ?? 35 });
   },
   'floor-mode'(v: string) {
     ui.floor!.mode = v;
@@ -9254,6 +9260,15 @@ document.addEventListener('change', (e) => {
     return;
   } else if (f === 'scan-edges') {
     ui.scan!.edges = (e.target as HTMLInputElement).checked;
+    return renderPanel();
+  } else if (f === 'reduce-count') {
+    ui.reduce!.count = v > 0 ? Math.round(v) : null;
+    return renderPanel();
+  } else if (f === 'reduce-angle') {
+    if (v > 0 && v < 180) ui.reduce!.angle = v;
+    return renderPanel();
+  } else if (f === 'reduce-sharp') {
+    ui.reduce!.sharp = (e.target as HTMLInputElement).checked;
     return renderPanel();
   } else if (f === 'reduce-tol') {
     if (v > 0) ui.reduce!.tolerance = fromUnits(v, u);
