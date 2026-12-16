@@ -258,6 +258,29 @@ export default [
 <p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, starting and ending a little inside the body so it meets it, then set Along to just behind the seats.</p>`,
   },
   {
+    id: 'stamp',
+    tool: 'stamp',
+    title: 'Detail stamps',
+    note: 'A ready-made detail pressed into the body or raised out of it: louvres, a line of rivets, a filler cap, a grille, a duct.',
+    words: 'stamp louvre louver vent rivet rivets fuel filler cap grille mesh slots duct naca intake detail emboss press',
+    related: ['text', 'panellines', 'addshape'],
+    body: `<p>Small details that make a body look real, pressed in or raised out like the dies of a body shop.</p>
+<h4>The stamp</h4>
+<ul class="help-list">
+  <li><b>Louvres</b> a stack of slots with round ends; <b>Rivets</b> a line of dots; <b>Filler cap</b> a round cap with a groove round it; <b>Grille</b> rows of slots; <b>Duct</b> narrow at its front and opening out to its mouth, as on a race car's bonnet.</li>
+  <li><b>Raised</b> or <b>Pressed in</b>.</li>
+  <li><b>Place it on the body</b> then click where it goes: it lies flat on the surface there. Off the centre line it goes on both sides to start with.</li>
+</ul>
+<h4>Size</h4>
+<ul class="help-list">
+  <li>The size of one (a louvre's length, a rivet's diameter, the cap, a slot, the duct's length), and its height where it has one.</li>
+  <li><b>How many</b>, <b>Rows</b> (a grille) and the <b>Gap between them</b>.</li>
+  <li>How far it <b>stands out</b> or <b>goes in</b>, and its <b>Turn on the surface</b>.</li>
+</ul>
+<p>The outline shows on the body while you set it: green raised, red pressed in. Only the outside under it moves, as with Text, and the body is made finer there so its edges come out crisp.</p>
+<p class="help-tip"><b>Tip:</b> the stamp lies flat, so on a strongly curved panel keep it small or its far ends lift off the surface. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',

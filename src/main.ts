@@ -145,6 +145,9 @@ import { checkShape, shapeMeshes } from './geometry/addshape.ts';
 import type { ShapeKind, ShapeParams } from './geometry/addshape.ts';
 import { checkTube, tubeMeshes } from './geometry/tube.ts';
 import type { TubeParams } from './geometry/tube.ts';
+import { STAMP_DEFAULTS, checkStamp, stampItems } from './geometry/stamps.ts';
+import type { StampKind, StampParams } from './geometry/stamps.ts';
+import { textFrame } from './geometry/detail.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -504,6 +507,7 @@ interface Ui {
   linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
   tube?: TubeParams & { editingId: string | null; drawing: boolean };
+  stamp?: StampParams & { editingId: string | null; placed: boolean };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -786,7 +790,8 @@ const chopOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.i
 const lineCutOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'linecut' : ui.panel === 'linecut');
 const shapeOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'addshape' : ui.panel === 'addshape');
 const tubeOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'tube' : ui.panel === 'tube');
-const chopLeftOut = () => ((chopOpen() || lineCutOpen() || shapeOpen() || tubeOpen()) && ui.editStep ? ui.editStep : '');
+const stampOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'stamp' : ui.panel === 'stamp');
+const chopLeftOut = () => ((chopOpen() || lineCutOpen() || shapeOpen() || tubeOpen() || stampOpen()) && ui.editStep ? ui.editStep : '');
 const quickKey = () => `${shapingQuick()}:${chopLeftOut()}`;
 // The body as last built: with or without Hollow. When that should change, build again.
 let builtQuick = false,
@@ -1200,7 +1205,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['tube', 'tube', 'Tube along a line', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['linecut', 'cutline', 'Cut along a line', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['stamp', 'stamp', 'Detail stamps', 'Details'], ['addshape', 'shapes', 'Add or cut a shape', 'Add'], ['tube', 'tube', 'Tube along a line', 'Add'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1230,7 +1235,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1550,6 +1555,7 @@ function renderPanel() {
     linecut: panelLineCut,
     addshape: panelShape,
     tube: panelTube,
+    stamp: panelStamp,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -2041,8 +2047,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5762,6 +5768,108 @@ function shapeApply() {
 // A new shape goes before what is fitted to the body last.
 const SHAPE_BEFORE = new Set(['posts', 'mounts', 'interior']);
 
+// ------------------------------------------------------------ detail stamps
+
+const STAMP_KINDS: [StampKind, string][] = [['louvres', 'Louvres'], ['rivets', 'Rivets'], ['filler', 'Filler cap'], ['grille', 'Grille'], ['duct', 'Duct']];
+function stampOptions(editing?: Step<StampParams>) {
+  if (editing && ui.stamp?.editingId !== editing.id) ui.stamp = { ...editing.params, at: [...editing.params.at], normal: [...editing.params.normal], editingId: editing.id, placed: true };
+  else if (!editing && (!ui.stamp || ui.stamp.editingId)) {
+    const kind = ui.stamp?.kind ?? 'louvres';
+    ui.stamp = { kind, at: [0, 0, 0], normal: [0, 0, 1], angle: 0, ...STAMP_DEFAULTS[kind], pair: false, editingId: null, placed: false };
+  }
+  return ui.stamp!;
+}
+function stampParams(): StampParams {
+  const o = ui.stamp!;
+  const d = STAMP_DEFAULTS[o.kind];
+  const p: StampParams = { kind: o.kind, at: o.at.map((x) => round(x, 3)), normal: o.normal.map((x) => round(x, 4)), angle: round(o.angle ?? 0, 1), size: round(o.size, 3), depth: round(o.depth, 3), mode: o.mode, pair: !!o.pair };
+  if (d.height !== undefined) p.height = round(o.height ?? d.height, 3);
+  if (d.count !== undefined) p.count = Math.round(o.count ?? d.count);
+  if (d.rows !== undefined) p.rows = Math.round(o.rows ?? d.rows);
+  if (d.gap !== undefined) p.gap = round(o.gap ?? d.gap, 3);
+  return p;
+}
+// The stamp's outlines on the body (just off it, so they show), and their mirror copy.
+function stampCurves(): CurveItem[] | null {
+  const o = ui.stamp;
+  if (!o?.placed || !result || !stampOpen()) return null;
+  const list: CurveItem[] = [];
+  for (const it of stampItems(stampParams())) {
+    const fr = textFrame(it);
+    const color = it.mode === 'raise' ? 0x3ddc84 : 0xe5484d;
+    for (const ring of it.polys ?? [])
+      list.push({ points: ring.map(([x0, y]) => {
+        const x = it.flip ? -x0 : x0;
+        return [0, 1, 2].map((k) => fr.o[k]! + fr.u[k]! * x + fr.v[k]! * y + fr.n[k]! * 0.05) as Vec3;
+      }), closed: true, color });
+  }
+  return list;
+}
+function placeStamp(hit: PickHit) {
+  const o = ui.stamp!;
+  o.at = hit.point.toArray().map((x) => round(x, 3));
+  o.normal = hit.normal.clone().normalize().toArray().map((x) => round(x, 4));
+  o.pair = Math.abs(o.at[1]!) > 1;
+  o.placed = true;
+  setPointer('look');
+  renderAll();
+}
+function panelStamp(editing?: Step<StampParams>) {
+  const o = stampOptions(editing),
+    u = project!.units,
+    d = STAMP_DEFAULTS[o.kind];
+  const seg = (act: string, list: [string, string][], on: string) => `<span class="seg">${list.map(([v, label]) => `<button data-act="${act}" data-v="${v}" class="${on === v ? 'on' : ''}">${label}</button>`).join('')}</span>`;
+  const slider = (field: string, label: string, min: number, max: number, step: number, v: number, show: string) =>
+    `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${show}</span></div></div>`;
+  const len = (field: string, label: string, min: number, max: number, v: number) => slider(field, label, min, max, 0.05, v, fmtLen(v, u, 2));
+  const num = (field: string, label: string, max: number, v: number) => slider(field, label, 1, max, 1, v, String(v));
+  const sizeName = { louvres: 'Length of a louvre', rivets: 'Rivet diameter', filler: 'Cap diameter', grille: 'Width of a slot', duct: 'Length' }[o.kind];
+  const heightName = { louvres: 'Height of a louvre', grille: 'Height of a slot', duct: 'Width at its mouth' }[o.kind as 'louvres'];
+  const place = ui.pointer === 'stampplace'
+    ? `<div class="note">Click the body where the stamp goes.</div><button class="btn sm ghost" data-act="pointer" data-v="look">Cancel</button>`
+    : `<div class="row"><button class="btn sm${o.placed ? ' ghost' : ' primary'}" data-act="stamp-place">${icon('target')}${o.placed ? 'Place it again' : 'Place it on the body'}</button></div>`;
+  const label = STAMP_KINDS.find(([k]) => k === o.kind)![1];
+  return `${head(editing ? 'Change the stamp' : 'Detail stamps', 'A ready-made detail pressed into the body or raised out of it: louvres, a line of rivets, a filler cap, a grille, a duct.')}
+    ${madeWarnings('stamp', editing)}
+    ${S('kind', 'The stamp', `${label}, ${o.mode === 'raise' ? 'raised' : 'pressed in'}`, `<div class="f">Stamp${seg('stamp-kind', STAMP_KINDS, o.kind)}</div>
+      <div class="f">It is${seg('stamp-mode', [['raise', 'Raised'], ['cut', 'Pressed in']], o.mode)}</div>
+      ${place}`, { open: true })}
+    ${o.placed ? `${S('size', 'Size', fmtLen(o.size, u, 2), `${len('stamp-size', sizeName, 0.2, o.kind === 'duct' || o.kind === 'filler' ? 30 : 20, o.size)}
+      ${d.height !== undefined ? len('stamp-height', heightName, 0.1, 10, o.height ?? d.height) : ''}
+      ${d.count !== undefined ? num('stamp-count', o.kind === 'grille' ? 'Slots across' : 'How many', 40, o.count ?? d.count) : ''}
+      ${d.rows !== undefined ? num('stamp-rows', 'Rows', 20, o.rows ?? d.rows) : ''}
+      ${d.gap !== undefined ? len('stamp-gap', 'Gap between them', 0, 10, o.gap ?? d.gap) : ''}
+      ${len('stamp-depth', o.mode === 'raise' ? 'Stands out' : 'Goes in', 0.05, 2, o.depth)}`)}
+    ${S('where', 'Turn and sides', `${round(o.angle ?? 0, 0)}°${o.pair ? ', both sides' : ''}`, `${slider('stamp-angle', 'Turn on the surface', -180, 180, 1, o.angle ?? 0, `${o.angle ?? 0}°`)}
+      <label class="chk"><input type="checkbox" data-field="stamp-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}` : ''}
+    <div class="row"><button class="btn primary sm" data-act="stamp-apply"${o.placed ? '' : ' disabled'}>${icon('stamp')}${editing ? 'Update stamp' : 'Stamp it'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about(`<div class="hint">The stamp lies flat on the surface where you click, its outline shown on the body: green raised, red pressed in. Only the outside under it moves, as with Text; on a curved panel keep stamps small, or the far ends lift off the surface. On a coarse model the body is made finer under the stamp so its edges come out crisp.</div>`)}`;
+}
+function stampApply() {
+  const params = stampParams();
+  try {
+    checkStamp(params);
+  } catch (e) {
+    return toast((e as Error).message);
+  }
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'stamp');
+  commit(() => {
+    ui.editStep = null;
+    ui.panel = 'stamp';
+    if (editing) {
+      editing.params = params as unknown as StepParams;
+      ui.stamp!.editingId = editing.id;
+      return;
+    }
+    const step = { id: newId(), type: 'stamp', enabled: true, params: params as unknown as StepParams };
+    const at = project!.steps.findIndex((s) => SHAPE_BEFORE.has(s.type));
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
+    ui.stamp!.editingId = step.id;
+  });
+  toast(editing ? 'Stamp changed.' : 'Stamped. Click the step in the Steps list to change it.');
+}
+
 // ------------------------------------------------------------ tube along a line
 
 const TUBE_DEPTH: Record<LineView, string> = { side: 'Across', top: 'Up', front: 'Along' };
@@ -6162,6 +6270,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const p = step.params as object as RaiseParams;
     return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
   }
+  if (step.type === 'stamp') {
+    const p = step.params as object as StampParams;
+    return `${STAMP_KINDS.find(([k]) => k === p.kind)?.[1] ?? p.kind}${p.count && p.kind !== 'filler' && p.kind !== 'duct' ? ` × ${p.count * (p.rows ?? 1)}` : ''}, ${p.mode === 'raise' ? 'raised' : 'pressed in'} ${fmtLen(p.depth, project!.units, 2)}${p.pair ? ', both sides' : ''}`;
+  }
   if (step.type === 'tube') {
     const p = step.params as object as TubeParams;
     return `${fmtLen(p.diameter, project!.units, 1)} tube, ${p.points.length} points from the ${p.view}, ${p.mode === 'add' ? 'added' : 'cut'}${p.pair ? ', both sides' : ''}`;
@@ -6344,7 +6456,7 @@ function applyGuide() {
   // Symmetrize: the side that goes, in red.
   if (!pv && result && ui.sym && ui.panel === 'symmetry' && !ui.editStep) pv = { faces: symmetryFaces() };
   // Cut along a line: the line, and the part that goes in red.
-  const lc = lineCutCurves() ?? tubeCurves();
+  const lc = lineCutCurves() ?? tubeCurves() ?? stampCurves();
   if (lc) {
     viewport.curves(lc);
     lineCurvesShown = true;
@@ -6755,6 +6867,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'cutline') lineCutClick(e);
   else if (ui.pointer === 'shapeplace' && hit) placeShape(hit);
   else if (ui.pointer === 'tubeline') tubeClick(e);
+  else if (ui.pointer === 'stampplace' && hit) placeStamp(hit);
   else if (ui.pointer === 'bppull' && bpPullAt) blueprintPull(e, hit);
 });
 
@@ -8229,6 +8342,22 @@ const actions: Record<string, Action> = {
     setPointer(v);
     renderAll();
   },
+  'stamp-kind'(v: string) {
+    const o = ui.stamp!;
+    if (o.kind !== v) Object.assign(o, { height: undefined, count: undefined, rows: undefined, gap: undefined }, STAMP_DEFAULTS[v as StampKind], { kind: v as StampKind });
+    renderPanel();
+  },
+  'stamp-mode'(v: string) {
+    ui.stamp!.mode = v as 'raise' | 'cut';
+    renderPanel();
+  },
+  'stamp-place'() {
+    setPointer('stampplace');
+    renderAll();
+  },
+  'stamp-apply'() {
+    stampApply();
+  },
   'tube-view'(v: string) {
     const o = ui.tube!;
     if (o.view !== v) {
@@ -8498,6 +8627,12 @@ document.addEventListener('input', (e) => {
   } else if (f === 'bp-pull-radius') {
     bpPullRadius = v;
     $('#bp-pull-radius-val').textContent = fmtLen(v, project!.units, 1);
+  } else if (f.startsWith('stamp-') && f !== 'stamp-pair' && ui.stamp) {
+    const k = f.slice(6) as 'size' | 'height' | 'count' | 'rows' | 'gap' | 'depth' | 'angle';
+    const whole = k === 'count' || k === 'rows';
+    ui.stamp[k] = whole ? Math.round(v) : v;
+    $(`#${f}-val`).textContent = whole ? String(Math.round(v)) : k === 'angle' ? `${v}°` : fmtLen(v, project!.units, 2);
+    applyGuide();
   } else if ((f === 'tube-diameter' || f === 'tube-depth') && ui.tube) {
     ui.tube[f === 'tube-diameter' ? 'diameter' : 'depth'] = v;
     $(`#${f}-val`).textContent = fmtLen(v, project!.units, 1);
@@ -8860,6 +8995,10 @@ document.addEventListener('change', (e) => {
     return;
   } else if (f === 'hammer-curve') {
     hammerOptions().curve = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
+  } else if (f === 'stamp-pair' && ui.stamp) {
+    ui.stamp.pair = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
   } else if ((f === 'tube-smooth' || f === 'tube-round' || f === 'tube-pair') && ui.tube) {
