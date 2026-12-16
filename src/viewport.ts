@@ -1026,6 +1026,36 @@ export class Viewport {
     l.el.hidden = p.z > 1;
   }
 
+  // Chop top: the window band, as two see-through levels (window line in
+  // blue, roof edge in red). null hides them.
+  private band: THREE.Group | null = null;
+  bandGuide(levels: [number, number] | null) {
+    if (this.band) {
+      this.scene.remove(this.band);
+      this.band.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        (m.material as THREE.Material | undefined)?.dispose();
+      });
+      this.band = null;
+    }
+    if (!levels || !this.box) return this.render();
+    const size = this.box.getSize(new THREE.Vector3()).multiplyScalar(1.15);
+    const center = this.box.getCenter(new THREE.Vector3());
+    this.band = new THREE.Group();
+    levels.forEach((z, k) => {
+      const color = k ? 0xe5484d : 0x3b9cff;
+      const geo = new THREE.PlaneGeometry(size.x, size.y);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false }));
+      m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color })));
+      m.position.set(center.x, center.y, z);
+      m.renderOrder = 3;
+      this.band!.add(m);
+    });
+    this.scene.add(this.band);
+    this.render();
+  }
+
   // A see-through plane, for the slice tool and the section.
   // tilt: { tilt (degrees), lean, pivot } turns it as the slice step does.
   planeGuide(axis: Axis | null, at?: number, color = 0xe5484d, tilt: GuideTilt | null = null) {
@@ -1243,6 +1273,34 @@ export class Viewport {
     }
     pos.needsUpdate = true;
     this.geometry.computeVertexNormals();
+    this.geometry.boundsTree?.refit();
+    this.render();
+  }
+
+  /**
+   * Every point of the shown body moved by `move` (which changes out[i..i+2]
+   * in place), from where they were before the first call; null puts them
+   * back. For a tool whose step moves points only (Chop top), so the view
+   * shows exactly what Apply will build.
+   */
+  private warpFrom: { geo: THREE.BufferGeometry; from: Float32Array } | null = null;
+  previewWarp(move: ((out: Float32Array, i: number) => void) | null) {
+    if (!this.geometry) return;
+    const pos = this.geometry.attributes.position;
+    const p = pos.array as Float32Array;
+    if (this.warpFrom?.geo !== this.geometry) this.warpFrom = null;
+    if (!move) {
+      if (!this.warpFrom) return;
+      p.set(this.warpFrom.from);
+      this.warpFrom = null;
+    } else {
+      this.warpFrom ??= { geo: this.geometry, from: p.slice() };
+      p.set(this.warpFrom.from);
+      for (let i = 0; i < p.length; i += 3) move(p, i);
+    }
+    pos.needsUpdate = true;
+    this.geometry.computeVertexNormals();
+    this.geometry.computeBoundingBox();
     this.geometry.boundsTree?.refit();
     this.render();
   }

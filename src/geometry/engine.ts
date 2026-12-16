@@ -37,6 +37,7 @@ import { applySymmetrize } from './symmetry.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped, tapedFaces } from './tape.ts';
 import { applyRaise } from './raise.ts';
+import { applyChop } from './chop.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -652,6 +653,7 @@ const OPS: Record<string, StepOp> = {
   cutoff: applyCutoff,
   delete: applyDelete,
   raise: applyRaise,
+  chop: applyChop,
   repair: applyRepair,
   fill: applyFill,
   solid: applySolid,

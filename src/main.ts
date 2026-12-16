@@ -137,6 +137,8 @@ import type { SymmetrizeParams } from './geometry/symmetry.ts';
 import type { SolidParams } from './geometry/solid.ts';
 import type { ScanSmoothParams } from './geometry/denoise.ts';
 import type { RaiseParams } from './geometry/raise.ts';
+import { checkChop, chopMover } from './geometry/chop.ts';
+import type { ChopParams } from './geometry/chop.ts';
 import type { ReduceOptions } from './geometry/reduce.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -491,6 +493,8 @@ interface Ui {
   /** Connected select: stop at edges sharper than this many degrees (one panel), or 0 for the whole part. */
   panelAngle: number;
   raise?: { out: boolean; by: number; soft: number };
+  /** Chop top: the settings being tried, for a new step (editingId null) or the one being changed. */
+  chop?: ChopParams & { editingId: string | null };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -764,16 +768,23 @@ function stopWork() {
 // hammer is put down.
 const SHAPING = new Set(['hammer', 'bppull']);
 const firstHollow = () => project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
-const shapingQuick = () => (SHAPING.has(ui.pointer) || ui.panel === 'raise') && firstHollow() >= 0;
+const shapingQuick = () => (SHAPING.has(ui.pointer) || ui.panel === 'raise' || chopOpen()) && firstHollow() >= 0;
+// Chop top open: the step being changed is left out too, so the preview
+// moves the body as it was before it.
+const chopOpen = () => !!project && (ui.editStep ? project.steps.find((s) => s.id === ui.editStep)?.type === 'chop' : ui.panel === 'chop');
+const chopLeftOut = () => (chopOpen() && ui.editStep ? ui.editStep : '');
+const quickKey = () => `${shapingQuick()}:${chopLeftOut()}`;
 // The body as last built: with or without Hollow. When that should change, build again.
-let builtQuick = false;
+let builtQuick = false,
+  builtKey = 'false:';
 function syncQuick() {
-  if (project && result && !ui.busy && builtQuick !== shapingQuick()) rebuild();
+  if (project && result && !ui.busy && builtKey !== quickKey()) rebuild();
 }
 function buildSteps() {
-  if (!shapingQuick()) return project!.steps;
+  const out = chopLeftOut();
+  if (!shapingQuick()) return out ? project!.steps.map((s) => (s.id === out ? { ...s, enabled: false } : s)) : project!.steps;
   const at = firstHollow();
-  return project!.steps.map((s, i) => (i >= at && s.enabled ? { ...s, enabled: false } : s));
+  return project!.steps.map((s, i) => ((i >= at || s.id === out) && s.enabled ? { ...s, enabled: false } : s));
 }
 
 const partsSent = new Set<string>();
@@ -785,6 +796,7 @@ async function rebuild(takeBack: 'undo' | 'redo' | null = null) {
   const token = ++buildToken;
   takeBackBuild = takeBack;
   builtQuick = shapingQuick();
+  builtKey = quickKey();
   setBusy(true);
   try {
     if (!loaded) {
@@ -1174,7 +1186,7 @@ const MENUS: Menu[] = [
   {
     id: 'shape',
     name: 'Shape',
-    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
+    tools: [['bodyshape', 'stretch', 'Body shaping', 'Change'], ['featurelayout', 'move', 'Feature layout', 'Change'], ['smooth', 'smooth', 'Smooth', 'Change'], ['raise', 'move', 'Raise or sink', 'Change'], ['chop', 'chop', 'Chop top', 'Change'], ['slice', 'slice', 'Slice', 'Cut'], ['cutoff', 'cutoff', 'Cut off', 'Cut'], ['panellines', 'detail', 'Panel lines', 'Details'], ['text', 'text', 'Text', 'Details'], ['addpart', 'plus', 'Add part', 'Add'], ['select', 'trash', 'Delete selection', 'Selection'], ['tape', 'tape', 'Masking tape', 'Selection']],
   },
   {
     id: 'chassis',
@@ -1458,6 +1470,11 @@ function numField(field: string, value: unknown, units: string, step = 'any', at
 function renderPanel() {
   // Picking up or putting down the hammer, or opening or leaving Raise, on a hollowed body: build the body to match.
   queueMicrotask(syncQuick);
+  // Leaving Chop top without applying: the body goes back as it was.
+  if (!chopOpen()) {
+    viewport.previewWarp(null);
+    viewport.bandGuide(null);
+  }
   const el = $('#panel');
   if (!result) {
     el.innerHTML = project
@@ -1515,6 +1532,7 @@ function renderPanel() {
     eraser: panelEraser,
     blueprint: panelBlueprint,
     raise: panelRaise,
+    chop: panelChop,
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
@@ -2006,8 +2024,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -5448,6 +5466,86 @@ function panelRaise(editing?: Step<RaiseParams>) {
     ${about('<div class="hint">The selected area moves the whole way, along the facing of the surface, and the panel round it follows over the soft edge. Round the edge of a thin panel its other face is left alone, and anything under masking tape stays.</div>')}`;
 }
 
+// Chop top: the rear axle, model X (from the wheel arches; else three
+// quarters of the way back), which the body turns about to rake it.
+function chopPivot() {
+  const b = result!.stats.bounds,
+    a = lookup('arches');
+  return a?.arches.length === 2 ? round(a.arches[1]!.x, 3) : round(b.min[0]! + b.size[0]! * 0.78, 3);
+}
+function chopOptions(editing?: Step<ChopParams>) {
+  const b = result!.stats.bounds;
+  if (editing && ui.chop?.editingId !== editing.id) ui.chop = { ...editing.params, editingId: editing.id };
+  else if (!editing && (!ui.chop || ui.chop.editingId)) {
+    const h = b.size[2]!;
+    ui.chop = { belt: round(b.min[2]! + h * 0.6, 2), top: round(b.min[2]! + h * 0.88, 2), front: 0, rear: 0, rake: 0, pivot: chopPivot(), editingId: null };
+  }
+  return ui.chop!;
+}
+// The preview: the shown body moved exactly as the step will, and the band.
+function chopPreview() {
+  if (!result || !chopOpen() || !ui.chop) {
+    viewport.previewWarp(null);
+    viewport.bandGuide(null);
+    return;
+  }
+  const o = ui.chop,
+    b = result.stats.bounds;
+  viewport.bandGuide([o.belt, o.top]);
+  try {
+    checkChop(o);
+    viewport.previewWarp(o.front || o.rear || o.rake ? chopMover(o, b.min[0]!, b.max[0]!) : null);
+  } catch {
+    viewport.previewWarp(null);
+  }
+}
+function panelChop(editing?: Step<ChopParams>) {
+  const o = chopOptions(editing),
+    b = result!.stats.bounds,
+    u = project!.units,
+    lo = round(b.min[2]!, 2),
+    hi = round(b.max[2]!, 2),
+    room = Math.max(0, o.top - o.belt - 0.5);
+  queueMicrotask(chopPreview);
+  const slider = (field: string, label: string, min: number, max: number, step: number, v: number, d = 2) =>
+    `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${fmtLen(v, u, d)}</span></div></div>`;
+  const arches = lookup('arches')?.arches.length === 2;
+  return `${head(editing ? 'Change chop top' : 'Chop top', 'Bring the roof down by cutting the pillars shorter, as with a real chopped roof, and rake the body nose down.')}
+    ${S('band', 'The windows', `${fmtLen(o.belt - lo, u, 1)} to ${fmtLen(o.top - lo, u, 1)} up`, `${slider('chop-belt', 'Window line (blue)', lo, hi, 0.05, o.belt)}${slider('chop-top', 'Roof edge (red)', lo, hi, 0.05, o.top)}
+    <div class="hint">Look from the side and set the blue level just under the side windows and the red one just over them. Below blue nothing moves; above red the roof moves down whole; the pillars in between get shorter.</div>`, { open: true })}
+    ${S('lower', 'Lower the roof', `${fmtLen(o.front, u, 1)} front · ${fmtLen(o.rear, u, 1)} rear`, `${slider('chop-front', 'At the front', 0, round(room, 2), 0.05, Math.min(o.front, room))}${slider('chop-rear', 'At the rear', 0, round(room, 2), 0.05, Math.min(o.rear, room))}
+    <div class="row"><button class="btn sm ghost" data-act="chop-same">Rear the same as front</button></div>
+    <div class="hint">Lower the front more than the rear to slant the roof down to the windscreen, or the other way. At most ${fmtLen(room, u, 1)}: the windows must keep some height.</div>`, { open: true })}
+    ${S('rake', 'Rake', o.rake ? `nose ${o.rake > 0 ? 'down' : 'up'} ${fmtLen(Math.abs(o.rake), u, 1)}` : 'none', `${slider('chop-rake', 'Nose down (minus: up)', -10, 10, 0.05, o.rake)}
+    <div class="hint">The whole body turns about the rear axle${arches ? '' : ' (no wheel arches found, so a point three quarters of the way back)'}, so the nose comes down by this much. The chassis stays where it is: check the front wheels with Clearance afterwards.</div>`)}
+    <div class="row"><button class="btn primary sm" data-act="chop-apply"${o.front || o.rear || o.rake ? '' : ' disabled'}>${icon('chop')}${editing ? 'Update chop' : 'Chop'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about(`<div class="hint">What you see is what you get: the body in the view moves exactly as the step will.${firstHollow() >= 0 ? ' While this is open the body is shown without Hollow; the wall is built again on the chopped body.' : ''} The step goes before Hollow and the fitted details. Windows, lights and posts placed before do not follow the roof: check them afterwards. A rear wing or anything else above the roof edge comes down with the roof.</div>`)}`;
+}
+
+function chopApply() {
+  const o = ui.chop!;
+  const params: ChopParams = { belt: round(o.belt, 3), top: round(o.top, 3), front: round(o.front, 3), rear: round(o.rear, 3), rake: round(o.rake, 3), pivot: round(o.pivot, 3) };
+  try {
+    checkChop(params);
+  } catch (e) {
+    return toast((e as Error).message);
+  }
+  const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'chop');
+  viewport.previewWarp(null);
+  commit(() => {
+    if (editing) return void (editing.params = params as unknown as StepParams);
+    const step = { id: newId(), type: 'chop', enabled: true, params: params as unknown as StepParams };
+    const at = project!.steps.findIndex((s) => CHOP_BEFORE.has(s.type));
+    if (at < 0) project!.steps.push(step);
+    else project!.steps.splice(at, 0, step);
+    ui.editStep = step.id;
+    ui.chop!.editingId = step.id;
+  });
+}
+// A new chop goes before these: the wall and everything fitted to the body.
+// After the hammer and Raise, whose strokes are kept as places on the body.
+const CHOP_BEFORE = new Set(['floor', 'hollow', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
+
 function raiseSelected() {
   if (!selectedCount) return toast('Select something first.');
   const o = raiseOptions();
@@ -5716,6 +5814,13 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'raise') {
     const p = step.params as object as RaiseParams;
     return `${(p.area ? p.area.length / 9 : runCount(p.faces ?? [])).toLocaleString()} triangles ${p.by >= 0 ? 'out' : 'in'} ${fmtLen(Math.abs(p.by), project!.units, 2)}${p.soft ? `, soft edge ${fmtLen(p.soft, project!.units, 1)}` : ''}`;
+  }
+  if (step.type === 'chop') {
+    const p = step.params as object as ChopParams,
+      u = project!.units;
+    const roof = p.front || p.rear ? (p.front === p.rear ? `roof down ${fmtLen(p.front, u, 1)}` : `roof down ${fmtLen(p.front, u, 1)} front, ${fmtLen(p.rear, u, 1)} rear`) : '';
+    const rake = p.rake ? `nose ${p.rake > 0 ? 'down' : 'up'} ${fmtLen(Math.abs(p.rake), u, 1)}` : '';
+    return [roof, rake].filter(Boolean).join(' · ') || 'no change';
   }
   if (step.type === 'bodyshape') {
     const p = step.params as object as BodyShapeParams,
@@ -7748,6 +7853,13 @@ const actions: Record<string, Action> = {
     setPointer(v);
     renderAll();
   },
+  'chop-apply'() {
+    chopApply();
+  },
+  'chop-same'() {
+    ui.chop!.rear = ui.chop!.front;
+    renderPanel();
+  },
   'raise-apply'() {
     raiseSelected();
   },
@@ -7906,6 +8018,12 @@ document.addEventListener('input', (e) => {
   } else if (f === 'bp-pull-radius') {
     bpPullRadius = v;
     $('#bp-pull-radius-val').textContent = fmtLen(v, project!.units, 1);
+  } else if (f.startsWith('chop-') && ui.chop) {
+    const k = f.slice(5) as 'belt' | 'top' | 'front' | 'rear' | 'rake';
+    ui.chop[k] = v;
+    $(`#${f}-val`).textContent = fmtLen(v, project!.units, 2);
+    chopPreview();
+    // The band sets how far the roof can come down: draw the panel again when it is let go.
   } else if (f === 'raise-by' || f === 'raise-soft') {
     raiseOptions()[f === 'raise-by' ? 'by' : 'soft'] = v;
     $(`#${f}-val`).textContent = fmtLen(v, project!.units, f === 'raise-by' ? 2 : 1);
@@ -7918,6 +8036,15 @@ document.addEventListener('change', (e) => {
   const f = (e.target as HTMLInputElement).dataset?.field;
   if (!f) return;
   if (f === 'lib-folder-name') return finishFolderEdit((e.target as HTMLInputElement).value);
+  // Chop top: when a slider is let go, the panel's limits and summaries follow.
+  if (f.startsWith('chop-') && ui.chop) {
+    const o = ui.chop,
+      room = Math.max(0, o.top - o.belt - 0.5);
+    if (o.top < o.belt + 1) o.top = o.belt + 1;
+    o.front = Math.min(o.front, room);
+    o.rear = Math.min(o.rear, room);
+    return renderPanel();
+  }
   if (f === 'lib-move') {
     const { kind, id } = (e.target as HTMLInputElement).dataset;
     ui.libMove = null;

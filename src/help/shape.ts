@@ -163,6 +163,32 @@ export default [
 <p class="help-tip"><b>Tip:</b> for a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
   },
   {
+    id: 'chop',
+    tool: 'chop',
+    title: 'Chop top',
+    note: 'Brings the roof down by making the pillars shorter, as when a real roof is chopped, and rakes the body nose down.',
+    words: 'chop top roof lower low pillars windscreen hot rod custom rake stance nose down slant',
+    related: ['bodyshape', 'hammer', 'clearance', 'blueprint'],
+    body: `<p>A real chop cuts the pillars, takes a strip out and welds the roof back on lower. This does the same: the roof keeps its shape and only comes down; the windows and pillars get shorter.</p>
+<h4>The windows</h4>
+<ul class="help-list">
+  <li><b>Window line (blue)</b> set it just under the side windows. Nothing below it moves.</li>
+  <li><b>Roof edge (red)</b> set it just over the windows. Everything above it moves down whole.</li>
+</ul>
+<p>Look at the body from the side while you set them: the two levels show as lines across the car.</p>
+<h4>Lower the roof</h4>
+<ul class="help-list">
+  <li><b>At the front</b> and <b>At the rear</b> how far the roof comes down at the nose and at the tail; in between it goes from one to the other. Lower the front more than the rear for a roof that slants down to the windscreen. <b>Rear the same as front</b> makes it even.</li>
+  <li>The roof can come down by at most the height of the windows less 0.5 mm.</li>
+</ul>
+<h4>Rake</h4>
+<ul class="help-list">
+  <li><b>Nose down</b> turns the whole body about the rear axle so the nose comes down by this much (minus brings it up). The axle comes from the wheel arches. The chassis stays where it is, so check the front wheels with <b>Clearance</b> afterwards.</li>
+</ul>
+<p>The body in the view moves exactly as the step will, while you slide. <b>Chop</b> adds the step before Hollow and the fitted details, so the wall is built on the chopped body; on a hollowed body the panel shows it without Hollow while it is open. Click the step in the Steps list to change it later, or switch it off.</p>
+<p class="help-tip"><b>Tip:</b> windows, lights and posts placed already do not follow the roof, and a rear wing above the roof edge comes down with it. Chop first, then fit them.</p>`,
+  },
+  {
     id: 'smooth',
     tool: 'smooth',
     title: 'Smooth',
