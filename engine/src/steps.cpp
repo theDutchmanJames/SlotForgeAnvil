@@ -274,6 +274,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"repair", applyRepair},
       {"reduce", applyReduce},
       {"scansmooth", applyScanSmooth},
+      {"symmetrize", applySymmetrize},
   };
   return steps;
 }

@@ -287,3 +287,17 @@ test('Smooth scan in the engine: the same mesh as before', { skip: !built && 'en
   }
   await assert.rejects(client.step('scansmooth', { strength: 11 }, [], grainy), /strength from 1 to 10/);
 });
+
+test('Symmetrize in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  const m = ball(40, 64);
+  // A box whose corners sit on 1/64 mm (halves at the 5th decimal), cut through the middle.
+  const b = box([0.015625, -1.015625, 0.046875], [2.109375, 1.0078125, 1.984375]);
+  const grid = { positions: Float32Array.from(b.positions), indices: b.triangles };
+  for (const [mesh, params] of [[m, { keep: 'left' }], [m, { keep: 'right', at: 0.3 }], [m, { keep: 'left', at: -0.17 }], [grid, { keep: 'right' }], [grid, { keep: 'left', at: 0.0078125 }]] as const) {
+    const a = runStep(call('symmetrize', mesh, params)) as { positions: Float32Array; indices: Uint32Array; info: object };
+    const out = await client.step('symmetrize', params, [], mesh);
+    assertSameMesh(a, out);
+    assert.deepEqual(out.info, a.info);
+  }
+  await assert.rejects(client.step('symmetrize', { keep: 'middle' }, [], m), /which side to keep/);
+});

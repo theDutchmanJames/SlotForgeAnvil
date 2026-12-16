@@ -23,6 +23,7 @@ using StepFn = std::function<StepOut(const Mesh&, const nlohmann::json& params, 
 
 StepOut applyReduce(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyScanSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applySymmetrize(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 
 /** The steps the engine runs, by their type in a project. */
 const std::map<std::string, StepFn>& engineSteps();
