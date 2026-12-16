@@ -207,27 +207,73 @@ function assertSameMesh(a: { positions: Float32Array; indices: Uint32Array }, b:
 
 const call = (type: string, mesh: { positions: Float32Array; indices: Uint32Array }, params: object, tape: object[] = []) => ({ type, mesh, params, ctx: tape.length ? { tape } : {}, from: 0, to: 1, name: type }) as Parameters<typeof runStep>[0];
 
-test('Eraser and Parts (delete) in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+test('Eraser and Parts (delete) in the engine: the same as before, the patch closed', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const m = ball();
   const faces = [100, 30, 1500, 200, 3000, 60];
+  // Left open: as Anvil 1 did it, exactly.
+  assertSameMesh(runStep(call('delete', m, { faces, patch: 'open' })), await client.step('delete', { faces, patch: 'open' }, [], m));
+  // Patched (Anvil 2.0's patch): every hole the erasing made is closed again.
   const tape = [{ at: [m.positions[m.indices[1500 * 3] * 3], m.positions[m.indices[1500 * 3] * 3 + 1], m.positions[m.indices[1500 * 3] * 3 + 2]], r: 1.2 }];
-  for (const [params, t] of [[{ faces, patch: 'open' }, []], [{ faces, patch: 'smooth' }, []], [{ faces, patch: 'smooth' }, tape]] as const) {
-    const a = runStep(call('delete', m, params, [...t]));
-    const b = await client.step('delete', params, t, m);
-    assertSameMesh(a, b);
-    assert.deepEqual(b.info ?? null, (a as { info?: object }).info ?? null);
+  for (const t of [[], tape]) {
+    const b = await client.step('delete', { faces, patch: 'smooth' }, t, m);
+    const a = runStep(call('delete', m, { faces, patch: 'smooth' }, t)) as { info: object };
+    assert.deepEqual(b.info, a.info, 'the same holes patched');
+    assert.equal(meshStats(b).openEdges, 0);
   }
   await assert.rejects(client.step('delete', { faces: [0, 1e9] }, [], m), /no longer matches/);
 });
 
-test('Close openings (fill) in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
-  const holed = runStep(call('delete', ball(), { faces: [100, 30, 1500, 200, 3000, 60], patch: 'open' }));
-  const loops = listOpenings(holed).map((o) => o.id);
-  assert.ok(loops.length >= 3);
-  for (const mode of ['smooth', 'flat']) {
-    const params = { loops, mode, count: loops.length };
-    assertSameMesh(runStep(call('fill', holed, params)), await client.step('fill', params, [], holed));
+test('Close openings (fill): the new patch follows the curve, closed, as fine as round it', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A smooth ball (radius 10, no bumps) with three round holes: the true surface is known.
+  const plain = (rings = 60, segments = 96) => {
+    const pos: number[] = [0, 0, 10];
+    for (let i = 1; i < rings; i++) {
+      const t = (Math.PI * i) / rings;
+      for (let j = 0; j < segments; j++) pos.push(10 * Math.sin(t) * Math.cos((2 * Math.PI * j) / segments), 10 * Math.sin(t) * Math.sin((2 * Math.PI * j) / segments), 10 * Math.cos(t));
+    }
+    pos.push(0, 0, -10);
+    const b = ball(rings, segments);
+    return { positions: Float32Array.from(pos), indices: b.indices };
+  };
+  const m = plain();
+  // Holes: every triangle within 3 mm of three points.
+  const P = m.positions, T = m.indices, cut: number[] = [];
+  const centres = [[10, 0, 0], [0, -7.07, 7.07], [-6, 6, -5.3]];
+  for (let f = 0; f < T.length / 3; f++) {
+    const near = centres.some((c) => [0, 1, 2].every((k) => Math.hypot(P[T[f * 3 + k] * 3] - c[0], P[T[f * 3 + k] * 3 + 1] - c[1], P[T[f * 3 + k] * 3 + 2] - c[2]) < 3));
+    if (near) cut.push(f);
   }
+  const runs: number[] = [];
+  for (let i = 0; i < cut.length; ) {
+    let k = i;
+    while (k + 1 < cut.length && cut[k + 1] === cut[k] + 1) k++;
+    runs.push(cut[i], k - i + 1);
+    i = k + 1;
+  }
+  const holed = runStep(call('delete', m, { faces: runs, patch: 'open' }));
+  const loops = listOpenings(holed).map((o) => o.id);
+  assert.equal(loops.length, 3);
+  // How far the patch's new corners are from the true sphere.
+  const off = (r: { positions: Float32Array }) => {
+    let worst = 0;
+    for (let v = holed.positions.length / 3; v < r.positions.length / 3; v++) worst = Math.max(worst, Math.abs(Math.hypot(r.positions[v * 3], r.positions[v * 3 + 1], r.positions[v * 3 + 2]) - 10));
+    return worst;
+  };
+  const results: Record<string, number> = {};
+  for (const mode of ['smooth', 'soft', 'flat']) {
+    const r = await client.step('fill', { loops, mode, count: loops.length }, [], holed);
+    assert.equal(meshStats(r).openEdges, 0, mode + ': closed');
+    results[mode] = off(r);
+  }
+  const anvil1 = off(runStep(call('fill', holed, { loops, mode: 'smooth' })));
+  assert.ok(results.smooth < anvil1 / 3, `the new patch ${results.smooth} against Anvil 1's ${anvil1}`);
+  assert.ok(results.smooth < results.soft, 'follows the curve better than a soap film');
+  // Like the surroundings: about as many triangles as were cut out.
+  const smooth = await client.step('fill', { loops, mode: 'smooth', count: loops.length }, [], holed);
+  const added = smooth.indices.length / 3 - holed.indices.length / 3;
+  assert.ok(added > cut.length * 0.5 && added < cut.length * 2, `${added} triangles for ${cut.length} cut`);
   await assert.rejects(client.step('fill', { loops: [0], count: 99 }, [], holed), /no longer matches/);
 });
 

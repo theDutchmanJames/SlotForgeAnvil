@@ -545,6 +545,7 @@ interface Ui {
   fixOpts?: FixOpts | null;
   fixFor?: string | null;
   fillMode?: string;
+  fillDensity?: string;
   rebuild?: RebuildUi;
   rebuildFor?: string | null;
   scan?: ScanUi;
@@ -2237,6 +2238,7 @@ function panelParts() {
 function panelOpenings(editing?: Step<FillParams>) {
   const list = lookup('openings');
   ui.fillMode ??= 'smooth';
+  ui.fillDensity ??= 'match';
   if (editing) {
     return `${head('Close openings', `This step closes ${editing.params.loops.length} opening${editing.params.loops.length === 1 ? '' : 's'} (${editing.params.mode}).`)}
       <div class="note">To close different openings, remove this step and choose again.</div>
@@ -2258,7 +2260,9 @@ function panelOpenings(editing?: Step<FillParams>) {
     ${S('list', 'Openings', `${ui.closeLoops!.size} of ${list.length} ticked`, `<div class="hint">The underside and the windows of a body are openings too: leave those open.</div>
     ${small ? `<button class="btn sm ghost" data-act="loops-small">Tick the ${small} small hole${small > 1 ? 's' : ''}</button>` : ''}
     <div class="plist">${rows}</div>`)}
-    ${S('patch', 'Patch', ui.fillMode, `<div class="f">Patch<span class="seg"><button data-act="fill-mode" data-v="smooth" class="${ui.fillMode === 'smooth' ? 'on' : ''}">Smooth</button><button data-act="fill-mode" data-v="flat" class="${ui.fillMode === 'flat' ? 'on' : ''}">Flat</button></span></div>`, { open: true })}
+    ${S('patch', 'Patch', `${({ smooth: 'follows the curve', soft: 'soft', flat: 'flat' } as Record<string, string>)[ui.fillMode] ?? ui.fillMode} · triangles ${({ coarse: 'coarser', match: 'like the surroundings', fine: 'finer' } as Record<string, string>)[ui.fillDensity!]}`, `<div class="f">Shape<span class="seg">${[['smooth', 'Follow the curve'], ['soft', 'Soft'], ['flat', 'Flat']].map(([k, n]) => `<button data-act="fill-mode" data-v="${k}" class="${ui.fillMode === k ? 'on' : ''}">${n}</button>`).join('')}</span>
+      <span class="hint">${ui.fillMode === 'smooth' ? 'Carries the curve of the panel round the hole across it, with no crease at the edge.' : ui.fillMode === 'soft' ? 'A soap film across the hole: it sags flatter than the panel on a curved one.' : 'Triangles straight across the outline, nothing added.'}</span></div>
+      ${ui.fillMode === 'flat' ? '' : `<div class="f">Triangles<span class="seg">${[['coarse', 'Coarser'], ['match', 'Like the surroundings'], ['fine', 'Finer']].map(([k, n]) => `<button data-act="fill-density" data-v="${k}" class="${ui.fillDensity === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>`}`, { open: true })}
     <div class="row"><button class="btn primary sm" data-act="fill-apply"${ui.closeLoops!.size ? '' : ' disabled'}>Close ${ui.closeLoops!.size || ''} opening${ui.closeLoops!.size === 1 ? '' : 's'}</button></div>`;
 }
 
@@ -7719,6 +7723,10 @@ const actions: Record<string, Action> = {
     for (const o of lookup('openings') ?? []) if (o.small) ui.closeLoops!.add(o.id);
     renderPanel();
   },
+  'fill-density'(v: string) {
+    ui.fillDensity = v;
+    renderPanel();
+  },
   'fill-mode'(v: string) {
     ui.fillMode = v;
     renderPanel();
@@ -7726,7 +7734,7 @@ const actions: Record<string, Action> = {
   'fill-apply'() {
     const list = lookup('openings');
     if (!list || !ui.closeLoops!.size) return;
-    addOrUpdateStep('fill', { loops: [...ui.closeLoops!].sort((a, b) => a - b), mode: ui.fillMode, count: list.length });
+    addOrUpdateStep('fill', { loops: [...ui.closeLoops!].sort((a, b) => a - b), mode: ui.fillMode, density: ui.fillDensity ?? 'match', count: list.length });
     ui.closeLoops = new Set();
   },
   'var-add'() {

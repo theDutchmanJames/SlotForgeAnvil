@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "fill.h"
+#include "holefill.h"
 #include "rays.h"
 #include "repair.h"
 
@@ -62,16 +63,18 @@ StepOut applyDelete(const Mesh& mesh, const nlohmann::json& params, const Tape& 
   // The new openings: every corner on them was on a deleted triangle.
   const auto twins = pairEdges(sp.mesh.idx, sp.mesh.vertexCount(), &sp.mesh.pos).twins;
   std::vector<double> pos(sp.mesh.pos.begin(), sp.mesh.pos.end());
-  std::vector<uint32_t> add;
+  std::vector<uint32_t> idx = sp.mesh.idx;
+  const auto loops = boundaryLoops(sp.mesh.idx, twins);
+  // Anvil 2.0's patch (holefill.cpp): it carries the panel's curve across.
+  HoleFiller filler(pos, idx);
+  const HoleOptions opts = holeOptions("smooth", params.value("density", std::string("match")));
   int patched = 0;
-  for (const auto& loop : boundaryLoops(sp.mesh.idx, twins)) {
+  for (const auto& loop : loops) {
     if (!std::all_of(loop.begin(), loop.end(), wasTouched)) continue;
-    for (const Face& f : fillLoop(pos, loop, FillMode::Smooth)) add.insert(add.end(), f.begin(), f.end());
+    filler.fill(loop, opts);
     patched++;
   }
-  Mesh m{toFloats(pos), std::move(sp.mesh.idx)};
-  m.idx.insert(m.idx.end(), add.begin(), add.end());
-  return {std::move(m), {{"patched", patched}}};
+  return {Mesh{toFloats(pos), std::move(idx)}, {{"patched", patched}}};
 }
 
 // Close chosen openings (Close openings): loops are the openings' numbers.
@@ -79,19 +82,20 @@ StepOut applyFill(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
   const auto twins = pairEdges(mesh.idx, mesh.vertexCount(), &mesh.pos).twins;
   const auto loops = boundaryLoops(mesh.idx, twins);
   if (params.contains("count") && !params["count"].is_null() && num(params["count"]) != (double)loops.size()) throw StepError(kNoLongerMatches);
-  const FillMode mode = params.value("mode", std::string("smooth")) == "smooth" ? FillMode::Smooth : FillMode::Flat;
+  // mode: flat | soft (a soap film, as Anvil 1's smooth) | smooth (carries the curve across)
+  HoleOptions opts = holeOptions(params.value("mode", std::string("smooth")), params.value("density", std::string("match")));
+  if (params.value("guard", true) == false) opts.guard = false;  // for testing
   const nlohmann::json& chosen = params.contains("loops") ? params["loops"] : nlohmann::json::array();
   if (!chosen.is_array()) throw StepError("This step's settings are damaged.");
   std::vector<double> pos(mesh.pos.begin(), mesh.pos.end());
-  std::vector<uint32_t> add;
+  std::vector<uint32_t> idx = mesh.idx;
+  HoleFiller filler(pos, idx);
   for (const auto& c : chosen) {
     const double i = num(c);
     if (!(i >= 0) || i >= loops.size() || i != std::floor(i)) throw StepError(kNoLongerMatches);
-    for (const Face& f : fillLoop(pos, loops[(size_t)i], mode)) add.insert(add.end(), f.begin(), f.end());
+    filler.fill(loops[(size_t)i], opts);
   }
-  Mesh m{toFloats(pos), mesh.idx};
-  m.idx.insert(m.idx.end(), add.begin(), add.end());
-  return {std::move(m), {{"closed", chosen.size()}}};
+  return {Mesh{toFloats(pos), std::move(idx)}, {{"closed", chosen.size()}, {"soft", filler.fellBack}, {"stray", filler.worstStray}}};
 }
 
 }  // namespace
@@ -239,11 +243,9 @@ StepOut applyRepair(const Mesh& mesh, const nlohmann::json& params, const Tape&)
     for (auto& l : boundaryLoops(idx, twins))
       if (loopLength(dpos, l) < diag * kSmallHole && loopArea(dpos, l) > diag * diag * 1e-9) loops.push_back(std::move(l));
     if (!loops.empty()) {
-      std::vector<uint32_t> add;
-      for (const auto& loop : loops)
-        for (const Face& f : fillLoop(dpos, loop, loop.size() > 8 ? FillMode::Smooth : FillMode::Flat)) add.insert(add.end(), f.begin(), f.end());
+      HoleFiller filler(dpos, idx);
+      for (const auto& loop : loops) filler.fill(loop, holeOptions(loop.size() > 8 ? "smooth" : "flat", "match"));
       pos = toFloats(dpos);
-      idx.insert(idx.end(), add.begin(), add.end());
       holes = (int)loops.size();
       // A patch must never put a third triangle on an edge.
       if (on("untangle")) {

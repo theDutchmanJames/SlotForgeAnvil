@@ -69,14 +69,15 @@ export default [
     id: 'openings',
     tool: 'openings',
     title: 'Close openings',
-    note: 'Patches chosen holes in the surface, flat or smooth, while the openings a body needs stay open.',
+    note: 'Patches chosen holes in the surface so they look as if they were never there, while the openings a body needs stay open.',
     words: 'holes fill patch close gaps cap',
     related: ['check', 'fix', 'windows'],
     body: `<p>Every opening in the surface is listed, largest first, with how far it is around. They show in amber on the car.</p>
 <ul class="help-list">
   <li><b>Tick the openings to close</b> point at one in the list to find it on the car.</li>
   <li><b>Tick the small holes</b> ticks all the small holes in one go.</li>
-  <li><b>Patch</b> <b>Smooth</b> follows the curve of the surface round it; <b>Flat</b> closes it flat.</li>
+  <li><b>Shape</b> <b>Follow the curve</b> carries the curve of the panel round the hole across it, with no crease at the edge. <b>Soft</b> is a soap film, flatter on a curved panel. <b>Flat</b> puts triangles straight across the outline.</li>
+  <li><b>Triangles</b> <b>Like the surroundings</b> makes the patch as fine as the surface round it; <b>Coarser</b> or <b>Finer</b> if you prefer.</li>
   <li><b>Close openings</b> adds a step to the Steps list that closes the ticked ones.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> the underside and the windows of a body are openings too: leave those open. To close different openings later, remove the step and choose again.</p>`,
@@ -133,7 +134,7 @@ export default [
   <li><b>One panel</b> click a panel: it stops at its sharp edges (<b>Sharper than</b>).</li>
   <li><b>Only surfaces facing me</b> leaves the side turned away from you alone.</li>
   <li>Hold <b>Shift</b> to add and <b>Alt</b> to take away. <b>Grow</b> and <b>Shrink</b> fine-tune the edge.</li>
-  <li><b>Erase, leave open</b> takes the triangles away and leaves the hole. <b>Erase and patch</b> closes it with a surface that bends with its edge.</li>
+  <li><b>Erase, leave open</b> takes the triangles away and leaves the hole. <b>Erase and patch</b> closes it with a patch that carries the curve of the surface round it across.</li>
 </ul>
 <p>Each erase is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, both sides are erased.</p>
 <p class="help-tip"><b>Tip:</b> the eraser opens only the skin you pick. To open a headlight, taillight or window right through the wall with a clean edge, draw its outline under <b>Windows</b> and set it to <b>Open</b>; for a small LED, use <b>Windows › LED lights</b>.</p>`,
