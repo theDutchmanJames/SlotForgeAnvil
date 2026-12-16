@@ -2193,7 +2193,7 @@ function fixOptions() {
       ui.fixFor = editing.id;
     }
   } else if (!ui.fixOpts || ui.fixFor) {
-    ui.fixOpts = { clean: true, untangle: true, winding: true, specks: true, holes: true };
+    ui.fixOpts = { clean: true, slivers: true, stitch: true, untangle: true, winding: true, specks: true, holes: true };
     ui.fixFor = null;
   }
   return ui.fixOpts!;
@@ -2201,15 +2201,28 @@ function fixOptions() {
 
 function panelFix(editing?: Step) {
   const o = fixOptions();
+  const u = project!.units;
   const c = editing ? null : lookup('check');
+  const diag = Math.hypot(...result!.stats.bounds.size);
   const n = (k: 'specks' | 'crowded' | 'flipped' | 'smallHoles') => (c ? ` <span class="muted">(${c[k].toLocaleString()} found)</span>` : '');
-  const opt = (key: string, label: string, count?: string) => `<label class="chk"><input type="checkbox" data-field="fix-${key}" ${o[key] ? 'checked' : ''}>${label}${count ?? ''}</label>`;
+  const opt = (key: string, label: string, count?: string) => `<label class="chk"><input type="checkbox" data-field="fix-${key}" ${o[key] !== false ? 'checked' : ''}>${label}${count ?? ''}</label>`;
+  const size = (key: string, sw: string, label: string, dflt: number, hint: string) =>
+    o[sw] === false
+      ? ''
+      : `<div class="f sub">${label}<div class="row">${numField('fix-size-' + key, round(toUnits(typeof o[key] === 'number' ? (o[key] as number) : dflt, u), 4), u)}</div><span class="hint">${hint}</span></div>`;
+  const info = editing && result!.results.find((r) => r.id === editing.id)?.info;
   return `${head(editing ? 'Change light fix' : 'Light fix', 'Cleans up faults without moving the surface you see.')}
-    ${S('fix', 'What to fix', '', `${opt('specks', 'Remove specks', n('specks'))}
-    ${opt('clean', 'Remove broken and doubled triangles', c ? ` <span class="muted">(${(c.collapsed + c.doubled).toLocaleString()} found)</span>` : '')}
+    ${S('fix', 'What to fix', '', `${opt('clean', 'Remove broken and doubled triangles', c ? ` <span class="muted">(${(c.collapsed + c.doubled).toLocaleString()} found)</span>` : '')}
+    ${opt('slivers', 'Remove needle triangles')}
+    ${opt('stitch', 'Stitch hairline cracks')}
+    ${size('stitchWidth', 'stitch', 'Cracks narrower than', 0.02, 'Edges this close across a crack are joined, also where one panel\'s corner sits on the other\'s edge.')}
     ${opt('untangle', 'Untangle surfaces that touch', n('crowded'))}
     ${opt('winding', 'Turn inside-out areas round', n('flipped'))}
-    ${opt('holes', 'Close small holes', n('smallHoles'))}`)}
+    ${opt('specks', 'Remove specks', n('specks'))}
+    ${size('speckSize', 'specks', 'Specks smaller than', diag * 0.015, 'Loose bits smaller across than this go.')}
+    ${opt('holes', 'Close small holes', n('smallHoles'))}
+    ${size('holeSize', 'holes', 'Holes shorter round than', diag * 0.04, 'Bigger openings (windows, the underside) stay open.')}`, { open: true })}
+    ${info ? `<div class="note">${[[info.stitched, 'crack corners joined'], [info.welded, 'needle triangles removed'], [info.doubled, 'doubled triangles removed'], [info.flipped, 'triangles turned round'], [info.specks, 'specks removed'], [info.holes, 'holes closed']].filter(([x]) => x).map(([x, w]) => `${(x as number).toLocaleString()} ${w}`).join(', ') || 'Nothing to fix.'}.</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="fix-apply">${editing ? 'Update step' : 'Fix'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>`;
 }
 
@@ -7695,7 +7708,7 @@ const actions: Record<string, Action> = {
   },
   'fix-now'() {
     ui.editStep = null;
-    addOrUpdateStep('repair', { clean: true, untangle: true, winding: true, specks: true, holes: true });
+    addOrUpdateStep('repair', { clean: true, slivers: true, stitch: true, untangle: true, winding: true, specks: true, holes: true });
   },
   'part-keep'(v: string) {
     const id = Number(v);
@@ -9209,9 +9222,12 @@ document.addEventListener('change', (e) => {
     if (v > 0) commit(() => (project!.print = { ...project!.print, nozzle: v }), false);
     ui.hollow = null;
     return;
+  } else if (f === 'fix-size-stitchWidth' || f === 'fix-size-speckSize' || f === 'fix-size-holeSize') {
+    if (v >= 0) fixOptions()[f.slice(9)] = round(fromUnits(v, u), 4);
+    return renderPanel();
   } else if (f.startsWith('fix-')) {
     fixOptions()[f.slice(4)] = (e.target as HTMLInputElement).checked;
-    return;
+    return renderPanel();
   } else if (f === 'reduce-keep') {
     ui.reduce!.keep = Math.min(95, Math.max(5, v));
     return renderPanel();

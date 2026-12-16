@@ -173,96 +173,11 @@ bool insideOut(const std::vector<float>& pos, const std::vector<uint32_t>& idx, 
   return wrong > right;
 }
 
-// Light fix: never moves the visible surface. Removes broken and doubled
-// triangles, untangles surfaces that touch, turns inside-out triangles round,
-// drops specks and closes small holes. params: which of these (all, when left out).
-StepOut applyRepair(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
-  const auto on = [&](const char* k) { return !params.is_object() || !params.contains(k) || params[k].is_null() || (params[k].is_boolean() ? params[k].get<bool>() : true); };
-  std::vector<float> pos = mesh.pos;
-  std::vector<uint32_t> idx = mesh.idx;
-  const double diag = diagonal(pos);
-  int collapsed = 0, doubled = 0, flipped = 0, split = 0, specks = 0, holes = 0;
-  if (on("clean")) {
-    Cleaned c = cleanFaces(idx);
-    idx = std::move(c.idx);
-    collapsed = c.collapsed;
-    doubled = c.doubled;
-  }
-  if (on("winding")) {
-    const auto twins = pairEdges(idx, pos.size() / 3, &pos).twins;
-    Flips fl = consistentFlips(idx, twins);
-    idx = applyFlips(idx, fl.flip);
-    flipped += fl.changed;
-    // Whole parts facing inwards.
-    const auto t2 = pairEdges(idx, pos.size() / 3, &pos).twins;
-    std::vector<int32_t> part;
-    const auto parts = partList(pos, idx, t2, part);
-    std::vector<std::vector<uint32_t>> byPart(parts.size());
-    for (size_t f = 0; f < part.size(); ++f) byPart[part[f]].push_back((uint32_t)f);
-    const RayCaster cast(pos, idx);
-    std::vector<uint8_t> flipPart(idx.size() / 3);
-    bool any = false;
-    for (const PartInfo& p : parts) {
-      if (jsHypot(p.size[0], p.size[1], p.size[2]) < diag * kSpeck) continue;
-      if (insideOut(pos, idx, byPart[p.id], p.open == 0, cast, diag * 1e-5)) {
-        for (uint32_t f : byPart[p.id]) flipPart[f] = 1;
-        flipped += (int)byPart[p.id].size();
-        any = true;
-      }
-    }
-    if (any) idx = applyFlips(idx, flipPart);
-  }
-  std::vector<int32_t> twins = pairEdges(idx, pos.size() / 3, &pos).twins;
-  if (on("untangle")) {
-    Split s = splitTouching(pos, idx, twins);
-    int detached = 0;
-    idx = detachCrowded(s.mesh.idx, s.mesh.vertexCount(), detached);
-    pos = std::move(s.mesh.pos);
-    split = s.split + detached;
-    twins = pairEdges(idx, pos.size() / 3, &pos).twins;
-  }
-  if (on("specks")) {
-    std::vector<int32_t> part;
-    const auto parts = partList(pos, idx, twins, part);
-    std::unordered_set<int> drop;
-    for (const PartInfo& p : parts)
-      if (jsHypot(p.size[0], p.size[1], p.size[2]) < diag * kSpeck) drop.insert(p.id);
-    if (!drop.empty() && drop.size() < parts.size()) {
-      std::vector<uint32_t> keep;
-      for (size_t f = 0; f < part.size(); ++f)
-        if (!drop.count(part[f])) keep.insert(keep.end(), idx.begin() + f * 3, idx.begin() + f * 3 + 3);
-      specks = (int)drop.size();
-      idx = std::move(keep);
-      twins = pairEdges(idx, pos.size() / 3, &pos).twins;
-    }
-  }
-  if (on("holes")) {
-    // Small, and with some area: a crack along a detached edge stays as it is.
-    std::vector<double> dpos(pos.begin(), pos.end());
-    std::vector<std::vector<uint32_t>> loops;
-    for (auto& l : boundaryLoops(idx, twins))
-      if (loopLength(dpos, l) < diag * kSmallHole && loopArea(dpos, l) > diag * diag * 1e-9) loops.push_back(std::move(l));
-    if (!loops.empty()) {
-      HoleFiller filler(dpos, idx);
-      for (const auto& loop : loops) filler.fill(loop, holeOptions(loop.size() > 8 ? "smooth" : "flat", "match"));
-      pos = toFloats(dpos);
-      holes = (int)loops.size();
-      // A patch must never put a third triangle on an edge.
-      if (on("untangle")) {
-        int d = 0;
-        idx = detachCrowded(idx, pos.size() / 3, d);
-      }
-    }
-  }
-  Compacted out = compact(pos, idx);
-  return {std::move(out.mesh), {{"collapsed", collapsed}, {"doubled", doubled}, {"flipped", flipped}, {"split", split}, {"specks", specks}, {"holes", holes}}};
-}
-
 const std::map<std::string, StepFn>& engineSteps() {
   static const std::map<std::string, StepFn> steps = {
       {"delete", applyDelete},
       {"fill", applyFill},
-      {"repair", applyRepair},
+      {"repair", applyLightFix},
       {"reduce", applyReduce},
       {"scansmooth", applyScanSmooth},
       {"symmetrize", applySymmetrize},

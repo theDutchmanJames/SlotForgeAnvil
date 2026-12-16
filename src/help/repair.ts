@@ -36,13 +36,15 @@ export default [
     note: 'Cleans up the faults the Check found, without moving the surface you see.',
     words: 'repair heal clean faults specks holes flipped normals inside out',
     related: ['check', 'rebuild', 'openings', 'steps'],
-    body: `<p>Use it straight after the Check, before you scale or hollow the car. It only removes and untangles faults: the outer surface stays exactly as it is. The Check shows how many of each it found.</p>
+    body: `<p>Use it straight after the Check, before you scale or hollow the car. It only removes, joins and untangles faults: the outer surface stays as it is. The Check shows how many of each it found.</p>
 <ul class="help-list">
-  <li><b>Remove specks</b> tiny loose bits floating near the car.</li>
   <li><b>Remove broken and doubled triangles</b> triangles collapsed to a line, or there twice.</li>
+  <li><b>Remove needle triangles</b> slivers with two corners a hair apart, where removing them changes nothing.</li>
+  <li><b>Stitch hairline cracks</b> panels whose edges almost meet are joined, also where one panel's corner sits on the other's edge. <b>Cracks narrower than</b> sets how wide a crack may be.</li>
   <li><b>Untangle surfaces that touch</b> places where surfaces meet along an edge.</li>
-  <li><b>Turn inside-out areas round</b> triangles that face the wrong way.</li>
-  <li><b>Close small holes</b> only the small ones. Larger openings, such as the windows and the underside, stay open.</li>
+  <li><b>Turn inside-out areas round</b> triangles and whole parts that face the wrong way.</li>
+  <li><b>Remove specks</b> tiny loose bits floating near the car, smaller than <b>Specks smaller than</b>.</li>
+  <li><b>Close small holes</b> holes shorter round than <b>Holes shorter round than</b>, with a patch that follows the curve. Larger openings, such as the windows and the underside, stay open.</li>
   <li><b>Fix</b> adds the light fix as a step in the Steps list. Open the step to change what it fixes, then <b>Update step</b>, or switch it off.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> the <b>Light fix</b> button on the Check fixes everything at once. Come here only when you want to leave something out.</p>
