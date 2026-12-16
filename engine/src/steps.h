@@ -21,6 +21,8 @@ struct StepOut {
 /** params: the step's settings; tape: the masking tape the step sees (empty without). */
 using StepFn = std::function<StepOut(const Mesh&, const nlohmann::json& params, const Tape& tape)>;
 
+StepOut applyReduce(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+
 /** The steps the engine runs, by their type in a project. */
 const std::map<std::string, StepFn>& engineSteps();
 

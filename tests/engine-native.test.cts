@@ -259,3 +259,16 @@ test('Light fix (repair) in the engine: the same mesh as before', { skip: !built
   // Something was turned round, doubled and dropped; small holes are covered on the test cars.
   assert.ok(fixed.info.flipped > 0 && fixed.info.doubled > 0 && fixed.info.specks > 0, JSON.stringify(fixed.info));
 });
+
+test('Reduce in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  // A fine bumpy ball with a few openings, so the open edges are held too.
+  const holed = runStep(call('delete', ball(60, 96), { faces: [100, 30, 4000, 200], patch: 'open' }));
+  for (const params of [{ target: 0.5, tolerance: 0.05 }, { target: 0.2, tolerance: 0.5 }, {}]) {
+    const a = runStep(call('reduce', holed, params)) as { positions: Float32Array; indices: Uint32Array; info: Record<string, number> };
+    const b = await client.step('reduce', params, [], holed);
+    assertSameMesh(a, b);
+    assert.deepEqual(b.info, a.info);
+    assert.ok(a.info.after < a.info.before);
+  }
+  await assert.rejects(client.step('reduce', { target: 0 }, [], holed), /how many triangles to keep/);
+});
