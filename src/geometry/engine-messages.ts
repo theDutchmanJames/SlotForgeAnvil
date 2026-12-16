@@ -1,6 +1,7 @@
 // The messages between the page (src/main.ts) and the geometry worker (engine.worker.ts).
 // Type-only, and apart from the worker, so the page can use them without the worker's globals.
 import type { Progress } from './progress.ts';
+import type { JoinInfo } from '../engine-native/join.ts';
 import type { MeshStats, OrientParams, StepReport } from './engine.ts';
 import type { BuckParams } from './buck.ts';
 import type { LensParams } from './lenses.ts';
@@ -37,6 +38,10 @@ export interface WorkerArgs {
   openings: undefined;
   /** The native engine (Anvil 2.0): whether it runs, its version and memory. */
   engineInfo: undefined;
+  /** The export joined into one solid (engine-native/join.ts): how it went, its pieces and volume. */
+  oneSolid: undefined;
+  /** The body as exported: joined into one solid when the engine runs. */
+  solidMesh: undefined;
   hollowPreview: { steps: Step[]; wall: number; openings?: Record<string, OpeningChoice> } & Pick<SteppedTune, 'detail' | 'gap' | 'floor'>;
 }
 export type WorkerMethod = keyof WorkerArgs;
@@ -49,6 +54,16 @@ export type WorkerResponse =
   /** On the way: how far the job is (0 to 1) and what it is doing; the answer follows. */
   | { id: number; progress: Progress; value?: undefined; error?: undefined };
 /** A built shape, as build and previewSteps send it. */
+/** What the final check is told about the export joined into one solid. */
+export interface OneSolid {
+  /** null without the native engine (nothing was joined). */
+  info: JoinInfo | null;
+  parts: number;
+  /** mm³, when the joined body is closed. */
+  volume: number | null;
+  /** The STL as a slicer reads it back: corners at the same spot become one. */
+  file: { parts: number; openEdges: number; faultyEdges: number };
+}
 export interface BuiltShape {
   positions: Float32Array;
   indices: Uint32Array;

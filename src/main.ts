@@ -102,7 +102,7 @@ import type { ThemeKey } from './app-theme.ts';
 import type { Variant } from './variants.ts';
 import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
-import type { BuckRequest, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { BuckRequest, OneSolid, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
 import type { ChassisPlacement } from './library-db.ts';
@@ -235,6 +235,8 @@ interface EngineAnswers {
   openings: Opening[];
   hollowPreview: SteppedHollowPreview;
   engineInfo: EngineInfo;
+  oneSolid: OneSolid;
+  solidMesh: Mesh;
 }
 /** The native engine (Anvil 2.0), as Settings shows it. */
 type EngineInfo = { running: false; why: string } | { running: true; version: string; manifold: string; cores: number; peakMemory: number };
@@ -383,7 +385,7 @@ type Glue = Partial<GlueShape> & { on?: string; count?: number; tabs: CutGlueTab
 /** The glue tabs about to be made, for the view, and their warnings. */
 type GluePreview = { pieces: TabBlock[]; warnings: string[] };
 /** The results the worker works out on request (see lookup). */
-type LookupName = 'arches' | 'check' | 'openings' | 'thickness' | 'skins' | 'solid' | 'symmetry';
+type LookupName = 'arches' | 'check' | 'openings' | 'thickness' | 'skins' | 'solid' | 'symmetry' | 'oneSolid';
 /** One of them: the build it is for, the value, and whether it is on its way. */
 interface Lookup<T> {
   token: number;
@@ -962,6 +964,8 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   openings: 'Finding the openings',
   check: 'Checking the model',
   thickness: 'Measuring the wall',
+  oneSolid: 'Joining posts and parts into one solid',
+  solidMesh: 'Joining posts and parts into one solid',
   arches: 'Finding the wheel arches',
   buck: 'Building the buck',
   trace: 'Tracing',
@@ -2082,6 +2086,7 @@ const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'window
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
   arches: { token: -1, value: null, busy: false },
+  oneSolid: { token: -1, value: null, busy: false },
   check: { token: -1, value: null, busy: false },
   openings: { token: -1, value: null, busy: false },
   thickness: { token: -1, value: null, busy: false },
@@ -6315,7 +6320,24 @@ function finalRows(): FinalRow[] {
   if (s.faultyEdges) row('bad', 'Closed solid', `${s.faultyEdges.toLocaleString()} faulty edges: the slicer may print it wrong.`, 'fix');
   else if (s.openEdges) row('warn', 'Closed solid', `${s.openEdges.toLocaleString()} open edges. Close them, or check the slicer is happy.`, 'openings');
   else row('ok', 'Closed solid', 'No open or faulty edges.');
-  if (loose > 1) row('warn', 'Loose pieces', `${loose} pieces besides posts and parts: specks or broken bits?`, 'parts', 'Look');
+  // One solid (the native engine, engine-native/join.ts): posts, parts and the
+  // like joined to the body, instead of overlapping pieces for the slicer.
+  const one = lookup('oneSolid');
+  const j = one?.info;
+  if (!one) row('wait', 'One solid', 'Joining posts and parts to the body…');
+  else if (j?.joined) {
+    row(
+      j.left ? 'warn' : 'ok',
+      'One solid',
+      j.left ? `${j.joined} pieces joined into one solid; ${j.left} left as they were (${j.why}).` : `Body, posts and parts joined into one solid (${j.joined} pieces): nothing left overlapping for the slicer.`,
+    );
+    // What the slicer will see: where the solid touches itself at a point or along an edge, the STL cannot keep it apart.
+    if (one.file.faultyEdges) row('warn', 'In the STL file', `${one.file.faultyEdges.toLocaleString()} edges where the body touches itself at a point or along an edge: a sound solid, but the file shows them as faulty edges. Most slicers print it as it is.`, 'fix', 'Look');
+    if (one.parts > 1) row('warn', 'Loose pieces', `${one.parts} separate pieces: a post or part that does not touch the body, or specks?`, 'parts', 'Look');
+  } else {
+    if (j?.why && (postInfo?.made || joinedPieces)) row('warn', 'One solid', `Posts and parts are separate pieces overlapping the body (${j.why}). The slicer joins them.`);
+    if (loose > 1) row('warn', 'Loose pieces', `${loose} pieces besides posts and parts: specks or broken bits?`, 'parts', 'Look');
+  }
   const hollow = project!.steps.some((x) => x.type === 'hollow' && x.enabled);
   const w = wallStats();
   const min = PRINT_WALLS[pr.process].min;
@@ -7305,9 +7327,13 @@ const actions: Record<string, Action> = {
     download(fileName('anvil'), encodeProjectFile(project), 'application/json');
     toast('Project saved as a file. It holds the original model and all your steps.');
   },
-  export() {
+  // The STL is the body joined into one solid: posts, parts and the like
+  // merged in by the native engine (engine-native/join.ts) where it runs.
+  async export() {
     if (!result) return;
-    download(fileName('stl'), encodeSTL(result, `SlotForge Anvil · ${project!.name}`), 'model/stl');
+    const name = fileName('stl');
+    const mesh = await call('solidMesh').catch((e: Error) => (toast(`Exported without joining: ${e.message}`, 'bad'), result!));
+    download(name, encodeSTL(mesh, `SlotForge Anvil · ${project!.name}`), 'model/stl');
   },
   undo() {
     const snap = history.undo(snapshot(project!));

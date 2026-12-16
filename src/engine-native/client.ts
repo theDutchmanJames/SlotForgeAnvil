@@ -149,7 +149,14 @@ export class EngineClient {
   }
 
   async hello() {
-    return (await this.request('hello')).header as { version: string; manifold: string; cores: number };
+    return (await this.request('hello')).header as { version: string; manifold: string; cores: number; steps: string[] };
+  }
+
+  /** One of Anvil's steps, run in the engine: the mesh in, the new mesh and the step's info out. */
+  async step(type: string, params: unknown, tape: unknown, mesh: { positions: Float32Array; indices: Uint32Array }) {
+    const r = await this.request('step', { type, params, tape: tape ?? [] }, [mesh.positions, mesh.indices]);
+    const info = r.header.info as object | null | undefined;
+    return { positions: new Float32Array(r.buffers[0]), indices: new Uint32Array(r.buffers[1]), ...(info ? { info } : {}) };
   }
 
   /** A closed solid from 64-bit positions and triangles; fails if it is not closed. */

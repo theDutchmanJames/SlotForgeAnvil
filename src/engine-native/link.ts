@@ -4,6 +4,9 @@
 import { EngineClient } from './client.ts';
 
 let client: EngineClient | null = null;
+// The steps the engine runs itself (its hello), as Anvil moves over.
+let ported: ReadonlySet<string> = new Set();
+let ready: Promise<void> = Promise.resolve();
 let state: { running: boolean; why: string } = { running: false, why: 'Not connected yet.' };
 
 /** Takes the port the page passed on from the desktop side. */
@@ -25,11 +28,21 @@ export function attachEnginePort(port: MessagePort) {
   port.start();
   client = c;
   state = { running: true, why: '' };
+  ready = c.hello().then(
+    (h) => void (ported = new Set(h.steps ?? [])),
+    () => void (ported = new Set()),
+  );
 }
 
 /** The engine, or null when there is none (not in the desktop app, or it stopped). */
 export function nativeEngine(): EngineClient | null {
   return client;
+}
+
+/** The steps the engine runs itself; waits for its first answer. */
+export async function nativeSteps(): Promise<ReadonlySet<string>> {
+  await ready;
+  return client ? ported : new Set();
 }
 
 export function engineState() {

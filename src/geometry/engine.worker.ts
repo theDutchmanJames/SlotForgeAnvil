@@ -17,7 +17,10 @@ import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import type { TapeSpot } from './tape.ts';
 import { onProgress } from './progress.ts';
-import { attachEnginePort, engineState, nativeEngine } from '../engine-native/link.ts';
+import { attachEnginePort, engineState, nativeEngine, nativeSteps } from '../engine-native/link.ts';
+import { replayNative } from '../engine-native/replay.ts';
+import { asStl, joinPieces } from '../engine-native/join.ts';
+import type { JoinInfo } from '../engine-native/join.ts';
 import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
@@ -45,6 +48,25 @@ let lastSteps: Step[] | null = null;
 let cache: ReplayCache = new Map();
 const ctx: { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id
 let variantCache: ReplayCache = new Map();
+// One solid (engine-native/join.ts), for the final check and the export: the
+// built body with its posts, parts and the like joined in. The body being
+// worked on keeps its pieces (the tools pick them); each built mesh is joined
+// once.
+const joinedOf = new WeakMap<Mesh, { mesh: Mesh; info: JoinInfo }>();
+async function oneSolid(mesh: Mesh): Promise<{ mesh: Mesh; info: JoinInfo | null }> {
+  const engine = nativeEngine();
+  if (!engine) return { mesh, info: null };
+  const known = joinedOf.get(mesh);
+  if (known) return known;
+  try {
+    const done = await joinPieces(mesh, engine);
+    joinedOf.set(mesh, done);
+    return done;
+  } catch (e) {
+    // The body as built, unjoined; the reason shows in the final check.
+    return { mesh, info: { joined: 0, solids: 0, left: 0, why: `The engine could not join the pieces: ${(e as Error).message}` } };
+  }
+}
 let skins: Int8Array | null = null,
   solidView: SolidPreview | null = null,
   symmetryView: SymmetryReport | null = null;
@@ -70,9 +92,9 @@ const ready = (async () => {
 const methods = {
   // A preview of steps not yet committed: replayed with a cache of its own, so
   // the current body, its checks and the exports stay as they are.
-  previewSteps({ steps }) {
+  async previewSteps({ steps }) {
     if (!source) throw Error('No model is loaded.');
-    const { mesh, original, results } = replay(source, steps, new Map(), ctx);
+    const { mesh, original, results } = await replayNative(source, steps, new Map(), ctx, nativeEngine(), await nativeSteps());
     const stats = meshStats(mesh);
     return {
       value: {
@@ -99,9 +121,9 @@ const methods = {
     if (!source) throw Error('No model is loaded.');
     return squareAngles(applyOrient(source, { front: params.front, up: params.up }));
   },
-  build({ steps }) {
+  async build({ steps }) {
     if (!source) throw Error('No model is loaded.');
-    const { mesh, original, results } = replay(source, steps, cache, ctx);
+    const { mesh, original, results } = await replayNative(source, steps, cache, ctx, nativeEngine(), await nativeSteps());
     current = mesh;
     lastSteps = steps;
     // The body without its posts, for finding the arches: a post hanging below
@@ -240,10 +262,12 @@ const methods = {
   },
   // A variant: the steps it is made of, built on their own (the model shown
   // stays as it is). Its own cache, emptied when an export run starts.
-  variant({ steps, fresh }) {
+  async variant({ steps, fresh }) {
     if (!source) throw Error('No model is loaded.');
     if (fresh) variantCache = new Map();
-    const { mesh, results } = replay(source, steps, variantCache, ctx);
+    const built = await replayNative(source, steps, variantCache, ctx, nativeEngine(), await nativeSteps());
+    const { results } = built;
+    const { mesh } = await oneSolid(built.mesh);
     const failed = results.filter((r) => r.state === 'error');
     return {
       value: { positions: copy(mesh.positions), indices: copy(mesh.indices), failed: failed.map((r) => r.error) },
@@ -284,6 +308,22 @@ const methods = {
     const pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor }, tape);
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
+  },
+  // The final check's view of the export: joined into one solid when the engine runs.
+  async oneSolid() {
+    if (!current) throw Error('No model is built yet.');
+    const { mesh, info } = await oneSolid(current);
+    const stats = meshStats(mesh);
+    const closed = stats.openEdges === 0 && stats.faultyEdges === 0;
+    // The file as a slicer reads it back (corners at the same spot joined).
+    const file = meshStats(asStl(mesh));
+    return { info, parts: stats.parts, volume: closed ? volume(mesh) : null, file: { parts: file.parts, openEdges: file.openEdges, faultyEdges: file.faultyEdges } };
+  },
+  // The body as it is exported: one solid when the engine runs.
+  async solidMesh() {
+    if (!current) throw Error('No model is built yet.');
+    const { mesh } = await oneSolid(current);
+    return { value: { positions: copy(mesh.positions), indices: copy(mesh.indices) }, transfer: (v: Mesh) => [v.positions.buffer, v.indices.buffer] };
   },
   async engineInfo() {
     const engine = nativeEngine();

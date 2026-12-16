@@ -1,0 +1,27 @@
+// Anvil's steps that run in the engine. Each takes the mesh and the step's
+// settings (as the project file has them) and gives back the new mesh and
+// what it wants to say about it, as the step's code in src/geometry did.
+#pragma once
+#include <functional>
+#include <map>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "mesh.h"
+#include "tape.h"
+
+namespace anvil {
+
+struct StepOut {
+  Mesh mesh;
+  nlohmann::json info;  // null when the step says nothing
+};
+
+/** params: the step's settings; tape: the masking tape the step sees (empty without). */
+using StepFn = std::function<StepOut(const Mesh&, const nlohmann::json& params, const Tape& tape)>;
+
+/** The steps the engine runs, by their type in a project. */
+const std::map<std::string, StepFn>& engineSteps();
+
+}  // namespace anvil

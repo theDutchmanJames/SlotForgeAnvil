@@ -702,6 +702,49 @@ const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise', 'chop']);
 // ctx: what some steps need besides their own numbers (ctx.parts: the files
 // of added parts, by id; ctx.tape: the masking tape, for the steps that keep it).
 export function replay(source: Mesh, steps: readonly Step[], cache: ReplayCache | null = null, ctx: StepContext = {}): ReplayResult {
+  const run = replaySteps(source, steps, cache, ctx);
+  let r = run.next();
+  while (!r.done) {
+    let out: StepOutput;
+    try {
+      out = runStep(r.value);
+    } catch (e) {
+      r = run.throw(e);
+      continue;
+    }
+    r = run.next(out);
+  }
+  return r.value;
+}
+
+/**
+ * One step's work, asked for by replaySteps: the step's own code runs it
+ * (runStep), or Anvil's native engine does (engine-native/replay.ts).
+ * quiet: the Orient or Scale step on the original, off the progress bar.
+ */
+export interface StepCall {
+  type: string;
+  mesh: Mesh;
+  params: any;
+  ctx: StepContext;
+  from: number;
+  to: number;
+  name: string;
+  quiet?: boolean;
+}
+
+/** Runs a step with its own code here. */
+export function runStep(c: StepCall): StepOutput {
+  const op = OPS[c.type];
+  if (!op) throw Error('Unknown step.');
+  return c.quiet ? op(c.mesh, c.params) : part(c.from, c.to, c.name, () => op(c.mesh, c.params, c.ctx));
+}
+
+/**
+ * replay, as the steps of work it asks for (StepCall); whoever drives it runs
+ * each and sends the result back with next, or the error with throw.
+ */
+export function* replaySteps(source: Mesh, steps: readonly Step[], cache: ReplayCache | null = null, ctx: StepContext = {}): Generator<StepCall, ReplayResult, StepOutput> {
   let mesh = source,
     original = source;
   let results: StepReport[] = [];
@@ -744,10 +787,13 @@ export function replay(source: Mesh, steps: readonly Step[], cache: ReplayCache 
       try {
         if (!op) throw Error('Unknown step.');
         const taped = tapes[i].length && (TAPE_CUTS.has(step.type) || TAPE_HOLDS.has(step.type)) ? tapes[i] : null;
-        let next = part(from, to, name, () => op(mesh, step.params, taped ? { ...ctx, tape: taped } : ctx));
+        let next: StepOutput = yield { type: step.type, mesh, params: step.params, ctx: taped ? { ...ctx, tape: taped } : ctx, from, to, name };
         if (taped && TAPE_HOLDS.has(step.type)) next = { ...holdTaped(mesh, next, taped).mesh, info: next.info };
         mesh = { positions: next.positions, indices: next.indices };
-        if (SHAPES_ONLY.has(step.type)) original = op(original, step.params);
+        if (SHAPES_ONLY.has(step.type)) {
+          const o: StepOutput = yield { type: step.type, mesh: original, params: step.params, ctx: {}, from, to, name, quiet: true };
+          original = { positions: o.positions, indices: o.indices };
+        }
         results.push({ id: step.id, state: 'ok', info: taped ? { ...next.info, taped: taped.length } : next.info });
       } catch (e) {
         results.push({ id: step.id, state: 'error', error: (e as Error).message });

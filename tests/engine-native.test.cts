@@ -115,3 +115,118 @@ test('a mesh that is not closed is refused', { skip: !built && 'engine not built
   const s = await client.stats();
   assert.ok(s.peakMemory > 0);
 });
+
+// ------------------------------------------------------------ one solid (join.ts)
+const { joinPieces }: typeof import('../src/engine-native/join.ts') = require('../src/engine-native/join.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+
+/** Meshes as one Anvil mesh (32-bit), each keeping its own vertices; flip turns one inside out. */
+function anvilMesh(parts: { positions: Float64Array; triangles: Uint32Array; flip?: boolean }[]) {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const p of parts) {
+    const base = pos.length / 3;
+    pos.push(...p.positions);
+    for (let i = 0; i < p.triangles.length; i += 3) {
+      const [a, b, c] = [p.triangles[i], p.triangles[i + 1], p.triangles[i + 2]];
+      idx.push(base + a, base + (p.flip ? c : b), base + (p.flip ? b : c));
+    }
+  }
+  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+}
+
+test('overlapping pieces become one solid; others stay as they were', { skip: !built && 'engine not built' }, async () => {
+  const body = box([0, 0, 0], [40, 20, 10]);
+  const post = box([10, 8, -5], [12, 10, 5]); // pokes out underneath
+  const far = box([100, 0, 0], [101, 1, 1]); // touches nothing
+  const sheet = box([0, 0, 20], [1, 1, 21]);
+  const open = { positions: sheet.positions, triangles: sheet.triangles.slice(0, 33) }; // one triangle short
+  const mesh = anvilMesh([body, post, far, open]);
+  const { mesh: out, info } = await joinPieces(mesh, client);
+  assert.equal(info.joined, 2);
+  assert.equal(info.solids, 2, 'the joined body and the far box');
+  assert.equal(info.left, 1);
+  assert.match(info.why ?? '', /open edges/);
+  // The post's 2 × 2 × 5 below the body counts once; the far box is 1.
+  const closed = anvilMesh([body, post, far]);
+  const joinedOnly = await joinPieces(closed, client);
+  assert.ok(Math.abs(volume(joinedOnly.mesh) - (8000 + 20 + 1)) < 1e-3, `volume ${volume(joinedOnly.mesh)}`);
+  assert.ok(out.indices.length > 0);
+});
+
+test('a hollow inside a piece stays hollow when a post is joined to it', { skip: !built && 'engine not built' }, async () => {
+  const outer = box([0, 0, 0], [40, 20, 10]);
+  const inner = { ...box([1, 1, 1], [39, 19, 9]), flip: true }; // a 1 mm wall all round
+  const post = box([10, 8, -5], [12, 10, 5]); // through the floor into the hollow
+  const { mesh, info } = await joinPieces(anvilMesh([outer, inner, post]), client);
+  assert.equal(info.joined, 2);
+  assert.equal(info.solids, 1);
+  const shell = 8000 - 38 * 18 * 8;
+  // The post adds 2 × 2 × 5 below and 2 × 2 × 4 inside the hollow (the floor is already solid).
+  assert.ok(Math.abs(volume(mesh) - (shell + 20 + 16)) < 1e-3, `volume ${volume(mesh)}`);
+});
+
+test('nothing to join: the same mesh comes back', { skip: !built && 'engine not built' }, async () => {
+  const mesh = anvilMesh([box([0, 0, 0], [1, 1, 1]), box([5, 0, 0], [6, 1, 1])]);
+  const r = await joinPieces(mesh, client);
+  assert.equal(r.mesh, mesh);
+  assert.equal(r.info.joined, 0);
+});
+
+// ------------------------------------------------------------ ported steps: the same mesh as the step's own code
+const { runStep }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { listOpenings }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
+
+/** A bumpy ball: rings × segments, closed at the poles, so holes have curved rims. */
+function ball(rings = 40, segments = 64) {
+  const pos: number[] = [0, 0, 10];
+  for (let i = 1; i < rings; i++) {
+    const t = (Math.PI * i) / rings;
+    for (let j = 0; j < segments; j++) {
+      const u = (2 * Math.PI * j) / segments, r = 10 + 0.6 * Math.sin(3 * u) * Math.sin(2 * t);
+      pos.push(r * Math.sin(t) * Math.cos(u), r * Math.sin(t) * Math.sin(u), r * Math.cos(t));
+    }
+  }
+  pos.push(0, 0, -10);
+  const idx: number[] = [];
+  const at = (i: number, j: number) => 1 + (i - 1) * segments + (j % segments);
+  const south = pos.length / 3 - 1;
+  for (let j = 0; j < segments; j++) idx.push(0, at(1, j), at(1, j + 1));
+  for (let i = 1; i < rings - 1; i++)
+    for (let j = 0; j < segments; j++) idx.push(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1));
+  for (let j = 0; j < segments; j++) idx.push(south, at(rings - 1, j + 1), at(rings - 1, j));
+  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+}
+
+function assertSameMesh(a: { positions: Float32Array; indices: Uint32Array }, b: { positions: Float32Array; indices: Uint32Array }) {
+  assert.equal(b.indices.length, a.indices.length, 'triangles');
+  assert.equal(b.positions.length, a.positions.length, 'corners');
+  assert.ok(a.indices.every((v, i) => v === b.indices[i]), 'corner numbers');
+  assert.ok(a.positions.every((v, i) => v === b.positions[i]), 'coordinates');
+}
+
+const call = (type: string, mesh: { positions: Float32Array; indices: Uint32Array }, params: object, tape: object[] = []) => ({ type, mesh, params, ctx: tape.length ? { tape } : {}, from: 0, to: 1, name: type }) as Parameters<typeof runStep>[0];
+
+test('Eraser and Parts (delete) in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  const m = ball();
+  const faces = [100, 30, 1500, 200, 3000, 60];
+  const tape = [{ at: [m.positions[m.indices[1500 * 3] * 3], m.positions[m.indices[1500 * 3] * 3 + 1], m.positions[m.indices[1500 * 3] * 3 + 2]], r: 1.2 }];
+  for (const [params, t] of [[{ faces, patch: 'open' }, []], [{ faces, patch: 'smooth' }, []], [{ faces, patch: 'smooth' }, tape]] as const) {
+    const a = runStep(call('delete', m, params, [...t]));
+    const b = await client.step('delete', params, t, m);
+    assertSameMesh(a, b);
+    assert.deepEqual(b.info ?? null, (a as { info?: object }).info ?? null);
+  }
+  await assert.rejects(client.step('delete', { faces: [0, 1e9] }, [], m), /no longer matches/);
+});
+
+test('Close openings (fill) in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
+  const holed = runStep(call('delete', ball(), { faces: [100, 30, 1500, 200, 3000, 60], patch: 'open' }));
+  const loops = listOpenings(holed).map((o) => o.id);
+  assert.ok(loops.length >= 3);
+  for (const mode of ['smooth', 'flat']) {
+    const params = { loops, mode, count: loops.length };
+    assertSameMesh(runStep(call('fill', holed, params)), await client.step('fill', params, [], holed));
+  }
+  await assert.rejects(client.step('fill', { loops: [0], count: 99 }, [], holed), /no longer matches/);
+});
