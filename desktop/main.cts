@@ -60,7 +60,7 @@ function smokeTest(win: Window) {
         win.webContents
           .executeJavaScript(
             `(async () => ({ href: location.href, brand: document.querySelector('.brand')?.getAttribute('aria-label'),
-                wordmark: [...document.querySelectorAll('.brand img, .sf-footer-brand img')].filter(i => i.complete && i.naturalWidth > 0).length, menus: document.querySelectorAll('#tools [data-act=menu]').length,
+                wordmark: [...document.querySelectorAll('.brand img, .sf-footer-brand img')].filter(i => i.complete && i.naturalWidth > 0).length, menus: document.querySelectorAll('#menus [data-act=menu]').length,
                 home: !!document.querySelector('#home [data-home="stl"]'), canvas: !!document.querySelector('#view canvas'),
                 desktop: window.slotforgeDesktop?.desktop === true, updates: !!window.UpdateUI && typeof window.slotforgeDesktop?.updateCheck === 'function',
                 library: await (async () => {
