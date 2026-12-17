@@ -192,10 +192,21 @@ const methods = {
     return { value: { ...c, partOf: copy(c.partOf), crossingFaces: c.crossingFaces ? copy(c.crossingFaces) : undefined }, transfer: (v: ModelCheck) => [v.partOf.buffer, ...(v.crossingFaces ? [v.crossingFaces.buffer] : [])] };
   },
   // Wall thickness at every corner of the shape.
-  thickness() {
+  async thickness() {
     if (!current) throw Error('No model is built yet.');
-    walls ??= wallThickness(current);
-    return { value: copy(walls), transfer: (v: Float32Array) => [v.buffer] };
+    // (The body may be built again while the engine measures: keep the answer only for the body it is about.)
+    const mesh = current;
+    let w = walls;
+    if (!w) {
+      const engine = nativeEngine();
+      try {
+        w = engine ? new Float32Array((await engine.query('walls', mesh)).buffers[0]) : wallThickness(mesh);
+      } catch {
+        w = wallThickness(mesh);
+      }
+      if (current === mesh) walls = w;
+    }
+    return { value: copy(w), transfer: (v: Float32Array) => [v.buffer] };
   },
   // Where the wheel arches are, and how wide the body is there.
   async arches() {
