@@ -5217,8 +5217,8 @@ function panelLenses() {
       'parts',
       'Printed parts',
       `${fmtLen(s.clearance, u, 2)} clearance`,
-      `<div class="f">Printed parts<div class="g2">${f('clearance', 'Fit clearance')}${kinds.has('inside') ? `${f('lipWidth', 'Lip width')}${f('lip', 'Lip thickness')}` : ''}${f('wall', 'Body wall')}</div>
-      <span class="hint">${kinds.has('inside') ? 'Glass inside: the part fills the opening, the fit clearance smaller, with a lip behind the wall so it cannot be pushed through. ' : ''}${kinds.size && [...kinds].some((k) => k !== 'inside') ? `Glass on the outside is ${fmtLen(gs.glassThick, u, 2)} thick (or the window's own thickness), as set under Windows.` : ''}</span></div>`,
+      `<div class="f">Printed parts<div class="g2">${f('clearance', 'Fit clearance')}${kinds.has('inside') ? `${f('lipWidth', 'Lip width')}${f('lip', 'Lip thickness')}` : ''}${f('wall', 'Body wall')}${f('minThick', 'Thinnest printable')}</div>
+      <span class="hint">With the engine each part is made from the same surfaces that cut its opening and fitted to the cut body, so it cannot run into it. A part thinner than <b>Thinnest printable</b> anywhere is warned about. ${kinds.has('inside') ? 'Glass inside: the part fills the opening, the fit clearance smaller, with a lip behind the wall so it cannot be pushed through. ' : ''}${kinds.size && [...kinds].some((k) => k !== 'inside') ? `Glass on the outside is ${fmtLen(gs.glassThick, u, 2)} thick (or the window's own thickness), as set under Windows.` : ''}</span></div>`,
       { open: true },
     )}
     ${

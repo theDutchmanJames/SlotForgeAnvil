@@ -169,6 +169,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"square", squareCar},  // Anvil 2.0 (square.cpp)
       {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)
       {"walls", wallThicknessMap},  // on every core (wallthick.cpp)
+      {"clearparts", clearParts},  // Anvil 2.0 (windowcut.cpp)
       // Outer and inner skin per face (skins.cpp, the same as src/geometry/shell.ts classifySkins).
       {"skins", [](const Mesh& m, const nlohmann::json&) {
          QueryOut r;

@@ -33,7 +33,7 @@ import type { PlateOptions, PlateResult } from './buckplate.ts';
 import type { RayCast } from './rays.ts';
 import type { Mesh, Vec2, Vec3 } from './types.ts';
 
-export const LENS_DEFAULTS = { clearance: 0.1, lip: 0.6, lipWidth: 0.8, sheet: 0.3, allowance: 0.1, margin: 1.5, skirt: 2, plinth: 2, draft: 2, guide: 0.1, gap: 4 };
+export const LENS_DEFAULTS = { clearance: 0.1, minThick: 0.4, lip: 0.6, lipWidth: 0.8, sheet: 0.3, allowance: 0.1, margin: 1.5, skirt: 2, plinth: 2, draft: 2, guide: 0.1, gap: 4 };
 /** The clear parts' settings, as LENS_DEFAULTS has them. */
 export type LensOptions = typeof LENS_DEFAULTS;
 
@@ -782,7 +782,7 @@ function onCar(f: LightFrame, m: { positions: ArrayLike<number>; indices: ArrayL
 }
 
 // Pieces in a row along X, each standing on z = 0, `gap` apart.
-function layOut(list: readonly { positions: ArrayLike<number>; indices: ArrayLike<number> }[], gap: number): Mesh | null {
+export function layOut(list: readonly { positions: ArrayLike<number>; indices: ArrayLike<number> }[], gap: number): Mesh | null {
   const out: { positions: Float32Array; indices: ArrayLike<number> }[] = [];
   let x = 0;
   for (const m of list) {

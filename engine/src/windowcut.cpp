@@ -43,6 +43,8 @@
 #include "bvh.h"
 #include "mesh.h"
 #include "rays.h"
+#include "protocol.h"
+#include "queries.h"
 #include "skins.h"
 #include "steps.h"
 
@@ -67,7 +69,7 @@ V3 unit(const V3& a) {
 }
 
 // A window's own frame: u, v across it, w into the body (against its facing).
-struct Frame {
+struct WinFrame {
   V3 o, u, v, w;
   vec2 flat(const V3& p) const {
     const V3 q{p[0] - o[0], p[1] - o[1], p[2] - o[2]};
@@ -79,8 +81,8 @@ struct Frame {
   }
 };
 
-Frame frameOf(const std::vector<V3>& pts, const V3& normal) {
-  Frame f;
+WinFrame frameOf(const std::vector<V3>& pts, const V3& normal) {
+  WinFrame f;
   f.o = {0, 0, 0};
   for (const V3& p : pts)
     for (int k = 0; k < 3; ++k) f.o[k] += p[k] / pts.size();
@@ -108,7 +110,7 @@ struct Surface {
   }
 };
 
-Surface surfaceOf(const RayCaster& cast, const Frame& fr, const std::vector<V3>& pts, double margin, double reach) {
+Surface surfaceOf(const RayCaster& cast, const WinFrame& fr, const std::vector<V3>& pts, double margin, double reach) {
   Surface sf;
   // The outline's plane, by least squares.
   double sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sxs = 0, sys = 0, ss = 0, n = 0;
@@ -271,7 +273,7 @@ struct Skin {
 using FieldFn = std::function<double(const V3& c, double s, const std::array<uint32_t, 3>& t, const std::array<double, 3>& b)>;
 // byWindow: under the skin is told by the window's own direction (a panel facing it),
 // else by the nearest triangle's facing (a lip round an opening, which may curl).
-Manifold fieldSolid(const Frame& fr, const double lo[3], const double hi[3], double h, const FieldFn& F, const Skin& skin, double reach, bool byWindow) {
+Manifold fieldSolid(const WinFrame& fr, const double lo[3], const double hi[3], double h, const FieldFn& F, const Skin& skin, double reach, bool byWindow) {
   const int nx = (int)std::ceil((hi[0] - lo[0]) / h) + 1, ny = (int)std::ceil((hi[1] - lo[1]) / h) + 1, nz = (int)std::ceil((hi[2] - lo[2]) / h) + 1;
   std::vector<float> val(size_t(nx) * ny * nz, (float)(3 * h));
   tbb::parallel_for(0, nz * ny, [&](int jk) {
@@ -332,7 +334,7 @@ Manifold fieldSolid(const Frame& fr, const double lo[3], const double hi[3], dou
 
 // A smooth surface through an opening's rim, seen from the window: depth along w
 // as a quadratic in the window's plane (a curved windscreen keeps its curve).
-std::function<double(double, double)> rimCurve(const Frame& fr, const std::vector<V3>& pts) {
+std::function<double(double, double)> rimCurve(const WinFrame& fr, const std::vector<V3>& pts) {
   // Least squares of s = a x^2 + b xy + c y^2 + d x + e y + f.
   double M[6][7] = {};
   for (const V3& p : pts) {
@@ -362,7 +364,7 @@ std::function<double(double, double)> rimCurve(const Frame& fr, const std::vecto
 }
 
 // The solid inside `poly` from `above` over a surface to `below` under it (along w).
-Manifold plug(const Polygons& poly, const Frame& fr, const std::function<double(double, double)>& surf, double h, double below, double above = 0) {
+Manifold plug(const Polygons& poly, const WinFrame& fr, const std::function<double(double, double)>& surf, double h, double below, double above = 0) {
   Manifold m = Manifold::Extrude(poly, 1.0).RefineToLength(std::max(h * 4, 0.2));
   m = m.Warp([&](vec3& p) { p.z = surf(p.x, p.y) - above + p.z * (below + above); });
   manifold::mat3x4 T;
@@ -447,7 +449,9 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
       };
       for (size_t f = 0; f < m.faceCount(); ++f) {
         const size_t p = parts.part[f];
-        if (p != biggest && std::fabs(vol[p]) < 1.0 && touched(p) && !wasThere(p)) drop[f] = 1, ++dropped;
+        // (A piece with no volume at all, a few triangles folded flat when the body was
+        // rounded to float, goes wherever it is: it is not geometry.)
+        if (p != biggest && ((std::fabs(vol[p]) < 1.0 && touched(p) && !wasThere(p)) || (std::fabs(vol[p]) < 1e-4 && parts.sizes[p] <= 16))) drop[f] = 1, ++dropped;
       }
       if (std::getenv("ANVIL_DEBUG")) {
         std::vector<uint8_t> told(parts.sizes.size(), 0);
@@ -505,7 +509,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     for (const auto& p : w["points"]) pts.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()});
     const V3 normal{w["normal"][0].get<double>(), w["normal"][1].get<double>(), w["normal"][2].get<double>()};
     if (pts.size() < 3) continue;
-    const Frame fr = frameOf(pts, normal);
+    const WinFrame fr = frameOf(pts, normal);
     SimplePolygon ring;
     for (const V3& p : pts) ring.push_back(fr.flat(p));
     const Polygons outline = ccw({ring});
@@ -735,7 +739,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
 // Sockets and boxes are fused to the wall and never reach out of the body.
 
 // A slab inside `poly` (in a frame's plane) from front(x, y) to back(x, y) along w.
-static Manifold slab(const Polygons& poly, const Frame& fr, double h, const std::function<double(double, double)>& front, const std::function<double(double, double)>& back) {
+static Manifold slab(const Polygons& poly, const WinFrame& fr, double h, const std::function<double(double, double)>& front, const std::function<double(double, double)>& back) {
   Manifold m = Manifold::Extrude(poly, 1.0).RefineToLength(std::max(h * 4, 0.15));
   m = m.Warp([&](vec3& p) {
     // (The back never comes before the front: a slab never turns inside out.)
@@ -794,7 +798,7 @@ StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const T
       const double t = tilt * 3.141592653589793 / 180;
       w = unit({w[0] * std::cos(t), w[1] * std::cos(t), w[2] * std::cos(t) - std::sin(t)});
     }
-    Frame fr;
+    WinFrame fr;
     fr.o = at, fr.w = w;
     const V3 axis = std::fabs(w[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0};
     fr.u = unit(cross(axis, w)), fr.v = cross(w, fr.u);
@@ -961,7 +965,7 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     }
     const double zb = fixed ? topC - std::max(length, 1.0) : base;
     if ((topC - zb) / outer > 8) warnings.push_back(std::string("Long and thin: it may snap; give it gussets or a thicker post type") + at);
-    Frame fr;
+    WinFrame fr;
     fr.o = {px, py, 0}, fr.u = {1, 0, 0}, fr.v = {0, 1, 0}, fr.w = {0, 0, 1};
     const double h = 0.15;
     // Plain shapes first: the column; where it meets the roof (at the lowest point of
@@ -1083,7 +1087,7 @@ StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const T
     // The side wall seen from outside: looking in towards the centre line.
     const double side = P.value("side", 1.0) > 0 ? 1.0 : -1.0;
     const manifold::Box b = piece.BoundingBox();
-    Frame fr;
+    WinFrame fr;
     fr.o = {b.min.x, side * 80, b.min.z};
     fr.w = {0, -side, 0}, fr.u = {1, 0, 0}, fr.v = cross(fr.w, fr.u);
     const auto under = [&](double x, double y) {
@@ -1117,6 +1121,178 @@ StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const T
   int crumbs = 0;
   Mesh out = finishSolid(body, crumbs, regions, &mesh);
   return {std::move(out), {{"how", "exact"}, {"made", made}, {"crumbs", crumbs}, {"warnings", warnings}}};
+}
+
+// ------------------------------------------------------------ clear parts
+// Printed glass for every window and light (Anvil 2.0), made from the same
+// surfaces that cut its opening (the window's own skin and its distance field
+// for a window drawn on a panel; the curve through the rim for an opening the
+// model already has), a fit clearance smaller all round, so each part fits its
+// cut by construction:
+//   inside: a plug that fills the opening, face level with the outside, and a
+//           lip behind the wall so it cannot be pushed through;
+//   flush:  a pane in the rebate, face level with the body (or set back);
+//   top:    a pane on the body over the opening, standing proud;
+//   setin:  the flush pane with a plug that fills the opening below it.
+// Returns each part on the car, and its window's frame (to lay it out to print).
+
+QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params) {
+  const RayCaster cast(mesh.pos, mesh.idx);
+  {
+    static std::once_flag once;
+    std::call_once(once, [] { openvdb::initialize(); });
+  }
+  const auto num = [&](const char* k, double d) { return params.contains(k) && params[k].is_number() ? params[k].get<double>() : d; };
+  const double clr = num("clearance", 0.1), lipT = num("lip", 0.6), lipW = num("lipWidth", 0.8), minPrint = num("minThick", 0.4);
+  const std::string openSeat = params.value("openSeat", std::string("lip"));
+  nlohmann::json parts = nlohmann::json::array(), warnings = nlohmann::json::array();
+  std::vector<float> allPos;
+  std::vector<uint32_t> allIdx;
+  // The body as the window step cuts it: every part is trimmed to it, so no part can
+  // run into the body anywhere, whatever the curve does.
+  Manifold cutBody;
+  bool trim = false;
+  {
+    const StepOut cut = applyWindowsExact(mesh, params, {});
+    if (!cut.info.value("fallback", false)) {
+      MeshGL64 gl;
+      gl.numProp = 3;
+      gl.vertProperties.assign(cut.mesh.pos.begin(), cut.mesh.pos.end());
+      gl.triVerts.assign(cut.mesh.idx.begin(), cut.mesh.idx.end());
+      gl.Merge();
+      cutBody = Manifold(gl);
+      trim = cutBody.Status() == Manifold::Error::NoError && !cutBody.IsEmpty();
+    }
+  }
+  int trimmed = 0;
+  for (const auto& w : params.value("outlines", nlohmann::json::array())) {
+    const std::string name = w.value("name", std::string("Window"));
+    const std::string kind = w.value("kind", std::string("inside"));
+    std::vector<V3> pts;
+    for (const auto& p : w["points"]) pts.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()});
+    if (pts.size() < 3) continue;
+    const V3 normal{w["normal"][0].get<double>(), w["normal"][1].get<double>(), w["normal"][2].get<double>()};
+    const WinFrame fr = frameOf(pts, normal);
+    SimplePolygon ring;
+    for (const V3& p : pts) ring.push_back(fr.flat(p));
+    const CrossSection cs(ccw({ring}));
+    if (!(cs.Area() > 0)) {
+      warnings.push_back(name + ": the outline crosses itself, so it has no clear part");
+      continue;
+    }
+    const double thick = w.value("thick", 1.0), setback = std::max(0.0, w.value("setback", 0.0)), overlap = w.value("overlap", 0.0);
+    const double h = std::clamp(std::min(thick, lipT) / 6, 0.03, 0.1);
+    const auto rimAt = rimCurve(fr, pts);
+    // Open already (an opening the model came with): rays through the outline meet nothing near the rim's curve.
+    bool open = false;
+    {
+      double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+      for (const vec2& q : ring) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
+      const Flat in = flatOf(cs.Offset(-std::min(1.0, std::sqrt(cs.Area()) * 0.05), manifold::JoinType::Round).ToPolygons(), 0.1, 0.5);
+      int tried = 0, through = 0;
+      for (int a = 1; a < 20; ++a)
+        for (int b = 1; b < 20; ++b) {
+          const double x = lo[0] + (hi[0] - lo[0]) * a / 20, y = lo[1] + (hi[1] - lo[1]) * b / 20;
+          if (!(in(x, y) < 0)) continue;
+          ++tried;
+          const double surf = rimAt(x, y), s0 = surf - 5;
+          const double t = cast.first(fr.at(x, y, s0), fr.w);
+          if (!(s0 + t < surf + 1.0)) ++through;
+        }
+      open = tried >= 8 && through >= tried * 0.3;
+    }
+    // The wall where the window is: the outline's own middle, or round it for an opening.
+    double wall = 0;
+    {
+      std::vector<double> ws;
+      for (const V3& p : pts) {
+        const V3 q{p[0] - fr.w[0] * 0.5, p[1] - fr.w[1] * 0.5, p[2] - fr.w[2] * 0.5};
+        const double t = cast.first(q, fr.w);
+        if (!std::isfinite(t) || t > 1.5) continue;
+        const double t2 = cast.first({q[0] + fr.w[0] * (t + 0.01), q[1] + fr.w[1] * (t + 0.01), q[2] + fr.w[2] * (t + 0.01)}, fr.w);
+        if (std::isfinite(t2) && t2 < 4) ws.push_back(t2 + 0.01);
+      }
+      std::sort(ws.begin(), ws.end());
+      wall = ws.empty() ? 1.0 : ws[ws.size() / 2];
+    }
+    // The surface the glass follows: the body's own outside where there is one (the
+    // first surface looking in, near the curve through the outline), and across an
+    // opening the curve through its rim.
+    const auto surfAt = [&](double x, double y) {
+      const double c = rimAt(x, y), s0 = c - 6;
+      const double t = cast.first(fr.at(x, y, s0), fr.w);
+      return std::isfinite(t) && std::fabs(s0 + t - c) < 2.5 ? s0 + t : c;
+    };
+    const auto deeper = [&](double by) { return [&, by](double x, double y) { return surfAt(x, y) + by; }; };
+    // The wall's inside: the next surface past the outside, where there is wall; across
+    // an opening, a curve fitted through the inside of the wall round its rim.
+    std::vector<V3> insidePts;
+    for (const V3& p : pts) {
+      const vec2 q = fr.flat(p);
+      const double o0 = surfAt(q.x, q.y);
+      const double t = cast.first(fr.at(q.x, q.y, o0 + 0.01), fr.w);
+      if (std::isfinite(t) && t < 4) insidePts.push_back(fr.at(q.x, q.y, o0 + 0.01 + t));
+    }
+    const auto backCurve = insidePts.size() >= 6 ? rimCurve(fr, insidePts) : std::function<double(double, double)>([&](double x, double y) { return rimAt(x, y) + wall; });
+    const auto insideAt = [&](double x, double y) {
+      const double o0 = surfAt(x, y), c = rimAt(x, y);
+      if (std::fabs(o0 - c) > 1e-9 || true) {
+        const double t = cast.first(fr.at(x, y, o0 + 0.01), fr.w);
+        if (std::isfinite(t) && t < 4 && std::fabs(o0 - c) < 2.5) return o0 + 0.01 + t;
+      }
+      return backCurve(x, y);
+    };
+    const auto behind = [&](double by) { return [&, by](double x, double y) { return std::max(insideAt(x, y), backCurve(x, y)) + by; }; };
+    const auto onCurve = [&](double by) { return [&, by](double x, double y) { return rimAt(x, y) + by; }; };
+    // The hole (the opening as cut) and the outline, each the clearance smaller.
+    const CrossSection hole = overlap > 0 ? cs.Offset(-overlap, manifold::JoinType::Round) : cs;
+    const Polygons holeIn = hole.Offset(-clr, manifold::JoinType::Round).ToPolygons(), paneIn = cs.Offset(-clr, manifold::JoinType::Round).ToPolygons();
+    const Polygons lipPoly = hole.Offset(lipW, manifold::JoinType::Round).ToPolygons();
+    Manifold part;
+    if (open && kind != "top" && !(kind != "inside" && openSeat == "frame")) {
+      // An opening the model came with, glass inside or on the lip: a pane glued on just
+      // behind the wall, over the opening and the overlap round it (it rests on the lip).
+      part = plug(cs.ToPolygons(), fr, behind(clr), h, kind == "inside" ? lipT : thick);
+      if (kind != "inside") warnings.push_back(name + ": glass on the lip: a pane glued on behind the opening, resting on its lip");
+    } else if (kind == "inside") {
+      // A plug that fills the opening, its face the outside; a lip behind the wall.
+      part = plug(holeIn, fr, surfAt, h, wall) + plug(lipPoly, fr, behind(clr), h, lipT);
+    } else if (kind == "top") {
+      // On the body over the opening: its underside the outside, standing proud by its thickness.
+      part = plug(cs.ToPolygons(), fr, deeper(-thick - clr), h, thick);
+    } else {
+      // flush / setin: the pane in the rebate (face set back as set); set in adds a plug in the opening.
+      // (Round an opening the model came with, widened: on the curve the frame was cut to.)
+      const auto at = [&](double by) { return open ? std::function<double(double, double)>(onCurve(by)) : std::function<double(double, double)>(deeper(by)); };
+      part = plug(paneIn, fr, at(setback), h, thick);
+      if (kind == "setin") part = part + plug(holeIn, fr, at(setback + thick - 0.05), h, std::max(0.1, wall - setback - thick + 0.05));
+    }
+    if (part.IsEmpty() || part.Status() != Manifold::Error::NoError) {
+      warnings.push_back(name + ": no clear part could be made");
+      continue;
+    }
+    if (trim) {
+      const double v0 = part.Volume();
+      const Manifold t = part - cutBody;
+      if (!t.IsEmpty() && t.Status() == Manifold::Error::NoError) {
+        if (v0 - t.Volume() > 1e-3) ++trimmed;
+        part = t;
+      }
+    }
+    if (std::min(thick, kind == "inside" ? std::min(wall, lipT) : thick) < minPrint) warnings.push_back(name + ": its part is thinner than " + std::to_string(minPrint).substr(0, 4) + " mm in places: hard to print");
+    int c0 = 0;
+    const Mesh m = finishSolid(part, c0, {});
+    const size_t base = allPos.size() / 3;
+    allPos.insert(allPos.end(), m.pos.begin(), m.pos.end());
+    for (uint32_t i : m.idx) allIdx.push_back(uint32_t(base + i));
+    parts.push_back({{"name", name}, {"kind", kind}, {"open", open}, {"verts", m.pos.size() / 3}, {"tris", m.idx.size() / 3},
+                     {"frame", {{"o", fr.o}, {"u", fr.u}, {"v", fr.v}, {"w", fr.w}}}});
+  }
+  QueryOut r;
+  r.value = {{"parts", parts}, {"warnings", warnings}, {"trimmed", trimmed}, {"fitted", trim}};
+  r.buffers.push_back(bufferOf(allPos));
+  r.buffers.push_back(bufferOf(allIdx));
+  return r;
 }
 
 }  // namespace anvil

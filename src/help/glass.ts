@@ -37,11 +37,13 @@ export default [
       <li><b>Make parts for</b> lists the open windows. Untick any you do not want a part for.</li>
       <li><b>Fit clearance</b> is how much smaller the part is than its opening.</li>
       <li><b>Lip width</b> and <b>Lip thickness</b> (glass inside): the part fills the opening, with a lip behind the wall so it cannot be pushed through.</li>
+      <li><b>Thinnest printable</b>: a part thinner than this anywhere gets a warning (0.4 mm to start with).</li>
       <li><b>Body wall</b> is the wall the part fits in. Glass on the outside takes the thickness set under Windows (or the window's own).</li>
       <li><b>Lens buck</b> (glass inside): a small buck to vac-form clear sheet over and glue in from the inside. Glass on the outside gets its buck under <b>Glazing buck</b>.</li>
       <li><b>Show on the car</b> switches between <b>Printed parts</b> and <b>Lens bucks</b>.</li>
       <li><b>Export clear parts</b> and <b>Export lens bucks</b> save them as their own STL files, laid out ready to print.</li>
     </ul>
+    <p>Once the body is hollow (one closed solid), each part is made from the same surfaces that cut its opening, the fit clearance smaller, and fitted to the cut body: it cannot run into the body anywhere, whatever the panel's curve. Round an opening the model came with, the part follows the choice under Windows: on the lip it is a pane glued on behind the opening; with the frame widened it sits in the new rebate.</p>
     <p>Each part is shaped for where its glass sits: inside fills the opening with a lip behind the wall, flush sits in the rebate level with the body, on top lies on the body over the opening, and set in fills the rebate and the opening. The face and the back follow the body exactly.</p>
     <p class="help-tip"><b>Tip:</b> print the parts outside up in clear resin or clear filament, in fine layers, then polish or clear-coat them. Clear filament comes out a little milky; sanding and a clear coat help.</p>`,
   },

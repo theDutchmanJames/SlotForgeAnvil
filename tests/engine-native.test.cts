@@ -611,6 +611,36 @@ test('Windows cut exactly: every glass kind on a hollow box stays one closed pie
   assert.ok(vol(frame) > v0, 'widening the frame adds material round the opening');
 });
 
+test('Clear parts: made from the cut, they never run into the body, for every glass kind', { skip: !built && 'engine not built' }, async () => {
+  // The hollow box from the window test, with the window drawn on the +y side.
+  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
+  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
+  const m = await client.mesh(await client.subtract(outer, [inner]));
+  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const rect = (x0: number, x1: number, z0: number, z1: number, y: number) => {
+    const p: number[][] = [];
+    for (let i = 0; i < 8; i++) p.push([x0 + ((x1 - x0) * i) / 8, y, z0]);
+    for (let i = 0; i < 4; i++) p.push([x1, y, z0 + ((z1 - z0) * i) / 4]);
+    for (let i = 0; i < 8; i++) p.push([x1 - ((x1 - x0) * i) / 8, y, z1]);
+    for (let i = 0; i < 4; i++) p.push([x0, y, z1 - ((z1 - z0) * i) / 4]);
+    return p;
+  };
+  for (const [kind, extra] of [['inside', {}], ['top', { overlap: 1.5 }], ['flush', { overlap: 1.5, rebate: true, thick: 0.6 }], ['setin', { overlap: 1.5, rebate: true, thick: 0.6 }]] as const) {
+    const outline = { id: 'd', name: 'Door', points: rect(-8, 8, 6, 14, 15), normal: [0, 1, 0], state: 'open', kind, ...extra };
+    const params = { outlines: [outline], depth: 3, minWall: 0.6 };
+    const cut = await client.step('windows', params, [], body);
+    const r = await client.query('clearparts', body, { ...params, clearance: 0.1, lip: 0.6, lipWidth: 0.8 });
+    const v = r.value as { fitted: boolean; parts: { name: string }[] };
+    assert.ok(v.fitted, kind + ': fitted to the cut body');
+    assert.equal(v.parts.length, 1, kind + ': one part');
+    const part = await client.solid(Float64Array.from(new Float32Array(r.buffers[0])), new Uint32Array(r.buffers[1]));
+    const pv = (await client.info(part)).volume;
+    const over = (await client.info(await client.intersect([await client.solid(Float64Array.from(cut.positions), cut.indices), part]))).volume;
+    assert.ok(pv > 10, kind + ': a real part: ' + pv);
+    assert.ok(over < 0.01, kind + ': no part runs into the body: ' + over);
+  }
+});
+
 test('LED lights cut exactly: a pocket and socket inside a hollow box, every kind one closed piece', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);

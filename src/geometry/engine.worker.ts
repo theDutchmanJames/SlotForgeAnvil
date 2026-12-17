@@ -11,7 +11,10 @@ import { makeBuck } from './buck.ts';
 import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
 import { traceWindows } from './trace.ts';
 import { cutter } from './windows.ts';
-import { glassFor, windowOutlines, windowState } from './windows.ts';
+import { glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
+import { layOut } from './lenses.ts';
+const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
+import type { LensesResult } from './lenses.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
@@ -287,10 +290,10 @@ const methods = {
   // Clear parts (printed, and bucks to vac-form the lights), from the body
   // before its windows are cut, for every open window not left out, each
   // shaped for where its glass sits.
-  lenses({ opts }) {
+  async lenses({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
-    const uncut = at < 0 ? current! : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
+    const uncut = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
     const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
     const lights = (win?.params.windows ?? []).filter((w) => !(opts.skip ?? []).includes(w.id) && windowState(w) === 'open');
     const gp = win?.params ?? {};
@@ -300,7 +303,67 @@ const methods = {
       normal: o.normal,
       glass: { ...glassFor(o.window, gp), minWall: gp.minWall ?? 0.6 },
     }));
-    const out = makeLenses(uncut, outlines, opts);
+    // The printed parts from the engine (Anvil 2.0), made from the same surfaces that cut
+    // each opening and trimmed to the cut body, so they fit by construction. The lens
+    // bucks (and every part when the body is not one closed solid) as before.
+    let out: LensesResult;
+    let made: LensesResult | null = null;
+    try {
+      made = makeLenses(uncut, outlines, opts);
+    } catch (e) {
+      if (!nativeEngine()) throw e;
+    }
+    out = made ?? { car: { lenses: EMPTY_MESH(), plugs: EMPTY_MESH() }, print: { lenses: EMPTY_MESH(), plugs: EMPTY_MESH() }, info: { lights: [], warnings: [], notes: [], offset: 0 } };
+    const engine = nativeEngine();
+    if (engine && lights.length) {
+      try {
+        const { params } = windowsForEngine({ ...gp, windows: lights });
+        const r = await engine.query('clearparts', uncut, { ...params, clearance: opts.clearance, lip: opts.lip, lipWidth: opts.lipWidth, minThick: opts.minThick });
+        const v = r.value as { fitted: boolean; warnings: string[]; parts: { name: string; kind: string; verts: number; tris: number; frame: { o: number[]; u: number[]; v: number[]; w: number[] } }[] };
+        if (v.fitted && v.parts.length) {
+          const P = new Float32Array(r.buffers[0]), I = new Uint32Array(r.buffers[1]);
+          const flat: Mesh[] = [];
+          const lightsInfo: LensesResult['info']['lights'] = [];
+          let pv = 0, pt = 0;
+          for (const part of v.parts) {
+            const { o, u, v: vv, w } = part.frame;
+            const pos = new Float32Array(part.verts * 3);
+            let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+            for (let k = 0; k < part.verts; k++) {
+              const d = [0, 1, 2].map((j) => P[(pv + k) * 3 + j] - o[j]);
+              const x = d[0] * u[0] + d[1] * u[1] + d[2] * u[2], y = d[0] * vv[0] + d[1] * vv[1] + d[2] * vv[2];
+              pos.set([x, y, -(d[0] * w[0] + d[1] * w[1] + d[2] * w[2])], k * 3);
+              lo = [Math.min(lo[0], x), Math.min(lo[1], y)];
+              hi = [Math.max(hi[0], x), Math.max(hi[1], y)];
+            }
+            // (u, v, -w) turns the part over against the car when u × v = w: turn its triangles round.
+            const cr = [u[1] * vv[2] - u[2] * vv[1], u[2] * vv[0] - u[0] * vv[2], u[0] * vv[1] - u[1] * vv[0]];
+            const flip = cr[0] * w[0] + cr[1] * w[1] + cr[2] * w[2] > 0;
+            const idx = new Uint32Array(part.tris * 3);
+            for (let t = 0; t < part.tris; t++) {
+              const a = I[(pt + t) * 3] - pv, b = I[(pt + t) * 3 + 1] - pv, c = I[(pt + t) * 3 + 2] - pv;
+              idx.set(flip ? [a, c, b] : [a, b, c], t * 3);
+            }
+            flat.push({ positions: pos, indices: idx });
+            lightsInfo.push({ name: part.name, kind: part.kind as LensesResult['info']['lights'][number]['kind'], size: [hi[0] - lo[0], hi[1] - lo[1]] });
+            pv += part.verts;
+            pt += part.tris;
+          }
+          out = {
+            car: { lenses: { positions: P, indices: I }, plugs: out.car.plugs },
+            print: { lenses: layOut(flat, opts.gap ?? 4) ?? EMPTY_MESH(), plugs: out.print.plugs },
+            info: {
+              lights: lightsInfo,
+              warnings: [...v.warnings, ...out.info.warnings.filter((x) => /lens buck/.test(x))],
+              notes: ['Made from the same surfaces that cut each opening, and fitted to the cut body.'],
+              offset: out.info.offset,
+            },
+          };
+        }
+      } catch (e) {
+        if (!made) throw e;
+      }
+    }
     const meshes = [out.car.lenses, out.car.plugs, out.print.lenses, out.print.plugs];
     return { value: out, transfer: () => meshes.flatMap((m) => [m.positions.buffer, m.indices.buffer]) };
   },
