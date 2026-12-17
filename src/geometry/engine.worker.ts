@@ -312,10 +312,20 @@ const methods = {
   },
   // Which triangles are the outer skin (1) and which the inner (0): for
   // Protect the outside.
-  skins() {
+  async skins() {
     if (!current) throw Error('No model is built yet.');
-    skins ??= classifySkins(current, rayCaster(current.positions, current.indices));
-    return { value: copy(skins), transfer: (v: Int8Array) => [v.buffer] };
+    const mesh = current;
+    let s = skins;
+    if (!s) {
+      const engine = nativeEngine();
+      try {
+        s = engine ? new Int8Array((await engine.query('skins', mesh)).buffers[0]) : classifySkins(mesh, rayCaster(mesh.positions, mesh.indices));
+      } catch {
+        s = classifySkins(mesh, rayCaster(mesh.positions, mesh.indices));
+      }
+      if (current === mesh) skins = s;
+    }
+    return { value: copy(s), transfer: (v: Int8Array) => [v.buffer] };
   },
   // A variant: the steps it is made of, built on their own (the model shown
   // stays as it is). Its own cache, emptied when an export run starts.

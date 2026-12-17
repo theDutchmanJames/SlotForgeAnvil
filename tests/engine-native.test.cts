@@ -539,7 +539,7 @@ test('Wheel arches: a wheel behind a skirt is found from below, on a body with a
   assert.ok(Math.abs(r.arches[0].x + 25) < 1.5 && Math.abs(r.arches[1].x - 25) < 1.5, JSON.stringify(r.arches));
 });
 
-test('Wall thickness map: the same as Anvil 1\'s, on every core', { skip: !built && 'engine not built' }, async () => {
+test('Wall thickness map and skins: the same as Anvil 1\'s, in the engine', { skip: !built && 'engine not built' }, async () => {
   const { wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
   // A hollow box with 2 mm walls, and a thicker 5 mm floor.
   const outer = await client.solid(box([-20, -15, 0], [20, 15, 20]).positions, box([-20, -15, 0], [20, 15, 20]).triangles);
@@ -554,6 +554,10 @@ test('Wall thickness map: the same as Anvil 1\'s, on every core', { skip: !built
     else assert.ok(Math.abs(ours[v] - theirs[v]) < 1e-3, `corner ${v}: ${ours[v]} against ${theirs[v]}`);
   }
   const sorted = [...ours].filter(Number.isFinite).sort((x, y) => x - y);
+  // The outer and inner skin, as the panels ask for them: the same as Anvil 1's.
+  const { classifySkins }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  assert.deepStrictEqual([...new Int8Array((await client.query('skins', mesh)).buffers[0])], [...classifySkins(mesh, rayCaster(mesh.positions, mesh.indices))]);
   // (A box has few corners, most of them on edges: some read the 2 mm wall.)
   assert.ok(sorted.some((x) => Math.abs(x - 2) < 0.3), JSON.stringify(sorted.slice(0, 8)));
 });

@@ -9,6 +9,8 @@
 #include "bvh.h"
 #include "intersect.h"
 #include "rays.h"
+#include "skins.h"
+#include "rays.h"
 #include "repair.h"
 #include "steps.h"
 
@@ -167,6 +169,13 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"square", squareCar},  // Anvil 2.0 (square.cpp)
       {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)
       {"walls", wallThicknessMap},  // on every core (wallthick.cpp)
+      // Outer and inner skin per face (skins.cpp, the same as src/geometry/shell.ts classifySkins).
+      {"skins", [](const Mesh& m, const nlohmann::json&) {
+         QueryOut r;
+         r.value = nlohmann::json::object();
+         r.buffers.push_back(bufferOf(classifySkins(m.pos, m.idx, RayCaster(m.pos, m.idx))));
+         return r;
+       }},
       // Anvil 2.0: the best mirror plane, turned and tilted too (symmetry.cpp).
       {"symmetry", [](const Mesh& m, const nlohmann::json& p) {
          const size_t count = p.is_object() && p.contains("count") && p["count"].is_number() ? (size_t)p["count"].get<double>() : 3000;
