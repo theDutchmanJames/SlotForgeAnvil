@@ -26,6 +26,7 @@ StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tap
 StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySymmetrizeNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 nlohmann::json bestMirrorPlane(const Mesh& mesh, size_t count);
+StepOut applyRoundNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyScanSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySymmetrize(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

@@ -181,6 +181,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"reduce", applyReduceNew},
       {"scansmooth", applyScanSmoothNew},
       {"symmetrize", applySymmetrizeNew},
+      {"round", applyRoundNew},  // Anvil 2.0 (roundedge.cpp)
       {"rebuild", applyRebuild},
   };
   return steps;

@@ -516,7 +516,7 @@ interface Ui {
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
   tube?: TubeParams & { editingId: string | null; drawing: boolean };
   stamp?: StampParams & { editingId: string | null; placed: boolean };
-  round?: { radius: number; size: number; angle: number; editingId?: string | null };
+  round?: { radius: number; size: number; angle: number; profile?: 'round' | 'chamfer'; editingId?: string | null };
   perspective: boolean;
   lastView: string;
   scale: ScaleUi;
@@ -5927,6 +5927,10 @@ const SHAPE_BEFORE = new Set(['posts', 'mounts', 'interior']);
 
 // ------------------------------------------------------------ round an edge
 
+// A true round, or a flat chamfer (Anvil 2.0).
+function roundProfile(profile?: string) {
+  return `<div class="f">Shape<span class="seg"><button data-act="round-profile" data-v="round" class="${profile !== 'chamfer' ? 'on' : ''}">Round</button><button data-act="round-profile" data-v="chamfer" class="${profile === 'chamfer' ? 'on' : ''}">Chamfer</button></span><span class="hint">Round: a true radius of the size set. Chamfer: a flat bevel across the same width.</span></div>`;
+}
 function roundOptions() {
   const diag = Math.hypot(...result!.stats.bounds.size);
   ui.round ??= { radius: round(diag * 0.02, 1), size: 0.5, angle: 40 };
@@ -5938,8 +5942,9 @@ function addRound(strokes: RoundStroke[]) {
   const o = roundOptions();
   commit(() => {
     const last = project!.steps.at(-1) as Step<RoundParams> | undefined;
-    if (last?.type === 'round' && last.enabled && last.params.size === o.size && (last.params.angle ?? 40) === o.angle) last.params = { ...last.params, strokes: [...last.params.strokes, ...strokes] };
-    else project!.steps.push({ id: newId(), type: 'round', enabled: true, params: { strokes, size: o.size, angle: o.angle } as unknown as StepParams });
+    const profile = o.profile ?? 'round';
+    if (last?.type === 'round' && last.enabled && last.params.size === o.size && (last.params.angle ?? 40) === o.angle && (last.params.profile ?? 'round') === profile) last.params = { ...last.params, strokes: [...last.params.strokes, ...strokes] };
+    else project!.steps.push({ id: newId(), type: 'round', enabled: true, params: { strokes, size: o.size, angle: o.angle, ...(profile === 'chamfer' ? { profile } : {}) } as unknown as StepParams });
   });
 }
 function roundAt(e: PointerEvent, hit = viewport.pick(e)) {
@@ -5961,11 +5966,12 @@ function panelRound(editing?: Step<RoundParams>) {
   if (editing) {
     const p = editing.params;
     const info = result!.results.find((r) => r.id === editing.id)?.info as { edges?: number } | undefined;
-    ui.round = { ...o, size: o.editingId === editing.id ? o.size : p.size, angle: o.editingId === editing.id ? o.angle : (p.angle ?? 40), editingId: editing.id };
+    ui.round = { ...o, size: o.editingId === editing.id ? o.size : p.size, angle: o.editingId === editing.id ? o.angle : (p.angle ?? 40), profile: o.editingId === editing.id ? o.profile : (p.profile ?? 'round'), editingId: editing.id };
     const e = ui.round;
     return `${head('Change the round', `This step rounds the sharp edges under ${p.strokes.length} brush spots${info?.edges !== undefined ? ` (${info.edges.toLocaleString()} edges found)` : ''}.`)}
       ${slider('round-size', 'Size of the round', 0.1, 3, 0.05, e.size, fmtLen(e.size, u, 2))}
       ${slider('round-angle', 'Edges sharper than', 10, 120, 1, e.angle, `${e.angle}°`)}
+      ${roundProfile(e.profile)}
       ${sizeNotes('round', { strokes: [], size: e.size })}
       ${info?.edges === 0 ? '<div class="note warn">No sharp edge under the brush spots: brush along the edge itself, or lower the angle.</div>' : ''}
       <div class="row"><button class="btn primary sm" data-act="round-update">${icon('roundedge')}Update round</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
@@ -5975,11 +5981,12 @@ function panelRound(editing?: Step<RoundParams>) {
     ${S('brush', 'Brush', brushing ? 'brushing' : '', `${slider('round-radius', 'Brush size', round(diag * 0.005, 1), round(diag * 0.08, 1), 0.1, o.radius, fmtLen(o.radius, u, 1))}
       <div class="row"><button class="btn sm${brushing ? ' ghost' : ' primary'}" data-act="pointer" data-v="${brushing ? 'look' : 'round'}">${icon('roundedge')}${brushing ? 'Stop brushing' : 'Brush the edge'}</button></div>
       ${brushing ? '<div class="note">Drag along the edge: each stroke rounds it. Undo takes a stroke back.</div>' : ''}`, { open: true })}
-    ${S('round', 'The round', `${fmtLen(o.size, u, 2)}, edges over ${o.angle}°`, `${slider('round-size', 'Size of the round', 0.1, 3, 0.05, o.size, fmtLen(o.size, u, 2))}
+    ${S('round', 'The round', `${o.profile === 'chamfer' ? 'chamfer ' : ''}${fmtLen(o.size, u, 2)}, edges over ${o.angle}°`, `${slider('round-size', 'Size of the round', 0.1, 3, 0.05, o.size, fmtLen(o.size, u, 2))}
       ${slider('round-angle', 'Edges sharper than', 10, 120, 1, o.angle, `${o.angle}°`)}
+      ${roundProfile(o.profile)}
       <div class="hint">With the brush in hand, the edges under it that are sharper than this show as orange lines: only those are rounded, so you can brush generously along an edge. Open edges (the rim of an opening in a single skin) stay where they are.</div>`)}
     ${sizeNotes('round', { strokes: [], size: o.size })}
-    ${about(`<div class="hint">The body is made finer along the edge, then the edge is softened over the size set: on a square edge it comes out as a true round of that size.${project!.mirror ? ' With Mirror on, the other side is rounded too.' : ''}</div>`)}`;
+    ${about(`<div class="hint">The body is made finer along the edge, then each point near the edge is put on a true round of the size set (or a flat chamfer), as a ball rolled along the inside of the edge would leave it. Where several edges meet, the round is blended in.${project!.mirror ? ' With Mirror on, the other side is rounded too.' : ''}</div>`)}`;
 }
 
 // ------------------------------------------------------------ detail stamps
@@ -8743,7 +8750,11 @@ const actions: Record<string, Action> = {
     const step = project!.steps.find((s) => s.id === ui.editStep && s.type === 'round') as Step<RoundParams> | undefined;
     if (!step || !ui.round) return;
     const o = ui.round;
-    commit(() => void (step.params = { ...step.params, size: o.size, angle: o.angle } as RoundParams));
+    commit(() => void (step.params = { ...step.params, size: o.size, angle: o.angle, profile: o.profile === 'chamfer' ? 'chamfer' : undefined } as RoundParams));
+  },
+  'round-profile'(v: string) {
+    roundOptions().profile = v === 'chamfer' ? 'chamfer' : 'round';
+    renderPanel();
   },
   'stamp-kind'(v: string) {
     const o = ui.stamp!;

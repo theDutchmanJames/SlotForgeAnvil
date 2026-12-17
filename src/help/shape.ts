@@ -300,8 +300,9 @@ export default [
 </ul>
 <h4>The round</h4>
 <ul class="help-list">
-  <li><b>Size of the round</b> on a square edge it comes out as a true round of this size.</li>
+  <li><b>Size of the round</b> the radius: every edge comes out as a true round of this size, whatever its angle.</li>
   <li><b>Edges sharper than</b> only edges where the faces meet at more than this are rounded: lower it to round softer edges too.</li>
+  <li><b>Shape</b> <b>Round</b> or <b>Chamfer</b>, a flat bevel across the same width.</li>
 </ul>
 <p>The body is made finer along the edge first, so a coarse model rounds smoothly. Open edges (the rim of an opening in a single skin) stay where they are. Click the step in the Steps list to change the size or the angle later.</p>
 <p class="help-tip"><b>Tip:</b> on a hollow body, round the cut edge of a window or a convertible's doors with a round about half the wall's thickness: both corners of the wall come out soft.</p>`,

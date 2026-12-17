@@ -470,6 +470,41 @@ test('Orient square-up: a car turned, tilted and leaning comes back to the same 
   assert.ok(off < 0.05, `left ${off.toFixed(3)}° off`);
 });
 
+test('Round an edge: a true round of the size set on a cube edge, and a chamfer', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A cube, side 20, each face a grid of 10 x 10 squares.
+  const pos: number[] = [], idx: number[] = [], at = new Map<string, number>();
+  const vert = (p: number[]) => { const k = p.map((x) => x.toFixed(5)).join(); if (!at.has(k)) { at.set(k, pos.length / 3); pos.push(...p); } return at.get(k)!; };
+  for (const [u, v, w, sg] of [[0, 1, 2, 1], [0, 1, 2, -1], [1, 2, 0, 1], [1, 2, 0, -1], [2, 0, 1, 1], [2, 0, 1, -1]])
+    for (let i = 0; i < 10; i++)
+      for (let j = 0; j < 10; j++) {
+        const q = (a: number, b: number) => { const p = [0, 0, 0]; p[u] = -10 + 2 * a; p[v] = -10 + 2 * b; p[w] = 10 * sg; return vert(p); };
+        const a = q(i, j), b = q(i + 1, j), c = q(i + 1, j + 1), d = q(i, j + 1);
+        if (sg > 0) idx.push(a, b, c, a, c, d); else idx.push(a, c, b, a, d, c);
+      }
+  const cube = { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+  const strokes = [];
+  for (let x = -9; x <= 9; x += 1.5) strokes.push({ at: [x, -10, 10], radius: 4 });
+  const r = await client.step('round', { strokes, size: 2, angle: 40 }, [], cube);
+  assert.equal(meshStats(r).openEdges, 0);
+  // The edge at y = -10, z = 10: its round's axis at y = -8, z = 8.
+  let worst = 0, count = 0;
+  for (let v = 0; v < r.positions.length / 3; v++) {
+    const x = r.positions[v * 3], y = r.positions[v * 3 + 1], z = r.positions[v * 3 + 2];
+    if (Math.abs(x) < 4 && y < -8 && z > 8) (worst = Math.max(worst, Math.abs(Math.hypot(y + 8, z - 8) - 2))), count++;
+  }
+  assert.ok(count > 100 && worst < 0.01, `${count} points, worst ${worst}`);
+  // A chamfer: the points lie on the flat between the tangent lines (y + 10) + (10 - z) = 2.
+  const c = await client.step('round', { strokes, size: 2, angle: 40, profile: 'chamfer' }, [], cube);
+  let flat = 0;
+  for (let v = 0; v < c.positions.length / 3; v++) {
+    const x = c.positions[v * 3], y = c.positions[v * 3 + 1], z = c.positions[v * 3 + 2];
+    if (Math.abs(x) < 4 && y < -8 && z > 8) flat = Math.max(flat, Math.abs(y + 10 + (10 - z) - 2));
+  }
+  assert.ok(flat < 0.01, 'chamfer off its flat by ' + flat);
+  await assert.rejects(client.step('round', { strokes: [], size: 2 }, [], cube), /Brush along the edge/);
+});
+
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
   // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
   const one = ball(10, 48);

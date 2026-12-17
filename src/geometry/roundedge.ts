@@ -19,6 +19,8 @@ export interface RoundParams {
   size: number;
   /** Edges sharper than this (degrees between the faces) are rounded. */
   angle?: number;
+  /** Anvil 2.0 (the engine): a true round, or a flat chamfer. */
+  profile?: 'round' | 'chamfer';
 }
 
 const BUDGET = 150000;
