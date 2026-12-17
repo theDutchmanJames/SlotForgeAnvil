@@ -103,62 +103,88 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json&) {
       (void)bottom;
       rise[i] = std::max(rise[i], k * dz);
     }
-  // Runs of columns where the opening rises clearly above the sills.
-  double sill = 0;
-  {
-    std::vector<double> r = rise;
+  // Runs of columns where a profile (how high the opening reaches) rises
+  // clearly above the sills, and the believable pair among them.
+  const auto sillOf = [&](const std::vector<double>& prof) {
+    std::vector<double> r = prof;
     std::sort(r.begin(), r.end());
-    sill = r[r.size() / 4];  // most of the length is sill or bumper
-  }
-  std::vector<Run> runs;
-  const double need = sill + 0.12 * H;
-  // An opening that runs on into the open end of a car (a race car's open tail)
-  // is split at a deep dip: an arch, then the end.
-  const auto addRun = [&](int s0, int e0) {
-    std::vector<std::pair<int, int>> parts{{s0, e0}};
-    for (bool split = true; split;) {
-      split = false;
-      for (size_t p = 0; p < parts.size() && !split; ++p) {
-        auto [ps, pe] = parts[p];
-        for (int i = ps + 2; i <= pe - 2; ++i) {
-          if (!(rise[i] <= rise[i - 1] && rise[i] <= rise[i + 1])) continue;
-          double left = 0, right = 0;
-          for (int j = ps; j < i; ++j) left = std::max(left, rise[j]);
-          for (int j = i + 1; j <= pe; ++j) right = std::max(right, rise[j]);
-          if (rise[i] < 0.6 * std::min(left, right) && (i - ps) * dx >= 0.04 * L && (pe - i) * dx >= 0.04 * L) {
-            parts[p] = {ps, i - 1};
-            parts.insert(parts.begin() + p + 1, {i + 1, pe});
-            split = true;
-            break;
+    return r[r.size() / 4];  // most of the length is sill or bumper
+  };
+  const auto pairOf = [&](const std::vector<double>& prof, double sillAt) {
+    std::vector<Run> runs;
+    const double need = sillAt + 0.12 * H;
+    // An opening that runs on into the open end of a car (a race car's open tail)
+    // is split at a deep dip: an arch, then the end.
+    const auto addRun = [&](int s0, int e0) {
+      std::vector<std::pair<int, int>> parts{{s0, e0}};
+      for (bool split = true; split;) {
+        split = false;
+        for (size_t p = 0; p < parts.size() && !split; ++p) {
+          auto [ps, pe] = parts[p];
+          for (int i = ps + 2; i <= pe - 2; ++i) {
+            if (!(prof[i] <= prof[i - 1] && prof[i] <= prof[i + 1])) continue;
+            double left = 0, right = 0;
+            for (int j = ps; j < i; ++j) left = std::max(left, prof[j]);
+            for (int j = i + 1; j <= pe; ++j) right = std::max(right, prof[j]);
+            if (prof[i] < 0.6 * std::min(left, right) && (i - ps) * dx >= 0.04 * L && (pe - i) * dx >= 0.04 * L) {
+              parts[p] = {ps, i - 1};
+              parts.insert(parts.begin() + p + 1, {i + 1, pe});
+              split = true;
+              break;
+            }
           }
         }
       }
-    }
-    for (auto [ps, pe] : parts) {
-      if ((pe - ps + 1) * dx < 0.05 * L || ps == 0 || pe == nx - 1) continue;  // too short, or the very end of the car
-      double top = 0;
-      for (int j = ps; j <= pe; ++j) top = std::max(top, rise[j]);
-      runs.push_back({ps, pe, top});
-    }
-  };
-  int s = -1;
-  for (int i = 0; i <= nx; ++i) {
-    const bool open = i < nx && rise[i] > need;
-    if (open && s < 0) s = i;
-    if (!open && s >= 0) addRun(s, i - 1), s = -1;
-  }
-  // The two largest openings (width times height) whose axles are a believable wheelbase apart.
-  std::sort(runs.begin(), runs.end(), [&](const Run& a, const Run& c) { return (a.e - a.s + 1) * a.top > (c.e - c.s + 1) * c.top; });
-  std::vector<Run> pick;
-  for (size_t i = 0; i < runs.size() && pick.empty(); ++i)
-    for (size_t j = i + 1; j < runs.size(); ++j) {
-      const double xi = (runs[i].s + runs[i].e) / 2.0 * dx, xj = (runs[j].s + runs[j].e) / 2.0 * dx;
-      if (std::fabs(xi - xj) > 0.35 * L && std::fabs(xi - xj) < 0.85 * L) {
-        pick = {runs[i], runs[j]};
-        break;
+      for (auto [ps, pe] : parts) {
+        if ((pe - ps + 1) * dx < 0.05 * L || ps == 0 || pe == nx - 1) continue;  // too short, or the very end of the car
+        double top = 0;
+        for (int j = ps; j <= pe; ++j) top = std::max(top, prof[j]);
+        runs.push_back({ps, pe, top});
       }
+    };
+    int s = -1;
+    for (int i = 0; i <= nx; ++i) {
+      const bool open = i < nx && prof[i] > need;
+      if (open && s < 0) s = i;
+      if (!open && s >= 0) addRun(s, i - 1), s = -1;
     }
-  if (pick.empty() && !runs.empty()) pick = {runs[0]};
+    // The two largest openings (width times height) whose axles are a believable wheelbase apart.
+    std::sort(runs.begin(), runs.end(), [&](const Run& p, const Run& q) { return (p.e - p.s + 1) * p.top > (q.e - q.s + 1) * q.top; });
+    std::vector<Run> pick;
+    for (size_t i = 0; i < runs.size() && pick.empty(); ++i)
+      for (size_t j = i + 1; j < runs.size(); ++j) {
+        const double xi = (runs[i].s + runs[i].e) / 2.0 * dx, xj = (runs[j].s + runs[j].e) / 2.0 * dx;
+        if (std::fabs(xi - xj) > 0.35 * L && std::fabs(xi - xj) < 0.85 * L) {
+          pick = {runs[i], runs[j]};
+          break;
+        }
+      }
+    if (pick.empty() && !runs.empty()) pick = {runs[0]};
+    return pick;
+  };
+  double sill = sillOf(rise);
+  std::vector<Run> pick = pairOf(rise, sill);
+  // A wheel behind a skirt does not show from the side. A body with a floor
+  // shows its wheel wells from below instead: rays up from under the car,
+  // just inside its sides, reach up into a wheel well and stop low elsewhere.
+  if (pick.size() < 2) {
+    std::vector<double> under(nx, 0);
+    tbb::parallel_for(0, nx, [&](int i) {
+      const double x = b.min[0] + (i + 0.5) * dx;
+      double best = 0;
+      for (double f : {0.28, 0.32, 0.36, 0.40})
+        for (double sy : {-1.0, 1.0}) {
+          const double t = cast.first({x, sy * f * W, b.min[2] - 1}, {0, 0, 1});
+          best = std::max(best, std::isfinite(t) ? t - 1 : H);
+        }
+      under[i] = std::min(best, zTop - b.min[2]);
+    });
+    const double floorAt = sillOf(under);
+    if (floorAt < 0.1 * H) {
+      std::vector<Run> fromBelow = pairOf(under, floorAt);
+      if (fromBelow.size() == 2) pick = fromBelow, rise = under, sill = floorAt;
+    }
+  }
   std::sort(pick.begin(), pick.end(), [](const Run& a, const Run& c) { return a.s < c.s; });
   for (const Run& r : pick) {
     const double x0 = b.min[0] + r.s * dx, x1 = b.min[0] + (r.e + 1) * dx;

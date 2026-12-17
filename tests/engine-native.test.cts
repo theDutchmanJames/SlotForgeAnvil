@@ -526,6 +526,38 @@ test('Wheel arches: found with rays, even with a liner behind them that fools An
   assert.ok(!(old.length === 2 && Math.abs(old[0].x + 25) < 1 && Math.abs(old[1].x - 25) < 1), JSON.stringify(old));
 });
 
+test('Wheel arches: a wheel behind a skirt is found from below, on a body with a floor', { skip: !built && 'engine not built' }, async () => {
+  // A closed body with a floor: an open front arch, and a rear wheel well behind a skirt
+  // (open underneath, the outside of the side left whole).
+  const solid = async (b: { positions: Float64Array; triangles: Uint32Array }) => client.solid(b.positions, b.triangles);
+  const body = await solid(box([-50, -20, 0], [50, 20, 30]));
+  const cuts = [await solid(box([-34, -21, -1], [-16, 21, 12])), await solid(box([16, 10, -1], [34, 19, 12])), await solid(box([16, -19, -1], [34, -10, 12]))];
+  const m = await client.mesh(await client.subtract(body, cuts));
+  const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const r = (await client.query('arches', mesh)).value as { arches: { x: number }[] };
+  assert.equal(r.arches.length, 2, JSON.stringify(r));
+  assert.ok(Math.abs(r.arches[0].x + 25) < 1.5 && Math.abs(r.arches[1].x - 25) < 1.5, JSON.stringify(r.arches));
+});
+
+test('Wall thickness map: the same as Anvil 1\'s, on every core', { skip: !built && 'engine not built' }, async () => {
+  const { wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+  // A hollow box with 2 mm walls, and a thicker 5 mm floor.
+  const outer = await client.solid(box([-20, -15, 0], [20, 15, 20]).positions, box([-20, -15, 0], [20, 15, 20]).triangles);
+  const inner = await client.solid(box([-18, -13, 5], [18, 13, 18]).positions, box([-18, -13, 5], [18, 13, 18]).triangles);
+  const m = await client.mesh(await client.subtract(outer, [inner]));
+  const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const ours = new Float32Array((await client.query('walls', mesh)).buffers[0]);
+  const theirs = wallThickness(mesh);
+  assert.equal(ours.length, theirs.length);
+  for (let v = 0; v < ours.length; v++) {
+    if (!Number.isFinite(theirs[v])) assert.ok(!Number.isFinite(ours[v]), 'corner ' + v);
+    else assert.ok(Math.abs(ours[v] - theirs[v]) < 1e-3, `corner ${v}: ${ours[v]} against ${theirs[v]}`);
+  }
+  const sorted = [...ours].filter(Number.isFinite).sort((x, y) => x - y);
+  // (A box has few corners, most of them on edges: some read the 2 mm wall.)
+  assert.ok(sorted.some((x) => Math.abs(x - 2) < 0.3), JSON.stringify(sorted.slice(0, 8)));
+});
+
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
   // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
   const one = ball(10, 48);
