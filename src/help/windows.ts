@@ -94,9 +94,13 @@ export default [
       <li><b>Room round it</b> is the play between the LED and the bore. <b>Socket wall</b> is how thick the socket is.</li>
       <li><b>The light comes through</b> <b>An open hole</b>: fill the hole with clear glue or a lens.</li>
       <li><b>The light comes through</b> <b>A thin window</b>: a thin skin stays on the outside. Print in clear or light resin so the light shows through. Set it with <b>Skin left on the outside</b>.</li>
+      <li><b>Aim</b> <b>Straight ahead or back</b>: a headlight's LED shines straight forward and a taillight's straight back, wherever the panel faces (a lamp facing sideways keeps its own facing). <b>Along the surface</b>: square to the body where you click. <b>Tilt up</b> raises the beam (minus lowers it).</li>
+      <li><b>What lights up</b> <b>A round spot</b>, a bore the LED's size, or <b>The whole lamp</b>: mark the lamp as a light in <b>Windows</b> (the bulb button), then click inside it; the pocket takes the lamp's outline and a light box behind it holds the LED, pushed in from behind.</li>
+      <li><b>Back of the socket</b> (a round spot): <b>Open</b>, or <b>Closed, legs through</b>: no light gets into the cabin; the LED goes in from the front, its legs through two small holes.</li>
       <li><b>Place lights</b>, then click on the middle of each headlight or taillight. With Mirror on, the other side gets one too. <b>Done placing</b> stops.</li>
       <li><b>Placed</b> lists each light. The bin removes one.</li>
     </ul>
+    <p>Once the body is hollow (one closed solid), each pocket is cut exactly: the socket or light box is fused to the wall and never reaches out of the body, and a thin window's skin is an even thickness, measured square to the surface.</p>
     <p class="help-tip"><b>Tip:</b> the settings are used for the next light you place. Lights already placed keep their size, so set the LED first, then place.</p>
     <details class="help-more"><summary>LED lights or a light in Windows?</summary><p>LED lights makes the pocket and socket for a real LED. A window marked as a light (the bulb button in <b>Windows</b>) is an opening that gets a clear printed lens from <b>Glass › Clear parts</b>.</p></details>`,
   },

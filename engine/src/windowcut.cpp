@@ -381,6 +381,48 @@ Polygons ccw(Polygons p) {
 
 }  // namespace
 
+// A cut solid as a mesh: slivers (under a micron) cleared before the corners are
+// rounded to the mesh's own precision (rounded, a sliver can fold through its
+// neighbours), and specks a cut left loose dropped (counted in crumbs).
+static Mesh finishSolid(const Manifold& body, int& crumbs) {
+  const Manifold clean = body.Simplify(1e-3);
+  const MeshGL64 out = clean.GetMeshGL64();
+  Mesh m;
+  m.pos.resize(out.NumVert() * 3);
+  for (size_t v = 0; v < out.NumVert(); ++v)
+    for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = (float)out.vertProperties[v * out.numProp + k];
+  m.idx.assign(out.triVerts.begin(), out.triVerts.end());
+  // Specks of a few triangles a cut left at an outline's corner go too.
+  {
+    const Parts parts = partsOf(m.faceCount(), pairEdges(m.idx, m.vertexCount(), &m.pos).twins);
+    if (parts.sizes.size() > 1) {
+      std::vector<uint8_t> drop(m.faceCount(), 0);
+      int dropped = 0;
+      // A piece goes when it is tiny: under a cubic millimetre.
+      std::vector<double> vol(parts.sizes.size(), 0);
+      for (size_t f = 0; f < m.faceCount(); ++f) {
+        const float *A = &m.pos[size_t(m.idx[f * 3]) * 3], *B = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *C = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+        vol[parts.part[f]] += (double(A[0]) * (double(B[1]) * C[2] - double(B[2]) * C[1]) - double(A[1]) * (double(B[0]) * C[2] - double(B[2]) * C[0]) + double(A[2]) * (double(B[0]) * C[1] - double(B[1]) * C[0])) / 6;
+      }
+      size_t biggest = 0;
+      for (size_t i = 1; i < parts.sizes.size(); ++i)
+        if (std::fabs(vol[i]) > std::fabs(vol[biggest])) biggest = i;  // the body is the largest by volume (not by triangles: a finely made socket has more)
+      for (size_t f = 0; f < m.faceCount(); ++f) {
+        const size_t p = parts.part[f];
+        if (p != biggest && std::fabs(vol[p]) < 1.0) drop[f] = 1, ++dropped;  // (by volume only: a real skin can be a few large triangles)
+      }
+      if (dropped) {
+        std::vector<uint32_t> keep;
+        for (size_t f = 0; f < m.faceCount(); ++f)
+          if (!drop[f]) keep.insert(keep.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
+        m = compact(m.pos, keep).mesh;
+        crumbs += dropped;
+      }
+    }
+  }
+  return m;
+}
+
 StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
   if (!tape.empty()) return fallback("masking tape");
@@ -633,46 +675,176 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
       if (crumbs && !keep.empty()) body = keep.size() == 1 ? keep[0] : Manifold::BatchBoolean(keep, manifold::OpType::Add);
     }
   }
-  // Slivers where a cutter met the wall (thinner than a micron) go before the
-  // corners are rounded to the mesh's own precision: rounded, a sliver can fold
-  // through its neighbours.
-  body = body.Simplify(1e-3);
-  const MeshGL64 out = body.GetMeshGL64();
-  Mesh m;
-  m.pos.resize(out.NumVert() * 3);
-  for (size_t v = 0; v < out.NumVert(); ++v)
-    for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = (float)out.vertProperties[v * out.numProp + k];
-  m.idx.assign(out.triVerts.begin(), out.triVerts.end());
-  // Specks of a few triangles a cut left at an outline's corner go too.
-  {
-    const Parts parts = partsOf(m.faceCount(), pairEdges(m.idx, m.vertexCount(), &m.pos).twins);
-    if (parts.sizes.size() > 1) {
-      std::vector<uint8_t> drop(m.faceCount(), 0);
-      int dropped = 0;
-      // A piece goes when it is tiny: under a cubic millimetre, or a few triangles.
-      std::vector<double> vol(parts.sizes.size(), 0);
-      for (size_t f = 0; f < m.faceCount(); ++f) {
-        const float *A = &m.pos[size_t(m.idx[f * 3]) * 3], *B = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *C = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
-        vol[parts.part[f]] += (double(A[0]) * (double(B[1]) * C[2] - double(B[2]) * C[1]) - double(A[1]) * (double(B[0]) * C[2] - double(B[2]) * C[0]) + double(A[2]) * (double(B[0]) * C[1] - double(B[1]) * C[0])) / 6;
-      }
-      size_t biggest = 0;
-      for (size_t i = 1; i < parts.sizes.size(); ++i)
-        if (parts.sizes[i] > parts.sizes[biggest]) biggest = i;
-      for (size_t f = 0; f < m.faceCount(); ++f) {
-        const size_t p = parts.part[f];
-        if (p != biggest && (parts.sizes[p] < 24 || std::fabs(vol[p]) < 1.0)) drop[f] = 1, ++dropped;
-      }
-      if (dropped) {
-        std::vector<uint32_t> keep;
-        for (size_t f = 0; f < m.faceCount(); ++f)
-          if (!drop[f]) keep.insert(keep.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
-        m = compact(m.pos, keep).mesh;
-        crumbs += dropped;
-      }
-    }
-  }
+  Mesh m = finishSolid(body, crumbs);
   return {std::move(m),
           {{"how", "exact"}, {"cut", cut}, {"alreadyOpen", already}, {"recessed", recessed}, {"rebates", rebates}, {"outside", outside}, {"crumbs", crumbs}, {"thickened", 0}, {"widened", widened}, {"warnings", warnings}}};
+}
+
+// ------------------------------------------------------------ LED lights
+// A pocket for a real LED behind each headlight and taillight (Anvil 2.0), cut
+// exactly once the body is one closed solid:
+//   aim:   "ahead" (new lights): a headlight's LED shines straight forward, a
+//          taillight's straight back (tilt raises or lowers it); "surface"
+//          (lights placed before 2.0): along the body's facing where it was placed;
+//   shape: "spot": a round bore the LED's size; "lamp": the lamp's own outline
+//          (a window marked as a light in Windows), so the whole lamp glows;
+//   mode:  "open": a hole to fill with clear glue or a lens; "window": a skin
+//          left on the outside, an even thickness measured square to it;
+//   back:  a spot's socket "open" behind, or "closed" with two small holes
+//          for the LED's legs, so no light gets into the cabin (the LED goes
+//          in from the front). A lamp gets a light box behind it, closed but
+//          for a hole the LED pushes into from behind.
+// Sockets and boxes are fused to the wall and never reach out of the body.
+
+// A slab inside `poly` (in a frame's plane) from front(x, y) to back(x, y) along w.
+static Manifold slab(const Polygons& poly, const Frame& fr, double h, const std::function<double(double, double)>& front, const std::function<double(double, double)>& back) {
+  Manifold m = Manifold::Extrude(poly, 1.0).RefineToLength(std::max(h * 4, 0.15));
+  m = m.Warp([&](vec3& p) {
+    // (The back never comes before the front: a slab never turns inside out.)
+    const double a = front(p.x, p.y), b = std::max(back(p.x, p.y), a + 0.05);
+    p.z = a + p.z * (b - a);
+  });
+  manifold::mat3x4 T;
+  for (int k = 0; k < 3; ++k) T[0][k] = fr.u[k], T[1][k] = fr.v[k], T[2][k] = fr.w[k], T[3][k] = fr.o[k];
+  return m.Transform(T);
+}
+
+static Polygons circle(double r, double cx = 0, double cy = 0, int n = 48) {
+  SimplePolygon c;
+  for (int i = 0; i < n; ++i) c.push_back({cx + r * std::cos(2 * 3.141592653589793 * i / n), cy + r * std::sin(2 * 3.141592653589793 * i / n)});
+  return {c};
+}
+
+StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
+  if (!tape.empty()) return fallback("masking tape");
+  if (!params.contains("lights") || !params["lights"].is_array()) return fallback("no lights");
+  MeshGL64 gl;
+  gl.numProp = 3;
+  gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
+  gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
+  gl.Merge();
+  Manifold body(gl);
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
+  const RayCaster cast(mesh.pos, mesh.idx);
+  const Bounds bb = boundsOf(mesh.pos);
+  const double midX = (bb.min[0] + bb.max[0]) / 2;
+  nlohmann::json warnings = nlohmann::json::array();
+  std::vector<Manifold> adds, subs, sockets;
+  int made = 0, lamps = 0;
+  int n = 0;
+  for (const auto& L : params["lights"]) {
+    ++n;
+    const std::string name = "Light " + std::to_string(n);
+    const auto num = [&](const char* k, double d) { return L.contains(k) && L[k].is_number() ? L[k].get<double>() : d; };
+    const double d = num("d", 3), length = num("length", 5.5), clearance = num("clearance", 0.1), tubeWall = num("tube", 1), skin = num("skin", 0.4), tilt = num("tilt", 0);
+    const std::string mode = L.value("mode", std::string("open")), aim = L.value("aim", std::string("surface")), shape = L.value("shape", std::string("spot")), back = L.value("back", std::string("open"));
+    if (!(d > 0)) throw StepError("Enter the LED size.");
+    const V3 at{L["at"][0].get<double>(), L["at"][1].get<double>(), L["at"][2].get<double>()};
+    const V3 normal{L["normal"][0].get<double>(), L["normal"][1].get<double>(), L["normal"][2].get<double>()};
+    // Into the body: against the facing, or along the car (the light shines out the other way).
+    const V3 into = unit({-normal[0], -normal[1], -normal[2]});
+    V3 w = aim == "surface" ? into : V3{at[0] < midX ? 1.0 : -1.0, 0, 0};
+    // Straight ahead only where the lamp faces forward or back: a lamp on the side
+    // keeps its own facing (along the car its box would reach out of the body).
+    if (aim != "surface" && dot(w, into) < 0.5) {
+      w = into;
+      warnings.push_back(name + " faces sideways: aimed along its own facing.");
+    }
+    if (tilt != 0) {
+      // Plus tilts the beam up: into the body that is downwards.
+      const double t = tilt * 3.141592653589793 / 180;
+      w = unit({w[0] * std::cos(t), w[1] * std::cos(t), w[2] * std::cos(t) - std::sin(t)});
+    }
+    Frame fr;
+    fr.o = at, fr.w = w;
+    const V3 axis = std::fabs(w[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0};
+    fr.u = unit(cross(axis, w)), fr.v = cross(w, fr.u);
+    // The shape that lights up, in the frame's plane.
+    const double r = d / 2 + clearance;
+    Polygons hole = circle(r);
+    if (shape == "lamp" && L.contains("outline") && L["outline"].is_array() && L["outline"].size() >= 3) {
+      SimplePolygon ring;
+      for (const auto& p : L["outline"]) ring.push_back(fr.flat({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()}));
+      const CrossSection lampCs(ccw({ring}));
+      if (lampCs.Area() > 0) hole = lampCs.ToPolygons(), ++lamps;
+      else warnings.push_back(name + ": its lamp's outline crosses itself; made a round spot.");
+    } else if (shape == "lamp") warnings.push_back(name + ": no lamp outline here (mark the lamp as a light in Windows); made a round spot.");
+    const bool lamp = hole.size() && CrossSection(hole).Area() > 3.15 * r * r * 1.2;
+    // The body round it, seen along w: the outside, and the wall's inside at the middle.
+    std::vector<V3> rim;
+    for (const auto& ringP : CrossSection(hole).Offset(tubeWall + 1, manifold::JoinType::Round).ToPolygons())
+      for (const vec2& q : ringP) {
+        const double t = cast.first(fr.at(q.x, q.y, -20), fr.w);
+        if (std::isfinite(t) && t < 25) rim.push_back(fr.at(q.x, q.y, t - 20));
+      }
+    if (rim.size() < 3) {
+      warnings.push_back(name + " is not on the body: place it again.");
+      continue;
+    }
+    const Surface sf = surfaceOf(cast, fr, rim, 1, 6);
+    const double s0 = sf(0, 0);
+    const double inner = cast.first(fr.at(0, 0, s0 + 0.01), fr.w);
+    const bool hollow = std::isfinite(inner) && inner < std::max(4.0, length);
+    const double wall = hollow ? inner + 0.01 : 0;
+    std::string m2 = mode;
+    if (m2 == "window" && !hollow) warnings.push_back(name + ": a thin window needs a hollow body. Made open instead."), m2 = "open";
+    if (m2 == "window" && wall <= skin + 0.2) warnings.push_back(name + ": the wall is too thin to leave a window skin. Made open instead."), m2 = "open";
+    const double h = 0.1;
+    const auto surfAt = [&](double x, double y) { return sf(x, y); };
+    // The skin left on the outside, measured square to the surface (deeper along w where it slopes).
+    const auto under = [&](double x, double y) {
+      const double gx = (sf(x + h, y) - sf(x - h, y)) / (2 * h), gy = (sf(x, y + h) - sf(x, y - h)) / (2 * h);
+      // (A slope over 60° is the edge of what was measured, not the panel: capped.)
+      return sf(x, y) + skin * std::min(2.0, std::sqrt(1 + gx * gx + gy * gy));
+    };
+    const double through = s0 + (hollow ? wall + 0.3 : length);
+    // The pocket: through the wall (open), or under the skin (window); a blind hole on a solid body.
+    if (m2 == "window") subs.push_back(slab(hole, fr, h, under, [&](double, double) { return through; }));
+    else subs.push_back(slab(hole, fr, h, [&](double x, double y) { return surfAt(x, y) - 5; }, [&](double, double) { return through; }));
+    if (hollow) {
+      // The socket (a spot) or light box (a lamp): walls round the pocket, from just
+      // under the outside to the LED's length behind the wall.
+      const double reachBack = s0 + wall + std::max(1.0, length - wall);
+      const CrossSection outer = CrossSection(hole).Offset(tubeWall, manifold::JoinType::Round);
+      const Polygons walls = (outer - CrossSection(hole)).ToPolygons();
+      Manifold sock = slab(walls, fr, h, [&](double x, double y) { return surfAt(x, y) + 0.3; }, [&](double, double) { return reachBack; });
+      if (lamp || back == "closed") {
+        // The back: a lamp's box closed but for the LED's hole (the LED pushes in from
+        // behind); a spot's socket closed but for its two legs (the LED from the front).
+        Polygons holes = lamp ? circle(r) : circle(0.45, -std::min(1.27, d * 0.3), 0);
+        if (!lamp) holes.push_back(circle(0.45, std::min(1.27, d * 0.3), 0)[0]);
+        Manifold plate = slab(outer.ToPolygons(), fr, h, [&](double, double) { return reachBack; }, [&](double, double) { return reachBack + 0.8; });
+        plate = plate - slab(holes, fr, h, [&](double, double) { return reachBack - 0.1; }, [&](double, double) { return reachBack + 0.9; });
+        sock = sock + plate;
+        if (!lamp && m2 == "window") warnings.push_back(name + ": a closed back with a thin window leaves no way to fit the LED; left open.");
+      }
+      sockets.push_back(sock);
+      adds.push_back(std::move(sock));
+    }
+    ++made;
+  }
+  // Sockets running into each other.
+  for (size_t i = 0; i < sockets.size(); ++i)
+    for (size_t j = i + 1; j < sockets.size(); ++j)
+      if ((sockets[i] ^ sockets[j]).Volume() > 0.01) warnings.push_back("Lights " + std::to_string(i + 1) + " and " + std::to_string(j + 1) + ": their sockets run into each other.");
+  if (adds.empty() && subs.empty()) return {mesh, {{"how", "exact"}, {"lights", made}, {"lamps", lamps}, {"warnings", warnings}}};
+  // The pockets first, then the sockets (fused to the wall), then the pockets again
+  // (a socket's wall never closes its own bore).
+  if (!subs.empty()) {
+    std::vector<Manifold> all = subs;
+    all.insert(all.begin(), body);
+    body = Manifold::BatchBoolean(all, manifold::OpType::Subtract);
+  }
+  if (!adds.empty()) {
+    std::vector<Manifold> all = adds;
+    all.insert(all.begin(), body);
+    body = Manifold::BatchBoolean(all, manifold::OpType::Add);
+  }
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the exact cut failed");
+  int crumbs = 0;
+  Mesh out = finishSolid(body, crumbs);
+  return {std::move(out), {{"how", "exact"}, {"lights", made}, {"lamps", lamps}, {"crumbs", crumbs}, {"warnings", warnings}}};
 }
 
 }  // namespace anvil

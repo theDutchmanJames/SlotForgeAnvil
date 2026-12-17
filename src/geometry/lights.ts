@@ -28,6 +28,14 @@ export interface LightSettings {
   tube: number;
   mode: LightMode;
   skin: number;
+  /** Anvil 2.0: 'ahead' (straight forward or back along the car) or 'surface' (along the facing; lights saved before 2.0). */
+  aim?: 'ahead' | 'surface';
+  /** Degrees the beam is raised (minus: lowered). */
+  tilt?: number;
+  /** 'spot': a round bore; 'lamp': the lamp's own outline (a window marked as a light). */
+  shape?: 'spot' | 'lamp';
+  /** A spot's socket: 'open' behind, or 'closed' but for the LED's legs. */
+  back?: 'open' | 'closed';
 }
 /** One light: where it is on the body, the way out there, and its sizes. */
 export interface Light extends Partial<LightSettings> {
@@ -54,7 +62,7 @@ export const LED_SIZES: Record<string, LedSize> = {
   led3: { name: '3 mm round', d: 3, length: 5.5 },
   led5: { name: '5 mm round', d: 5, length: 8.5 },
 };
-export const LIGHT_DEFAULTS: LightSettings = { d: 3, length: 5.5, clearance: 0.1, tube: 1, mode: 'open', skin: 0.4 };
+export const LIGHT_DEFAULTS: LightSettings = { d: 3, length: 5.5, clearance: 0.1, tube: 1, mode: 'open', skin: 0.4, aim: 'ahead', tilt: 0, shape: 'spot', back: 'open' };
 
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: ArrayLike<number>, b: ArrayLike<number>): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];

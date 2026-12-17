@@ -182,7 +182,8 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"scansmooth", applyScanSmoothNew},
       {"symmetrize", applySymmetrizeNew},
       {"round", applyRoundNew},  // Anvil 2.0 (roundedge.cpp)
-      {"windows", applyWindowsExact},  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
+      {"windows", applyWindowsExact},
+      {"lights", applyLightsExact},  // Anvil 2.0 (windowcut.cpp)  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
       {"rebuild", applyRebuild},
   };
   return steps;

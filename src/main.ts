@@ -4376,7 +4376,7 @@ function placeLight(hit: PickHit) {
   const o = lightOptions();
   const n = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
   const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
-  const l: Light = { at, normal: n, d: o.d, length: o.length, clearance: o.clearance, tube: o.tube, mode: o.mode, skin: o.skin };
+  const l: Light = { at, normal: n, d: o.d, length: o.length, clearance: o.clearance, tube: o.tube, mode: o.mode, skin: o.skin, aim: o.aim ?? 'ahead', tilt: o.tilt ?? 0, shape: o.shape ?? 'spot', back: o.back ?? 'open' };
   const add = [l];
   if (project!.mirror && Math.abs(at[1]) > o.d) add.push({ ...l, at: [at[0], -at[1], at[2]], normal: [n[0], -n[1], n[2]] });
   setLights([...currentLights(), ...add]);
@@ -4394,6 +4394,10 @@ function panelLights(editing?: Step<LightsParams & { lights: Light[] }>) {
     ${S('light', 'The light comes through', o.mode === 'window' ? 'a thin window' : 'an open hole', `<span class="seg"><button data-act="lt-mode" data-v="open" class="${o.mode === 'open' ? 'on' : ''}">An open hole</button><button data-act="lt-mode" data-v="window" class="${o.mode === 'window' ? 'on' : ''}">A thin window</button></span>
       <div class="hint">${o.mode === 'open' ? 'Fill the hole with clear glue or a lens.' : 'A thin skin stays on the outside: print in clear or light resin so the light shows through.'}</div>
     ${o.mode === 'window' ? `<div class="g2">${f('skin', 'Skin left on the outside')}</div>` : ''}`, { open: true })}
+    ${S('aim', 'Aim and shape', `${o.aim === 'surface' ? 'along the surface' : 'straight ahead or back'} · ${o.shape === 'lamp' ? 'the whole lamp' : 'a round spot'}`, `<div class="f">Aim<span class="seg"><button data-act="lt-set" data-v="aim|ahead" class="${o.aim !== 'surface' ? 'on' : ''}">Straight ahead or back</button><button data-act="lt-set" data-v="aim|surface" class="${o.aim === 'surface' ? 'on' : ''}">Along the surface</button></span><span class="hint">Straight ahead: a headlight shines forward, a taillight back, wherever the panel faces. Along the surface: square to the body where you click.</span></div>
+      <div class="g2"><span class="fx">Tilt up${numField('lt-tilt', round(o.tilt ?? 0, 1), '°')}</span></div>
+      <div class="f">What lights up<span class="seg"><button data-act="lt-set" data-v="shape|spot" class="${o.shape !== 'lamp' ? 'on' : ''}">A round spot</button><button data-act="lt-set" data-v="shape|lamp" class="${o.shape === 'lamp' ? 'on' : ''}">The whole lamp</button></span><span class="hint">${o.shape === 'lamp' ? 'The pocket takes the lamp\'s outline: mark the lamp as a light in Windows (the bulb button), then click inside it. A light box behind it holds the LED, pushed in from behind.' : 'A round bore the LED\'s size.'}</span></div>
+      ${o.shape !== 'lamp' ? `<div class="f">Back of the socket<span class="seg"><button data-act="lt-set" data-v="back|open" class="${o.back !== 'closed' ? 'on' : ''}">Open</button><button data-act="lt-set" data-v="back|closed" class="${o.back === 'closed' ? 'on' : ''}">Closed, legs through</button></span><span class="hint">Closed: no light gets into the cabin; the LED goes in from the front, its legs through two small holes.</span></div>` : ''}`)}
     ${lights.length ? S('list', 'Placed', `${lights.length} light${lights.length === 1 ? '' : 's'}`, `<div class="plist">${lights
       .map((l, i) => `<div class="prow"><span><b>Light ${i + 1}</b><small>${fmtLen(l.d!, u, 1)} LED · ${l.mode === 'window' ? 'thin window' : 'open'} · ${l.at[0] < (result!.stats.bounds.min[0] + result!.stats.bounds.max[0]) / 2 ? 'front' : 'rear'}, ${l.at[1] > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="lt-remove" data-v="${i}" title="Remove this light">${icon('trash')}</button></div>`)
       .join('')}</div>`, { open: true }) : ''}
@@ -7805,6 +7809,11 @@ const actions: Record<string, Action> = {
     if (LED_SIZES[v]) Object.assign(o, { d: LED_SIZES[v].d, length: LED_SIZES[v].length });
     renderPanel();
   },
+  'lt-set'(v: string) {
+    const [k, val] = v.split('|');
+    (lightOptions() as unknown as Record<string, string>)[k!] = val!;
+    renderPanel();
+  },
   'lt-mode'(v: string) {
     lightOptions().mode = v as LightUi['mode'];
     renderPanel();
@@ -9349,6 +9358,10 @@ document.addEventListener('change', (e) => {
     }
     commit(() => (project!.variants = vs), false);
     return;
+  } else if (f === 'lt-tilt') {
+    const v = parseFloat((e.target as HTMLInputElement).value);
+    if (Number.isFinite(v) && Math.abs(v) <= 45) lightOptions().tilt = v;
+    return renderPanel();
   } else if (f.startsWith('lt-')) {
     const o = lightOptions();
     const key = f.slice(3);

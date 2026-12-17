@@ -28,6 +28,7 @@ StepOut applySymmetrizeNew(const Mesh& mesh, const nlohmann::json& params, const
 nlohmann::json bestMirrorPlane(const Mesh& mesh, size_t count);
 StepOut applyRoundNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyScanSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySymmetrize(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

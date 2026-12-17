@@ -611,6 +611,31 @@ test('Windows cut exactly: every glass kind on a hollow box stays one closed pie
   assert.ok(vol(frame) > v0, 'widening the frame adds material round the opening');
 });
 
+test('LED lights cut exactly: a pocket and socket inside a hollow box, every kind one closed piece', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
+  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
+  const m = await client.mesh(await client.subtract(outer, [inner]));
+  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const size = (x: { positions: Float32Array }) => { let lo = Infinity, hi = -Infinity; for (let i = 1; i < x.positions.length; i += 3) (lo = Math.min(lo, x.positions[i])), (hi = Math.max(hi, x.positions[i])); return hi - lo; };
+  // A taillight on the back face (x = 30), facing back; a lamp outline round it for the whole-lamp kind.
+  const lamp = [[30, -4, 6], [30, 4, 6], [30, 4, 12], [30, -4, 12]];
+  const base = { at: [30, 0, 9], normal: [1, 0, 0], d: 3, length: 5.5, clearance: 0.1, tube: 1, skin: 0.4, aim: 'ahead' };
+  for (const [label, o] of [['spot open', { mode: 'open', shape: 'spot' }], ['spot closed back', { mode: 'open', shape: 'spot', back: 'closed' }], ['spot thin window', { mode: 'window', shape: 'spot' }], ['whole lamp', { mode: 'window', shape: 'lamp', outline: lamp }]] as const) {
+    const r = await client.step('lights', { lights: [{ ...base, ...o }] }, [], body);
+    const st = meshStats(r);
+    assert.equal(st.openEdges, 0, label + ': closed');
+    // (A thin window leaves the outer skin whole: it and the inner wall stay two surfaces, as before.)
+    assert.equal(st.parts, label.includes('window') || label === 'whole lamp' ? 2 : 1, label + ': its surfaces');
+    assert.ok(Math.abs(size(r) - 30) < 1e-3, label + ': nothing reaches out of the body, width ' + size(r));
+    assert.equal((r.info as { lights: number }).lights, 1);
+  }
+  // A light on the side face (y = 15), set to aim ahead, keeps its own facing and stays inside.
+  const side = await client.step('lights', { lights: [{ ...base, at: [0, 15, 9], normal: [0, 1, 0], mode: 'open', shape: 'spot' }] }, [], body);
+  assert.ok(Math.abs(size(side) - 30) < 1e-3);
+  assert.match(JSON.stringify((side.info as { warnings: string[] }).warnings), /faces sideways/);
+});
+
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
   // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
   const one = ball(10, 48);

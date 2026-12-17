@@ -4,7 +4,8 @@
 // over, the two give the same mesh; tests/engine-native.test.cts checks each.
 import { replaySteps, runStep } from '../geometry/engine.ts';
 import { joinMeshes } from '../geometry/topology.ts';
-import { windowsForEngine } from '../geometry/windows.ts';
+import { cutter, windowOutlines, windowsForEngine } from '../geometry/windows.ts';
+import type { Light, LightsParams } from '../geometry/lights.ts';
 import type { WindowsParams } from '../geometry/windows.ts';
 import type { ReplayCache, ReplayResult, StepContext, StepOutput } from '../geometry/engine.ts';
 import type { Step } from '../project.ts';
@@ -37,6 +38,24 @@ export async function replayNative(
           if (info?.fallback) out = runStep(c);
           // The filled windows' panes, joined to the cut body (not when the step's own code cut it all).
           if (!info?.fallback) out = panes.length ? { ...joinMeshes([out, ...panes]), info: { ...(out.info as object), filled: panes.length } } : { ...out, info: { ...(out.info as object), filled: 0 } };
+        } else if (c.type === 'lights') {
+          // A light that lights its whole lamp takes the outline of the window marked as
+          // a light (in Windows) it was placed inside; the engine cuts exactly when the body is
+          // one closed solid, else it says so and the step's own code cuts.
+          const win = steps.find((s) => s.type === 'windows' && s.enabled) as { params: WindowsParams } | undefined;
+          const lamps = windowOutlines((win?.params.windows ?? []).filter((w) => w.lens));
+          const lights = ((c.params as LightsParams).lights ?? []).map((l: Light) => {
+            if (l.shape !== 'lamp' || !lamps.length) return l;
+            // The lamp whose outline the light sits inside (seen along the lamp's facing).
+            const inside = lamps.find((o) => {
+              const c = cutter(o.points, o.normal, 1);
+              const x = l.at[0]! * c.u[0] + l.at[1]! * c.u[1] + l.at[2]! * c.u[2], y = l.at[0]! * c.v[0] + l.at[1]! * c.v[1] + l.at[2]! * c.v[2];
+              return c.inside2d(x, y) > 0;
+            });
+            return inside ? { ...l, outline: inside.points } : l;
+          });
+          out = await engine.step(c.type, { lights }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
         } else out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
       } else out = runStep(c);
     } catch (e) {
