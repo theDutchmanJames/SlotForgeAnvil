@@ -356,7 +356,7 @@ test('Reduce: the limit holds both ways, sharp edges stay, the count is kept', {
 test('Smooth scan: grain out, closer to the true surface, within its limits', { skip: !built && 'engine not built' }, async () => {
   // A plain ball (radius 10) with grain: the true surface is known.
   const b = ball(80, 160);
-  const plain = Float32Array.from(b.positions, (x, i) => x);
+  const plain = Float32Array.from(b.positions);
   for (let v = 0; v < plain.length / 3; v++) {
     const l = Math.hypot(plain[v * 3], plain[v * 3 + 1], plain[v * 3 + 2]);
     for (let k = 0; k < 3; k++) plain[v * 3 + k] *= 10 / l;
