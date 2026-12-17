@@ -24,6 +24,7 @@
 // info.fallback, and the page cuts it the Anvil 1 way.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1136,6 +1137,25 @@ StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const T
 //   setin:  the flush pane with a plug that fills the opening below it.
 // Returns each part on the car, and its window's frame (to lay it out to print).
 
+// An opening the model came with: rays through the outline (shrunk a little) meet
+// nothing near the curve through its rim, at 30% of a grid of points or more.
+static bool openAlready(const RayCaster& cast, const WinFrame& fr, const SimplePolygon& ring, const CrossSection& cs, const std::function<double(double, double)>& rimAt) {
+  double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+  for (const vec2& q : ring) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
+  const Flat in = flatOf(cs.Offset(-std::min(1.0, std::sqrt(cs.Area()) * 0.05), manifold::JoinType::Round).ToPolygons(), 0.1, 0.5);
+  int tried = 0, through = 0;
+  for (int a = 1; a < 20; ++a)
+    for (int b = 1; b < 20; ++b) {
+      const double x = lo[0] + (hi[0] - lo[0]) * a / 20, y = lo[1] + (hi[1] - lo[1]) * b / 20;
+      if (!(in(x, y) < 0)) continue;
+      ++tried;
+      const double surf = rimAt(x, y), s0 = surf - 5;
+      const double t = cast.first(fr.at(x, y, s0), fr.w);
+      if (!(s0 + t < surf + 1.0)) ++through;
+    }
+  return tried >= 8 && through >= tried * 0.3;
+}
+
 QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params) {
   const RayCaster cast(mesh.pos, mesh.idx);
   {
@@ -1184,23 +1204,7 @@ QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params) {
     const double h = std::clamp(std::min(thick, lipT) / 6, 0.03, 0.1);
     const auto rimAt = rimCurve(fr, pts);
     // Open already (an opening the model came with): rays through the outline meet nothing near the rim's curve.
-    bool open = false;
-    {
-      double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
-      for (const vec2& q : ring) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
-      const Flat in = flatOf(cs.Offset(-std::min(1.0, std::sqrt(cs.Area()) * 0.05), manifold::JoinType::Round).ToPolygons(), 0.1, 0.5);
-      int tried = 0, through = 0;
-      for (int a = 1; a < 20; ++a)
-        for (int b = 1; b < 20; ++b) {
-          const double x = lo[0] + (hi[0] - lo[0]) * a / 20, y = lo[1] + (hi[1] - lo[1]) * b / 20;
-          if (!(in(x, y) < 0)) continue;
-          ++tried;
-          const double surf = rimAt(x, y), s0 = surf - 5;
-          const double t = cast.first(fr.at(x, y, s0), fr.w);
-          if (!(s0 + t < surf + 1.0)) ++through;
-        }
-      open = tried >= 8 && through >= tried * 0.3;
-    }
+    const bool open = openAlready(cast, fr, ring, cs, rimAt);
     // The wall where the window is: the outline's own middle, or round it for an opening.
     double wall = 0;
     {
@@ -1292,6 +1296,116 @@ QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params) {
   r.value = {{"parts", parts}, {"warnings", warnings}, {"trimmed", trimmed}, {"fitted", trim}};
   r.buffers.push_back(bufferOf(allPos));
   r.buffers.push_back(bufferOf(allIdx));
+  return r;
+}
+
+// ------------------------------------------------------------ glazing buck
+// The body seen from above on the buck's grid (Anvil 2.0), on every core: for each
+// cell the highest point of the body straight below, or -inf where a ray meets
+// nothing. Across each opening the model came with (a window drawn round it), the
+// glass's own curve through its rim is laid in, as high as the glass is there, so
+// the buck follows the glass (the same curve the clear parts follow), not a film
+// stretched flat, and does not drop into an interior seen through the opening.
+QueryOut buckHeights(const Mesh& mesh, const nlohmann::json& params) {
+  const RayCaster cast(mesh.pos, mesh.idx);
+  const auto& g = params.at("grid");
+  const double x0 = g.at("x0").get<double>(), y0 = g.at("y0").get<double>(), cell = g.at("cell").get<double>(), top = g.at("top").get<double>();
+  const int nx = g.at("nx").get<int>(), ny = g.at("ny").get<int>();
+  // inside: the inside of the wall instead (the next surface down, within 4 mm; else
+  // the outside less the wall), so the buck follows the real wall, thick or thin.
+  const bool insideWall = params.value("inside", false);
+  const double wall = params.value("wall", 1.0);
+  std::vector<float> H(size_t(nx) * ny, -INFINITY);
+  std::atomic<int> measured{0};
+  tbb::parallel_for(0, nx, [&](int i) {
+    int m = 0;
+    for (int j = 0; j < ny; ++j) {
+      const double t = cast.first({x0 + i * cell, y0 + j * cell, top}, {0, 0, -1});
+      if (!std::isfinite(t)) continue;
+      double h = top - t;
+      if (insideWall) {
+        const double t2 = cast.first({x0 + i * cell, y0 + j * cell, h - 1e-3}, {0, 0, -1});
+        if (std::isfinite(t2) && t2 < 4) h -= t2 + 1e-3, ++m;
+        else h -= wall;
+      }
+      H[size_t(i) * ny + j] = float(h);
+    }
+    measured += m;
+  });
+  // The glass across the openings the model came with.
+  std::vector<float> G(H.size(), -INFINITY);
+  nlohmann::json spanned = nlohmann::json::array();
+  for (const auto& w : params.value("outlines", nlohmann::json::array())) {
+    if (w.value("state", std::string("open")) != "open") continue;
+    std::vector<V3> pts;
+    for (const auto& p : w["points"]) pts.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()});
+    if (pts.size() < 3) continue;
+    const V3 normal{w["normal"][0].get<double>(), w["normal"][1].get<double>(), w["normal"][2].get<double>()};
+    const WinFrame fr = frameOf(pts, normal);
+    SimplePolygon ring;
+    for (const V3& p : pts) ring.push_back(fr.flat(p));
+    const CrossSection cs(ccw({ring}));
+    if (!(cs.Area() > 0)) continue;
+    const auto rimAt = rimCurve(fr, pts);
+    if (!openAlready(cast, fr, ring, cs, rimAt)) continue;
+    const Flat in = flatOf(cs.ToPolygons(), 0.05, 0.5);
+    double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+    for (const vec2& q : ring) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
+    const double st = cell / 3;
+    int cells = 0;
+    for (double x = lo[0]; x <= hi[0]; x += st)
+      for (double y = lo[1]; y <= hi[1]; y += st) {
+        if (!(in(x, y) <= 0)) continue;
+        V3 p = fr.at(x, y, rimAt(x, y));
+        if (insideWall) p[2] -= wall;  // (the glass carried on as the inside of the wall)
+        const int i = int(std::lround((p[0] - x0) / cell)), j = int(std::lround((p[1] - y0) / cell));
+        if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+        float& c = G[size_t(i) * ny + j];
+        if (!(c > -INFINITY)) ++cells;
+        c = std::max(c, float(p[2]));
+      }
+    spanned.push_back({{"name", w.value("name", std::string("Window"))}, {"cells", cells}});
+  }
+  // Only where the ray from above falls through the opening, or meets something well
+  // inside (an interior seen through it): the opening's own lip, just under the glass,
+  // stays, so the buck (and the sheet formed on it) passes under the lip.
+  const double deep = params.value("deep", 3.0);
+  int raised = 0;
+  std::vector<uint8_t> glass(H.size(), 0);
+  for (size_t q = 0; q < H.size(); ++q)
+    if (G[q] > -INFINITY && (!(H[q] > -INFINITY) || H[q] < G[q] - deep)) H[q] = G[q], glass[q] = 1, ++raised;
+  QueryOut r;
+  r.value = {{"spanned", spanned}, {"raised", raised}, {"inside", insideWall}, {"measured", measured.load()}};
+  r.buffers.push_back(bufferOf(H));
+  // The faces on the inside of the wall: looking out from the face, most rays meet the
+  // body again (the cabin), where from the outside they leave into the open air.
+  if (insideWall) {
+    std::vector<uint8_t> inner(mesh.faceCount(), 0);
+    tbb::parallel_for(size_t(0), mesh.faceCount(), [&](size_t f) {
+      const float *A = &mesh.pos[size_t(mesh.idx[f * 3]) * 3], *B = &mesh.pos[size_t(mesh.idx[f * 3 + 1]) * 3], *C = &mesh.pos[size_t(mesh.idx[f * 3 + 2]) * 3];
+      const V3 e1{double(B[0]) - A[0], double(B[1]) - A[1], double(B[2]) - A[2]}, e2{double(C[0]) - A[0], double(C[1]) - A[1], double(C[2]) - A[2]};
+      V3 n{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+      const double L = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      if (!(L > 0)) return;
+      for (double& x : n) x /= L;
+      const V3 c{(A[0] + B[0] + C[0]) / 3.0 + n[0] * 1e-3, (A[1] + B[1] + C[1]) / 3.0 + n[1] * 1e-3, (A[2] + B[2] + C[2]) / 3.0 + n[2] * 1e-3};
+      // Three directions round the facing.
+      const V3 t = std::fabs(n[2]) < 0.9 ? V3{0, 0, 1} : V3{1, 0, 0};
+      V3 a{n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]};
+      const double La = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+      for (double& x : a) x /= La;
+      int hits = 0;
+      for (int k = 0; k < 3; ++k) {
+        const double ang = k * 2.0943951;
+        const V3 d{n[0] * 0.8 + 0.6 * a[0] * std::cos(ang), n[1] * 0.8 + 0.6 * a[1] * std::cos(ang), n[2] * 0.8 + 0.6 * a[2] * std::cos(ang)};
+        if (std::isfinite(cast.first(c, d))) ++hits;
+      }
+      if (std::isfinite(cast.first(c, n))) ++hits;
+      inner[f] = hits >= 3;
+    });
+    r.buffers.push_back(bufferOf(inner));
+    r.buffers.push_back(bufferOf(glass));
+  }
   return r;
 }
 

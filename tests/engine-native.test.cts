@@ -641,6 +641,25 @@ test('Clear parts: made from the cut, they never run into the body, for every gl
   }
 });
 
+test('Glazing buck heights: the inside of the wall, and the glass laid across an opening', { skip: !built && 'engine not built' }, async () => {
+  // A hollow box with 1 mm walls, 1.5 mm thick over x 10..20 of the roof, and an opening in the roof at x -10..0.
+  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
+  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
+  const thick = await client.solid(box([10, -14, 18.5], [20, 14, 19.5]).positions, box([10, -14, 18.5], [20, 14, 19.5]).triangles);
+  const hole = await client.solid(box([-10, -5, 18], [0, 5, 21]).positions, box([-10, -5, 18], [0, 5, 21]).triangles);
+  const m = await client.mesh(await client.subtract(await client.union([await client.subtract(outer, [inner]), thick]), [hole]));
+  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const rect = [[-10, -5, 20], [-5, -5, 20], [0, -5, 20], [0, 0, 20], [0, 5, 20], [-5, 5, 20], [-10, 5, 20], [-10, 0, 20]];
+  const grid = { x0: -32, y0: -17, cell: 0.5, nx: 129, ny: 69, top: 21 };
+  const r = await client.query('buckheights', body, { grid, outlines: [{ state: 'open', points: rect, normal: [0, 0, 1] }], inside: true, wall: 1 });
+  const H = new Float32Array(r.buffers[0]);
+  const at = (x: number, y: number) => H[Math.round((x - grid.x0) / grid.cell) * grid.ny + Math.round((y - grid.y0) / grid.cell)];
+  assert.ok(Math.abs(at(-20, 0) - 19) < 1e-3, 'the inside of a 1 mm roof: ' + at(-20, 0));
+  assert.ok(Math.abs(at(15, 0) - 18.5) < 1e-3, 'the inside where the roof is thicker: ' + at(15, 0));
+  assert.ok(Math.abs(at(-5, 0) - 19) < 0.05, 'the glass across the opening, carried on as the inside of the wall: ' + at(-5, 0));
+  assert.equal(new Uint8Array(r.buffers[2])[Math.round((-5 - grid.x0) / grid.cell) * grid.ny + Math.round((0 - grid.y0) / grid.cell)], 1);
+});
+
 test('LED lights cut exactly: a pocket and socket inside a hollow box, every kind one closed piece', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);

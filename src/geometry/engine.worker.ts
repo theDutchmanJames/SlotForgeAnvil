@@ -7,7 +7,7 @@ import { classifySkins, volume, wallThickness } from './shell.ts';
 import { rayCaster } from './rays.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
-import { makeBuck } from './buck.ts';
+import { buckGrid, makeBuck } from './buck.ts';
 import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
 import { traceWindows } from './trace.ts';
 import { cutter } from './windows.ts';
@@ -229,10 +229,10 @@ const methods = {
   // checks. opts.mode: 'cabin' (one insert for the windows with their glass
   // inside; glass on the outside gets a buck per window) or 'each' (a buck
   // per window; lights with glass inside get theirs under Clear parts).
-  buck({ opts }) {
+  async buck({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
-    const uncut = at < 0 ? current! : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
+    const uncut = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
     const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
     const posts = lastSteps.find((s) => s.type === 'posts' && s.enabled) as Step<PostsParams> | undefined;
     const gp = win?.params ?? {};
@@ -247,7 +247,24 @@ const methods = {
     if (opts.mode !== 'each' && (cabinWins.some((w) => !w.lens) || !all.some((w) => outside(w) && !w.lens))) {
       const outlines = windowOutlines(cabinWins).map((o) => ({ name: name(o), points: o.points, normal: o.normal }));
       // opts.plate is the window bucks' plate (makeWindowBucks): makeBuck does not read it.
-      cabin = makeBuck(uncut, { ...opts, outlines, posts: posts?.params.posts ?? [] } as BuckParams);
+      const bo = { ...opts, outlines, posts: posts?.params.posts ?? [] } as BuckParams;
+      // With the engine: the body seen from above on every core, and across each opening
+      // the model came with the glass's own curve through its rim (the curve the clear
+      // parts follow), not a film stretched flat.
+      // It also measures the inside of the wall, so the buck follows the real wall,
+      // thick or thin, not the outside less a set wall.
+      let made: Partial<BuckParams> = {};
+      const engine = nativeEngine();
+      if (engine) {
+        try {
+          const { params } = windowsForEngine({ ...gp, windows: cabinWins.filter((w) => windowState(w) === 'open') });
+          const r = await engine.query('buckheights', uncut, { grid: buckGrid(uncut, bo), outlines: (params as { outlines: object[] }).outlines, inside: true, wall: bo.wall });
+          made = { heights: new Float32Array(r.buffers[0]), heightsInside: true, innerFaces: new Uint8Array(r.buffers[1]), glassCells: new Uint8Array(r.buffers[2]) };
+        } catch {
+          made = {};
+        }
+      }
+      cabin = makeBuck(uncut, { ...bo, ...made });
     }
     const own = windowOutlines(all.filter(each), 0.25).map((o) => ({ name: name(o), points: o.points, normal: o.normal, glass: glassFor(o.window, gp) }));
     const windows = own.length ? makeWindowBucks(uncut, own, opts) : null;

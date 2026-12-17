@@ -56,11 +56,30 @@ export interface BuckParams extends Partial<BuckOptions> {
   cell?: number;
   cabin?: { from?: number; to?: number };
   reduce?: boolean;
+  /** The body seen from above on buckGrid's grid, made beforehand (by the engine, with the glass across the openings the model came with). */
+  heights?: Float32Array;
+  /** heights are the inside of the wall, measured: the buck then sits sheet + allowance under it (not wall + sheet + allowance under the outside). */
+  heightsInside?: boolean;
+  /** With heightsInside: 1 for each face on the inside of the wall (the engine's), the faces the sheet lies against. */
+  innerFaces?: Uint8Array;
+  /** 1 for each cell of buckGrid where the glass was laid across an opening (the sheet spans there). */
+  glassCells?: Uint8Array;
+}
+
+/** The grid the buck looks down on the body with: the same for the engine and makeBuck. */
+export function buckGrid(mesh: Mesh, opts: { cell?: number }) {
+  const b = bounds(mesh.positions);
+  const cell = opts.cell ?? Math.min(0.3, Math.max(0.08, b.size[0] / 450));
+  const nx = Math.ceil(b.size[0] / cell) + 5,
+    ny = Math.ceil(b.size[1] / cell) + 5;
+  return { cell, nx, ny, x0: b.min[0] - 2 * cell, y0: b.min[1] - 2 * cell, top: b.max[2] + 1 };
 }
 /** What makeBuck says about the buck. */
 export interface BuckInfo {
   cell: number;
   offset: number;
+  /** true when the buck was made from the measured inside of the wall (the engine): it sits sheet + allowance inside it. */
+  inside?: boolean;
   size: Vec3;
   triangles: number;
   guides: number;
@@ -110,42 +129,41 @@ export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
   if (!(o.wall > 0)) throw Error('Enter the wall thickness of the body.');
   if (!Number.isFinite(o.trim?.front) || !Number.isFinite(o.trim?.rear)) throw Error('Set the trim line.');
   const b = bounds(mesh.positions);
-  const cell = o.cell ?? Math.min(0.3, Math.max(0.08, b.size[0] / 450));
+  const { cell, nx, ny, x0, y0, top } = buckGrid(mesh, o);
   const r = o.wall + o.sheet + o.allowance;
   const trimAt = (x: number) => o.trim.front + ((o.trim.rear - o.trim.front) * (x - b.min[0])) / (b.size[0] || 1);
   const lowTrim = Math.min(o.trim.front, o.trim.rear);
 
   // ---- the body seen from above
-  const nx = Math.ceil(b.size[0] / cell) + 5,
-    ny = Math.ceil(b.size[1] / cell) + 5;
-  const x0 = b.min[0] - 2 * cell,
-    y0 = b.min[1] - 2 * cell;
   const X = (i: number) => x0 + i * cell,
     Y = (j: number) => y0 + j * cell;
   const cast: RayCast = rayCaster(mesh.positions, mesh.indices);
-  const top = b.max[2] + 1;
-  const H = new Float32Array(nx * ny).fill(-Infinity);
+  const made = o.heights?.length === nx * ny ? o.heights : null;
+  const H = made ? Float32Array.from(made) : new Float32Array(nx * ny).fill(-Infinity);
+  // How far under H the buck's surface goes: under the measured inside of the wall only
+  // the sheet and the allowance; under the outside the wall as well.
+  const rIn = made && o.heightsInside ? o.sheet + o.allowance : r;
   const shoot = (i: number, j: number) => {
     const d = cast([X(i), Y(j), top], [0, 0, -1]);
     return d === Infinity ? -Infinity : top - d;
   };
   // A coarse look first, then every cell only where the roof is high enough to matter.
-  const step = 4;
+  const step = made ? 1 : 4;
   let lo = [nx, ny], hi = [-1, -1];
   for (let i = 0; i < nx; i += step)
     for (let j = 0; j < ny; j += step) {
-      const h = shoot(i, j);
+      const h = made ? H[i * ny + j] : shoot(i, j);
       H[i * ny + j] = h;
-      if (h >= lowTrim - r - 1) {
+      if (h >= lowTrim - rIn - 1) {
         lo = [Math.min(lo[0], i), Math.min(lo[1], j)];
         hi = [Math.max(hi[0], i), Math.max(hi[1], j)];
       }
     }
   if (hi[0] < 0) throw Error('The trim line is above the roof: lower it.');
-  const pad = step + Math.ceil(r / cell) + 1;
+  const pad = step + Math.ceil(rIn / cell) + 1;
   const I0 = Math.max(0, lo[0] - pad), I1 = Math.min(nx - 1, hi[0] + pad);
   const J0 = Math.max(0, lo[1] - pad), J1 = Math.min(ny - 1, hi[1] + pad);
-  for (let i = I0; i <= I1; i++) for (let j = J0; j <= J1; j++) if (i % step || j % step) H[i * ny + j] = shoot(i, j);
+  if (!made) for (let i = I0; i <= I1; i++) for (let j = J0; j <= J1; j++) if (i % step || j % step) H[i * ny + j] = shoot(i, j);
   // Openings the body has, seen from above (window openings the model came
   // with, a vent): the rays fall through. Where such a hole is closed in by
   // the body all round it gets a smooth skin across, as glass would be, so
@@ -272,12 +290,12 @@ export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
   // sheet over the step is a sheet's thickness wider: the area is grown by
   // the one and shrunk by the other, so the formed window fits the outline.
   // Groove: along the outline the surface moves in further, most on it.
-  const Rs = new Float32Array(nx * ny).fill(r);
+  const Rs = new Float32Array(nx * ny).fill(rIn);
   const marks = o.marks === 'raised' || o.marks === 'groove' ? o.marks : 'line';
   if (marks !== 'line') {
-    if (marks === 'raised' && !(o.raise > 0 && o.raise < r)) throw Error(`Raise the windows by more than 0 and less than ${r.toFixed(2)} mm (wall + sheet + allowance).`);
+    if (marks === 'raised' && !(o.raise > 0 && o.raise < rIn)) throw Error(`Raise the windows by more than 0 and less than ${rIn.toFixed(2)} mm (wall + sheet + allowance).`);
     if (marks === 'groove' && !(o.grooveWidth > 0 && o.grooveDepth > 0)) throw Error('Enter the groove width and depth.');
-    const grow = marks === 'raised' ? Math.sqrt(r * r - (r - o.raise) ** 2) - o.sheet - o.allowance : 0;
+    const grow = marks === 'raised' ? Math.sqrt(rIn * rIn - (rIn - o.raise) ** 2) - o.sheet - o.allowance : 0;
     for (const w of o.outlines ?? []) {
       if (!(w.points?.length >= 3)) continue;
       const c = cutter(w.points, w.normal, 1);
@@ -306,17 +324,17 @@ export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
           if (k < -reachOut - 1) continue;
           if (marks === 'raised') {
             const sd = k > 0 ? (k >= c.inside2d.cell ? k : exact(u, v)) : -exact(u, v);
-            if (sd > -grow) Rs[q] = Math.min(Rs[q], r - o.raise);
+            if (sd > -grow) Rs[q] = Math.min(Rs[q], rIn - o.raise);
           } else {
             const e = Math.abs(k) < (c.inside2d.cell ?? 0.3) ? exact(u, v) : Infinity;
-            if (e < o.grooveWidth / 2) Rs[q] = Math.max(Rs[q], r + o.grooveDepth * (1 - (2 * e) / o.grooveWidth));
+            if (e < o.grooveWidth / 2) Rs[q] = Math.max(Rs[q], rIn + o.grooveDepth * (1 - (2 * e) / o.grooveWidth));
           }
         }
     }
   }
 
   // ---- move inward by r: the deepest the ball can sit under the surface
-  let rMax = r;
+  let rMax = rIn;
   for (let q = 0; q < nx * ny; q++) if (Rs[q] > rMax) rMax = Rs[q];
   const R = Math.ceil(rMax / cell);
   const disk: [number, number, number][] = [];
@@ -329,12 +347,12 @@ export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
   const B = new Float32Array(nx * ny).fill(-Infinity);
   for (let i = I0; i <= I1; i++)
     for (let j = J0; j <= J1; j++) {
-      if (H[i * ny + j] < lowTrim - r) continue;
+      if (H[i * ny + j] < lowTrim - rIn) continue;
       let m = Infinity;
       for (const [di, dj, d2] of disk) {
         const a = i + di, c = j + dj;
         if (a < 0 || c < 0 || a >= nx || c >= ny) {
-          if (d2 <= r * r) {
+          if (d2 <= rIn * rIn) {
             m = -Infinity;
             break;
           }
@@ -538,8 +556,17 @@ export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
     const a = T[f * 3] * 3, b2 = T[f * 3 + 1] * 3, c = T[f * 3 + 2] * 3;
     const n = norm(cross([P[b2] - P[a], P[b2 + 1] - P[a + 1], P[b2 + 2] - P[a + 2]], [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]));
     const ce = [0, 1, 2].map((k2) => (P[a + k2] + P[b2 + k2] + P[c + k2]) / 3);
-    const q = [ce[0] - n[0] * r, ce[1] - n[1] * r, ce[2] - n[2] * r];
+    // Measured inside the wall: the sheet lies rIn off the inside faces (their facing
+    // points into the cabin); otherwise r under the outside.
+    const inner = rIn !== r && o.innerFaces?.length === faces;
+    if (inner && !o.innerFaces![f]) continue;
+    const q = inner ? [ce[0] + n[0] * rIn, ce[1] + n[1] * rIn, ce[2] + n[2] * rIn] : [ce[0] - n[0] * r, ce[1] - n[1] * r, ce[2] - n[2] * r];
     if (q[2] < trimAt(q[0]) + 0.2 || Gat(q[0], q[1]) < 0) continue;
+    // (Under the glass laid across an opening the sheet spans over what is seen through it.)
+    if (o.glassCells?.length === nx * ny) {
+      const gi = Math.round((q[0] - x0) / cell), gj = Math.round((q[1] - y0) / cell);
+      if (gi >= 0 && gj >= 0 && gi < nx && gj < ny && o.glassCells[gi * ny + gj]) continue;
+    }
     // The lowest the buck is right round this spot: on a steep side some of
     // it is outside, so only a real overhang (or draft) counts.
     let d = Infinity;
@@ -569,6 +596,7 @@ export function makeBuck(mesh: Mesh, opts: BuckParams): BuckResult {
     info: {
       cell,
       offset: r,
+      inside: rIn !== r,
       size: ob.size,
       triangles: out.indices.length / 3,
       guides: pieces.length - 1,

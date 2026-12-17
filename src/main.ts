@@ -5085,7 +5085,7 @@ function panelBuck() {
             `${markName}${s.span !== false ? ' · openings spanned' : ''}`,
             `${cabinFields}
       <label class="chk"><input type="checkbox" data-act="buck-span" ${s.span !== false ? 'checked' : ''}>Span the model's openings</label>
-      <div class="hint" style="margin-top:-4px">Window openings the model came with get a smooth skin across on the buck. Turn it off for an open car, so its cockpit gets no roof.</div>`,
+      <div class="hint" style="margin-top:-4px">Window openings the model came with get a skin across on the buck: with a window drawn round the opening it follows the glass's own curve, as the clear parts do. Turn it off for an open car, so its cockpit gets no roof.</div>`,
           )
     }
     ${
@@ -5140,7 +5140,7 @@ function panelBuck() {
     ${
       r?.info
         ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)} · ${r.info.triangles.toLocaleString()} triangles · ${r.info.guides} guide line${r.info.guides === 1 ? '' : 's'}<br>
-            <span class="muted">Surface ${fmtLen(r.info.offset, u)} inside the body (wall + sheet + allowance).</span></div>
+            <span class="muted">${r.info.inside ? `Surface sheet + allowance inside the wall, measured where it is (thick or thin): about ${fmtLen(r.info.offset, u)} inside the outside.` : `Surface ${fmtLen(r.info.offset, u)} inside the body (wall + sheet + allowance).`}</span></div>
           ${r.info.changedCount ? `<div class="note warn">The sheet could not come off as the body is shaped in ${r.info.changed.length} place${r.info.changed.length === 1 ? '' : 's'} (red on the car): the buck is filled there, by up to ${fmtLen(r.info.changedMost, u)}. Expect a small gap between the insert and the wall there; usually the shoulder below the windows or a lip round the glass.</div>` : '<div class="note">The sheet comes off everywhere without changing the shape.</div>'}
           ${r.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}`
         : ''
