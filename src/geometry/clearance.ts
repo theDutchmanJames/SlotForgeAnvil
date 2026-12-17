@@ -1,7 +1,8 @@
 // Does the body clear the chassis? Every corner of the body is checked
 // against the tyres, the room the guide swings in, and the chassis itself
 // (its STL when there is one, else the deck from its numbers). A corner
-// closer than the gap to keep counts as a hit. Car frame: front at low X,
+// closer than the gap to keep counts as a hit; so do points across each
+// triangle near them (a tyre poking through a large triangle). Car frame: front at low X,
 // Y across (+Y right), Z up.
 import { BufferAttribute, BufferGeometry, Triangle, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
@@ -171,6 +172,9 @@ export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, 
       mark(v, id, k.top + gap - z);
     }
   }
+  // A point's deepest hit on the chassis file (its part, how deep), for the triangle pass below.
+  let chassisAt: ((x: number, y: number, z: number) => [number, number] | null) | null = null;
+  let chassisBox: { lo: number[]; hi: number[] } | null = null;
   if (mesh) {
     // The chassis's own file: closer than the gap, or inside it.
     const geo = new BufferGeometry();
@@ -186,6 +190,20 @@ export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, 
     const p = new Vector3(), n = new Vector3(), tri = new Triangle();
     const pa = new Vector3(), pb = new Vector3(), pc = new Vector3();
     const cp = geo.index!.array, pos = geo.attributes.position;
+    chassisBox = box;
+    chassisAt = (x, y, z) => {
+      if (x < box.lo[0] - gap || x > box.hi[0] + gap || y < box.lo[1] - gap || y > box.hi[1] + gap || z < box.lo[2] - gap || z > box.hi[2] + gap) return null;
+      const res = bvh.closestPointToPoint(p.set(x, y, z));
+      if (!res) return null;
+      const f = res.faceIndex;
+      pa.fromBufferAttribute(pos, cp[f * 3]);
+      pb.fromBufferAttribute(pos, cp[f * 3 + 1]);
+      pc.fromBufferAttribute(pos, cp[f * 3 + 2]);
+      tri.set(pa, pb, pc).getNormal(n);
+      const inside = n.dot(p.clone().sub(res.point)) < 0;
+      if (!inside && res.distance >= gap) return null;
+      return [id, inside ? gap + res.distance : gap - res.distance];
+    };
     for (let v = 0; v < V; v++) {
       const x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2];
       if (x < box.lo[0] - gap || x > box.hi[0] + gap || y < box.lo[1] - gap || y > box.hi[1] + gap || z < box.lo[2] - gap || z > box.hi[2] + gap) continue;
@@ -201,6 +219,70 @@ export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, 
       const d = res.distance;
       if (!inside && d >= gap) continue;
       mark(v, id, inside ? gap + d : gap - d);
+    }
+  }
+
+  // Points across each triangle near the chassis, closer together than half
+  // the gap: a tyre or the chassis poking through the middle of a large
+  // triangle hits too, and the triangle's corners count as the hit.
+  {
+    const tyreIds = zones.tyres.map((t) => parts.findIndex((q) => q.key === t.key));
+    const guideId = parts.findIndex((q) => q.key === 'guide'), deckId = parts.findIndex((q) => q.key === 'deck');
+    const pointHit = (x: number, y: number, z: number): [number, number] | null => {
+      let best: [number, number] | null = null;
+      const take = (id: number, d: number) => {
+        if (d >= EDGE && (!best || d > best[1])) best = [id, d];
+      };
+      zones.tyres.forEach((t, i) => {
+        const dy = Math.abs(y - t.y);
+        if (dy >= t.half + gap) return;
+        const rho = Math.hypot(x - t.x, z - t.z);
+        if (rho < t.r + gap) take(tyreIds[i], Math.min(t.r + gap - rho, t.half + gap - dy));
+      });
+      const g = zones.guide;
+      if (z < g.top + gap) {
+        const d = Math.hypot(x - g.x, y - g.y);
+        if (d < g.r + gap) take(guideId, Math.min(g.r + gap - d, g.top + gap - z));
+      }
+      const k = zones.deck;
+      if (k && x > k.x0 && x < k.x1 && Math.abs(y) < k.half && z < k.top + gap) take(deckId, k.top + gap - z);
+      if (chassisAt) {
+        const c = chassisAt(x, y, z);
+        if (c) take(c[0], c[1]);
+      }
+      return best;
+    };
+    // Where anything is to be found: boxes round the tyres, the guide, the deck and the chassis file.
+    const boxes: number[][] = zones.tyres.map((t) => [t.x - t.r - gap, t.y - t.half - gap, t.z - t.r - gap, t.x + t.r + gap, t.y + t.half + gap, t.z + t.r + gap]);
+    const g = zones.guide;
+    boxes.push([g.x - g.r - gap, g.y - g.r - gap, -Infinity, g.x + g.r + gap, g.y + g.r + gap, g.top + gap]);
+    if (zones.deck) boxes.push([zones.deck.x0, -zones.deck.half, -Infinity, zones.deck.x1, zones.deck.half, zones.deck.top + gap]);
+    if (chassisBox) boxes.push([chassisBox.lo[0] - gap, chassisBox.lo[1] - gap, chassisBox.lo[2] - gap, chassisBox.hi[0] + gap, chassisBox.hi[1] + gap, chassisBox.hi[2] + gap]);
+    const step = Math.max(gap / 2, 0.25);
+    for (let f = 0; f < T.length / 3; f++) {
+      const a = T[f * 3], b = T[f * 3 + 1], c = T[f * 3 + 2];
+      const lo = [0, 1, 2].map((k) => Math.min(P[a * 3 + k], P[b * 3 + k], P[c * 3 + k])), hi = [0, 1, 2].map((k) => Math.max(P[a * 3 + k], P[b * 3 + k], P[c * 3 + k]));
+      if (!boxes.some((q) => lo[0] <= q[3] && hi[0] >= q[0] && lo[1] <= q[4] && hi[1] >= q[1] && lo[2] <= q[5] && hi[2] >= q[2])) continue;
+      const edge = Math.max(
+        Math.hypot(P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]),
+        Math.hypot(P[c * 3] - P[b * 3], P[c * 3 + 1] - P[b * 3 + 1], P[c * 3 + 2] - P[b * 3 + 2]),
+        Math.hypot(P[a * 3] - P[c * 3], P[a * 3 + 1] - P[c * 3 + 1], P[a * 3 + 2] - P[c * 3 + 2]),
+      );
+      if (edge <= step) continue; // its corners are close enough together
+      const n = Math.min(200, Math.ceil(edge / step));
+      let worst: [number, number] | null = null;
+      for (let i = 0; i <= n; i++)
+        for (let j = 0; i + j <= n; j++) {
+          if ((i === 0 && j === 0) || i === n || j === n) continue; // the corners themselves are checked above
+          const u = i / n, w = j / n;
+          const x = P[a * 3] + u * (P[b * 3] - P[a * 3]) + w * (P[c * 3] - P[a * 3]);
+          const y = P[a * 3 + 1] + u * (P[b * 3 + 1] - P[a * 3 + 1]) + w * (P[c * 3 + 1] - P[a * 3 + 1]);
+          const z = P[a * 3 + 2] + u * (P[b * 3 + 2] - P[a * 3 + 2]) + w * (P[c * 3 + 2] - P[a * 3 + 2]);
+          if (skip && skip(x, y, z)) continue;
+          const h = pointHit(x, y, z);
+          if (h && (!worst || h[1] > worst[1])) worst = h;
+        }
+      if (worst) for (const v of [a, b, c]) if (!left(v)) mark(v, worst[0], worst[1]);
     }
   }
 

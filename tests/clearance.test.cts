@@ -41,6 +41,17 @@ test('clearance: tyres inside the body and the guide under the nose are found', 
   assert.ok(r.faces.some(Boolean));
 });
 
+test('clearance: a tyre poking through the middle of a large triangle is found', () => {
+  // The same block made of a few large triangles: its corners are far from the tyres.
+  const b = box(100, 40, 20, 1);
+  for (let i = 0; i < b.positions.length; i += 3) (b.positions[i + 1] -= 20), (b.positions[i + 2] += 1);
+  // The tyres stand 2 mm into each side, in the middle of the side's triangles.
+  const r = checkClearance(b, chassis({ front: { diameter: 16, width: 8, inOut: 22 } }), 0, { gap: 0.2 });
+  const keys = r.parts.map((p) => p.key).sort();
+  assert.deepEqual(keys, ['front-left', 'front-right']);
+  assert.ok(Math.abs(r.parts[0].depth - 2.2) < 0.3, 'depth ' + r.parts[0].depth);
+});
+
 test('clearance: a chassis STL inside the body is found; corners near posts are left out', () => {
   // A 20 × 10 × 6 "motor" poking 2 mm up into the bottom of the body at x = 60.
   const motor = box(20, 10, 6, 2);
