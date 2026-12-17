@@ -406,15 +406,6 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     static std::once_flag once;
     std::call_once(once, [] { openvdb::initialize(); });
   }
-  // The outer skin (the rest of the body, its inside, is never measured from).
-  std::vector<uint32_t> outerIdx;
-  {
-    const std::vector<int8_t> kind = classifySkins(mesh.pos, mesh.idx, cast);
-    for (size_t f = 0; f < kind.size(); ++f)
-      if (kind[f] == 1) outerIdx.insert(outerIdx.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
-    if (outerIdx.empty()) outerIdx = mesh.idx;
-  }
-  const Skin skin(mesh.pos, outerIdx);
   nlohmann::json warnings = nlohmann::json::array();
   int cut = 0, already = 0, rebates = 0, recessed = 0, outside = 0, widened = 0;
   std::vector<Manifold> adds, subs;
@@ -443,17 +434,36 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     // A cutter: points whose nearest outer-skin point lies inside `area` (seen in
     // the window's plane), from `above` over the skin to `below` under it.
     const double h = std::clamp(std::min({seatDepth, rebate ? minWall : reach, state == "recess" ? recess : reach}) / 6, 0.03, 0.1);
-    // The window's own stretch of outer skin: corners near the surface its outline
-    // lies on that face outwards. (An interior part seen through an opening also
-    // counts as outside, and a lip that curls into an opening faces inwards: neither
-    // belongs to the window.)
-    std::vector<uint8_t> near(skin.pos.size() / 3, 0);
-    for (uint32_t v : skin.corners) {
-      const V3 p{skin.pos[size_t(v) * 3], skin.pos[size_t(v) * 3 + 1], skin.pos[size_t(v) * 3 + 2]};
-      const vec2 q = fr.flat(p);
-      const V3& n = skin.normal[v];
-      near[v] = std::fabs(fr.depth(p) - sf(q.x, q.y)) < 2.5;
+    // The window's own skin: the triangles met first looking in along the window,
+    // over its outline and round it, near the surface the outline lies on. (Seen
+    // from all round, an inner wall seen through an opening counts as outside too;
+    // here it never does, and neither does an interior part.)
+    std::vector<uint32_t> winIdx;
+    {
+      std::vector<uint8_t> took(mesh.idx.size() / 3, 0);
+      double lo2[2] = {INFINITY, INFINITY}, hi2[2] = {-INFINITY, -INFINITY}, sLow = INFINITY;
+      for (const vec2& q : ring) lo2[0] = std::min(lo2[0], q.x), lo2[1] = std::min(lo2[1], q.y), hi2[0] = std::max(hi2[0], q.x), hi2[1] = std::max(hi2[1], q.y);
+      for (double v2 : sf.s) sLow = std::min(sLow, v2);
+      const double pad = overlap + 3, step = std::max(h, 0.05);
+      const int ni = (int)std::ceil((hi2[0] - lo2[0] + 2 * pad) / step), nj = (int)std::ceil((hi2[1] - lo2[1] + 2 * pad) / step);
+      std::vector<int32_t> hitFace(size_t(ni) * nj, -1);
+      tbb::parallel_for(0, nj, [&](int j) {
+        for (int i = 0; i < ni; ++i) {
+          const double x = lo2[0] - pad + i * step, y = lo2[1] - pad + j * step, s0 = sLow - 20 - reach;
+          const RayCaster::Hit hit = cast.firstHit(fr.at(x, y, s0), fr.w);
+          if (hit.face >= 0 && std::fabs(s0 + hit.t - sf(x, y)) < 2.5) hitFace[size_t(j) * ni + i] = hit.face;
+        }
+      });
+      for (int32_t fc : hitFace)
+        if (fc >= 0 && !took[fc]) took[fc] = 1, winIdx.insert(winIdx.end(), {mesh.idx[size_t(fc) * 3], mesh.idx[size_t(fc) * 3 + 1], mesh.idx[size_t(fc) * 3 + 2]});
     }
+    if (winIdx.empty()) {
+      warnings.push_back(name + ": the outline is not on the body");
+      continue;
+    }
+    const Skin skin(mesh.pos, winIdx);
+    std::vector<uint8_t> near(skin.pos.size() / 3, 0);
+    for (uint32_t v : skin.corners) near[v] = 1;
     // A cutter: points whose nearest outer-skin point lies in the patch (patch(v) < 0,
     // looked up between a triangle's corners; exact: also inside an outline seen in
     // the window's plane), from `above` over the skin to `below` under it.
