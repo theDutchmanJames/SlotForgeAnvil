@@ -29,5 +29,7 @@ QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: the body seen from above on the buck grid, the glass laid across the openings the model came with (windowcut.cpp). */
 QueryOut buckHeights(const Mesh& mesh, const nlohmann::json& params);
+/** Shell's wall, native (shellwall.cpp): keep, side, wall, h, layer, thin, blocks. */
+QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params);
 
 }  // namespace anvil
