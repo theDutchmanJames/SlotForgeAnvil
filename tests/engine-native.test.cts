@@ -660,6 +660,26 @@ test('Glazing buck heights: the inside of the wall, and the glass laid across an
   assert.equal(new Uint8Array(r.buffers[2])[Math.round((-5 - grid.x0) / grid.cell) * grid.ny + Math.round((0 - grid.y0) / grid.cell)], 1);
 });
 
+test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); other Hollows fall back', { skip: !built && 'engine not built' }, async () => {
+  const solid = await client.mesh(await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles));
+  const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };
+  const r = await client.step('hollow', { method: 'shell', wall: 1, chassis: null }, [], body);
+  const info = r.info as { method: string; native: boolean; outer: number; loose: unknown[] };
+  assert.equal(info.method, 'shell');
+  assert.ok(info.native);
+  assert.equal(info.outer, body.indices.length / 3 - 2, 'the top and the four sides are the outside, not the bottom');
+  let v = 0;
+  const P = r.positions, T = r.indices;
+  for (let k = 0; k < T.length; k += 3) {
+    const a = T[k] * 3, b = T[k + 1] * 3, c = T[k + 2] * 3;
+    v += (P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c])) / 6;
+  }
+  const want = 60 * 30 * 20 - 58 * 28 * 19;
+  assert.ok(Math.abs(v - want) < want * 0.1, `1 mm walls: ${v} against ${want}`);
+  const other = await client.step('hollow', { method: 'stepped', wall: 1 }, [], body);
+  assert.equal((other.info as { fallback?: boolean }).fallback, true);
+});
+
 test('LED lights cut exactly: a pocket and socket inside a hollow box, every kind one closed piece', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
