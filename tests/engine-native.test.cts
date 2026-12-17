@@ -353,18 +353,28 @@ test('Reduce: the limit holds both ways, sharp edges stay, the count is kept', {
   await assert.rejects(client.step('reduce', { target: 0 }, [], holed), /how many triangles to keep/);
 });
 
-test('Smooth scan in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
-  // A grainy ball with openings: grain to take out, rims to straighten.
-  const holed = runStep(call('delete', ball(50, 80), { faces: [200, 60, 3000, 150], patch: 'open' }));
-  let seed = 7;
-  const grain = Float32Array.from(holed.positions, (x) => x + (((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5) * 0.04);
-  const grainy = { positions: grain, indices: holed.indices };
-  for (const params of [{}, { strength: 8, tolerance: 0.2 }, { edges: false }, { protect: true }]) {
-    const a = runStep(call('scansmooth', grainy, params)) as { positions: Float32Array; indices: Uint32Array; info: Record<string, number> };
-    const b = await client.step('scansmooth', params, [], grainy);
-    assertSameMesh(a, b);
-    assert.deepEqual(b.info, a.info);
+test('Smooth scan: grain out, closer to the true surface, within its limits', { skip: !built && 'engine not built' }, async () => {
+  // A plain ball (radius 10) with grain: the true surface is known.
+  const b = ball(80, 160);
+  const plain = Float32Array.from(b.positions, (x, i) => x);
+  for (let v = 0; v < plain.length / 3; v++) {
+    const l = Math.hypot(plain[v * 3], plain[v * 3 + 1], plain[v * 3 + 2]);
+    for (let k = 0; k < 3; k++) plain[v * 3 + k] *= 10 / l;
   }
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 2;
+  const grainy = { positions: Float32Array.from(plain, (x) => x * (1 + rnd() * 0.004)), indices: b.indices };
+  const off = (m: { positions: Float32Array }) => {
+    let s2 = 0;
+    for (let v = 0; v < m.positions.length / 3; v++) s2 += Math.abs(Math.hypot(m.positions[v * 3], m.positions[v * 3 + 1], m.positions[v * 3 + 2]) - 10);
+    return s2 / (m.positions.length / 3);
+  };
+  const r = await client.step('scansmooth', { tolerance: 0.1 }, [], grainy);
+  const anvil1 = runStep(call('scansmooth', grainy, { tolerance: 0.1 }));
+  assert.ok(off(r) < off(grainy) / 2, `grain out: ${off(r)} against ${off(grainy)}`);
+  assert.ok(off(r) < off(anvil1), `better than Anvil 1: ${off(r)} against ${off(anvil1)}`);
+  assert.ok((r.info as { most: number }).most <= 0.1 + 1e-9, 'never further than the limit');
+  assert.equal(r.indices.length, grainy.indices.length, 'the triangles stay as they are');
   await assert.rejects(client.step('scansmooth', { strength: 11 }, [], grainy), /strength from 1 to 10/);
 });
 

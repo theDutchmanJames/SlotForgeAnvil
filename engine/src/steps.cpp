@@ -179,7 +179,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"fill", applyFill},
       {"repair", applyLightFix},
       {"reduce", applyReduceNew},
-      {"scansmooth", applyScanSmooth},
+      {"scansmooth", applyScanSmoothNew},
       {"symmetrize", applySymmetrize},
       {"rebuild", applyRebuild},
   };
