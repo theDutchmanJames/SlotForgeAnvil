@@ -108,14 +108,14 @@ export default [
     id: 'symmetry',
     tool: 'symmetry',
     title: 'Symmetrize',
-    note: 'Keeps one side of the car and mirrors it over the other, so both sides match exactly.',
+    note: 'Makes both sides of the car match exactly: one side mirrored over the other, or the average of both.',
     words: 'mirror symmetry symmetric lopsided even both sides damaged',
     related: ['orient', 'fix', 'rebuild'],
-    body: `<p>Handy when one side is damaged or a little lopsided. Anvil compares the two sides and says how much they differ.</p>
+    body: `<p>Handy when one side is damaged or a little lopsided. Anvil compares the two sides, finds the model's own mirror plane (also when the model is turned or tilted a fraction of a degree, as scans often are) and says how much the sides differ.</p>
 <ul class="help-list">
-  <li><b>Keep</b> <b>Left side</b> or <b>Right side</b>, as seen from the driver's seat. The side that goes shows in red.</li>
-  <li><b>Centre line</b> where the mirror sits, across the car.</li>
-  <li><b>Use the model's middle as the line</b> shows when the model's middle is off the centre line. It moves the line there.</li>
+  <li><b>Keep</b> <b>Left side</b> or <b>Right side</b>, as seen from the driver's seat, or <b>Average of both</b>: each side meets the other halfway, so neither side's flaws win. The side that goes shows in red.</li>
+  <li><b>Mirror plane</b> the <b>Centre line</b> across the car, and how far the plane is <b>Turned</b> and <b>Tilted</b>.</li>
+  <li><b>Use the model's own mirror plane</b> shows when the model's middle is off the centre line, or turned or tilted. It sets the plane there.</li>
   <li><b>Symmetrize</b> adds the step to the Steps list. You can change the side or the line later, or switch it off.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> faults on the kept side are copied to the other side too, so run <b>Light fix</b> or <b>Rebuild</b> first. Stand the car straight under <b>Scale › Orient</b> before you mirror it.</p>`,

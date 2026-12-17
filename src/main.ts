@@ -477,7 +477,7 @@ type PaintUi = { dir: string; wall: number | null; radius: number | null };
 type ReduceUi = { keep: number; tolerance: number | null; count?: number | null; sharp?: boolean; angle?: number };
 type ScanUi = { strength: number; tolerance: number; rim: number; edges: boolean };
 type SolidUi = { flat: boolean; bottom: number };
-type SymUi = { keep: SymmetrySide; at: number };
+type SymUi = { keep: SymmetrySide; at: number; turn: number; tilt: number };
 /** Rebuild's settings in the panel (Anvil 2.0: engine/src/rebuild.cpp reads all of them). */
 type RebuildUi = { detail: string; cell: number | null; gap: number; thin: number | null; snap: boolean; triangles: string; smooth: number; drop: number | null };
 type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean; lock?: 'free' | 'up' | 'across' };
@@ -2337,11 +2337,13 @@ function panelRebuild(editing?: Step<RebuildParams>) {
 }
 
 function symOptions(editing?: Step<SymmetrizeParams>) {
-  ui.sym ??= { keep: 'left', at: 0 };
+  ui.sym ??= { keep: 'left', at: 0, turn: 0, tilt: 0 };
   if (editing && ui.symFor !== editing.id) {
     ui.symFor = editing.id;
-    ui.sym = { keep: editing.params.keep, at: editing.params.at! };
+    ui.sym = { keep: editing.params.keep, at: editing.params.at!, turn: editing.params.turn ?? 0, tilt: editing.params.tilt ?? 0 };
   }
+  ui.sym.turn ??= 0;
+  ui.sym.tilt ??= 0;
   return ui.sym;
 }
 
@@ -2356,16 +2358,19 @@ function panelSymmetry(editing?: Step<SymmetrizeParams>) {
   if (!editing) {
     if (!r) report = '<div class="note">Comparing the two sides…</div>';
     else {
-      const off = Math.abs(r.best) > 0.02;
+      const off = Math.abs(r.best) > 0.02 || Math.abs(r.turn ?? 0) > 0.05 || Math.abs(r.tilt ?? 0) > 0.05;
+      const angled = Math.abs(r.turn ?? 0) > 0.05 || Math.abs(r.tilt ?? 0) > 0.05;
       report = `<div class="note">${r.atZero.most < 0.1 ? '<b>The two sides already match.</b>' : `The two sides differ by up to <b>${fmtLen(r.atZero.most, u, 2)}</b>, ${fmtLen(r.atZero.typical, u, 2)} in most places.`}
-        ${off ? `<br>The model's middle is ${side(r.best)}${r.atBest.most < r.atZero.most * 0.8 ? `: about that line they differ by up to ${fmtLen(r.atBest.most, u, 2)}` : ''}.` : ''}</div>
-        ${off && Math.abs(o.at - r.best) > 0.005 ? `<button class="btn sm ghost" data-act="sym-best">Use the model's middle as the line</button>` : ''}`;
+        ${off ? `<br>The model's middle is ${side(r.best)}${angled ? `, turned ${round(r.turn ?? 0, 2)}° and tilted ${round(r.tilt ?? 0, 2)}°` : ''}${r.atBest.most < r.atZero.most * 0.8 ? `: about that plane they differ by up to ${fmtLen(r.atBest.most, u, 2)}` : ''}.` : ''}</div>
+        ${off && (Math.abs(o.at - r.best) > 0.005 || Math.abs(o.turn - (r.turn ?? 0)) > 0.01 || Math.abs(o.tilt - (r.tilt ?? 0)) > 0.01) ? `<button class="btn sm ghost" data-act="sym-best">Use the model's own mirror plane</button>` : ''}`;
     }
   }
   return `${head(editing ? 'Change symmetrize' : 'Symmetrize', 'Keep one side of the car and mirror it over the other, so both sides match exactly.')}
-    ${S('keep', 'Keep', `${o.keep} side`, `<div class="f">Keep<span class="seg"><button data-act="sym-keep" data-v="left" class="${o.keep === 'left' ? 'on' : ''}">Left side</button><button data-act="sym-keep" data-v="right" class="${o.keep === 'right' ? 'on' : ''}">Right side</button></span>
+    ${S('keep', 'Keep', `${o.keep} side`, `<div class="f">Keep<span class="seg"><button data-act="sym-keep" data-v="left" class="${o.keep === 'left' ? 'on' : ''}">Left side</button><button data-act="sym-keep" data-v="average" class="${o.keep === 'average' ? 'on' : ''}">Average of both</button><button data-act="sym-keep" data-v="right" class="${o.keep === 'right' ? 'on' : ''}">Right side</button></span>
       <span class="hint">Left and right as seen from the driver's seat. The side that goes shows in red.</span></div>`)}
-    ${S('line', 'Centre line', '', `<div class="f">Centre line<div class="row">${numField('sym-at', round(toUnits(o.at, u), 3), u)}</div></div>`, { open: true })}
+    ${S('line', 'Mirror plane', o.turn || o.tilt ? `turned ${round(o.turn, 2)}°, tilted ${round(o.tilt, 2)}°` : '', `<div class="f">Centre line<div class="row">${numField('sym-at', round(toUnits(o.at, u), 3), u)}</div></div>
+      <div class="f">Turned<div class="row">${numField('sym-turn', round(o.turn, 3), '°')}</div><span class="hint">About the vertical, through the body's middle.</span></div>
+      <div class="f">Tilted<div class="row">${numField('sym-tilt', round(o.tilt, 3), '°')}</div><span class="hint">About the car's length. A scan is often a fraction of a degree off.</span></div>`, { open: true })}
     ${report}
     ${!editing && result!.stats.faultyEdges ? '<div class="hint">Faults on the kept side are copied to the other side too: run Light fix or Rebuild first.</div>' : ''}
     <div class="row"><button class="btn primary sm" data-act="sym-apply">${icon('mirror')}${editing ? 'Update step' : 'Symmetrize'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -2376,14 +2381,20 @@ function panelSymmetry(editing?: Step<SymmetrizeParams>) {
 let symPaint: { key: string | null; faces: Uint8Array | null } = { key: null, faces: null };
 function symmetryFaces() {
   const o = ui.sym!;
-  const key = `${buildToken}|${o.keep}|${o.at}`;
+  const key = `${buildToken}|${o.keep}|${o.at}|${o.turn}|${o.tilt}`;
   if (symPaint.key === key) return symPaint.faces;
   const P = result!.positions, T = result!.indices;
   const faces = new Uint8Array(T.length / 3);
-  const away = o.keep === 'left' ? 1 : -1;
+  // Averaging keeps the left side's triangles (moved), like keeping the left.
+  const away = o.keep === 'right' ? -1 : 1;
+  const b = result!.stats.bounds, t = ((o.turn ?? 0) * Math.PI) / 180, fa = ((o.tilt ?? 0) * Math.PI) / 180;
+  const n = [-Math.sin(t), Math.cos(t) * Math.cos(fa), Math.cos(t) * Math.sin(fa)];
+  const q = [(b.min[0] + b.max[0]) / 2, o.at, (b.min[2] + b.max[2]) / 2];
+  const d = n[0] * q[0] + n[1] * q[1] + n[2] * q[2];
   for (let f = 0; f < faces.length; f++) {
-    const y = (P[T[f * 3]! * 3 + 1]! + P[T[f * 3 + 1]! * 3 + 1]! + P[T[f * 3 + 2]! * 3 + 1]!) / 3;
-    if ((y - o.at) * away > 0) faces[f] = 1;
+    let s = 0;
+    for (let k = 0; k < 3; k++) for (let c = 0; c < 3; c++) s += (P[T[f * 3 + k]! * 3 + c]! * n[c]!) / 3;
+    if ((s - d) * away > 0) faces[f] = 1;
   }
   symPaint = { key, faces };
   return faces;
@@ -6578,7 +6589,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'interior') return `tray at ${fmtLen(p.z, u, 1)}${p.driver ? ' · driver' : ''} · ${p.mount === 'joined' ? 'joined' : 'clip-in'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
   if (step.type === 'text') return p.texts.map((t) => `${esc(t.label)}${t.mode === 'cut' ? ' cut in' : ' raised'}`).join(', ');
-  if (step.type === 'symmetrize') return `${p.keep} side kept and mirrored${Math.abs(p.at) > 0.001 ? ` · line at ${fmtLen(p.at, u, 2)}` : ''}`;
+  if (step.type === 'symmetrize') {
+    const q = step.params as { keep: string; at?: number; turn?: number; tilt?: number };
+    return `${q.keep === 'average' ? 'both sides averaged and mirrored' : `${q.keep} side kept and mirrored`}${Math.abs(q.at ?? 0) > 0.001 ? ` · line at ${fmtLen(q.at!, u, 2)}` : ''}${q.turn || q.tilt ? ` · turned ${round(q.turn ?? 0, 2)}°, tilted ${round(q.tilt ?? 0, 2)}°` : ''}`;
+  }
   if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${(p as unknown as { gap?: number }).gap ? ` · gaps up to ${fmtLen((p as unknown as { gap: number }).gap, u, 2)} closed` : ''}${info ? ` · ${info.triangles!.toLocaleString()} triangles` : ''}`;
   if (step.type === 'solid')
     return `${info ? `${info.removed!.toLocaleString()} triangles of inner skin removed` : 'inner skin removed'}${p.bottom != null ? ` · flat bottom at ${fmtLen(p.bottom, u)}` : ''}`;
@@ -7813,12 +7827,12 @@ const actions: Record<string, Action> = {
   'sym-best'() {
     const r = lookup('symmetry');
     if (!r) return;
-    symOptions().at = round(r.best, 3);
+    Object.assign(symOptions(), { at: round(r.best, 3), turn: round(r.turn ?? 0, 3), tilt: round(r.tilt ?? 0, 3) });
     renderPanel();
   },
   'sym-apply'() {
     const o = symOptions();
-    addOrUpdateStep('symmetrize', { keep: o.keep, at: round(o.at, 4) });
+    addOrUpdateStep('symmetrize', { keep: o.keep, at: round(o.at, 4), ...(o.turn || o.tilt ? { turn: round(o.turn, 4), tilt: round(o.tilt, 4) } : {}) });
   },
   'rebuild-detail'(v: string) {
     rebuildOptions().detail = v;
@@ -9377,6 +9391,12 @@ document.addEventListener('change', (e) => {
     if (!ui.cutoff.split || !Number.isFinite(v) || v < 0 || (v === 0 && key !== 'clearance' && key !== 'gap')) return;
     (ui.cutoff.split as object as Record<string, unknown>)[key] = v;
     return;
+  } else if (f === 'sym-turn') {
+    if (Number.isFinite(v) && Math.abs(v) <= 20) symOptions().turn = v;
+    return renderPanel();
+  } else if (f === 'sym-tilt') {
+    if (Number.isFinite(v) && Math.abs(v) <= 20) symOptions().tilt = v;
+    return renderPanel();
   } else if (f === 'sym-at') {
     const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (Number.isFinite(v)) symOptions().at = v;

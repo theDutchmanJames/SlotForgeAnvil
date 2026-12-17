@@ -1,5 +1,6 @@
 // Repair's reports, ported from src/geometry/repair.ts (checkModel,
-// listOpenings) and symmetry.ts (symmetryReport), with the same results.
+// listOpenings) with the same results; the symmetry report is Anvil 2.0's
+// (symmetry.cpp, bestMirrorPlane).
 #include "queries.h"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include "bvh.h"
 #include "rays.h"
 #include "repair.h"
+#include "steps.h"
 
 namespace anvil {
 
@@ -149,50 +151,18 @@ QueryOut listOpenings(const Mesh& mesh, const nlohmann::json&) {
   return out;
 }
 
-// How well the two sides match about the line Y = at, from a spread of samples.
-nlohmann::json mismatch(const MeshBVH& bvh, const std::vector<float>& P, double at, const std::vector<uint32_t>& samples) {
-  std::vector<double> d;
-  for (uint32_t v : samples) {
-    const auto hit = bvh.closestPointToPoint({(double)P[size_t(v) * 3], 2 * at - P[size_t(v) * 3 + 1], (double)P[size_t(v) * 3 + 2]});
-    if (hit) d.push_back(hit->distance);
-  }
-  double sum = 0;
-  for (double x : d) sum += x;
-  const double mean = sum / std::max<size_t>(d.size(), 1);
-  std::stable_sort(d.begin(), d.end());
-  const size_t ti = d.size() / 2, mi = (size_t)std::floor(d.size() * 0.98);
-  return {{"mean", mean}, {"typical", ti < d.size() ? d[ti] : 0.0}, {"most", mi < d.size() ? d[mi] : 0.0}};
-}
-
-// Symmetrize's report: the centre line where the two sides match best, near Y = 0.
-QueryOut symmetryReport(const Mesh& mesh, const nlohmann::json& params) {
-  const size_t count = params.is_object() && params.contains("count") && params["count"].is_number() ? (size_t)params["count"].get<double>() : 1500;
-  const std::vector<float>& P = mesh.pos;
-  const MeshBVH bvh(P, mesh.idx);
-  const size_t V = P.size() / 3;
-  const size_t step = std::max<size_t>(1, (size_t)std::floor((double)V / count));
-  std::vector<uint32_t> samples;
-  for (size_t v = 0; v < V; v += step) samples.push_back((uint32_t)v);
-  const double w = boundsOf(P).size[1];
-  double best = 0, bestScore = mismatch(bvh, P, 0, samples)["mean"].get<double>();
-  double span = w * 0.05;
-  for (int round = 0; round < 3; ++round, span /= 8) {
-    const double centre = best;
-    for (int i = -8; i <= 8; ++i) {
-      const double c = centre + (span * i) / 8;
-      const double s = mismatch(bvh, P, c, samples)["mean"].get<double>();
-      if (s < bestScore - 1e-9) bestScore = s, best = c;
-    }
-  }
-  QueryOut out;
-  out.value = {{"best", best}, {"atBest", mismatch(bvh, P, best, samples)}, {"atZero", mismatch(bvh, P, 0, samples)}};
-  return out;
-}
-
 }  // namespace
 
 const std::map<std::string, QueryFn>& engineQueries() {
-  static const std::map<std::string, QueryFn> q = {{"check", checkModel}, {"openings", listOpenings}, {"symmetry", symmetryReport}};
+  static const std::map<std::string, QueryFn> q = {
+      {"check", checkModel},
+      {"openings", listOpenings},
+      // Anvil 2.0: the best mirror plane, turned and tilted too (symmetry.cpp).
+      {"symmetry", [](const Mesh& m, const nlohmann::json& p) {
+         const size_t count = p.is_object() && p.contains("count") && p["count"].is_number() ? (size_t)p["count"].get<double>() : 3000;
+         return QueryOut{bestMirrorPlane(m, count), {}};
+       }},
+  };
   return q;
 }
 

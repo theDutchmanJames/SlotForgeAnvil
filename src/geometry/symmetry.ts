@@ -8,10 +8,13 @@ import type { HitPointInfo } from 'three-mesh-bvh';
 import { applySlice, bounds } from './engine.ts';
 import type { Mesh } from './types.ts';
 
-export type SymmetrySide = 'left' | 'right';
+export type SymmetrySide = 'left' | 'right' | 'average';
 export interface SymmetrizeParams {
   keep: SymmetrySide;
   at?: number;
+  /** Anvil 2.0 (the engine): the mirror plane turned about the vertical and tilted about the length, degrees. */
+  turn?: number;
+  tilt?: number;
 }
 export interface SymmetrizeResult extends Mesh {
   info: { kept: SymmetrySide; at: number };
@@ -26,10 +29,14 @@ export interface SymmetryReport {
   best: number;
   atBest: SymmetryMismatch;
   atZero: SymmetryMismatch;
+  /** From the engine: the best plane's turn and tilt (degrees). */
+  turn?: number;
+  tilt?: number;
 }
 
 // keep: 'left' (Y below the line) or 'right'. at: the centre line.
 export function applySymmetrize(mesh: Mesh, { keep, at = 0 }: SymmetrizeParams): SymmetrizeResult {
+  // (Anvil 1's own code: left or right about a straight line; the engine does the rest.)
   if (keep !== 'left' && keep !== 'right') throw Error('Choose which side to keep.');
   if (!Number.isFinite(at)) throw Error('Set the centre line.');
   // engine.ts is not typed yet and reads lean and pivot as required: they are not.

@@ -378,18 +378,35 @@ test('Smooth scan: grain out, closer to the true surface, within its limits', { 
   await assert.rejects(client.step('scansmooth', { strength: 11 }, [], grainy), /strength from 1 to 10/);
 });
 
-test('Symmetrize in the engine: the same mesh as before', { skip: !built && 'engine not built' }, async () => {
-  const m = ball(40, 64);
-  // A box whose corners sit on 1/64 mm (halves at the 5th decimal), cut through the middle.
-  const b = box([0.015625, -1.015625, 0.046875], [2.109375, 1.0078125, 1.984375]);
-  const grid = { positions: Float32Array.from(b.positions), indices: b.triangles };
-  for (const [mesh, params] of [[m, { keep: 'left' }], [m, { keep: 'right', at: 0.3 }], [m, { keep: 'left', at: -0.17 }], [grid, { keep: 'right' }], [grid, { keep: 'left', at: 0.0078125 }]] as const) {
-    const a = runStep(call('symmetrize', mesh, params)) as { positions: Float32Array; indices: Uint32Array; info: object };
-    const out = await client.step('symmetrize', params, [], mesh);
-    assertSameMesh(a, out);
-    assert.deepEqual(out.info, a.info);
+test('Symmetrize: finds a turned and tilted mirror plane, mirrors about it, averages', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A car-like shape, mirror-symmetric about y = 0 only: a ball stretched long, made low,
+  // and higher at the back. Then turned 1.5° and tilted 1°.
+  const m = ball(50, 96);
+  const P = Float32Array.from(m.positions);
+  for (let v = 0; v < P.length / 3; v++) {
+    const l = Math.hypot(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]) / 10;
+    for (let k = 0; k < 3; k++) P[v * 3 + k] /= l;
+    P[v * 3] *= 1.8;
+    P[v * 3 + 2] *= 0.55 + 0.02 * P[v * 3];
   }
-  await assert.rejects(client.step('symmetrize', { keep: 'middle' }, [], m), /which side to keep/);
+  const t = (1.5 * Math.PI) / 180, f = (1 * Math.PI) / 180;
+  for (let v = 0; v < P.length / 3; v++) {
+    let x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2];
+    [x, y] = [x * Math.cos(t) - y * Math.sin(t), x * Math.sin(t) + y * Math.cos(t)];
+    [y, z] = [y * Math.cos(f) - z * Math.sin(f), y * Math.sin(f) + z * Math.cos(f)];
+    P[v * 3] = x, P[v * 3 + 1] = y, P[v * 3 + 2] = z;
+  }
+  const mesh = { positions: P, indices: m.indices };
+  const q = (await client.query('symmetry', mesh)).value as { best: number; turn: number; tilt: number; atBest: { most: number }; atZero: { most: number } };
+  assert.ok(Math.abs(q.turn - 1.5) < 0.1 && Math.abs(q.tilt - 1) < 0.1, `found turn ${q.turn}, tilt ${q.tilt}`);
+  assert.ok(q.atBest.most < q.atZero.most / 3, JSON.stringify(q));
+  for (const keep of ['left', 'right', 'average']) {
+    const r = await client.step('symmetrize', { keep, at: q.best, turn: q.turn, tilt: q.tilt }, [], mesh);
+    assert.equal(meshStats(r).openEdges, 0, keep + ': closed');
+    assert.equal(meshStats(r).parts, 1);
+  }
+  await assert.rejects(client.step('symmetrize', { keep: 'middle' }, [], mesh), /which side to keep/);
 });
 
 // ------------------------------------------------------------ Rebuild (Anvil 2.0: engine/src/rebuild.cpp)
@@ -428,7 +445,7 @@ test('Rebuild: gaps close when asked; thin sheets are kept', { skip: !built && '
   assert.ok(tall(await client.step('rebuild', { cell: 0.2, thin: 0 }, [], plate)) < 10.5, 'without holding, the plate goes');
 });
 
-test('Check, the openings list and the symmetry report in the engine: the same as before', { skip: !built && 'engine not built' }, async () => {
+test('Check and the openings list in the engine: the same as before; the symmetry report finds the plane', { skip: !built && 'engine not built' }, async () => {
   const { checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
   const { symmetryReport }: typeof import('../src/geometry/symmetry.ts') = require('../src/geometry/symmetry.ts');
   const holed = runStep(call('delete', ball(40, 64), { faces: [100, 30, 1500, 200], patch: 'open' }));
@@ -446,5 +463,9 @@ test('Check, the openings list and the symmetry report in the engine: the same a
     (ro.value as { edges: number }[]).map((o) => ({ ...o, points: [...all.slice(at, (at += o.edges * 3))] })),
     oa.map((o) => ({ ...o, points: [...o.points] })),
   );
-  assert.deepStrictEqual((await client.query('symmetry', ball())).value, symmetryReport(ball()));
+  // The symmetry report (Anvil 2.0: the best mirror plane, turned and tilted too).
+  // The bumpy ball is not mirror-symmetric: no turn or tilt is made up for it.
+  const sym = (await client.query('symmetry', ball())).value as { best: number; turn: number; tilt: number; atBest: { most: number } };
+  assert.ok(sym.turn === 0 && sym.tilt === 0, JSON.stringify(sym));
+  assert.ok(sym.atBest.most <= symmetryReport(ball()).atBest.most * 1.05);
 });

@@ -24,6 +24,8 @@ using StepFn = std::function<StepOut(const Mesh&, const nlohmann::json& params, 
 StepOut applyReduce(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applySymmetrizeNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+nlohmann::json bestMirrorPlane(const Mesh& mesh, size_t count);
 StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyScanSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySymmetrize(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
