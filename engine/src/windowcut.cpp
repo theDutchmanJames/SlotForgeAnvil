@@ -518,22 +518,27 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     }
     // Already open: rays through the middle of the outline meet nothing within reach.
     bool open = false;
+    const auto rimAt = rimCurve(fr, pts);
     {
       const CrossSection inner = cs.Offset(-std::min(1.0, std::sqrt(cs.Area()) * 0.05), manifold::JoinType::Round);
       int tried = 0, through = 0;
       double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
       for (const vec2& q : ring) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
       const Flat in = flatOf(inner.ToPolygons(), 0.1, 0.5);
-      for (int a2 = 1; a2 < 10; ++a2)
-        for (int b2 = 1; b2 < 10; ++b2) {
-          const double x = lo[0] + (hi[0] - lo[0]) * a2 / 10, y = lo[1] + (hi[1] - lo[1]) * b2 / 10;
+      for (int a2 = 1; a2 < 20; ++a2)
+        for (int b2 = 1; b2 < 20; ++b2) {
+          const double x = lo[0] + (hi[0] - lo[0]) * a2 / 20, y = lo[1] + (hi[1] - lo[1]) * b2 / 20;
           if (!(in(x, y) < 0)) continue;
           ++tried;
-          const double plane = sf.ax * x + sf.ay * y + sf.c, s0 = plane - reach - 1;
+          // Open where nothing lies on the curve through the rim (within a wall's reach of
+          // it): a dashboard behind a curved windscreen is further in than that.
+          const double surf = rimAt(x, y), s0 = surf - 5;
           const double t = cast.first(fr.at(x, y, s0), fr.w);
-          if (!(s0 + t < plane + reach)) ++through;
+          if (!(s0 + t < surf + 1.0)) ++through;
         }
-      open = tried >= 8 && through >= tried * 0.6;
+      // (An outline Find windows grew onto the body round an opening, for glass on the
+      // outside, is partly body: a good share open is enough; a drawn window has none.)
+      open = tried >= 8 && through >= tried * 0.3;
     }
     // A window the model already has open, with flush or set-in glass: as chosen,
     //   lip:   the glass rests on the opening's own lip from inside; the body stays;
@@ -561,7 +566,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     if (open) {
       // Widen the frame: a plug across the opening, on the curve through its rim, as
       // deep as the seat and the thinnest wall behind it; then rebate and opening as on a panel.
-      const auto curve = rimCurve(fr, pts);
+      const auto& curve = rimAt;
       // (A little wider than the traced rim, so it fuses with the lip, which the rim's line only follows.)
       adds.push_back(plug(cs.Offset(0.5, manifold::JoinType::Round).ToPolygons(), fr, curve, h, backDepth));
       subs.push_back(plug(withRelief(cs, relief).ToPolygons(), fr, curve, h, seatDepth, 1.5));
@@ -603,6 +608,9 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     dm.idx.assign(g2.triVerts.begin(), g2.triVerts.end());
     return {std::move(dm), {{"cutters", each}}};
   }
+  // Nothing to add or take away (every window already open, glass on the lip): the body as it was.
+  if (adds.empty() && subs.empty())
+    return {mesh, {{"how", "exact"}, {"cut", cut}, {"alreadyOpen", already}, {"recessed", recessed}, {"rebates", rebates}, {"outside", outside}, {"crumbs", 0}, {"thickened", 0}, {"widened", widened}, {"warnings", warnings}}};
   // The backings first, then everything taken away at once.
   if (!adds.empty()) {
     adds.insert(adds.begin(), body);
@@ -625,6 +633,10 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
       if (crumbs && !keep.empty()) body = keep.size() == 1 ? keep[0] : Manifold::BatchBoolean(keep, manifold::OpType::Add);
     }
   }
+  // Slivers where a cutter met the wall (thinner than a micron) go before the
+  // corners are rounded to the mesh's own precision: rounded, a sliver can fold
+  // through its neighbours.
+  body = body.Simplify(1e-3);
   const MeshGL64 out = body.GetMeshGL64();
   Mesh m;
   m.pos.resize(out.NumVert() * 3);
