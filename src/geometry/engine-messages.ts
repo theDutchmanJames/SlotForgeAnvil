@@ -20,7 +20,7 @@ export type LensRequest = LensParams & { skip?: string[] };
 export interface WorkerArgs {
   previewSteps: { steps: Step[] };
   load: { bytes: ArrayBuffer };
-  straighten: { params: Pick<OrientParams, 'front' | 'up'> };
+  straighten: { params: Pick<OrientParams, 'front' | 'up'>; level?: 'resting' | 'keep' };
   build: { steps: Step[] };
   check: undefined;
   thickness: undefined;

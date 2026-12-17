@@ -243,16 +243,16 @@ export function angleMatrix(turn = 0, tilt = 0, lean = 0): Matrix3 {
     [-sb, cb * sc, cb * cc],
   ];
 }
-// The turn, tilt and lean of a rotation, to 0.1°.
+// The turn, tilt and lean of a rotation, to 0.01°.
 export function matrixAngles(R: Matrix3): OrientAngles {
-  const r = (v: number) => Math.round((v * 1800) / Math.PI) / 10 || 0;
+  const r = (v: number) => Math.round((v * 18000) / Math.PI) / 100 || 0;
   return {
     turn: r(Math.atan2(R[1][0], R[0][0])),
     tilt: r(Math.asin(Math.max(-1, Math.min(1, -R[2][0])))),
     lean: r(Math.atan2(R[2][1], R[2][2])),
   };
 }
-const mul = (A: Matrix3, B: Matrix3): Matrix3 => A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
+export const mul = (A: Matrix3, B: Matrix3): Matrix3 => A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
 
 export function applyOrient(mesh: Mesh, o: OrientParams): Mesh {
   return applyOrientAt(mesh, o, null);

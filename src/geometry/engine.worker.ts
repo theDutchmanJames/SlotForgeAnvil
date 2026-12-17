@@ -1,6 +1,7 @@
 // Geometry runs here so the window stays responsive on dense car models.
 import { readSTLMesh } from './stl-mesh.ts';
-import { applyOrient, guessOrient, meshStats, replay, squareAngles } from './engine.ts';
+import { angleMatrix, applyOrient, guessOrient, matrixAngles, meshStats, mul, replay, squareAngles } from './engine.ts';
+import type { Matrix3, OrientAngles, OrientParams } from './engine.ts';
 import { checkModel, listOpenings } from './repair.ts';
 import { classifySkins, volume, wallThickness } from './shell.ts';
 import { rayCaster } from './rays.ts';
@@ -48,6 +49,21 @@ let lastSteps: Step[] | null = null;
 let cache: ReplayCache = new Map();
 const ctx: { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id
 let variantCache: ReplayCache = new Map();
+// Square a car up (Scale › Orient): the outline-based angles first, then the
+// engine's fine ones (Anvil 2.0: the car's own mirror plane made upright, and
+// the line it rests on front and rear made level).
+async function squareUp(mesh: Mesh, o: Pick<OrientParams, 'front' | 'up'>, level: string): Promise<OrientAngles> {
+  const coarse = squareAngles(applyOrient(mesh, { front: o.front, up: o.up }));
+  const engine = nativeEngine();
+  if (!engine) return coarse;
+  try {
+    const A = angleMatrix(coarse.turn, coarse.tilt, coarse.lean);
+    const r = await engine.query('square', applyOrient(mesh, { front: o.front, up: o.up, ...coarse }), { level });
+    return matrixAngles(mul((r.value as { matrix: Matrix3 }).matrix, A));
+  } catch {
+    return coarse;
+  }
+}
 let buildSeq = 0;
 // One solid (engine-native/join.ts), for the final check and the export: the
 // built body with its posts, parts and the like joined in. The body being
@@ -109,18 +125,21 @@ const methods = {
       transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
     };
   },
-  // bytes: the STL file. Returns the guessed orientation.
-  load({ bytes }) {
+  // bytes: the STL file. Returns the guessed orientation, squared up finely by the engine.
+  async load({ bytes }) {
     source = readSTLMesh(bytes);
     cache = new Map();
     current = body = lastSteps = checked = openings = walls = skins = solidView = symmetryView = null;
     ctx.parts.clear();
-    return { guess: guessOrient(source), triangles: source.indices.length / 3 };
+    const mesh = source;
+    const guess = guessOrient(mesh);
+    return { guess: { ...guess, ...(await squareUp(mesh, guess, 'resting')) }, triangles: mesh.indices.length / 3 };
   },
   // The turn, tilt and lean that square the car up, from the file as imported.
-  straighten({ params }) {
+  // level: 'resting' levels the line it rests on, 'keep' keeps the file's pitch.
+  async straighten({ params, level }) {
     if (!source) throw Error('No model is loaded.');
-    return squareAngles(applyOrient(source, { front: params.front, up: params.up }));
+    return squareUp(source, params, level ?? 'resting');
   },
   async build({ steps }) {
     if (!source) throw Error('No model is loaded.');

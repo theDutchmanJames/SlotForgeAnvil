@@ -25,7 +25,7 @@ export default [
   <li><b>Tilt</b> plus lifts the nose. Check it in the Side view.</li>
   <li><b>Lean</b> plus lifts the right side. Check it in the Front view.</li>
   <li><b>−</b> and <b>+</b> nudge the angle by half a degree, or type it in the box.</li>
-  <li><b>Auto</b> squares the car up on all three at once.</li>
+  <li><b>Auto</b> squares the car up on all three at once, to a hundredth of a degree: upright on the car's own mirror plane, and level on the line its front and rear rest on. Choose <b>Keep the file's tilt</b> under <b>Auto levels</b> for a body drawn with a rake. Opening a file squares it up this way too.</li>
   <li><b>Reset to 0</b> sets turn, tilt and lean back to nothing.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> use <b>Mirror</b> only if the file itself came mirrored. A mirrored body is a mirror image of the file, so a left-hand drive car becomes right-hand drive.</p>

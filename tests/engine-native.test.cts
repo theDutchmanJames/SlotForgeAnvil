@@ -445,6 +445,31 @@ test('Rebuild: gaps close when asked; thin sheets are kept', { skip: !built && '
   assert.ok(tall(await client.step('rebuild', { cell: 0.2, thin: 0 }, [], plate)) < 10.5, 'without holding, the plate goes');
 });
 
+test('Orient square-up: a car turned, tilted and leaning comes back to the same place', { skip: !built && 'engine not built' }, async () => {
+  const { angleMatrix, mul }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A car-like shape: long, low, higher at the back, mirror-symmetric about y = 0.
+  const m = ball(50, 96);
+  const P = Float32Array.from(m.positions);
+  for (let v = 0; v < P.length / 3; v++) {
+    const l = Math.hypot(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]) / 10;
+    for (let k = 0; k < 3; k++) P[v * 3 + k] /= l;
+    P[v * 3] *= 2;
+    P[v * 3 + 2] = Math.max(P[v * 3 + 2], -6) * (0.6 + 0.02 * P[v * 3]);
+  }
+  const turnBy = (R: number[][]) => {
+    const out = new Float32Array(P.length);
+    for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) out[i + k] = R[k][0] * P[i] + R[k][1] * P[i + 1] + R[k][2] * P[i + 2];
+    return { positions: out, indices: m.indices };
+  };
+  const square = async (R: number[][]) => mul(((await client.query('square', turnBy(R))).value as { matrix: number[][] }).matrix, R);
+  const R0 = await square(angleMatrix(0, 0, 0));
+  const R1 = await square(angleMatrix(1, 0.8, 0.5));
+  // R1 and R0 should be the same rotation: R1 · R0ᵀ is (nearly) the identity.
+  const D = mul(R1, [0, 1, 2].map((r) => [0, 1, 2].map((c) => R0[c][r])));
+  const off = (Math.acos(Math.min(1, (D[0][0] + D[1][1] + D[2][2] - 1) / 2)) * 180) / Math.PI;
+  assert.ok(off < 0.05, `left ${off.toFixed(3)}° off`);
+});
+
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
   // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
   const one = ball(10, 48);

@@ -538,6 +538,8 @@ interface Ui {
   tabsFor?: string | null;
   sym?: SymUi | null;
   symFor?: string | null;
+  /** Orient's Auto: level the line the car rests on, or keep the file's pitch. */
+  orientLevel?: 'resting' | 'keep';
   plines?: LinesUi | null;
   plinesFor?: string | null;
   text?: TextUi | null;
@@ -1643,6 +1645,8 @@ function panelOrient() {
       ]
         .map(([k, label, hint, view]) => `<div class="row" title="${hint}; check it in the ${view} view"><span style="width:38px;font-size:12px">${label}</span><button class="btn sm icon" data-act="orient-angle" data-v="${k}:-0.5" title="${label} 0.5° one way">−</button>${numField(`orient-${k}`, p[k as 'turn' | 'tilt' | 'lean'] ?? 0, '°')}<button class="btn sm icon" data-act="orient-angle" data-v="${k}:0.5" title="${label} 0.5° the other way">+</button></div>`)
         .join('')}
+      <div class="f">Auto levels<span class="seg"><button data-act="orient-levelon" data-v="resting" class="${ui.orientLevel !== 'keep' ? 'on' : ''}">The line it rests on</button><button data-act="orient-levelon" data-v="keep" class="${ui.orientLevel === 'keep' ? 'on' : ''}">Keep the file's tilt</button></span>
+        <span class="hint">Auto stands the car upright on its own mirror plane. It then levels the line its front and rear rest on, or keeps the tilt the file has (for a body drawn with a rake).</span></div>
       <div class="row"><button class="btn sm" data-act="orient-straighten">Auto</button><button class="btn sm ghost" data-act="orient-level">Reset to 0</button></div>`, { open: true })}
     <div class="note">Length ${fmtLen(b[0], u)} · width ${fmtLen(b[1], u)} · height ${fmtLen(b[2], u)}</div>`;
 }
@@ -7542,12 +7546,16 @@ const actions: Record<string, Action> = {
   },
   async 'orient-straighten'() {
     try {
-      const a = await call('straighten', { params: orientStep()?.params ?? { front: '+x', up: '+z' } });
+      const a = await call('straighten', { params: orientStep()?.params ?? { front: '+x', up: '+z' }, level: ui.orientLevel ?? 'resting' });
       setOrient(a);
       toast(a.turn || a.tilt || a.lean ? `Squared up: turn ${a.turn}°, tilt ${a.tilt}°, lean ${a.lean}°.` : 'The car already sits square.');
     } catch (e) {
       toast((e as Error).message, 'bad');
     }
+  },
+  'orient-levelon'(v: string) {
+    ui.orientLevel = v === 'keep' ? 'keep' : 'resting';
+    renderPanel();
   },
   'scale-mode'(v: string) {
     ui.scale.mode = v;
