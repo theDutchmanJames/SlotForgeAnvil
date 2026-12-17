@@ -172,6 +172,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"clearparts", clearParts},  // Anvil 2.0 (windowcut.cpp)
       {"buckheights", buckHeights},  // Anvil 2.0 (windowcut.cpp)
       {"shellwall", shellWallQuery},  // Anvil 2.0 (shellwall.cpp)
+      {"shelloutside", shellOutsideQuery},  // Anvil 2.0 (shelloutside.cpp)
       // Outer and inner skin per face (skins.cpp, the same as src/geometry/shell.ts classifySkins).
       {"skins", [](const Mesh& m, const nlohmann::json&) {
          QueryOut r;

@@ -31,5 +31,7 @@ QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
 QueryOut buckHeights(const Mesh& mesh, const nlohmann::json& params);
 /** Shell's wall, native (shellwall.cpp): keep, side, wall, h, layer, thin, blocks. */
 QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params);
+/** Shell's step 1, native (shelloutside.cpp): kind and side per face. */
+QueryOut shellOutsideQuery(const Mesh& mesh, const nlohmann::json& params);
 
 }  // namespace anvil
