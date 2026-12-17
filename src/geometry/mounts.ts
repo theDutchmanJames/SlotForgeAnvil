@@ -54,7 +54,7 @@ export interface MountsResult extends Mesh {
 }
 
 // How far into the wall a tab reaches, so it holds on to it.
-const OVERLAP = 0.5;
+const OVERLAP_IN = 0.5;
 
 // A closed prism: a 2D outline (with holes) swept from a0 to a1. put(u, v, a)
 // gives the corner in the car frame. Faces point outwards.
@@ -115,13 +115,13 @@ function wallAt(cast: RayCast, x: number, z: number, side: number): number | nul
 
 // The outer side of a tab, from zt down to zb: the inside of the wall where it is nearest
 // across x0..x1, pushed into the wall so it holds on. Null where there is no wall.
-function wallSide(cast: RayCast, x0: number, x1: number, zt: number, zb: number, side: number, steps = 6): Vec2[] | null {
+function wallSide(cast: RayCast, x0: number, x1: number, zt: number, zb: number, side: number, steps = 6, overlap = OVERLAP_IN): Vec2[] | null {
   const out: Vec2[] = [];
   for (let i = 0; i <= steps; i++) {
     const z = zt - ((zt - zb) * i) / steps;
     const w = [x0, (x0 + x1) / 2, x1].map((x) => wallAt(cast, x, z, side));
     if (w.some((v) => v == null)) return null;
-    out.push([Math.min(...(w as number[])) + OVERLAP, z]);
+    out.push([Math.min(...(w as number[])) + overlap, z]);
   }
   return out;
 }
@@ -132,7 +132,11 @@ function wallSide(cast: RayCast, x0: number, x1: number, zt: number, zb: number,
 //           for AFX mounts, the tip of the chassis tab
 //   catchZ: height of the underside of the chassis edge (for clips), or of the chassis tab
 //   ground: the track (a clip must not reach it)
-export function applyMounts(mesh: Mesh, { tabs = [], screw = {}, clip = {}, afx = {}, base, edge, catchZ, ground = -Infinity }: MountsParams): MountsResult {
+// opts (Anvil 2.0's exact join): overlap, how far a tab's outer side reaches past the
+// inside of the wall (the engine then trims it under the outside); onPiece gets each
+// tab's piece and side instead of adding it to the mesh.
+export function applyMounts(mesh: Mesh, { tabs = [], screw = {}, clip = {}, afx = {}, base, edge, catchZ, ground = -Infinity }: MountsParams, opts: { overlap?: number; onPiece?: (piece: PrismMesh, side: number) => void } = {}): MountsResult {
+  const OVERLAP = opts.overlap ?? OVERLAP_IN;
   const s = { ...TAB_DEFAULTS.screw, ...screw }, k = { ...TAB_DEFAULTS.clip, ...clip }, m = { ...TAB_DEFAULTS.afx, ...afx };
   // The lowest point before the tabs: a clip below the body must not move the chassis.
   let bodyBottom = Infinity;
@@ -141,7 +145,13 @@ export function applyMounts(mesh: Mesh, { tabs = [], screw = {}, clip = {}, afx 
   const pos = Array.from(mesh.positions), idx = Array.from(mesh.indices);
   const warnings: string[] = [];
   let made = 0;
+  let sideNow = 1;
   const add = (piece: PrismMesh) => {
+    if (opts.onPiece) {
+      opts.onPiece(piece, sideNow);
+      made++;
+      return;
+    }
     const off = pos.length / 3;
     pos.push(...piece.positions);
     for (const v of piece.indices) idx.push(v + off);
@@ -151,6 +161,7 @@ export function applyMounts(mesh: Mesh, { tabs = [], screw = {}, clip = {}, afx 
 
   for (const t of tabs) {
     const side = t.side > 0 ? 1 : -1;
+    sideNow = side;
     if (t.kind === 'screw') {
       if (!Number.isFinite(base)) throw Error('Set the height of the screw tabs.');
       // The wall at the middle of the tab's thickness, and at both ends.
@@ -224,7 +235,7 @@ export function applyMounts(mesh: Mesh, { tabs = [], screw = {}, clip = {}, afx 
         zt = zh + m.top;
       const half = m.width / 2 + m.gap + m.cheek;
       if (zb < ground + 0.3) warnings.push(`This AFX mount reaches the track (${where(t)})`);
-      const outer = wallSide(cast, t.x - half, t.x + half, zt, zb, side);
+      const outer = wallSide(cast, t.x - half, t.x + half, zt, zb, side, 6, OVERLAP);
       if (!outer) {
         warnings.push(`No side wall next to this AFX mount all the way down (${where(t)})`);
         continue;

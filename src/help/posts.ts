@@ -42,6 +42,7 @@ export default [
       <li><b>Placed</b> lists each tab. The bin removes one, <b>Remove all</b> removes them all.</li>
       <li><b>Rebuild with these sizes</b> makes the placed tabs again, for example after the chassis changed.</li>
     </ul>
+    <p>Once the body is hollow (one closed solid), each tab is joined to it in the build: its outer side follows the real side wall and stops a little under the outside, so it holds all along and never shows through. The hook, slot or screw hole stays exactly as you set it.</p>
     <p>Tabs already placed follow a size you change.</p>
     <p class="help-tip"><b>Tip:</b> Anvil will not put two tabs on top of each other: click a little further along the wall for the next one.</p>`,
   },

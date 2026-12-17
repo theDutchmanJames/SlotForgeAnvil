@@ -1043,4 +1043,80 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   return {std::move(out), {{"how", "exact"}, {"made", made}, {"bodyBottom", bodyBottom}, {"crumbs", crumbs}, {"warnings", warnings}}};
 }
 
+// ------------------------------------------------------------ tabs
+// Screw tabs, clip tabs and AFX mounts (Anvil 2.0): their shapes come from the
+// page (src/geometry/mounts.ts), the outer side reaching well into the side
+// wall. Here each is trimmed under the outside, along the real side wall seen
+// from outside (never closer than keep, nor than 40% of the wall), and joined.
+
+StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
+  if (!tape.empty()) return fallback("masking tape");
+  MeshGL64 gl;
+  gl.numProp = 3;
+  gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
+  gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
+  gl.Merge();
+  Manifold body(gl);
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
+  const RayCaster cast(mesh.pos, mesh.idx);
+  const double keep = std::max(0.2, params.value("keep", 0.4));
+  nlohmann::json warnings = nlohmann::json::array();
+  std::vector<Manifold> adds;
+  int made = 0, n = 0;
+  for (const auto& P : params.value("pieces", nlohmann::json::array())) {
+    ++n;
+    MeshGL64 pg;
+    pg.numProp = 3;
+    for (const auto& v : P["positions"]) pg.vertProperties.push_back(v.get<double>());
+    for (const auto& v : P["indices"]) pg.triVerts.push_back(v.get<uint32_t>());
+    pg.Merge();
+    Manifold piece(pg);
+    if (piece.Status() != Manifold::Error::NoError || piece.IsEmpty()) {
+      warnings.push_back("Tab " + std::to_string(n) + " could not be made.");
+      continue;
+    }
+    if (piece.Volume() < 0) {
+      for (size_t t = 0; t < pg.triVerts.size(); t += 3) std::swap(pg.triVerts[t + 1], pg.triVerts[t + 2]);
+      piece = Manifold(pg);
+    }
+    // The side wall seen from outside: looking in towards the centre line.
+    const double side = P.value("side", 1.0) > 0 ? 1.0 : -1.0;
+    const manifold::Box b = piece.BoundingBox();
+    Frame fr;
+    fr.o = {b.min.x, side * 80, b.min.z};
+    fr.w = {0, -side, 0}, fr.u = {1, 0, 0}, fr.v = cross(fr.w, fr.u);
+    const auto under = [&](double x, double y) {
+      // (x, y): along the car and up (y runs with v, which points up or down with the side).
+      const V3 p = fr.at(x, y, 0);
+      const double t = cast.first(p, fr.w);
+      if (!std::isfinite(t)) return 200.0;  // no wall here: nothing of the tab stays
+      const double w = cast.first(fr.at(x, y, t + 0.005), fr.w);
+      const double wall = std::isfinite(w) ? std::min(w + 0.005, 3.0) : 0.6;
+      return t + std::max(keep, 0.4 * wall);
+    };
+    SimplePolygon rect;
+    const double x0 = -0.5, x1 = b.max.x - b.min.x + 0.5;
+    const double y0 = fr.v[2] > 0 ? -0.5 : -(b.max.z - b.min.z) - 0.5, y1 = fr.v[2] > 0 ? b.max.z - b.min.z + 0.5 : 0.5;
+    rect = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+    const Manifold allowed = slab({rect}, fr, 0.15, under, [](double, double) { return 200.0; });
+    Manifold trimmed = piece ^ allowed;
+    if (trimmed.IsEmpty() || trimmed.Volume() < piece.Volume() * 0.2) {
+      warnings.push_back("Tab " + std::to_string(n) + ": hardly any of it fits under the outside here.");
+      if (trimmed.IsEmpty()) continue;
+    }
+    adds.push_back(std::move(trimmed));
+    ++made;
+  }
+  if (adds.empty()) return {mesh, {{"how", "exact"}, {"made", 0}, {"warnings", warnings}}};
+  std::vector<manifold::Box> regions;
+  for (const Manifold& c : adds) regions.push_back(c.BoundingBox());
+  adds.insert(adds.begin(), body);
+  body = Manifold::BatchBoolean(adds, manifold::OpType::Add);
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the exact join failed");
+  int crumbs = 0;
+  Mesh out = finishSolid(body, crumbs, regions, &mesh);
+  return {std::move(out), {{"how", "exact"}, {"made", made}, {"crumbs", crumbs}, {"warnings", warnings}}};
+}
+
 }  // namespace anvil

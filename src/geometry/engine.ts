@@ -28,6 +28,7 @@ import { fillLoop } from './fill.ts';
 import { applyCutoff } from './cutoff.ts';
 import { applySolid } from './solid.ts';
 import { applyMounts } from './mounts.ts';
+import type { MountsParams } from './mounts.ts';
 import { applyRebuild } from './rebuild.ts';
 import { glueTabs } from './gluetabs.ts';
 import { applyPanelLines, applyText } from './detail.ts';
@@ -676,7 +677,7 @@ const OPS: Record<string, StepOp> = {
   stretch: applyStretch,
   arches: applyArchCut,
   guidecut: applyGuideCut,
-  mounts: applyMounts,
+  mounts: (mesh: Mesh, p: MountsParams) => applyMounts(mesh, p),
   rebuild: applyRebuild,
   symmetrize: applySymmetrize,
   panellines: applyPanelLines,

@@ -184,7 +184,8 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"round", applyRoundNew},  // Anvil 2.0 (roundedge.cpp)
       {"windows", applyWindowsExact},
       {"lights", applyLightsExact},  // Anvil 2.0 (windowcut.cpp)
-      {"posts", applyPostsExact},  // Anvil 2.0 (windowcut.cpp)  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
+      {"posts", applyPostsExact},  // Anvil 2.0 (windowcut.cpp)
+      {"mounts", applyMountsExact},  // Anvil 2.0 (windowcut.cpp); the page shapes the tabs  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
       {"rebuild", applyRebuild},
   };
   return steps;

@@ -5,6 +5,8 @@
 import { replaySteps, runStep } from '../geometry/engine.ts';
 import { joinMeshes } from '../geometry/topology.ts';
 import { cutter, windowOutlines, windowsForEngine } from '../geometry/windows.ts';
+import { applyMounts } from '../geometry/mounts.ts';
+import type { MountsParams } from '../geometry/mounts.ts';
 import type { Light, LightsParams } from '../geometry/lights.ts';
 import type { WindowsParams } from '../geometry/windows.ts';
 import type { ReplayCache, ReplayResult, StepContext, StepOutput } from '../geometry/engine.ts';
@@ -38,6 +40,14 @@ export async function replayNative(
           if (info?.fallback) out = runStep(c);
           // The filled windows' panes, joined to the cut body (not when the step's own code cut it all).
           if (!info?.fallback) out = panes.length ? { ...joinMeshes([out, ...panes]), info: { ...(out.info as object), filled: panes.length } } : { ...out, info: { ...(out.info as object), filled: 0 } };
+        } else if (c.type === 'mounts') {
+          // The tabs' shapes are made here, their outer side reaching well into the wall;
+          // the engine trims each under the outside, along the real side wall, and joins it.
+          const pieces: { positions: number[]; indices: number[]; side: number }[] = [];
+          const shaped = applyMounts(c.mesh, c.params as MountsParams, { overlap: 3, onPiece: (p, side) => pieces.push({ positions: Array.from(p.positions), indices: Array.from(p.indices), side }) });
+          out = await engine.step(c.type, { pieces, keep: (c.params as { keep?: number }).keep ?? 0.4 }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+          else out = { ...out, info: { ...shaped.info, ...(out.info as object), warnings: [...shaped.info.warnings, ...(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
         } else if (c.type === 'lights') {
           // A light that lights its whole lamp takes the outline of the window marked as
           // a light (in Windows) it was placed inside; the engine cuts exactly when the body is
