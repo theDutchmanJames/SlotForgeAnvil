@@ -177,6 +177,8 @@ interface StepInfo {
   made?: number;
   cut?: number;
   alreadyOpen?: number;
+  /** 'exact': cut by the engine as solids (Anvil 2.0). */
+  how?: string;
   filled?: number;
   recessed?: number;
   outside?: number;
@@ -4744,7 +4746,7 @@ function panelWindows(editing?: Step<WindowsParams>) {
   const outside = wins.some((w) => windowState(w) === 'open' && glassOf(w) !== 'inside');
   const rebate = wins.some((w) => windowState(w) === 'open' && ['flush', 'setin'].includes(glassOf(w)));
   const glassFields = outside
-    ? `<div class="f">Glass<div class="g2"><span class="fx">Thickness${numField('win-glass-thick', round(toUnits(gs.glassThick, u), 2), u)}</span><span class="fx">Overlap${numField('win-overlap', round(toUnits(gs.overlap, u), 2), u)}</span>${rebate ? `<span class="fx">Thinnest wall behind${numField('win-min-wall', round(toUnits(gs.minWall, u), 2), u)}</span>` : ''}</div>
+    ? `<div class="f">Glass<div class="g2"><span class="fx">Thickness${numField('win-glass-thick', round(toUnits(gs.glassThick, u), 2), u)}</span><span class="fx">Overlap${numField('win-overlap', round(toUnits(gs.overlap, u), 2), u)}</span>${rebate ? `<span class="fx">Thinnest wall behind${numField('win-min-wall', round(toUnits(gs.minWall, u), 2), u)}</span><span class="fx" title="A small round pocket past each sharp corner of the rebate, so glass with square corners seats in a printed rebate. 0: none.">Corner relief${numField('win-relief', round(toUnits(windowsStep()?.params.relief ?? 0, u), 2), u)}</span>` : ''}${rebate ? `<div class="f">Round an opening the model already has<span class="seg"><button data-act="win-openseat" data-v="lip" class="${windowsStep()?.params.openSeat !== 'frame' ? 'on' : ''}">Glass on the lip</button><button data-act="win-openseat" data-v="frame" class="${windowsStep()?.params.openSeat === 'frame' ? 'on' : ''}">Widen the frame</button></span><span class="hint">On the lip: the body stays as it is and the glass rests on the opening's own lip from inside. Widen the frame: the opening is filled to the body's curve as wide as the overlap, then the rebate is cut, so the glass sits flush.</span></div>` : ''}</div>
       <span class="hint">Set the thickness to the clear sheet or the printed glass you use.</span></div>`
     : '';
   const sizes = [
@@ -6594,7 +6596,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     return `${p.faces ? `${runCount(p.faces).toLocaleString()} selected triangles` : `${p.strokes.length} brush spot${p.strokes.length === 1 ? '' : 's'}`} · strength ${p.strength}${p.protect ? ' · inside only' : ''}`;
   if (step.type === 'addpart') return `${esc(p.name)} · ${p.join ? 'joined' : 'its own print'}${p.place?.pair ? ' · a pair' : ''}`;
   if (step.type === 'windows')
-    return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
+    return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}${info?.how === 'exact' ? ' · cut exactly' : ''}`;
   if (step.type === 'posts')
     return `${p.posts.length} × ${p.type?.name ?? 'post'}${p.length > 0 ? `, ${fmtLen(p.length, u, 1)} long` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'lights') return `${p.lights.length} LED${p.lights.length === 1 ? '' : 's'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
@@ -7563,6 +7565,10 @@ const actions: Record<string, Action> = {
   'orient-levelon'(v: string) {
     ui.orientLevel = v === 'keep' ? 'keep' : 'resting';
     renderPanel();
+  },
+  'win-openseat'(v: string) {
+    const step = windowsStep();
+    if (step) commit(() => (step.params = { ...glassSettings(step), ...step.params, openSeat: v === 'frame' ? 'frame' : 'lip' }));
   },
   'scale-mode'(v: string) {
     ui.scale.mode = v;
@@ -9141,6 +9147,11 @@ document.addEventListener('change', (e) => {
     if (f === 'wg-thick' && raw === '') return setWindowGlass((e.target as HTMLInputElement).dataset.win, { thick: undefined });
     if (!Number.isFinite(v) || v < 0 || (f === 'wg-thick' && v === 0)) return renderPanel();
     return setWindowGlass((e.target as HTMLInputElement).dataset.win, { [f === 'wg-depth' ? 'depth' : 'thick']: round(v, 3) });
+  }
+  if (f === 'win-relief') {
+    const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
+    if (!(v >= 0 && v <= 3)) return renderPanel();
+    return setGlassSetting('relief', round(v, 3));
   }
   if (f === 'win-glass-thick' || f === 'win-overlap' || f === 'win-min-wall') {
     const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);

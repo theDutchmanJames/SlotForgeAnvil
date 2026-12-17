@@ -98,6 +98,10 @@ export interface Cutter {
 }
 export interface WindowsParams extends Partial<GlassParams> {
   windows?: CarWindow[];
+  /** Anvil 2.0's exact cut: a round relief this wide at each sharp corner of a rebate, so square glass seats (0: none). */
+  relief?: number;
+  /** Anvil 2.0: flush or set-in glass round an opening the model already has: on its lip (the body stays), or the frame widened first. */
+  openSeat?: 'lip' | 'frame';
   depth?: number;
   fine?: boolean;
   pane?: number;
@@ -645,6 +649,21 @@ export function applyWindows(mesh: Mesh, { windows = [], depth = 3, fine = false
 // inside the same set `thick` in (against the window's facing), joined by a
 // band round the edge. The outline lies on the frame, so the pane's edge is
 // built into it and the two print as one.
+// Anvil 2.0: what the engine's exact cut needs (engine/src/windowcut.cpp):
+// each open or recessed window's outline, facing and glass, sampled here.
+// The filled windows' panes are made here too, to join to its result.
+export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', ...rest }: WindowsParams): { params: object; panes: Mesh[] } {
+  const gp: GlassParams = { ...GLASS_DEFAULTS, ...rest };
+  const outlines: object[] = [];
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'recess'))) outlines.push({ name: o.window.name, state: 'recess', points: o.points, normal: o.normal });
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'open'))) {
+    const g = glassFor(o.window, gp);
+    outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal });
+  }
+  const panes = windowOutlines(windows.filter((w) => windowState(w) === 'fill')).map((o) => paneIn(o.points, o.normal, pane));
+  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat }, panes };
+}
+
 function paneIn(points: readonly Vec3[], normal: Vec3, thick: number): Mesh {
   const pos: number[] = [];
   for (const p of points) pos.push(p[0], p[1], p[2]);

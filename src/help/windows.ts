@@ -73,8 +73,11 @@ export default [
     <ul class="help-list">
       <li><b>Thickness</b>: set it to the clear sheet or the printed glass you use.</li>
       <li><b>Overlap</b>: glass on the outside overlaps the body round the opening by this much, so the opening is that much smaller than the outline.</li>
-      <li><b>Thinnest wall behind</b> (with a rebate): a rebate is as deep as the glass plus its set-back. Where the wall behind it would get thinner than this, Anvil thickens it on the inside.</li>
+      <li><b>Thinnest wall behind</b> (with a rebate): a rebate is as deep as the glass plus its set-back, measured square to the body's surface. Behind it the wall is made at least this thick, an even layer on the inside.</li>
+      <li><b>Corner relief</b> (with a rebate): a small round pocket past each sharp corner of the rebate, so glass with square corners seats in a printed rebate. 0 leaves the corners as drawn.</li>
+      <li><b>Round an opening the model already has</b> (flush or set-in glass): <b>Glass on the lip</b> leaves the body as it is, and the glass rests on the opening's own lip from inside. <b>Widen the frame</b> fills the opening to the body's curve as wide as the overlap, then cuts the rebate, so the glass sits flush.</li>
     </ul>
+    <p>Once the body is hollow (one closed solid), every window is cut exactly: the opening is exactly the outline, its edges run square to the surface, and the wall closes by itself. Nothing behind the glass, such as a dashboard, is touched.</p>
     <p class="help-tip"><b>Tip:</b> for glass on the outside over an opening the model came with, Find windows makes the outline the overlap larger, so the glass rests on the body round it.</p>`,
   },
   {

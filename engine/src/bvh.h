@@ -22,6 +22,8 @@ class MeshBVH {
   };
   /** closestPointToPoint(point, target, 0, maxThreshold), as three-mesh-bvh answers it. */
   std::optional<ClosestHit> closestPointToPoint(const std::array<double, 3>& point, double maxThreshold = INFINITY) const;
+  /** A hit's triangle, as its three corners (in the mesh's own winding). */
+  std::array<uint32_t, 3> corners(uint32_t face) const { return {index_[size_t(face) * 3], index_[size_t(face) * 3 + 1], index_[size_t(face) * 3 + 2]}; }
 
  private:
   struct Node {

@@ -562,6 +562,55 @@ test('Wall thickness map and skins: the same as Anvil 1\'s, in the engine', { sk
   assert.ok(sorted.some((x) => Math.abs(x - 2) < 0.3), JSON.stringify(sorted.slice(0, 8)));
 });
 
+test('Windows cut exactly: every glass kind on a hollow box stays one closed piece', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A box 60 x 30 x 20 with 1 mm walls, closed all round; on it an opening already there (x 14..24, z 6..14 on the -y side).
+  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
+  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
+  const slot = await client.solid(box([14, -16, 6], [24, -13, 14]).positions, box([14, -16, 6], [24, -13, 14]).triangles);
+  const m = await client.mesh(await client.subtract(outer, [inner, slot]));
+  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const vol = (x: { positions: Float32Array; indices: Uint32Array }) => {
+    const P = x.positions, T = x.indices;
+    let v = 0;
+    for (let f = 0; f < T.length; f += 3) {
+      const a = T[f] * 3, b = T[f + 1] * 3, c = T[f + 2] * 3;
+      v += (P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c])) / 6;
+    }
+    return v;
+  };
+  // A window drawn on the +y side: x -8..8, z 6..14 (16 x 8 mm), facing +y.
+  const rect = (x0: number, x1: number, z0: number, z1: number, y: number) => {
+    const p: number[][] = [];
+    for (let i = 0; i < 8; i++) p.push([x0 + ((x1 - x0) * i) / 8, y, z0]);
+    for (let i = 0; i < 4; i++) p.push([x1, y, z0 + ((z1 - z0) * i) / 4]);
+    for (let i = 0; i < 8; i++) p.push([x1 - ((x1 - x0) * i) / 8, y, z1]);
+    for (let i = 0; i < 4; i++) p.push([x0, y, z1 - ((z1 - z0) * i) / 4]);
+    return p;
+  };
+  const drawn = { id: 'd', name: 'Door', points: rect(-8, 8, 6, 14, 15), normal: [0, 1, 0] };
+  const v0 = vol(body);
+  for (const [kind, extra] of [['inside', {}], ['top', { overlap: 1.5 }], ['flush', { overlap: 1.5, rebate: true, thick: 1 }], ['setin', { overlap: 1.5, rebate: true, thick: 1 }], ['recess', {}]] as const) {
+    const outline = { ...drawn, state: kind === 'recess' ? 'recess' : 'open', kind, ...extra };
+    const r = await client.step('windows', { outlines: [outline], depth: 3, recess: 0.3, minWall: 0.6 }, [], body);
+    const st = meshStats(r);
+    assert.equal(st.openEdges, 0, kind + ': closed');
+    assert.equal(st.parts, 1, kind + ': one piece');
+    if (kind === 'inside') assert.ok(Math.abs(v0 - vol(r) - 16 * 8) < 6, `inside takes out the wall in the outline: ${v0 - vol(r)}`);
+    if (kind === 'top') assert.ok(Math.abs(v0 - vol(r) - 13 * 5) < 6, `on top takes out the outline less the overlap: ${v0 - vol(r)}`);
+    if (kind === 'recess') assert.ok(Math.abs(v0 - vol(r) - 16 * 8 * 0.3) < 4, `recess sinks 0.3 mm: ${v0 - vol(r)}`);
+  }
+  // The opening the box already has, with flush glass: on the lip leaves the body; widen the frame fills, rebates and cuts.
+  const open = { id: 'o', name: 'Slot', points: rect(14, 24, 6, 14, -15), normal: [0, -1, 0], state: 'open', kind: 'flush', overlap: 1.5, rebate: true, thick: 1 };
+  const lip = await client.step('windows', { outlines: [open], depth: 3, minWall: 0.6, openSeat: 'lip' }, [], body);
+  assert.equal((lip.info as { alreadyOpen: number }).alreadyOpen, 1);
+  assert.ok(Math.abs(vol(lip) - v0) < 1e-3);
+  const frame = await client.step('windows', { outlines: [open], depth: 3, minWall: 0.6, openSeat: 'frame' }, [], body);
+  assert.equal(meshStats(frame).openEdges, 0);
+  assert.equal(meshStats(frame).parts, 1);
+  assert.ok(vol(frame) > v0, 'widening the frame adds material round the opening');
+});
+
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
   // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
   const one = ball(10, 48);
