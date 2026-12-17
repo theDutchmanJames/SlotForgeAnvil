@@ -492,15 +492,24 @@ ShellOutside shellOutside(const Mesh& mesh, int dirs, double ratio, double pairM
 // ---- as a query, for checking it against outside.ts
 #include "protocol.h"
 #include "queries.h"
+#include "shellparts.h"
 
 namespace anvil {
 
-QueryOut shellOutsideQuery(const Mesh& mesh, const nlohmann::json&) {
+QueryOut shellOutsideQuery(const Mesh& mesh, const nlohmann::json& params) {
   const ShellOutside r = shellOutside(mesh);
   QueryOut out;
   out.value = {{"faces", r.kind.size()}};
   out.buffers.push_back(bufferOf(r.kind));
   out.buffers.push_back(bufferOf(r.side));
+  if (params.value("parts", false)) {
+    const ShellParts sp = shellParts(mesh, r.kind, &r.table.pos, &r.table.idx);
+    std::vector<int32_t> partOf(sp.partOf.begin(), sp.partOf.end());
+    std::vector<uint8_t> what(sp.what.size());
+    for (size_t i = 0; i < what.size(); ++i) what[i] = uint8_t(sp.what[i]);
+    out.buffers.push_back(bufferOf(partOf));
+    out.buffers.push_back(bufferOf(what));
+  }
   return out;
 }
 
