@@ -4,6 +4,9 @@
 // every other piece listed. Another Hollow (Stepped, Clay, Classic) falls back to the page.
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <string>
 #include <unordered_map>
@@ -18,9 +21,32 @@
 #include "shellwall.h"
 #include "steps.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+#endif
+
 namespace anvil {
 
 using manifold::Manifold;
+namespace {
+#ifdef _WIN32
+double memNowMB() {
+  PROCESS_MEMORY_COUNTERS c{};
+  GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof(c));
+  return double(c.WorkingSetSize) / 1048576.0;
+}
+double memPeakMB() {
+  PROCESS_MEMORY_COUNTERS c{};
+  GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof(c));
+  return double(c.PeakWorkingSetSize) / 1048576.0;
+}
+#else
+double memNowMB() { return 0; }
+double memPeakMB() { return 0; }
+#endif
+}  // namespace
 using manifold::MeshGL;
 
 namespace {
@@ -53,10 +79,13 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
     for (auto [key, t] : {std::pair<const char*, ShellTyresIn*>{"front", &chassis.front}, {"rear", &chassis.rear}})
       if (c.contains(key)) t->diameter = c[key].value("diameter", 0.0), t->width = c[key].value("width", 0.0), t->inOut = c[key].value("inOut", 0.0);
   }
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto say = [&](const char* what) { std::fprintf(stderr, "[shell] %.1f s %s (%.0f MB, peak %.0f MB)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what, memNowMB(), memPeakMB()); };
   const auto& I = mesh.idx;
   const size_t F = I.size() / 3;
   // 1. the outside
   const ShellOutside s1 = shellOutside(mesh);
+  say("outside");
   // 2. the parts
   const ShellParts s2 = shellParts(mesh, s1.kind, &s1.table.pos, &s1.table.idx);
   std::vector<uint8_t> keep2(F, 0);
@@ -70,6 +99,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
       bodyPart = int(p);
       break;
     }
+  say("parts");
   // 3. the arches (only with a chassis)
   ShellArches A;
   std::vector<uint8_t> keep3 = keep2;
@@ -115,6 +145,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
     }
     for (size_t f = 0; f < F; ++f) hiddenOk[f] = good.count(find(uint32_t(f))) ? 1 : 0;
   }
+  say("arches");
   // 4. the arch blocks and the wall
   const std::vector<Manifold> blocks = hasChassis ? archBlocks(mesh, keep3, s1.side, A, wall) : std::vector<Manifold>{};
   ShellWallOptions opt;
@@ -124,26 +155,69 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   opt.thinT = 2.2 * wall;
   opt.allowed.resize(F);
   for (size_t f = 0; f < F; ++f) opt.allowed[f] = keep3[f] || (!s1.side[f] && hiddenOk[f]) ? 1 : 0;
+  say("arch blocks");
   const Manifold solid = shellWall(mesh, keep3, s1.side, opt, blocks);
+  say("wall");
   // one printable piece: the body (the biggest); every other piece goes, listed when more than a sliver
-  auto pieces = solid.Decompose();
-  std::sort(pieces.begin(), pieces.end(), [](const Manifold& a, const Manifold& b) { return a.Volume() > b.Volume(); });
+  // one printable piece: the body (the biggest); every other piece goes, listed when more
+  // than a sliver. The pieces found from the mesh (corners shared), as index.ts does.
+  const MeshGL all = solid.GetMeshGL();
+  say("mesh");
+  const size_t NV = all.NumVert(), AF = all.NumTri();
+  std::vector<uint32_t> par(NV);
+  for (size_t v = 0; v < NV; ++v) par[v] = uint32_t(v);
+  const auto findV = [&](uint32_t x) {
+    while (par[x] != x) x = par[x] = par[par[x]];
+    return x;
+  };
+  for (size_t f = 0; f < AF; ++f)
+    for (int k = 1; k < 3; ++k) {
+      const uint32_t a = findV(all.triVerts[f * 3]), c = findV(all.triVerts[f * 3 + k]);
+      if (a != c) par[a] = c;
+    }
+  const auto AP = [&](uint32_t v, int k) { return double(all.vertProperties[size_t(v) * all.numProp + k]); };
+  std::unordered_map<uint32_t, double> vol;
+  for (size_t f = 0; f < AF; ++f) {
+    const uint32_t a = all.triVerts[f * 3], b = all.triVerts[f * 3 + 1], c = all.triVerts[f * 3 + 2];
+    vol[findV(a)] += (AP(a, 0) * (AP(b, 1) * AP(c, 2) - AP(b, 2) * AP(c, 1)) - AP(a, 1) * (AP(b, 0) * AP(c, 2) - AP(b, 2) * AP(c, 0)) + AP(a, 2) * (AP(b, 0) * AP(c, 1) - AP(b, 1) * AP(c, 0))) / 6;
+  }
+  uint32_t bodyR = UINT32_MAX;
+  double big = -INFINITY;
+  for (const auto& [r, v] : vol)
+    if (v > big) big = v, bodyR = r;
+  std::unordered_map<uint32_t, std::array<double, 6>> boxes;
+  for (size_t f = 0; f < AF; ++f) {
+    const uint32_t r = findV(all.triVerts[f * 3]);
+    if (r == bodyR || !(vol[r] > big * 1e-4)) continue;
+    auto it = boxes.find(r);
+    if (it == boxes.end()) it = boxes.emplace(r, std::array<double, 6>{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}).first;
+    for (int k = 0; k < 3; ++k)
+      for (int c = 0; c < 3; ++c) {
+        const double x = AP(all.triVerts[f * 3 + k], c);
+        it->second[c] = std::min(it->second[c], x), it->second[c + 3] = std::max(it->second[c + 3], x);
+      }
+  }
+  std::vector<std::pair<double, std::array<double, 6>>> ls;
+  for (const auto& [r, bx] : boxes) ls.push_back({vol[r], bx});
+  std::sort(ls.begin(), ls.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
   nlohmann::json loose = nlohmann::json::array();
-  const double big = pieces.empty() ? 0 : pieces[0].Volume();
-  for (size_t i = 1; i < pieces.size(); ++i) {
-    const double v = pieces[i].Volume();
-    if (!(v > big * 1e-4)) continue;
-    const auto bb = pieces[i].BoundingBox();
-    loose.push_back({{"volume", std::round(v * 100) / 100}, {"from", {r1(bb.min.x), r1(bb.min.y), r1(bb.min.z)}}, {"to", {r1(bb.max.x), r1(bb.max.y), r1(bb.max.z)}}});
-  }
+  for (const auto& [v, bx] : ls) loose.push_back({{"volume", std::round(v * 100) / 100}, {"from", {r1(bx[0]), r1(bx[1]), r1(bx[2])}}, {"to", {r1(bx[3]), r1(bx[4]), r1(bx[5])}}});
   StepOut o;
-  if (!pieces.empty()) {
-    const MeshGL out = pieces[0].GetMeshGL();
-    o.mesh.pos.resize(out.NumVert() * 3);
-    for (size_t v = 0; v < out.NumVert(); ++v)
-      for (int k = 0; k < 3; ++k) o.mesh.pos[v * 3 + k] = out.vertProperties[v * out.numProp + k];
-    o.mesh.idx.assign(out.triVerts.begin(), out.triVerts.end());
+  {
+    std::vector<int64_t> remap(NV, -1);
+    for (size_t f = 0; f < AF; ++f) {
+      if (findV(all.triVerts[f * 3]) != bodyR) continue;
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t v = all.triVerts[f * 3 + k];
+        if (remap[v] < 0) {
+          remap[v] = int64_t(o.mesh.pos.size() / 3);
+          for (int c = 0; c < 3; ++c) o.mesh.pos.push_back(float(AP(v, c)));
+        }
+        o.mesh.idx.push_back(uint32_t(remap[v]));
+      }
+    }
   }
+  say("pieces");
   nlohmann::json arches = nlohmann::json::array();
   for (const auto& sd : A.sides) {
     for (const auto& ar : sd.arches) arches.push_back({{"side", sd.s}, {"x0", ar.x0}, {"x1", ar.x1}});

@@ -113,11 +113,15 @@ ShellParts shellParts(const Mesh& mesh, const std::vector<uint8_t>& kind, const 
     }
     return d;
   };
+  // (each part's ray tree made once and kept: the same answers, without making it again for every pair)
+  std::unordered_map<int, std::unique_ptr<RayCaster>> castCache;
   const auto crossing = [&](int a, int b) {
     const Part &pa = parts[size_t(a)], &pb = parts[size_t(b)];
     for (int k = 0; k < 3; ++k)
       if (pa.box.min[k] > pb.box.max[k] || pb.box.min[k] > pa.box.max[k]) return false;
-    const RayCaster cast(P, pb.idx);
+    auto cit = castCache.find(b);
+    if (cit == castCache.end()) cit = castCache.emplace(b, std::make_unique<RayCaster>(P, pb.idx)).first;
+    const RayCaster& cast = *cit->second;
     for (size_t t = 0; t < pa.idx.size(); t += 3)
       for (int k = 0; k < 3; ++k) {
         const size_t u = size_t(pa.idx[t + k]) * 3, w = size_t(pa.idx[t + (k + 1) % 3]) * 3;

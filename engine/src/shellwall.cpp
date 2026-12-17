@@ -17,7 +17,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <string>
@@ -130,6 +132,8 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   const std::vector<float>& SP = mesh.pos;
   const std::vector<uint32_t>& SI = mesh.idx;
   const size_t SF = SI.size() / 3;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto say = [&](const char* what) { std::fprintf(stderr, "[wall] %.1f s %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what); };
   double zGround = std::numeric_limits<double>::infinity();
   for (size_t i = 2; i < SP.size(); i += 3) zGround = std::min(zGround, double(SP[i]));
 
@@ -267,6 +271,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   std::unordered_set<uint32_t> openV;
   for (const auto& e : open) isOpenE.insert(e.key), openV.insert(e.a), openV.insert(e.c);
 
+  say("layer start");
   // ---- 2. the exact layer
   std::vector<std::vector<uint32_t>> vFaces(VP.size());
   for (size_t g = 0; g < faces.size(); ++g)
@@ -366,6 +371,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     hulls.push_back(pts);
   }
 
+  say("layer prisms");
   // ---- 1. the bulk
   V3 bmin{INFINITY, INFINITY, INFINITY}, bmax{-INFINITY, -INFINITY, -INFINITY};
   for (const V3& p : VP)
@@ -571,6 +577,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     }
   });
 
+  say("bulk field");
   // solid parts of the stock thinner than thin.T stay solid, as in the stock
   const auto nb6 = [&](size_t g, size_t* out) {
     const size_t i = g % G.nx, j = (g / G.nx) % G.ny, k = g / G.sxy;
@@ -776,12 +783,14 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
       }
     }
   }
+  say("thin parts and gaps");
   // nothing below the stock's lowest point
   for (size_t g = 0; g < N; ++g) {
     const double z = G.o[2] + (double(g / G.sxy) + 0.5) * h;
     const double v = (z - zGround) / h;
     if (v < field[g]) field[g] = float(std::max(-3.0, v));
   }
+  say("ground");
   // ---- the inner wall
   std::vector<float> ipos;
   std::vector<uint32_t> iidx;
@@ -843,26 +852,68 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
       for (const V3& p : hl)
         for (int k = 0; k < 3; ++k) opt.debug->hullPts.push_back(p[k]);
     }
+  say("iso and smoothing");
   MeshGL coreGL;
   coreGL.numProp = 3;
   coreGL.vertProperties = ipos;
   coreGL.triVerts = iidx;
   Manifold core = Manifold(coreGL).Simplify(tol);
-  // the layer's blocks, every core at once (native: no sections needed)
-  std::vector<Manifold> blocks(hulls.size());
-  tbb::parallel_for(size_t(0), hulls.size(), [&](size_t i) {
-    std::vector<manifold::vec3> pts;
-    for (const V3& p : hulls[i]) pts.push_back({p[0], p[1], p[2]});
-    Manifold m = Manifold::Hull(pts);
-    if (!m.IsEmpty() && m.Volume() >= 1e-10) blocks[i] = m;
-  });
-  std::vector<Manifold> all;
-  all.reserve(blocks.size() + 1);
-  for (auto& m : blocks)
-    if (!m.IsEmpty()) all.push_back(std::move(m));
-  const size_t nBlocks = all.size();
-  all.push_back(core);
-  Manifold solid = Manifold::BatchBoolean(all, manifold::OpType::Add);
+  say("core simplified");
+  // the layer's blocks, made and joined batch by batch on every core (all at once would
+  // hold every block at the same time: tens of GB on a big model), then the batches
+  // joined in a tree, and the core last
+  // (taken along the car, so each batch and each join in the tree is of neighbours: the
+  // same union, its pieces far smaller on the way)
+  std::vector<uint32_t> byX(hulls.size());
+  {
+    std::vector<double> cx(hulls.size());
+    for (size_t i = 0; i < hulls.size(); ++i) {
+      double s = 0;
+      for (const V3& p : hulls[i]) s += p[0];
+      cx[i] = s / double(hulls[i].size());
+      byX[i] = uint32_t(i);
+    }
+    std::stable_sort(byX.begin(), byX.end(), [&](uint32_t a, uint32_t b) { return cx[a] < cx[b]; });
+  }
+  const size_t BATCH = 400;
+  const size_t nBatch = (hulls.size() + BATCH - 1) / BATCH;
+  std::vector<Manifold> level(nBatch);
+  size_t nBlocks = 0;
+  {
+    std::vector<size_t> made(nBatch, 0);
+    tbb::parallel_for(size_t(0), nBatch, [&](size_t bi) {
+      std::vector<Manifold> part;
+      for (size_t ii = bi * BATCH; ii < std::min(hulls.size(), (bi + 1) * BATCH); ++ii) {
+        const size_t i = byX[ii];
+        std::vector<manifold::vec3> pts;
+        for (const V3& p : hulls[i]) pts.push_back({p[0], p[1], p[2]});
+        Manifold m = Manifold::Hull(pts);
+        if (!m.IsEmpty() && m.Volume() >= 1e-10) part.push_back(std::move(m));
+      }
+      made[bi] = part.size();
+      level[bi] = part.empty() ? Manifold() : Manifold::BatchBoolean(part, manifold::OpType::Add);
+      level[bi].NumTri();  // worked out now, not left lazy
+    });
+    for (size_t m : made) nBlocks += m;
+  }
+  hulls.clear();
+  hulls.shrink_to_fit();
+  while (level.size() > 1) {
+    const size_t nNext = (level.size() + 7) / 8;
+    std::vector<Manifold> next(nNext);
+    tbb::parallel_for(size_t(0), nNext, [&](size_t ni) {
+      std::vector<Manifold> group;
+      for (size_t i = ni * 8; i < std::min(level.size(), (ni + 1) * 8); ++i)
+        if (!level[i].IsEmpty()) group.push_back(level[i]);
+      next[ni] = group.empty() ? Manifold() : Manifold::BatchBoolean(group, manifold::OpType::Add);
+      next[ni].NumTri();
+    });
+    level.swap(next);
+  }
+  say("blocks joined");
+  Manifold solid = level.empty() || level[0].IsEmpty() ? core : level[0] + core;
+  solid.NumTri();
+  say("core joined");
   if (!cutBlocks.empty()) solid = solid - Manifold::BatchBoolean(cutBlocks, manifold::OpType::Add);
   if (info) {
     (*info)["skinFaces"] = faces.size();
