@@ -56,7 +56,11 @@ export async function replayNative(
           });
           out = await engine.step(c.type, { lights }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
-        } else out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
+        } else {
+          out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
+          // (An exact step on a body that is not one closed solid hands it back: its own code then.)
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+        }
       } else out = runStep(c);
     } catch (e) {
       r = run.throw(e);

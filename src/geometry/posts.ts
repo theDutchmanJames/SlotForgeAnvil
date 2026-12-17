@@ -32,6 +32,10 @@ export interface PostsParams {
   base?: number;
   length?: number;
   segments?: number;
+  /** Anvil 2.0: how close to the outside a post's top may come, at least (mm). */
+  keep?: number;
+  /** Anvil 2.0: ribs from each post's side up to the wall: 0, 2 or 4. */
+  gussets?: number;
 }
 /** A mesh built of plain arrays, as revolve makes it. */
 export interface ArrayMesh {

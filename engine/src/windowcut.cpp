@@ -383,8 +383,22 @@ Polygons ccw(Polygons p) {
 
 // A cut solid as a mesh: slivers (under a micron) cleared before the corners are
 // rounded to the mesh's own precision (rounded, a sliver can fold through its
-// neighbours), and specks a cut left loose dropped (counted in crumbs).
-static Mesh finishSolid(const Manifold& body, int& crumbs) {
+// neighbours), and specks a cut left loose dropped (counted in crumbs): only
+// inside the regions a cut or join touched, never the model's own small parts.
+static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before = nullptr) {
+  // The model's own small pieces, by their boxes: never taken for specks a cut made.
+  std::vector<std::array<double, 6>> own;
+  if (before && !regions.empty()) {
+    const Parts p0 = partsOf(before->faceCount(), pairEdges(before->idx, before->vertexCount(), &before->pos).twins);
+    std::vector<std::array<double, 6>> b0(p0.sizes.size(), {INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY});
+    for (size_t f = 0; f < before->faceCount(); ++f)
+      for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c) {
+          const double x = before->pos[size_t(before->idx[f * 3 + k]) * 3 + c];
+          b0[p0.part[f]][c] = std::min(b0[p0.part[f]][c], x), b0[p0.part[f]][c + 3] = std::max(b0[p0.part[f]][c + 3], x);
+        }
+    own = std::move(b0);
+  }
   const Manifold clean = body.Simplify(1e-3);
   const MeshGL64 out = clean.GetMeshGL64();
   Mesh m;
@@ -407,9 +421,42 @@ static Mesh finishSolid(const Manifold& body, int& crumbs) {
       size_t biggest = 0;
       for (size_t i = 1; i < parts.sizes.size(); ++i)
         if (std::fabs(vol[i]) > std::fabs(vol[biggest])) biggest = i;  // the body is the largest by volume (not by triangles: a finely made socket has more)
+      // Each piece's box, to see whether it lies where a cut or join was.
+      std::vector<std::array<double, 6>> box(parts.sizes.size(), {INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY});
+      for (size_t f = 0; f < m.faceCount(); ++f)
+        for (int k = 0; k < 3; ++k)
+          for (int c = 0; c < 3; ++c) {
+            const double x = m.pos[size_t(m.idx[f * 3 + k]) * 3 + c];
+            box[parts.part[f]][c] = std::min(box[parts.part[f]][c], x), box[parts.part[f]][c + 3] = std::max(box[parts.part[f]][c + 3], x);
+          }
+      const auto wasThere = [&](size_t p) {
+        for (const auto& o : own) {
+          bool same = true;
+          for (int c = 0; c < 6; ++c) same = same && std::fabs(o[c] - box[p][c]) < 0.01;
+          if (same) return true;
+        }
+        return false;
+      };
+      const auto touched = [&](size_t p) {
+        for (const manifold::Box& r : regions) {
+          bool in = true;
+          for (int c = 0; c < 3; ++c) in = in && box[p][c] >= r.min[c] - 0.5 && box[p][c + 3] <= r.max[c] + 0.5;
+          if (in) return true;
+        }
+        return false;
+      };
       for (size_t f = 0; f < m.faceCount(); ++f) {
         const size_t p = parts.part[f];
-        if (p != biggest && std::fabs(vol[p]) < 1.0) drop[f] = 1, ++dropped;  // (by volume only: a real skin can be a few large triangles)
+        if (p != biggest && std::fabs(vol[p]) < 1.0 && touched(p) && !wasThere(p)) drop[f] = 1, ++dropped;
+      }
+      if (std::getenv("ANVIL_DEBUG")) {
+        std::vector<uint8_t> told(parts.sizes.size(), 0);
+        for (size_t f = 0; f < m.faceCount(); ++f) {
+          const size_t p = parts.part[f];
+          if (!drop[f] || told[p]) continue;
+          told[p] = 1;
+          std::fprintf(stderr, "speck: %d triangles, %.4f mm3, %.2f %.2f %.2f .. %.2f %.2f %.2f\n", parts.sizes[p], vol[p], box[p][0], box[p][1], box[p][2], box[p][3], box[p][4], box[p][5]);
+        }  // (by volume only: a real skin can be a few large triangles)
       }
       if (dropped) {
         std::vector<uint32_t> keep;
@@ -441,7 +488,6 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the body is not one closed solid");
   const double volume0 = body.Volume();
   if (!(volume0 > 0)) return fallback("the body is not one closed solid");
-  const size_t pieces0 = body.Decompose().size();
 
   const RayCaster cast(mesh.pos, mesh.idx);
   {
@@ -653,6 +699,9 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   // Nothing to add or take away (every window already open, glass on the lip): the body as it was.
   if (adds.empty() && subs.empty())
     return {mesh, {{"how", "exact"}, {"cut", cut}, {"alreadyOpen", already}, {"recessed", recessed}, {"rebates", rebates}, {"outside", outside}, {"crumbs", 0}, {"thickened", 0}, {"widened", widened}, {"warnings", warnings}}};
+  std::vector<manifold::Box> regions;
+  for (const Manifold& c : adds) regions.push_back(c.BoundingBox());
+  for (const Manifold& c : subs) regions.push_back(c.BoundingBox());
   // The backings first, then everything taken away at once.
   if (!adds.empty()) {
     adds.insert(adds.begin(), body);
@@ -663,19 +712,8 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     body = Manifold::BatchBoolean(subs, manifold::OpType::Subtract);
   }
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the exact cut failed");
-  // Crumbs a cut left loose (new pieces smaller than a cubic millimetre) go.
   int crumbs = 0;
-  {
-    std::vector<Manifold> parts = body.Decompose();
-    if (parts.size() > pieces0) {
-      std::vector<Manifold> keep;
-      for (Manifold& p : parts)
-        if (p.Volume() < 1.0) ++crumbs;
-        else keep.push_back(std::move(p));
-      if (crumbs && !keep.empty()) body = keep.size() == 1 ? keep[0] : Manifold::BatchBoolean(keep, manifold::OpType::Add);
-    }
-  }
-  Mesh m = finishSolid(body, crumbs);
+  Mesh m = finishSolid(body, crumbs, regions, &mesh);
   return {std::move(m),
           {{"how", "exact"}, {"cut", cut}, {"alreadyOpen", already}, {"recessed", recessed}, {"rebates", rebates}, {"outside", outside}, {"crumbs", crumbs}, {"thickened", 0}, {"widened", widened}, {"warnings", warnings}}};
 }
@@ -829,6 +867,9 @@ StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const T
     for (size_t j = i + 1; j < sockets.size(); ++j)
       if ((sockets[i] ^ sockets[j]).Volume() > 0.01) warnings.push_back("Lights " + std::to_string(i + 1) + " and " + std::to_string(j + 1) + ": their sockets run into each other.");
   if (adds.empty() && subs.empty()) return {mesh, {{"how", "exact"}, {"lights", made}, {"lamps", lamps}, {"warnings", warnings}}};
+  std::vector<manifold::Box> regions;
+  for (const Manifold& c : adds) regions.push_back(c.BoundingBox());
+  for (const Manifold& c : subs) regions.push_back(c.BoundingBox());
   // The pockets first, then the sockets (fused to the wall), then the pockets again
   // (a socket's wall never closes its own bore).
   if (!subs.empty()) {
@@ -843,8 +884,163 @@ StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const T
   }
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the exact cut failed");
   int crumbs = 0;
-  Mesh out = finishSolid(body, crumbs);
+  Mesh out = finishSolid(body, crumbs, regions, &mesh);
   return {std::move(out), {{"how", "exact"}, {"lights", made}, {"lamps", lamps}, {"crumbs", crumbs}, {"warnings", warnings}}};
+}
+
+// ------------------------------------------------------------ body posts
+// Posts that hold the body on the chassis (Anvil 2.0), joined to the body
+// exactly once it is one closed solid. A post's top follows the inside of the
+// roof wherever it is, sunk into the wall to a set depth under the outside
+// (never closer than `keep`, nor than 40% of the wall), so the contact is full
+// and nothing shows through. The flare where it meets the wall follows the
+// wall too. Optional gussets: ribs from the post's side up to the wall.
+
+StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
+  if (!tape.empty()) return fallback("masking tape");
+  const auto& T = params.contains("type") ? params["type"] : nlohmann::json::object();
+  const double outer = T.value("outer", 0.0), holeD = T.value("hole", 0.0), depthT = T.value("depth", 0.0), fillet = T.value("fillet", 0.0);
+  const std::string kind = T.value("kind", std::string("screw"));
+  if (!(outer > 0) || !(holeD >= 0) || holeD >= outer) throw StepError("A post needs a hole smaller than the post.");
+  const double base0 = params.value("base", 0.0), length0 = params.value("length", 0.0);
+  const double keep = std::max(0.2, params.value("keep", 0.4));
+  const int gussets = params.value("gussets", 0);
+  MeshGL64 gl;
+  gl.numProp = 3;
+  gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
+  gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
+  gl.Merge();
+  Manifold body(gl);
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
+  const RayCaster cast(mesh.pos, mesh.idx);
+  double bodyBottom = INFINITY;
+  for (size_t i = 2; i < mesh.pos.size(); i += 3) bodyBottom = std::min(bodyBottom, (double)mesh.pos[i]);
+  const double R = outer / 2, rh = holeD / 2, f = std::max(0.0, fillet);
+  nlohmann::json warnings = nlohmann::json::array();
+  std::vector<Manifold> adds, subs, posts;
+  int made = 0;
+  for (const auto& P : params.value("posts", nlohmann::json::array())) {
+    const double px = P.value("x", 0.0), py = P.value("y", 0.0), base = P.contains("base") && P["base"].is_number() ? P["base"].get<double>() : base0;
+    const double length = P.contains("length") && P["length"].is_number() ? P["length"].get<double>() : length0;
+    char at[64];
+    std::snprintf(at, sizeof at, " (at %.1f, %.1f)", px, py);
+    // The inside of the roof over (x, y), and how thick the wall is there.
+    const auto innerAt = [&](double x, double y, double* wall) -> double {
+      const double t = cast.first({px + x, py + y, base}, {0, 0, 1});
+      if (!std::isfinite(t)) return NAN;
+      const double z = base + t;
+      if (wall) {
+        const double w = cast.first({px + x, py + y, z + 0.005}, {0, 0, 1});
+        *wall = std::isfinite(w) ? std::min(w + 0.005, 3.0) : 0.6;
+      }
+      return z;
+    };
+    double wallC = 0;
+    const double innerC = innerAt(0, 0, &wallC);
+    if (!std::isfinite(innerC)) {
+      warnings.push_back(std::string("No body above this post") + at);
+      continue;
+    }
+    // Where (x, y) finds no roof (past the edge of a window), the middle's height.
+    const auto inner = [&](double x, double y) { const double z = innerAt(x, y, nullptr); return std::isfinite(z) ? z : innerC; };
+    const auto top = [&](double x, double y) {
+      double w = 0;
+      const double z = innerAt(x, y, &w);
+      if (!std::isfinite(z)) return innerC + wallC - std::max(keep, 0.4 * wallC);
+      return z + w - std::max(keep, 0.4 * w);  // sunk into the wall, never closer to the outside than keep (or 40% of it)
+    };
+    const double topC = top(0, 0);
+    const double autoLen = topC - base;
+    if (autoLen < outer * 0.5) warnings.push_back(std::string("Very short: the body is almost on the chassis here") + at);
+    const bool fixed = length > 0;
+    if (fixed && length < autoLen) {
+      char t[96];
+      std::snprintf(t, sizeof t, "Fixed length is %.1f mm too short to reach the chassis", autoLen - length);
+      warnings.push_back(t + std::string(at));
+    }
+    const double zb = fixed ? topC - std::max(length, 1.0) : base;
+    if ((topC - zb) / outer > 8) warnings.push_back(std::string("Long and thin: it may snap; give it gussets or a thicker post type") + at);
+    Frame fr;
+    fr.o = {px, py, 0}, fr.u = {1, 0, 0}, fr.v = {0, 1, 0}, fr.w = {0, 0, 1};
+    const double h = 0.15;
+    // Plain shapes first: the column; where it meets the roof (at the lowest point of
+    // the roof's inside under the flare) a flare out to R + f and a collar of that
+    // width; gussets. Then all of it trimmed under one surface that follows the roof
+    // inside the wall: a surface over a flat base cannot fold.
+    double innerLow = innerC, topHigh = topC;
+    for (int k = 0; k < 24; ++k) {
+      const double a = 2 * 3.141592653589793 * k / 24;
+      for (double rr : {R * 0.5, R, R + f}) {
+        innerLow = std::min(innerLow, inner(rr * std::cos(a), rr * std::sin(a)));
+        topHigh = std::max(topHigh, top(rr * std::cos(a), rr * std::sin(a)));
+      }
+    }
+    const double zHigh = topHigh + 1;
+    const auto flat = [](double z) { return [z](double, double) { return z; }; };
+    Manifold post = slab(circle(R), fr, h, flat(zb), flat(zHigh));
+    if (f > 0) {
+      Manifold cone = Manifold::Extrude(circle(R), f, 0, 0, vec2((R + f) / R));
+      manifold::mat3x4 Tm;
+      for (int k = 0; k < 3; ++k) Tm[0][k] = fr.u[k], Tm[1][k] = fr.v[k], Tm[2][k] = fr.w[k], Tm[3][k] = fr.o[k];
+      Tm[3][2] += innerLow - f;
+      post = post + cone.Transform(Tm) + slab(circle(R + f), fr, h, flat(innerLow), flat(zHigh));
+    }
+    if (gussets > 0) {
+      const double t = std::max(0.8, R * 0.4), len = std::max(2 * R, 3.0), drop = std::min(4.0, (topC - zb) * 0.4);
+      for (int g = 0; g < gussets; ++g) {
+        const double a = 3.141592653589793 * 2 * g / gussets + (gussets == 2 ? 3.141592653589793 / 2 : 0), c = std::cos(a), sn = std::sin(a);
+        SimplePolygon rib;
+        for (const auto& q : {vec2{R * 0.5, -t / 2}, vec2{R + len, -t / 2}, vec2{R + len, t / 2}, vec2{R * 0.5, t / 2}}) rib.push_back({q.x * c - q.y * sn, q.x * sn + q.y * c});
+        post = post + slab({rib}, fr, h, flat(innerLow - drop), flat(zHigh));
+      }
+    }
+    // Trimmed: under the roof's own surface sunk into the wall (keep under the outside).
+    const double reachOut = R + std::max(f, gussets > 0 ? std::max(2 * R, 3.0) : 0.0) + 0.5;
+    post = post ^ slab(circle(reachOut), fr, h, flat(zb - 1), top);
+    // The hole: a screw hole from the bottom, or a deep socket closed 0.8 mm under the top.
+    if (rh > 0) {
+      const double holeFrom = fixed ? std::max(zb, base) : zb;
+      const double depth = kind == "socket" || !(depthT > 0) ? std::max(0.0, topC - zb - 0.8) : std::min(depthT + std::max(0.0, holeFrom - zb), topC - zb - 0.6);
+      if (depth > 0) subs.push_back(slab(circle(rh), fr, h, [&](double, double) { return zb - 1; }, [&](double, double) { return zb + depth; }));
+      if (zb + depth > innerC) warnings.push_back(std::string("The hole reaches into the body's wall") + at);
+    }
+    // A fixed-length post's cut mark: a shallow groove at the chassis.
+    if (fixed && P.value("cutMark", true) && base > zb + 0.3 && base < innerC - 0.3) {
+      const double g = std::min(0.15, R * 0.1);
+      subs.push_back(slab((CrossSection(circle(R + 1)) - CrossSection(circle(R - g))).ToPolygons(), fr, h, [&](double, double) { return base - g; }, [&](double, double) { return base + g; }));
+    }
+    posts.push_back(post);
+    adds.push_back(std::move(post));
+    ++made;
+  }
+  for (size_t i = 0; i < posts.size(); ++i)
+    for (size_t j = i + 1; j < posts.size(); ++j)
+      if ((posts[i] ^ posts[j]).Volume() > 0.01) warnings.push_back("Posts " + std::to_string(i + 1) + " and " + std::to_string(j + 1) + " run into each other.");
+  if ((outer - holeD) / 2 < 0.8) {
+    char t[96];
+    std::snprintf(t, sizeof t, "The post wall round the hole is only %.2f mm", (outer - holeD) / 2);
+    warnings.push_back(t);
+  }
+  if (adds.empty()) return {mesh, {{"how", "exact"}, {"made", 0}, {"bodyBottom", bodyBottom}, {"warnings", warnings}}};
+  if (params.value("debug", std::string()) == "pieces") {
+    const Manifold u = adds.size() == 1 ? adds[0] : Manifold::BatchBoolean(adds, manifold::OpType::Add);
+    int c0 = 0;
+    return {finishSolid(u, c0, {}), {{"debug", true}}};
+  }
+  std::vector<manifold::Box> regions;
+  for (const Manifold& c : adds) regions.push_back(c.BoundingBox());
+  for (const Manifold& c : subs) regions.push_back(c.BoundingBox());
+  adds.insert(adds.begin(), body);
+  body = Manifold::BatchBoolean(adds, manifold::OpType::Add);
+  if (!subs.empty()) {
+    subs.insert(subs.begin(), body);
+    body = Manifold::BatchBoolean(subs, manifold::OpType::Subtract);
+  }
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the exact join failed");
+  int crumbs = 0;
+  Mesh out = finishSolid(body, crumbs, regions, &mesh);
+  return {std::move(out), {{"how", "exact"}, {"made", made}, {"bodyBottom", bodyBottom}, {"crumbs", crumbs}, {"warnings", warnings}}};
 }
 
 }  // namespace anvil

@@ -485,7 +485,7 @@ type RebuildUi = { detail: string; cell: number | null; gap: number; thin: numbe
 type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean; lock?: 'free' | 'up' | 'across' };
 type StretchUi = { length: number; width: number };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
-type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined };
+type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined; keep?: number; gussets?: number };
 type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean };
 type TextUi = { value: string; font: string; height: number; depth: number; mode: string; angle: number };
 type LightUi = LightSettings & { size: string };
@@ -3931,7 +3931,7 @@ function postOptions() {
   const s = postsStep();
   if (s && ui.postsFor !== s.id) {
     ui.postsFor = s.id;
-    Object.assign(ui.posts, { type: s.params.type?.id ?? ui.posts.type, fixed: s.params.length! > 0, base: s.params.base });
+    Object.assign(ui.posts, { type: s.params.type?.id ?? ui.posts.type, fixed: s.params.length! > 0, base: s.params.base, keep: s.params.keep ?? 0.4, gussets: s.params.gussets ?? 0 });
     if (s.params.length! > 0) ui.posts.length = s.params.length!;
   }
   return ui.posts;
@@ -3948,7 +3948,7 @@ function postBase() {
 
 function postParams(posts: PostSpot[]) {
   const o = postOptions();
-  return { posts, type: typeSizes(postTypeById(o.type)), base: postBase(), length: o.fixed ? o.length : 0 };
+  return { posts, type: typeSizes(postTypeById(o.type)), base: postBase(), length: o.fixed ? o.length : 0, keep: o.keep ?? 0.4, gussets: o.gussets ?? 0 };
 }
 
 function setPosts(posts: PostSpot[]) {
@@ -4136,6 +4136,9 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
     ${S('length', 'Length', o.fixed ? `fixed ${fmtLen(o.length, u, 1)}` : 'automatic', `<span class="seg"><button data-act="post-fixed" data-v="0" class="${o.fixed ? '' : 'on'}">Automatic</button><button data-act="post-fixed" data-v="1" class="${o.fixed ? 'on' : ''}">Fixed length</button></span>
       ${o.fixed ? `<div class="row">${numField('post-length', round(toUnits(o.length, u), 2), u)}</div><div class="hint">Longer than needed. A groove marks where to cut it at the chassis.</div>` : '<div class="hint">Each post reaches exactly from the chassis to the body.</div>'}
       ${c ? `<div class="f">Gap above the chassis deck<div class="row">${numField('post-float', round(toUnits(o.float, u), 2), u)}</div></div>` : `<div class="f">Bottom of the posts (height)<div class="row">${numField('post-base', round(toUnits(postBase(), u), 2), u)}</div><span class="hint">Set up a chassis and the posts stand on its deck.</span></div>`}`, { open: true })}
+    ${S('joint', 'Joint with the body', `${(o.gussets ?? 0) ? `${o.gussets} gussets · ` : ''}${fmtLen(o.keep ?? 0.4, u, 1)} under the outside`, `<div class="hint">The top of each post follows the inside of the roof and sinks into the wall, so it holds all round.</div>
+      <div class="f">Closest to the outside<div class="row">${numField('post-keep', round(toUnits(o.keep ?? 0.4, u), 2), u)}</div><span class="hint">The post stops this far under the outside (or 40% of the wall, if that is more), so it never shows through.</span></div>
+      <div class="f">Gussets<span class="seg">${[0, 2, 4].map((n) => `<button data-act="post-gussets" data-v="${n}" class="${(o.gussets ?? 0) === n ? 'on' : ''}">${n ? n : 'None'}</button>`).join('')}</span><span class="hint">Thin ribs from the post up to the wall, for stiffness on long posts.</span></div>`)}
     ${
       posts.length
         ? S('list', 'Placed', `${posts.length} post${posts.length === 1 ? '' : 's'}`, `<div class="plist flat">${posts
@@ -8560,6 +8563,10 @@ const actions: Record<string, Action> = {
     postOptions().fixed = v === '1';
     refreshPosts();
   },
+  'post-gussets'(v: string) {
+    postOptions().gussets = Number(v);
+    refreshPosts();
+  },
   'post-follow': () => refreshPosts(),
   'post-snap'() {
     const off = new Map(offMounts());
@@ -9218,6 +9225,7 @@ document.addEventListener('change', (e) => {
       if (f === 'post-length' && v > 0) o.length = v;
       if (f === 'post-float') o.float = v;
       if (f === 'post-base') o.base = v;
+      if (f === 'post-keep' && v >= 0.2) o.keep = v;
       return refreshPosts();
     }
     return renderPanel();
