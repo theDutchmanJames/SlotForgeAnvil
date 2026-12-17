@@ -23,6 +23,7 @@ export default [
   <li><b>Edge faults</b> places where surfaces touch along an edge. <b>Light fix</b> untangles them.</li>
   <li><b>Inside-out areas</b> triangles, or whole parts, that face the wrong way. <b>Light fix</b> turns them round.</li>
   <li><b>Small holes</b> <b>Light fix</b> closes them.</li>
+  <li><b>Triangles cut through other surfaces</b> panels or parts passing through one another. A slicer may print them wrong. <b>Rebuild</b> merges them into one clean body.</li>
   <li><b>Separate parts</b> choose which to keep under <b>Parts</b>.</li>
   <li><b>Openings</b> such as the underside and the windows. These are not faults: a body needs them. <b>Show</b> lists them under <b>Close openings</b>.</li>
 </ul>

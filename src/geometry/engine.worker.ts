@@ -165,11 +165,11 @@ const methods = {
       const engine = await engineFor('check');
       if (engine) {
         const r = await engine.query('check', mesh);
-        c = { ...(r.value as Omit<ModelCheck, 'partOf'>), partOf: new Int32Array(r.buffers[0]) };
+        c = { ...(r.value as Omit<ModelCheck, 'partOf'>), partOf: new Int32Array(r.buffers[0]), crossingFaces: r.buffers[1] ? new Uint8Array(r.buffers[1]) : undefined };
       } else c = checkModel(mesh);
       if (current === mesh) checked = c;
     }
-    return { value: { ...c, partOf: copy(c.partOf) }, transfer: (v: ModelCheck) => [v.partOf.buffer] };
+    return { value: { ...c, partOf: copy(c.partOf), crossingFaces: c.crossingFaces ? copy(c.crossingFaces) : undefined }, transfer: (v: ModelCheck) => [v.partOf.buffer, ...(v.crossingFaces ? [v.crossingFaces.buffer] : [])] };
   },
   // Wall thickness at every corner of the shape.
   thickness() {

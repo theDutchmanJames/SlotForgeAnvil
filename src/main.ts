@@ -2157,6 +2157,7 @@ function panelCheck() {
   if (c.crowded) rows.push(row(false, `${c.crowded} edge faults`, 'Places where surfaces touch along an edge', 'Light fix untangles them'));
   if (c.flipped || c.insideOutParts) rows.push(row(false, 'Inside-out areas', `${c.flipped.toLocaleString()} triangles face the wrong way${c.insideOutParts ? `, ${c.insideOutParts} part${c.insideOutParts > 1 ? 's' : ''} inside out` : ''}`, 'Light fix turns them round'));
   if (c.smallHoles) rows.push(row(false, `${c.smallHoles} small holes`, '', 'Light fix closes them'));
+  if (c.crossing) rows.push(row(false, `${c.crossing.toLocaleString()} triangles cut through other surfaces`, 'Surfaces passing through one another: a slicer may print them wrong', '<button class="btn sm ghost" data-act="final-go" data-v="rebuild">Rebuild</button> merges them'));
   if (bigParts.length > 1) rows.push(row(false, `${bigParts.length} separate parts`, 'Choose which to keep under Parts', '<button class="btn sm ghost" data-act="tool" data-v="parts">Parts</button>'));
   if (openings) rows.push(row(true, `${openings} opening${openings > 1 ? 's' : ''}`, 'Such as the underside and the windows', '<button class="btn sm ghost" data-act="tool" data-v="openings">Show</button>'));
   const faults = rows.filter((r) => r.includes('"ico wa"')).length;

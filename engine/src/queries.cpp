@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "bvh.h"
+#include "intersect.h"
 #include "rays.h"
 #include "repair.h"
 #include "steps.h"
@@ -126,6 +127,12 @@ QueryOut checkModel(const Mesh& mesh, const nlohmann::json&) {
                {"crowded", ep.crowded}, {"flipped", flipped}, {"insideOutParts", insideOutParts}, {"parts", jparts}, {"specks", specks},
                {"speckTriangles", speckTriangles}, {"loops", loops}, {"smallHoles", smallHoles}, {"openEdges", openEdges}};
   out.buffers.push_back(bufferOf(part));  // partOf
+  // Anvil 2.0: triangles that cut through other surfaces.
+  const auto crossing = crossingTriangles(positions, indices);
+  int crossingCount = 0;
+  for (uint8_t c : crossing) crossingCount += c;
+  out.value["crossing"] = crossingCount;
+  out.buffers.push_back(bufferOf(crossing));  // crossingFaces
   return out;
 }
 

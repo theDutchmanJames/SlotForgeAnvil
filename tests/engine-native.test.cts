@@ -445,6 +445,19 @@ test('Rebuild: gaps close when asked; thin sheets are kept', { skip: !built && '
   assert.ok(tall(await client.step('rebuild', { cell: 0.2, thin: 0 }, [], plate)) < 10.5, 'without holding, the plate goes');
 });
 
+test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
+  // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
+  const one = ball(10, 48);
+  const two = { positions: Float32Array.from([...one.positions, ...Array.from(one.positions, (x, i) => (i % 3 === 0 ? x + 10 : x))]), indices: Uint32Array.from([...one.indices, ...Array.from(one.indices, (v) => v + one.positions.length / 3)]) };
+  assert.equal(((await client.query('check', one)).value as { crossing: number }).crossing, 0);
+  const r = await client.query('check', two);
+  const crossing = (r.value as { crossing: number }).crossing;
+  assert.ok(crossing > 20, 'crossing ' + crossing);
+  const flags = new Uint8Array(r.buffers[1]);
+  assert.equal(flags.length, two.indices.length / 3);
+  assert.equal(flags.reduce((s, x) => s + x, 0), crossing);
+});
+
 test('Check and the openings list in the engine: the same as before; the symmetry report finds the plane', { skip: !built && 'engine not built' }, async () => {
   const { checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
   const { symmetryReport }: typeof import('../src/geometry/symmetry.ts') = require('../src/geometry/symmetry.ts');
@@ -454,7 +467,10 @@ test('Check and the openings list in the engine: the same as before; the symmetr
   const mesh = { positions: Float32Array.from([...holed.positions, ...speck.positions]), indices: Uint32Array.from([...holed.indices, ...speck.triangles.map((v) => v + n0)]) };
   const a = checkModel(mesh);
   const r = await client.query('check', mesh);
-  assert.deepStrictEqual({ ...(r.value as object), partOf: [...new Int32Array(r.buffers[0])] }, { ...a, partOf: [...a.partOf] });
+  // (The engine adds the cut-through count, Anvil 2.0: compared apart.)
+  const { crossing, ...rest } = r.value as { crossing: number };
+  assert.equal(crossing, 0);
+  assert.deepStrictEqual({ ...rest, partOf: [...new Int32Array(r.buffers[0])] }, { ...a, partOf: [...a.partOf] });
   const oa = listOpenings(mesh);
   const ro = await client.query('openings', mesh);
   const all = new Float32Array(ro.buffers[0]);

@@ -65,6 +65,9 @@ export interface ModelCheck {
   loops: CheckedLoop[];
   smallHoles: number;
   openEdges: number;
+  /** From the engine (Anvil 2.0): triangles that cut through other surfaces, and which. */
+  crossing?: number;
+  crossingFaces?: Uint8Array;
 }
 /** Which parts of the light fix to do (all, when left out). */
 export interface RepairOptions {
