@@ -109,6 +109,22 @@ export interface FitReport {
   rear: WheelFit;
 }
 
+// Anvil 2.0's engine finds the arches with rays (engine/src/arches.cpp); its
+// answer is finished here: an open-wheeler's narrow body, and Anvil 1's way
+// (below) when the rays see fewer than two arches but it finds two.
+export function finishArches(mesh: { positions: ArrayLike<number> }, found: Arch[]): Arches {
+  const b = bounds(mesh.positions);
+  const L = b.size[0];
+  if (found.length < 2) {
+    const old = findArches(mesh);
+    if (old.arches.length === 2) return old;
+  }
+  // A body narrower at an arch than a third of its length is an open-wheeler's:
+  // the tyre stands beside it (as Anvil 1 judged it).
+  const arches = found.map((a) => ({ ...a, ...(2 * a.halfWidth < L * 0.32 ? { open: true } : {}) }));
+  return { arches, bounds: b };
+}
+
 // Wheel arches seen from the side: along the car, the body's lowest point
 // near its sides rises where there is an arch. Returns the two arches
 // (front first) with their middle, width and how high their top is.

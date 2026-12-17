@@ -165,6 +165,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"check", checkModel},
       {"openings", listOpenings},
       {"square", squareCar},  // Anvil 2.0 (square.cpp)
+      {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)
       // Anvil 2.0: the best mirror plane, turned and tilted too (symmetry.cpp).
       {"symmetry", [](const Mesh& m, const nlohmann::json& p) {
          const size_t count = p.is_object() && p.contains("count") && p["count"].is_number() ? (size_t)p["count"].get<double>() : 3000;

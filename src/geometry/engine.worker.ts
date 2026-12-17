@@ -5,7 +5,8 @@ import type { Matrix3, OrientAngles, OrientParams } from './engine.ts';
 import { checkModel, listOpenings } from './repair.ts';
 import { classifySkins, volume, wallThickness } from './shell.ts';
 import { rayCaster } from './rays.ts';
-import { findArches } from './chassis.ts';
+import { findArches, finishArches } from './chassis.ts';
+import type { Arch } from './chassis.ts';
 import { makeBuck } from './buck.ts';
 import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
 import { traceWindows } from './trace.ts';
@@ -197,9 +198,17 @@ const methods = {
     return { value: copy(walls), transfer: (v: Float32Array) => [v.buffer] };
   },
   // Where the wheel arches are, and how wide the body is there.
-  arches() {
+  async arches() {
     if (!current) throw Error('No model is built yet.');
-    return findArches(body ?? current);
+    const mesh = body ?? current;
+    const engine = nativeEngine();
+    if (!engine) return findArches(mesh);
+    try {
+      const r = await engine.query('arches', mesh);
+      return finishArches(mesh, (r.value as { arches: Arch[] }).arches);
+    } catch {
+      return findArches(mesh);
+    }
   },
   // The glazing buck, from the body before its windows are cut and its posts
   // added. The windows and posts of the last build go in as outlines and

@@ -21,5 +21,7 @@ using QueryFn = std::function<QueryOut(const Mesh&, const nlohmann::json& params
 const std::map<std::string, QueryFn>& engineQueries();
 /** Scale > Orient: the rotation that squares a roughly placed car up (square.cpp). */
 QueryOut squareCar(const Mesh& mesh, const nlohmann::json& params);
+/** Chassis: the wheel arches, seen from the sides with rays (arches.cpp). */
+QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 
 }  // namespace anvil

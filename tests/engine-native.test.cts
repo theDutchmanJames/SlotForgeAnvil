@@ -505,6 +505,27 @@ test('Round an edge: a true round of the size set on a cube edge, and a chamfer'
   await assert.rejects(client.step('round', { strokes: [], size: 2 }, [], cube), /Brush along the edge/);
 });
 
+test('Wheel arches: found with rays, even with a liner behind them that fools Anvil 1', { skip: !built && 'engine not built' }, async () => {
+  const { findArches }: typeof import('../src/geometry/chassis.ts') = require('../src/geometry/chassis.ts');
+  // A body 100 long, 40 wide, 30 high, with two arch notches 18 long and 12 high
+  // at x = -25 and 25, and a liner inside each side (y = +-13) right down to the ground.
+  const solid = async (b: { positions: Float64Array; triangles: Uint32Array }) => client.solid(b.positions, b.triangles);
+  const body = await solid(box([-50, -20, 0], [50, 20, 30]));
+  const notches = [await solid(box([-34, -21, -1], [-16, 21, 12])), await solid(box([16, -21, -1], [34, 21, 12]))];
+  const cut = await client.subtract(body, notches);
+  const liners = [await solid(box([-49, 12.5, 0], [49, 13.5, 13])), await solid(box([-49, -13.5, 0], [49, -12.5, 13]))];
+  const all = await client.union([cut, ...liners]);
+  const m = await client.mesh(all);
+  const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const r = (await client.query('arches', mesh)).value as { arches: { x: number; width: number }[] };
+  assert.equal(r.arches.length, 2, JSON.stringify(r));
+  assert.ok(Math.abs(r.arches[0].x + 25) < 1 && Math.abs(r.arches[1].x - 25) < 1, JSON.stringify(r.arches));
+  assert.ok(Math.abs(r.arches[0].width - 18) < 2, 'width ' + r.arches[0].width);
+  // Anvil 1 looked at the lowest corner near the sides, and the liners hide the arches from it.
+  const old = findArches(mesh).arches;
+  assert.ok(!(old.length === 2 && Math.abs(old[0].x + 25) < 1 && Math.abs(old[1].x - 25) < 1), JSON.stringify(old));
+});
+
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
   // Two balls pushed halfway into each other: a ring of triangles crosses; one ball alone has none.
   const one = ball(10, 48);
