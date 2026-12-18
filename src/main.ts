@@ -460,6 +460,7 @@ interface WrapInfo {
   leftOut: number;
   openings: { kind: string; length: number; at: [number, number, number]; size: [number, number, number] }[];
   dropped: { volume: number; at: [number, number, number] }[];
+  wheels?: { wheel: string; cleared: number; touches: number }[];
   times: Record<string, number>;
 }
 /** The Clay Hollow's usual clay size (mm across), as in clay.ts. */
@@ -2768,6 +2769,16 @@ function panelWrap(editing?: Step) {
   const rep = step && result!.results.find((r) => r.id === step.id);
   const info = rep?.state === 'ok' ? (rep.info as unknown as WrapInfo | undefined) : undefined;
   const vol = (mm3: number) => (u === 'in' ? `${round(mm3 / 16387.064, 4)} in³` : `${round(mm3, 2)} mm³`);
+  const ch = shellChassis();
+  const stale = !!step && !sameChassis((step.params as { chassis?: ShellChassis | null }).chassis, ch);
+  const touching = (info?.wheels ?? []).filter((w) => w.touches > 0);
+  const wellText = ch
+    ? `<div class="hint">Each arch stays as the body has it. Behind it, what the model has inside the wheel well (tubs, liners, a well roof lower than the tyre) is taken out round the chassis's tyres, so they turn freely. The bodywork is never cut.</div>
+      ${touching.length ? `<div class="note warn" style="font-weight:400">The tyres touch the bodywork at ${touching.map((w) => w.wheel).join(', ')}: the body is not cut there. Check the chassis (Chassis › Fit), or raise the body.</div>` : ''}
+      ${stale ? '<div class="note warn" style="font-weight:400">The chassis has changed since this step was made. Update the step to empty the wells for it.</div>' : ''}`
+    : `<div class="note warn" style="font-weight:400">Set a chassis first: the wheel wells are emptied round its tyres. Without one, the wells stay as the model has them, and may block the wheels.</div>
+      <div class="row"><button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button></div>
+      <div class="hint">No chassis yet? Make one that matches this body in SlotForge Frame, then load it here: Chassis › Load chassis from Frame.</div>`;
   const kinds = info ? info.openings.reduce<Record<string, number>>((a, x) => ((a[x.kind] = (a[x.kind] ?? 0) + 1), a), {}) : {};
   const check = !step
     ? ''
@@ -2784,6 +2795,7 @@ function panelWrap(editing?: Step) {
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
       <div class="f">Detail<span class="seg"><button data-act="wrap-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid an eighth of the wall">Normal</button><button data-act="wrap-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid half as big: slower, for thin walls and fine panel lines">Fine</button></span></div>
       <div class="hint">The wall goes inwards from the outer skin, as thick as set; everything further in is taken away. Each opening (windows, the wheel arches, the underside) stays as the body has it, its edge cut square.</div>`, { open: true })}
+    ${S('arches', 'Wheel wells', ch ? (stale ? 'chassis changed' : 'emptied for the chassis') : 'no chassis', wellText, { open: !ch || stale })}
     ${check}
     <div class="row"><button class="btn primary sm" data-act="wrap-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint"><b>How it works.</b> The car is wrapped: air a big ball can reach from outside is outside; air it cannot get to, behind the windows and above the floor line, is the car\'s inside. The faces with outside air in front are the outer skin, with those seen through an opening\'s frame. The wall is built inwards from that skin on a fine grid, its outside put back on the original surface, and the result is one closed piece. Needs the engine.</div>')}`;
@@ -8083,7 +8095,7 @@ const actions: Record<string, Action> = {
   'wrap-apply'() {
     const o = wrapOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
-    addOrUpdateStep('hollow', { method: 'field', wall: o.wall, ...(o.detail === 'fine' ? { detail: o.wall / 16 } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    addOrUpdateStep('hollow', { method: 'field', wall: o.wall, chassis: shellChassis(), ...(o.detail === 'fine' ? { detail: o.wall / 16 } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
     if (!ui.look.thickness) actions.look('thickness');
   },

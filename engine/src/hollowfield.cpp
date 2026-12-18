@@ -355,6 +355,44 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
     for (size_t f = 0; f < F; ++f)
       if (seen[f]) (seen[f] == 1 ? front : back)[f] = 1, ++seenThrough;
   }
+  // Parts hanging low under the car (a diffuser, a splitter's fins) are seen from the side,
+  // the front or the back under the body: an upright face low down that sees outside air
+  // across, within a hand's width, is the outer skin too.
+  size_t hanging = 0;
+  {
+    const double low = lo[2] + 0.25 * (hi[2] - lo[2]), across = params.value("hangingDepth", 25.0);
+    std::vector<uint8_t> seen(F, 0);
+    tbb::parallel_for(size_t(0), F, [&](size_t f) {
+      if (front[f] == 1 || back[f] == 1 || std::fabs(fn[f][2]) > 0.5 || vdot(fn[f], fn[f]) == 0) return;
+      V3 o{0, 0, 0};
+      for (int k = 0; k < 3; ++k)
+        for (int cc = 0; cc < 3; ++cc) o[cc] += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + cc] / 3;
+      if (o[2] > low) return;
+      for (int side = 0; side < 2 && !seen[f]; ++side) {
+        if ((side ? back : front)[f] != 2) continue;
+        const double sg = side ? -1 : 1;
+        for (const V3& d : look) {
+          if (std::fabs(d[2]) > 0.3 || vdot(d, fn[f]) * sg < 0.3) continue;
+          const double tf = rays.first({o[0] + d[0] * 1e-4, o[1] + d[1] * 1e-4, o[2] + d[2] * 1e-4}, d);
+          const double until = std::min(tf, across);
+          bool hit = false;
+          for (double t = 0.5 * c; t <= until; t += 0.5 * c) {
+            int i, j, k;
+            if (!cellOf({o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t}, i, j, k) || (k >= kFloor && label[g.at(i, j, k)] == 1)) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) {
+            seen[f] = uint8_t(side + 1);
+            break;
+          }
+        }
+      }
+    });
+    for (size_t f = 0; f < F; ++f)
+      if (seen[f]) (seen[f] == 1 ? front : back)[f] = 1, ++hanging;
+  }
   std::vector<int8_t> out(F, 0);  // +1: outside in front (as wound), -1: behind, 0: not the outer skin
   for (size_t f = 0; f < F; ++f) {
     const uint8_t a = front[f] ? front[f] : 2, b = back[f] ? back[f] : 2;
@@ -366,6 +404,68 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       double z = 0;
       for (int k = 0; k < 3; ++k) z += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + 2] / 3;
       if (z < lo[2] + 0.3 * T) out[f] = 0;
+    }
+  }
+  // The wheel wells, with a chassis: behind each arch, what the model has inside the well
+  // (tubs, liners, a well roof lower than the tyre) is not the skin, so the well is empty up
+  // to the bodywork. The arch itself, as the body has it, and the outer bodywork round it
+  // are never cut: where a tyre would touch them, the step only says so.
+  nlohmann::json wheels = nlohmann::json::array();
+  if (params.contains("chassis") && params["chassis"].is_object()) {
+    const auto& ch = params["chassis"];
+    const double clr = params.value("tyreRoom", 0.5);
+    const double H = hi[2] - lo[2];
+    // how far out the bodywork reaches, along the car, on each side, between two heights
+    const double bin = 1.0;
+    const int NB = int(std::ceil((hi[0] - lo[0]) / bin)) + 1;
+    const auto envelope = [&](double z0, double z1) {
+      std::array<std::vector<double>, 2> e{std::vector<double>(NB, 0.0), std::vector<double>(NB, 0.0)};
+      for (size_t f = 0; f < F; ++f) {
+        if (!out[f]) continue;
+        for (int k = 0; k < 3; ++k) {
+          const float* p = &mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3];
+          if (p[2] < z0 || p[2] > z1) continue;
+          const int b2 = std::clamp(int((p[0] - lo[0]) / bin), 0, NB - 1), sd = p[1] > 0 ? 0 : 1;
+          e[sd][b2] = std::max(e[sd][b2], double(std::fabs(p[1])));
+        }
+      }
+      return e;
+    };
+    const double bodyDepth = params.value("bodyworkDepth", 2.5);
+    struct Wheel { double x, r, w, y; const char* name; };
+    std::vector<Wheel> W;
+    const double fx = ch.value("frontX", 0.0), wb = ch.value("wheelbase", 0.0);
+    for (int a2 = 0; a2 < 2; ++a2) {
+      const auto& t = ch[a2 ? "rear" : "front"];
+      if (!t.is_object()) continue;
+      W.push_back({a2 ? fx + wb : fx, t.value("diameter", 0.0) / 2, t.value("width", 0.0), t.value("inOut", 0.0), a2 ? "rear" : "front"});
+    }
+    for (const Wheel& wh : W) {
+      // the bodywork just above the arch, as far out as it reaches there: in the well,
+      // anything deeper in than that is the well, not the bodywork
+      const double top = lo[2] + 2 * wh.r + clr;
+      const auto env = envelope(top, std::max(top + 1, lo[2] + 0.75 * H));
+      for (int sd = 0; sd < 2; ++sd) {
+        const double sy = sd ? -1 : 1;
+        size_t cleared = 0, touch = 0;
+        for (size_t f = 0; f < F; ++f) {
+          if (!out[f]) continue;
+          double o[3] = {0, 0, 0};
+          for (int k = 0; k < 3; ++k)
+            for (int cc = 0; cc < 3; ++cc) o[cc] += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + cc] / 3;
+          if (o[1] * sy <= 0 || std::fabs(o[0] - wh.x) > wh.r + clr || o[2] > lo[2] + 2 * wh.r + clr) continue;
+          const int b2 = std::clamp(int((o[0] - lo[0]) / bin), 0, NB - 1);
+          const bool bodywork = env[sd][b2] == 0 || std::fabs(o[1]) >= env[sd][b2] - bodyDepth;
+          const bool inTyre = std::hypot(o[0] - wh.x, o[2] - (lo[2] + wh.r)) < wh.r + clr && std::fabs(std::fabs(o[1]) - wh.y) < wh.w / 2 + clr;
+          // the well: round the tyre, a little wider than its room; a face looking up is a top
+          // seen from above (a bonnet, a wing), never the well
+          const bool inWell = std::hypot(o[0] - wh.x, o[2] - (lo[2] + wh.r)) < wh.r + clr + params.value("wellMargin", 3.0);
+          const bool up = fn[f][2] * out[f] > 0.3;
+          if (!bodywork && inWell && !up) out[f] = 0, ++cleared;
+          else if (inTyre) ++touch;
+        }
+        wheels.push_back({{"wheel", std::string(wh.name) + (sd ? " right" : " left")}, {"cleared", cleared}, {"touches", touch}});
+      }
     }
   }
   // the skin, welded, each face wound so its front is the outside
@@ -518,6 +618,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
     for (size_t f = 0; f < m.faceCount(); ++f) std::swap(m.idx[f * 3 + 1], m.idx[f * 3 + 2]);
   lap("surface");
   int snapped = 0;
+  std::vector<uint8_t> onSkin;  // corners put on the original outside
   {
     // corners within a grid cell of the outer skin go onto it, unless a triangle would turn over
     std::vector<V3> n0(m.faceCount());
@@ -551,6 +652,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       if (!back) break;
     }
     for (uint8_t x : moved) snapped += x;
+    onSkin = moved;
     // Edges on the outside whose middles lie off the original are split, their new
     // corners put on it, a few rounds: creases and panel lines come back crisp.
     const double fine = params.value("refineTolerance", 0.01);
@@ -639,13 +741,23 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
     }
     double vmax = 0;
     for (const auto& [r, v] : vol) vmax = std::max(vmax, v);
-    const double keepFrom = params.value("dropBelow", 0.005) * vmax;
+    const double keepFrom = params.value("dropBelow", 0.999) * vmax;  // only the body itself stays: loose pieces are listed
+    // a piece with none of the outside on it is something left over inside: it goes too
+    std::unordered_map<uint32_t, size_t> skinCorners;
+    for (size_t v = 0; v < NV; ++v)
+      if (v >= onSkin.size() || onSkin[v]) skinCorners[find(uint32_t(v))]++;
+    for (auto& [r, v] : vol)
+      if (v > 0 && v < vmax && skinCorners[r] == 0) {
+        if (v >= 0.05) dropped.push_back({{"volume", std::round(v * 100) / 100}, {"at", {where[r][0], where[r][1], where[r][2]}}, {"inside", true}});
+        v = -1;  // dropped below with the bubbles
+      }
     std::vector<uint32_t> kept;
     kept.reserve(m.idx.size());
     int bubbles = 0;
     for (const auto& [r, v] : vol) {
+      if (v == -1) continue;
       if (v < 0) ++bubbles;
-      else if (v < keepFrom && v >= 0.01) dropped.push_back({{"volume", std::round(v * 100) / 100}, {"at", {where[r][0], where[r][1], where[r][2]}}});
+      else if (v < keepFrom && v >= 0.05) dropped.push_back({{"volume", std::round(v * 100) / 100}, {"at", {where[r][0], where[r][1], where[r][2]}}});
     }
     for (size_t f = 0; f < NF; ++f)
       if (vol[find(m.idx[f * 3])] >= keepFrom) kept.insert(kept.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
@@ -664,7 +776,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
         len += std::hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1], pos[a * 3 + 2] - pos[b * 3 + 2]);
         for (int k = 0; k < 3; ++k) c[k] += pos[size_t(a) * 3 + k] / double(loop.size()), blo[k] = std::min(blo[k], pos[size_t(a) * 3 + k]), bhi[k] = std::max(bhi[k], pos[size_t(a) * 3 + k]);
       }
-      if (len < 2 * T) continue;  // a pinhole
+      if (len < std::max(4 * T, 6.0)) continue;  // a pinhole, a gap between panels
       const double H = hi[2] - lo[2];
       std::string kind = "opening";
       if (blo[2] < lo[2] + 0.1 * H && bhi[0] - blo[0] > 0.5 * (hi[0] - lo[0])) kind = "underside";
@@ -743,7 +855,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   lap("done");
   size_t notSkin = 0;
   for (int8_t x : out) notSkin += x == 0;
-  o.info = {{"method", "field"}, {"wall", T}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"times", times}};
+  o.info = {{"method", "field"}, {"wall", T}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"times", times}};
   return o;
 }
 
