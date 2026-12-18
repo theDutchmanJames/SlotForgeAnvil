@@ -1,0 +1,750 @@
+// The body-field Hollow (Anvil 2.0, purely in the engine; no link to Stepped, Clay,
+// Classic or Shell). For CAD-style bodies first.
+//
+//  1. The wrap: on a coarse grid round the car, air a ball can reach from outside is
+//     outside; air a ball fits in but cannot reach (behind windows, under the floor line)
+//     is a hollow of the car. Air in between goes to whichever is nearer. So a cabin seen
+//     through a window is the car's inside, while a dip, a crease or the gap under a
+//     spoiler stays outside, and a body with no glass and an open top keeps its cockpit.
+//  2. The outer skin: the model's faces with outside air in front and the car behind.
+//     Its rims are the openings (windows, the underside, the wheel arches as the body has
+//     them, vents), listed.
+//  3. The wall: every point behind the outer skin less than the wall from it; past an
+//     opening's rim it stops on the plane square to the skin there.
+//  4. One surface, meshed on a sparse grid, its corners put back on the original outside
+//     (within about a grid cell's rounding); no joins.
+//  The chassis only checks the tyres fit: it never cuts the body.
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <deque>
+#include <mutex>
+#include <openvdb/openvdb.h>
+#include <openvdb/tools/MeshToVolume.h>
+#include <openvdb/tools/VolumeToMesh.h>
+#include <openvdb/tree/LeafManager.h>
+#include <tbb/parallel_for.h>
+
+#include "bvh.h"
+#include "rays.h"
+#include "mesh.h"
+#include "steps.h"
+#include "tape.h"
+
+namespace anvil {
+
+namespace {
+using V3 = std::array<double, 3>;
+inline V3 vsub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+inline double vdot(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline V3 vcross(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
+inline V3 vunit(const V3& a) {
+  const double l = std::sqrt(vdot(a, a));
+  return l > 0 ? V3{a[0] / l, a[1] / l, a[2] / l} : V3{0, 0, 0};
+}
+inline uint64_t ekey(uint32_t a, uint32_t b) { return a < b ? (uint64_t(a) << 32) | b : (uint64_t(b) << 32) | a; }
+
+// Squared distance (in cells) from every cell to the nearest seed: Felzenszwalb and
+// Huttenlocher's exact transform, one axis at a time, lines in parallel.
+struct Dims {
+  int nx, ny, nz;
+  size_t at(int i, int j, int k) const { return (size_t(k) * ny + j) * nx + i; }
+  size_t count() const { return size_t(nx) * ny * nz; }
+};
+constexpr float kFar = 1e20f;
+void dt1(std::vector<double>& f, std::vector<double>& d, std::vector<int>& v, std::vector<double>& z, int n) {
+  int k = 0;
+  v[0] = 0, z[0] = -1e30, z[1] = 1e30;
+  const auto cross = [&](int q, int p) { return ((f[q] + double(q) * q) - (f[p] + double(p) * p)) / (2.0 * q - 2.0 * p); };
+  for (int q = 1; q < n; ++q) {
+    double sx = cross(q, v[k]);
+    while (sx <= z[k]) --k, sx = cross(q, v[k]);
+    ++k;
+    v[k] = q, z[k] = sx, z[k + 1] = 1e30;
+  }
+  k = 0;
+  for (int q = 0; q < n; ++q) {
+    while (z[k + 1] < q) ++k;
+    d[q] = double(q - v[k]) * (q - v[k]) + f[v[k]];
+  }
+}
+std::vector<float> edt(const std::vector<uint8_t>& seed, const Dims& g) {
+  std::vector<float> o(g.count());
+  for (size_t i = 0; i < o.size(); ++i) o[i] = seed[i] ? 0.f : kFar;
+  const auto pass = [&](int n, int la, int lb, auto idxOf) {
+    tbb::parallel_for(0, la * lb, [&](int line) {
+      std::vector<double> f(n), d(n), z(n + 1);
+      std::vector<int> v(n);
+      const int a = line % la, b = line / la;
+      for (int q = 0; q < n; ++q) f[q] = o[idxOf(q, a, b)];
+      dt1(f, d, v, z, n);
+      for (int q = 0; q < n; ++q) o[idxOf(q, a, b)] = float(std::min(d[q], double(kFar)));
+    });
+  };
+  pass(g.nx, g.ny, g.nz, [&](int q, int a, int b) { return g.at(q, a, b); });
+  pass(g.ny, g.nx, g.nz, [&](int q, int a, int b) { return g.at(a, q, b); });
+  pass(g.nz, g.nx, g.ny, [&](int q, int a, int b) { return g.at(a, b, q); });
+  return o;
+}
+// Cells reachable from the grid's border through cells that pass ok (six neighbours).
+template <class Ok>
+std::vector<uint8_t> fromBorder(const Dims& g, Ok ok) {
+  std::vector<uint8_t> in(g.count(), 0);
+  std::vector<size_t> stack;
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j)
+      for (int i = 0; i < g.nx; ++i) {
+        if (i && j && k && i < g.nx - 1 && j < g.ny - 1 && k < g.nz - 1) continue;
+        const size_t c = g.at(i, j, k);
+        if (ok(c) && !in[c]) in[c] = 1, stack.push_back(c);
+      }
+  const long sx = 1, sy = g.nx, sz = long(g.nx) * g.ny;
+  while (!stack.empty()) {
+    const size_t c = stack.back();
+    stack.pop_back();
+    const int i = int(c % g.nx), j = int((c / g.nx) % g.ny), k = int(c / sz);
+    const auto go = [&](bool inside, long step) {
+      if (!inside) return;
+      const size_t n = size_t(long(c) + step);
+      if (!in[n] && ok(n)) in[n] = 1, stack.push_back(n);
+    };
+    go(i > 0, -sx), go(i < g.nx - 1, sx), go(j > 0, -sy), go(j < g.ny - 1, sy), go(k > 0, -sz), go(k < g.nz - 1, sz);
+  }
+  return in;
+}
+}  // namespace
+
+StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+
+StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
+  const auto t0 = std::chrono::steady_clock::now();
+  nlohmann::json times = nlohmann::json::object();
+  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const double T = std::max(0.2, params.value("wall", 1.0));
+  const double vox = std::clamp(params.value("detail", T / 8), 0.04, 0.4);
+
+  {
+    static bool once = (openvdb::initialize(), true);
+    (void)once;
+  }
+  const size_t F = mesh.faceCount();
+  std::vector<openvdb::Vec3s> mpts(mesh.vertexCount());
+  for (size_t v = 0; v < mpts.size(); ++v) mpts[v] = openvdb::Vec3s(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]);
+  std::vector<openvdb::Vec3I> mtris(F);
+  for (size_t f = 0; f < F; ++f) mtris[f] = openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]);
+  double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (size_t v = 0; v < mesh.vertexCount(); ++v)
+    for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], double(mesh.pos[v * 3 + k])), hi[k] = std::max(hi[k], double(mesh.pos[v * 3 + k]));
+  // ---- 1. the wrap, on a coarse grid
+  const double Rmax = std::max(2.0, params.value("cavityReach", 0.35 * std::min(hi[1] - lo[1], hi[2] - lo[2])));
+  double c = 0.4;
+  {
+    const auto cells = [&](double cc) { return ((hi[0] - lo[0] + 2 * (Rmax + 3 * cc)) / cc) * ((hi[1] - lo[1] + 2 * (Rmax + 3 * cc)) / cc) * ((hi[2] - lo[2] + 2 * (Rmax + 3 * cc)) / cc); };
+    while (cells(c) > 40e6) c *= 1.1;
+  }
+  const int pad = int(std::ceil((Rmax + 3 * c) / c));
+  const openvdb::Coord cmin(int(std::floor(lo[0] / c)) - pad, int(std::floor(lo[1] / c)) - pad, int(std::floor(lo[2] / c)) - pad);
+  const Dims g{int(std::ceil(hi[0] / c)) + pad - cmin.x() + 1, int(std::ceil(hi[1] / c)) + pad - cmin.y() + 1, int(std::ceil(hi[2] / c)) + pad - cmin.z() + 1};
+  const auto cellOf = [&](const V3& p, int& i, int& j, int& k) {
+    i = int(std::lround(p[0] / c)) - cmin.x(), j = int(std::lround(p[1] / c)) - cmin.y(), k = int(std::lround(p[2] / c)) - cmin.z();
+    return i >= 0 && j >= 0 && k >= 0 && i < g.nx && j < g.ny && k < g.nz;
+  };
+  // the floor line: nothing comes in from under the car; a face looking down onto it is seen from outside
+  const int kFloor = int(std::lround(lo[2] / c)) - cmin.z();
+  std::vector<uint8_t> blocked(g.count(), 0);
+  {
+    const auto cx = openvdb::math::Transform::createLinearTransform(c);
+    auto nearGrid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*cx, mpts, mtris, {}, 2.0f);
+    for (auto it = nearGrid->cbeginValueOn(); it; ++it) {
+      if (*it >= 0.75 * c) continue;
+      const openvdb::Coord q = it.getCoord() - cmin;
+      if (q.x() >= 0 && q.y() >= 0 && q.z() >= 0 && q.x() < g.nx && q.y() < g.ny && q.z() < g.nz) blocked[g.at(q.x(), q.y(), q.z())] = 1;
+    }
+    for (int k = 0; k < std::min(kFloor, g.nz); ++k)
+      for (int j = 0; j < g.ny; ++j)
+        for (int i = 0; i < g.nx; ++i) blocked[g.at(i, j, k)] = 1;
+  }
+  const std::vector<float> D2 = edt(blocked, g);  // to the model, in cells squared
+  lap("wrap: grid");
+  std::vector<uint8_t> cavity(g.count(), 0), outside0;
+  double rMin = 1.5;  // cells
+  std::vector<double> radii;
+  for (double r = rMin; r <= Rmax / c * 1.0001; r *= 1.3) radii.push_back(r);
+  int cavityRadii = 0;
+  for (size_t ri = 0; ri < radii.size(); ++ri) {
+    const double r2 = radii[ri] * radii[ri];
+    std::vector<uint8_t> e0 = fromBorder(g, [&](size_t q) { return !blocked[q] && D2[q] >= r2; });
+    std::vector<uint8_t> seed(g.count(), 0);
+    size_t n = 0;
+    for (size_t q = 0; q < seed.size(); ++q)
+      if (!blocked[q] && D2[q] >= r2 && !e0[q]) seed[q] = 1, ++n;
+    if (ri + 1 == radii.size()) outside0 = std::move(e0);  // the biggest ball: it stays out of every hollow
+    if (!n) continue;
+    ++cavityRadii;
+    const std::vector<float> dk = edt(seed, g);
+    for (size_t q = 0; q < seed.size(); ++q)
+      if (!blocked[q] && dk[q] <= r2) cavity[q] = 1;
+  }
+  // 1 outside, 2 the car's inside. The air between is shared out from the widest air
+  // down (a watershed on the distance to the model), so the two meet where the air is
+  // narrowest: in a window, at its tightest point, so the frame round it stays outside.
+  std::vector<uint8_t> label(g.count(), 0);
+  {
+    const std::vector<float> dx = edt(outside0, g);
+    const double r2 = radii.back() * radii.back();
+    const auto keyOf = [&](size_t q) { return int(std::sqrt(double(D2[q])) * 4); };
+    int top = 0;
+    for (size_t q = 0; q < label.size(); ++q)
+      if (!blocked[q]) top = std::max(top, keyOf(q));
+    std::vector<std::vector<size_t>> bucket(size_t(top) + 1);
+    for (size_t q = 0; q < label.size(); ++q) {
+      if (blocked[q]) continue;
+      if (cavity[q]) label[q] = 2, bucket[keyOf(q)].push_back(q);
+      else if (dx[q] <= r2) label[q] = 1, bucket[keyOf(q)].push_back(q);
+    }
+    const long sz = long(g.nx) * g.ny;
+    for (int level = top; level >= 0; --level) {
+      auto& B = bucket[size_t(level)];
+      while (!B.empty()) {
+        const size_t q = B.back();
+        B.pop_back();
+        const int i = int(q % g.nx), j = int((q / g.nx) % g.ny), k = int(q / sz);
+        const auto go = [&](bool inside, long step) {
+          if (!inside) return;
+          const size_t m = size_t(long(q) + step);
+          if (blocked[m] || label[m]) return;
+          label[m] = label[q];
+          bucket[size_t(std::min(level, keyOf(m)))].push_back(m);
+        };
+        go(i > 0, -1), go(i < g.nx - 1, 1), go(j > 0, -long(g.nx)), go(j < g.ny - 1, long(g.nx)), go(k > 0, -sz), go(k < g.nz - 1, sz);
+      }
+    }
+    for (size_t q = 0; q < label.size(); ++q)
+      if (!blocked[q] && !label[q]) label[q] = 2;  // shut in
+  }
+  size_t insideAir = 0;
+  for (size_t q = 0; q < label.size(); ++q) insideAir += label[q] == 2;
+  lap("wrap: air");
+  // ---- 2. the outer skin: outside air in front, the car behind
+  std::vector<float> fpos(mesh.pos.begin(), mesh.pos.end());
+  const RayCaster rays(fpos, mesh.idx);
+  std::vector<uint8_t> front(F, 0), back(F, 0);
+  std::vector<V3> fn(F);
+  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    V3 P[3];
+    for (int k = 0; k < 3; ++k)
+      for (int cc = 0; cc < 3; ++cc) P[k][cc] = mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + cc];
+    const V3 n = vunit(vcross(vsub(P[1], P[0]), vsub(P[2], P[0])));
+    fn[f] = n;
+    if (vdot(n, n) == 0) return;
+    const V3 o{(P[0][0] + P[1][0] + P[2][0]) / 3, (P[0][1] + P[1][1] + P[2][1]) / 3, (P[0][2] + P[1][2] + P[2][2]) / 3};
+    for (int side = 0; side < 2; ++side) {
+      const double sg = side ? -1 : 1;
+      const V3 d{n[0] * sg, n[1] * sg, n[2] * sg};
+      const double tf = rays.first({o[0] + d[0] * 1e-4, o[1] + d[1] * 1e-4, o[2] + d[2] * 1e-4}, d);
+      const double until = std::min(tf, 10 * c);
+      for (double t = 0.5 * c; t <= until; t += 0.25 * c) {
+        int i, j, k;
+        if (!cellOf({o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t}, i, j, k)) {
+          (side ? back : front)[f] = 1;
+          break;
+        }
+        const uint8_t l = k < kFloor ? 1 : label[g.at(i, j, k)];
+        if (l) {
+          (side ? back : front)[f] = l;
+          break;
+        }
+      }
+    }
+  });
+  // sides in too narrow a gap to see: as their neighbours
+  {
+    std::unordered_map<uint64_t, std::vector<uint32_t>> byEdge;
+    std::unordered_map<std::string, uint32_t> at;
+    std::vector<uint32_t> wv(mesh.vertexCount());
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) wv[v] = at.emplace(std::string(reinterpret_cast<const char*>(&mesh.pos[v * 3]), 12), uint32_t(at.size())).first->second;
+    for (size_t f = 0; f < F; ++f)
+      for (int k = 0; k < 3; ++k) byEdge[ekey(wv[mesh.idx[f * 3 + k]], wv[mesh.idx[f * 3 + (k + 1) % 3]])].push_back(uint32_t(f));
+    for (int round = 0; round < 60; ++round) {
+      bool any = false;
+      for (int side = 0; side < 2; ++side) {
+        std::vector<uint8_t>& L = side ? back : front;
+        std::vector<uint8_t> next = L;
+        for (size_t f = 0; f < F; ++f) {
+          if (L[f]) continue;
+          int votes[3] = {0, 0, 0};
+          for (int k = 0; k < 3; ++k)
+            for (uint32_t h : byEdge[ekey(wv[mesh.idx[f * 3 + k]], wv[mesh.idx[f * 3 + (k + 1) % 3]])])
+              if (h != f && vdot(fn[h], fn[f]) > 0) votes[L[h]]++;
+          if (votes[1] || votes[2]) next[f] = votes[1] > votes[2] ? 1 : 2, any = true;
+        }
+        L.swap(next);
+      }
+      if (!any) break;
+    }
+  }
+  nlohmann::json sides = nlohmann::json::object();
+  {
+    size_t cnt[3][3] = {};
+    for (size_t f = 0; f < F; ++f) cnt[front[f]][back[f]]++;
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) sides[std::to_string(a) + std::to_string(b)] = cnt[a][b];
+  }
+  if (params.contains("debugWrap")) {
+    std::FILE* fp = std::fopen(params["debugWrap"].get<std::string>().c_str(), "wb");
+    if (fp) {
+      const int32_t hdr[3] = {g.nx, g.ny, g.nz};
+      std::fwrite(hdr, 4, 3, fp);
+      const double org[4] = {cmin.x() * c, cmin.y() * c, cmin.z() * c, c};
+      std::fwrite(org, 8, 4, fp);
+      std::vector<uint8_t> v(g.count());
+      for (size_t q = 0; q < v.size(); ++q) v[q] = blocked[q] ? 3 : label[q];
+      std::fwrite(v.data(), 1, v.size(), fp);
+      std::fclose(fp);
+    }
+  }
+  // Faces just inside an opening (a window frame's depth, a lip turned in) are seen from
+  // outside through it: they are the outer skin too, when outside air is in sight within
+  // the frame depth.
+  const double frameDepth = std::max(2.0 * c, params.value("frameDepth", std::max(2.5, 2.5 * T)));
+  std::vector<V3> look;
+  {
+    const int N = 48;
+    for (int i = 0; i < N; ++i) {
+      const double y = 1 - 2 * (i + 0.5) / N, r = std::sqrt(1 - y * y), th = 2.399963229728653 * i;
+      look.push_back({r * std::cos(th), y, r * std::sin(th)});
+    }
+  }
+  size_t seenThrough = 0;
+  {
+    std::vector<uint8_t> seen(F, 0);
+    tbb::parallel_for(size_t(0), F, [&](size_t f) {
+      if (front[f] == 1 || back[f] == 1 || vdot(fn[f], fn[f]) == 0) return;
+      V3 o{0, 0, 0};
+      for (int k = 0; k < 3; ++k)
+        for (int cc = 0; cc < 3; ++cc) o[cc] += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + cc] / 3;
+      for (int side = 0; side < 2 && !seen[f]; ++side) {
+        if ((side ? back : front)[f] != 2) continue;
+        const double sg = side ? -1 : 1;
+        for (const V3& d : look) {
+          if (vdot(d, fn[f]) * sg < 0.15) continue;
+          const double tf = rays.first({o[0] + d[0] * 1e-4, o[1] + d[1] * 1e-4, o[2] + d[2] * 1e-4}, d);
+          const double until = std::min(tf, frameDepth);
+          bool hit = false;
+          for (double t = 0.5 * c; t <= until; t += 0.5 * c) {
+            int i, j, k;
+            if (!cellOf({o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t}, i, j, k) || k < kFloor || label[g.at(i, j, k)] == 1) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) {
+            seen[f] = uint8_t(side + 1);
+            break;
+          }
+        }
+      }
+    });
+    for (size_t f = 0; f < F; ++f)
+      if (seen[f]) (seen[f] == 1 ? front : back)[f] = 1, ++seenThrough;
+  }
+  std::vector<int8_t> out(F, 0);  // +1: outside in front (as wound), -1: behind, 0: not the outer skin
+  for (size_t f = 0; f < F; ++f) {
+    const uint8_t a = front[f] ? front[f] : 2, b = back[f] ? back[f] : 2;
+    if (a == 1) out[f] = 1;
+    else if (b == 1) out[f] = -1;
+    // the underside: a face looking down onto the floor line, just above it, is where the
+    // body is open for the chassis, not its skin
+    if (out[f] && fn[f][2] * out[f] < -0.9) {
+      double z = 0;
+      for (int k = 0; k < 3; ++k) z += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + 2] / 3;
+      if (z < lo[2] + 0.3 * T) out[f] = 0;
+    }
+  }
+  // the skin, welded, each face wound so its front is the outside
+  std::vector<double> pos;
+  std::vector<uint32_t> idx;
+  {
+    std::unordered_map<std::string, uint32_t> at;
+    std::vector<uint32_t> wid(mesh.vertexCount(), UINT32_MAX);
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) {
+      const std::string key(reinterpret_cast<const char*>(&mesh.pos[v * 3]), 12);
+      auto it = at.find(key);
+      if (it == at.end()) {
+        it = at.emplace(key, uint32_t(pos.size() / 3)).first;
+        pos.insert(pos.end(), {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]});
+      }
+      wid[v] = it->second;
+    }
+    for (size_t f = 0; f < F; ++f) {
+      if (!out[f]) continue;
+      uint32_t a = wid[mesh.idx[f * 3]], b = wid[mesh.idx[f * 3 + 1]], c = wid[mesh.idx[f * 3 + 2]];
+      if (a == b || b == c || a == c) continue;
+      if (out[f] < 0) std::swap(b, c);
+      idx.insert(idx.end(), {a, b, c});
+    }
+  }
+  if (idx.empty()) throw StepError("Nothing of this model encloses an inside: there is no body to hollow.");
+  const size_t SF = idx.size() / 3;
+  if (params.contains("debugWrap")) {
+    std::FILE* fp = std::fopen((params["debugWrap"].get<std::string>() + ".skin.json").c_str(), "wb");
+    if (fp) {
+      std::fputs("{\"p\":[", fp);
+      for (size_t v = 0; v < pos.size(); ++v) std::fprintf(fp, v ? ",%.5g" : "%.5g", pos[v]);
+      std::fputs("],\"i\":[", fp);
+      for (size_t v = 0; v < idx.size(); ++v) std::fprintf(fp, v ? ",%u" : "%u", idx[v]);
+      std::fputs("]}", fp);
+      std::fclose(fp);
+    }
+  }
+  lap("outside");
+  // rims: edges of the skin with one face
+  std::unordered_map<uint64_t, int> edgeUse;
+  for (size_t f = 0; f < SF; ++f)
+    for (int k = 0; k < 3; ++k) edgeUse[ekey(idx[f * 3 + k], idx[f * 3 + (k + 1) % 3])]++;
+  // ---- 3. the wall's field, on a sparse grid round the skin
+  const auto xform = openvdb::math::Transform::createLinearTransform(vox);
+  std::vector<openvdb::Vec3s> pts(pos.size() / 3);
+  for (size_t v = 0; v < pts.size(); ++v) pts[v] = openvdb::Vec3s(float(pos[v * 3]), float(pos[v * 3 + 1]), float(pos[v * 3 + 2]));
+  std::vector<openvdb::Vec3I> tris(SF);
+  for (size_t f = 0; f < SF; ++f) tris[f] = openvdb::Vec3I(idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]);
+  const float band = float((T + 3 * vox) / vox + 2);
+  openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
+  std::vector<float> spos(pos.begin(), pos.end());
+  const MeshBVH tree(spos, idx);
+  const double reach = band * vox;
+  // Which side of the skin a point is on, at an edge or a corner too: the normals of the
+  // faces meeting there, weighted by their angle there (a pseudo-normal), so a point just
+  // past a sharp outer edge is never taken for inside.
+  std::vector<V3> sn(SF), vn(pos.size() / 3, V3{0, 0, 0});
+  std::unordered_map<uint64_t, V3> en;
+  for (size_t f = 0; f < SF; ++f) {
+    const V3 P[3] = {{pos[size_t(idx[f * 3]) * 3], pos[size_t(idx[f * 3]) * 3 + 1], pos[size_t(idx[f * 3]) * 3 + 2]},
+                     {pos[size_t(idx[f * 3 + 1]) * 3], pos[size_t(idx[f * 3 + 1]) * 3 + 1], pos[size_t(idx[f * 3 + 1]) * 3 + 2]},
+                     {pos[size_t(idx[f * 3 + 2]) * 3], pos[size_t(idx[f * 3 + 2]) * 3 + 1], pos[size_t(idx[f * 3 + 2]) * 3 + 2]}};
+    sn[f] = vunit(vcross(vsub(P[1], P[0]), vsub(P[2], P[0])));
+    for (int k = 0; k < 3; ++k) {
+      const V3 a = vunit(vsub(P[(k + 1) % 3], P[k])), b = vunit(vsub(P[(k + 2) % 3], P[k]));
+      const double ang = std::acos(std::clamp(vdot(a, b), -1.0, 1.0));
+      V3& w = vn[idx[f * 3 + k]];
+      for (int c3 = 0; c3 < 3; ++c3) w[c3] += sn[f][c3] * ang;
+      V3& e = en[ekey(idx[f * 3 + k], idx[f * 3 + (k + 1) % 3])];
+      for (int c3 = 0; c3 < 3; ++c3) e[c3] += sn[f][c3];
+    }
+  }
+  {
+    openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
+    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+      for (auto it = leaf.beginValueOn(); it; ++it) {
+        const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
+        const V3 p{w.x(), w.y(), w.z()};
+        const auto hit = tree.closestPointToPoint(p, reach);
+        if (!hit) {
+          it.setValue(float(reach));
+          continue;
+        }
+        const auto cn = tree.corners(hit->face);
+        const V3 A{pos[size_t(cn[0]) * 3], pos[size_t(cn[0]) * 3 + 1], pos[size_t(cn[0]) * 3 + 2]};
+        const V3 B{pos[size_t(cn[1]) * 3], pos[size_t(cn[1]) * 3 + 1], pos[size_t(cn[1]) * 3 + 2]};
+        const V3 C{pos[size_t(cn[2]) * 3], pos[size_t(cn[2]) * 3 + 1], pos[size_t(cn[2]) * 3 + 2]};
+        const V3 nrm = vunit(vcross(vsub(B, A), vsub(C, A)));  // outwards (the tree numbers faces its own way)
+        // at a corner or an edge: its pseudo-normal decides the side
+        V3 side = nrm;
+        {
+          const V3 Q3[3] = {A, B, C};
+          const double tiny = 1e-6 * (1 + std::fabs(A[0]) + std::fabs(A[1]) + std::fabs(A[2]));
+          int at = -1;
+          for (int k = 0; k < 3 && at < 0; ++k)
+            if (vdot(vsub(hit->point, Q3[k]), vsub(hit->point, Q3[k])) < tiny * tiny) at = k;
+          if (at >= 0) side = vn[cn[at]];
+          else
+            for (int k = 0; k < 3; ++k) {
+              const V3 ab = vsub(Q3[(k + 1) % 3], Q3[k]);
+              const double t = std::clamp(vdot(vsub(hit->point, Q3[k]), ab) / std::max(1e-18, vdot(ab, ab)), 0.0, 1.0);
+              const V3 on{Q3[k][0] + ab[0] * t, Q3[k][1] + ab[1] * t, Q3[k][2] + ab[2] * t};
+              if (vdot(vsub(hit->point, on), vsub(hit->point, on)) < tiny * tiny) {
+                side = en[ekey(cn[k], cn[(k + 1) % 3])];
+                break;
+              }
+            }
+        }
+        const double d = hit->distance;
+        // behind the skin, less than the wall from it; in front: outside
+        const double s0 = vdot(vsub(p, hit->point), side);
+        double g = s0 > 0 ? d : d - T;
+        // past an opening's rim: the plane square to the skin there
+        const V3 Q[3] = {A, B, C};
+        for (int k = 0; k < 3; ++k) {
+          if (edgeUse[ekey(cn[k], cn[(k + 1) % 3])] != 1) continue;
+          const V3 &ea = Q[k], &eb = Q[(k + 1) % 3], &ec = Q[(k + 2) % 3];
+          const V3 ab = vsub(eb, ea);
+          const double t = std::clamp(vdot(vsub(hit->point, ea), ab) / std::max(1e-12, vdot(ab, ab)), 0.0, 1.0);
+          const V3 on{ea[0] + ab[0] * t, ea[1] + ab[1] * t, ea[2] + ab[2] * t};
+          if (vdot(vsub(hit->point, on), vsub(hit->point, on)) > 1e-10) continue;
+          V3 m = vunit(vcross(ab, nrm));
+          if (vdot(m, vsub(ec, ea)) > 0) m = {-m[0], -m[1], -m[2]};
+          g = std::max(g, vdot(vsub(p, on), m));
+        }
+        g = std::max(g, lo[2] - p[2]);  // never below the floor line
+        it.setValue(float(g));
+      }
+    });
+  }
+  lap("wall field");
+  // ---- 4. one surface, its corners back on the original outside
+  std::vector<openvdb::Vec3s> wp;
+  std::vector<openvdb::Vec3I> wt;
+  std::vector<openvdb::Vec4I> wq;
+  openvdb::tools::volumeToMesh(*grid, wp, wt, wq, 0.0, params.value("adaptivity", 0.0));
+  Mesh m;
+  m.pos.resize(wp.size() * 3);
+  for (size_t v = 0; v < wp.size(); ++v)
+    for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = wp[v][k];
+  for (const auto& t : wt) m.idx.insert(m.idx.end(), {t[0], t[1], t[2]});
+  for (const auto& q : wq) m.idx.insert(m.idx.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+  double sv = 0;
+  for (size_t f = 0; f < m.faceCount(); ++f) {
+    const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+    sv += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+  }
+  if (sv < 0)
+    for (size_t f = 0; f < m.faceCount(); ++f) std::swap(m.idx[f * 3 + 1], m.idx[f * 3 + 2]);
+  lap("surface");
+  int snapped = 0;
+  {
+    // corners within a grid cell of the outer skin go onto it, unless a triangle would turn over
+    std::vector<V3> n0(m.faceCount());
+    const auto normalOf = [&](size_t f) {
+      const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+      return vcross({double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]});
+    };
+    for (size_t f = 0; f < n0.size(); ++f) n0[f] = normalOf(f);
+    const std::vector<float> before = m.pos;
+    std::vector<uint8_t> moved(m.vertexCount(), 0);
+    tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
+      const auto hit = tree.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, vox);
+      if (!hit || hit->distance > vox) return;
+      for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(hit->point[k]);
+      moved[v] = 1;
+    });
+    for (int round = 0; round < 8; ++round) {
+      int back = 0;
+      for (size_t f = 0; f < n0.size(); ++f) {
+        const V3 n = normalOf(f);
+        const double l0 = std::sqrt(vdot(n0[f], n0[f])), l1 = std::sqrt(vdot(n, n));
+        if (vdot(n, n0[f]) > 0 && l1 > l0 * 0.02) continue;
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t v = m.idx[f * 3 + k];
+          if (!moved[v]) continue;
+          moved[v] = 0;
+          for (int c = 0; c < 3; ++c) m.pos[size_t(v) * 3 + c] = before[size_t(v) * 3 + c];
+          back++;
+        }
+      }
+      if (!back) break;
+    }
+    for (uint8_t x : moved) snapped += x;
+    // Edges on the outside whose middles lie off the original are split, their new
+    // corners put on it, a few rounds: creases and panel lines come back crisp.
+    const double fine = params.value("refineTolerance", 0.01);
+    for (int round = 0; round < int(params.value("refineRounds", 3)) && fine > 0; ++round) {
+      std::unordered_map<uint64_t, uint32_t> mid;
+      std::mutex lock;
+      const size_t NF = m.faceCount();
+      std::vector<uint64_t> want;
+      for (size_t f = 0; f < NF; ++f) {
+        const uint32_t* t = &m.idx[f * 3];
+        if (!moved[t[0]] || !moved[t[1]] || !moved[t[2]]) continue;
+        for (int k = 0; k < 3; ++k) want.push_back(ekey(t[k], t[(k + 1) % 3]));
+      }
+      std::sort(want.begin(), want.end());
+      want.erase(std::unique(want.begin(), want.end()), want.end());
+      std::vector<std::array<float, 3>> at(want.size());
+      std::vector<uint8_t> split(want.size(), 0);
+      tbb::parallel_for(size_t(0), want.size(), [&](size_t e) {
+        const uint32_t a = uint32_t(want[e] >> 32), b = uint32_t(want[e] & 0xffffffffu);
+        const V3 p{(double(m.pos[a * 3]) + m.pos[b * 3]) / 2, (double(m.pos[a * 3 + 1]) + m.pos[b * 3 + 1]) / 2, (double(m.pos[a * 3 + 2]) + m.pos[b * 3 + 2]) / 2};
+        const auto hit = tree.closestPointToPoint(p, vox);
+        if (!hit || hit->distance <= fine) return;
+        split[e] = 1;
+        at[e] = {float(hit->point[0]), float(hit->point[1]), float(hit->point[2])};
+      });
+      size_t added = 0;
+      for (size_t e = 0; e < want.size(); ++e) {
+        if (!split[e]) continue;
+        mid[want[e]] = uint32_t(m.pos.size() / 3);
+        m.pos.insert(m.pos.end(), {at[e][0], at[e][1], at[e][2]});
+        moved.push_back(1);
+        ++added;
+      }
+      if (!added) break;
+      std::vector<uint32_t> nidx;
+      nidx.reserve(m.idx.size() + added * 6);
+      for (size_t f = 0; f < NF; ++f) {
+        const uint32_t t[3] = {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]};
+        uint32_t mv[3];
+        int n = 0;
+        for (int k = 0; k < 3; ++k) {
+          const auto it = mid.find(ekey(t[k], t[(k + 1) % 3]));
+          mv[k] = it == mid.end() ? UINT32_MAX : it->second;
+          n += it != mid.end();
+        }
+        if (!n) {
+          nidx.insert(nidx.end(), {t[0], t[1], t[2]});
+        } else if (n == 3) {
+          nidx.insert(nidx.end(), {t[0], mv[0], mv[2], mv[0], t[1], mv[1], mv[2], mv[1], t[2], mv[0], mv[1], mv[2]});
+        } else if (n == 1) {
+          int k = mv[0] != UINT32_MAX ? 0 : mv[1] != UINT32_MAX ? 1 : 2;
+          const uint32_t A = t[k], B = t[(k + 1) % 3], C = t[(k + 2) % 3], M = mv[k];
+          nidx.insert(nidx.end(), {A, M, C, M, B, C});
+        } else {
+          int k = mv[0] == UINT32_MAX ? 0 : mv[1] == UINT32_MAX ? 1 : 2;  // the edge not split: t[k] -> t[k+1]
+          const uint32_t A = t[k], B = t[(k + 1) % 3], C = t[(k + 2) % 3], MB = mv[(k + 1) % 3], MC = mv[(k + 2) % 3];
+          nidx.insert(nidx.end(), {A, B, MB, A, MB, MC, MC, MB, C});
+        }
+      }
+      m.idx.swap(nidx);
+      times["refined" + std::to_string(round)] = added;
+    }
+  }
+  lap("on the original");
+  // pieces: bubbles shut in the wall are filled, crumbs dropped and listed
+  nlohmann::json dropped = nlohmann::json::array();
+  {
+    const size_t NV = m.vertexCount(), NF = m.faceCount();
+    std::vector<uint32_t> par(NV);
+    for (uint32_t v = 0; v < NV; ++v) par[v] = v;
+    const auto find = [&](uint32_t a) {
+      while (par[a] != a) a = par[a] = par[par[a]];
+      return a;
+    };
+    for (size_t f = 0; f < NF; ++f) {
+      const uint32_t a = find(m.idx[f * 3]);
+      par[find(m.idx[f * 3 + 1])] = a, par[find(m.idx[f * 3 + 2])] = a;
+    }
+    std::unordered_map<uint32_t, double> vol;
+    std::unordered_map<uint32_t, V3> where;
+    for (size_t f = 0; f < NF; ++f) {
+      const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *cc = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+      const uint32_t r = find(m.idx[f * 3]);
+      vol[r] += (double(a[0]) * (double(b[1]) * cc[2] - double(b[2]) * cc[1]) - double(a[1]) * (double(b[0]) * cc[2] - double(b[2]) * cc[0]) + double(a[2]) * (double(b[0]) * cc[1] - double(b[1]) * cc[0])) / 6;
+      if (!where.count(r)) where[r] = {a[0], a[1], a[2]};
+    }
+    double vmax = 0;
+    for (const auto& [r, v] : vol) vmax = std::max(vmax, v);
+    const double keepFrom = params.value("dropBelow", 0.005) * vmax;
+    std::vector<uint32_t> kept;
+    kept.reserve(m.idx.size());
+    int bubbles = 0;
+    for (const auto& [r, v] : vol) {
+      if (v < 0) ++bubbles;
+      else if (v < keepFrom && v >= 0.01) dropped.push_back({{"volume", std::round(v * 100) / 100}, {"at", {where[r][0], where[r][1], where[r][2]}}});
+    }
+    for (size_t f = 0; f < NF; ++f)
+      if (vol[find(m.idx[f * 3])] >= keepFrom) kept.insert(kept.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
+    m.idx.swap(kept);
+    times["bubbles"] = bubbles;
+  }
+  // ---- the openings: the skin's rims, as loops
+  nlohmann::json openings = nlohmann::json::array();
+  {
+    const EdgePairs ep = pairEdges(idx, pos.size() / 3, &spos);
+    const auto loops = boundaryLoops(idx, ep.twins);
+    for (const auto& loop : loops) {
+      double len = 0, c[3] = {0, 0, 0}, blo[3] = {INFINITY, INFINITY, INFINITY}, bhi[3] = {-INFINITY, -INFINITY, -INFINITY};
+      for (size_t i = 0; i < loop.size(); ++i) {
+        const uint32_t a = loop[i], b = loop[(i + 1) % loop.size()];
+        len += std::hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1], pos[a * 3 + 2] - pos[b * 3 + 2]);
+        for (int k = 0; k < 3; ++k) c[k] += pos[size_t(a) * 3 + k] / double(loop.size()), blo[k] = std::min(blo[k], pos[size_t(a) * 3 + k]), bhi[k] = std::max(bhi[k], pos[size_t(a) * 3 + k]);
+      }
+      if (len < 2 * T) continue;  // a pinhole
+      const double H = hi[2] - lo[2];
+      std::string kind = "opening";
+      if (blo[2] < lo[2] + 0.1 * H && bhi[0] - blo[0] > 0.5 * (hi[0] - lo[0])) kind = "underside";
+      else if (blo[2] < lo[2] + 0.35 * H && std::fabs(c[1] - (lo[1] + hi[1]) / 2) > 0.3 * (hi[1] - lo[1])) kind = "wheel arch";
+      else if (c[2] > lo[2] + 0.5 * H) kind = "window";
+      openings.push_back({{"kind", kind}, {"length", std::round(len * 10) / 10}, {"at", {c[0], c[1], c[2]}}, {"size", {bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]}}});
+    }
+  }
+  // fewer triangles where it is flat, moving nothing more than a hair
+  size_t before = m.faceCount();
+  {
+    const double tol = params.value("reduceTolerance", std::max(0.005, vox * 0.08));
+    if (tol > 0) {
+      // in slices along the car, side by side; each slice's cut edges stay put, so the
+      // slices fit back together exactly
+      const size_t NF = m.faceCount();
+      double xlo = INFINITY, xhi = -INFINITY;
+      for (size_t v = 0; v < m.vertexCount(); ++v) xlo = std::min(xlo, double(m.pos[v * 3])), xhi = std::max(xhi, double(m.pos[v * 3]));
+      const int K = std::max(1, std::min(24, int(NF / 150000)));
+      std::vector<std::vector<uint32_t>> faces(K);
+      for (size_t f = 0; f < NF; ++f) {
+        const double cx = (m.pos[size_t(m.idx[f * 3]) * 3] + m.pos[size_t(m.idx[f * 3 + 1]) * 3] + m.pos[size_t(m.idx[f * 3 + 2]) * 3]) / 3.0;
+        faces[std::min(K - 1, int((cx - xlo) / std::max(1e-9, xhi - xlo) * K))].push_back(uint32_t(f));
+      }
+      std::vector<Mesh> parts(K);
+      tbb::parallel_for(0, K, [&](int k) {
+        Mesh sub;
+        std::unordered_map<uint32_t, uint32_t> map;
+        for (uint32_t f : faces[k])
+          for (int j = 0; j < 3; ++j) {
+            const uint32_t v = m.idx[size_t(f) * 3 + j];
+            auto it = map.find(v);
+            if (it == map.end()) {
+              it = map.emplace(v, uint32_t(sub.pos.size() / 3)).first;
+              sub.pos.insert(sub.pos.end(), {m.pos[size_t(v) * 3], m.pos[size_t(v) * 3 + 1], m.pos[size_t(v) * 3 + 2]});
+            }
+            sub.idx.push_back(it->second);
+          }
+        if (sub.idx.empty()) return;
+        parts[k] = applyReduceNew(sub, {{"target", 0.02}, {"tolerance", tol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, Tape{}).mesh;
+      });
+      // back together: the cut edges' corners are the same numbers in both slices
+      Mesh all;
+      std::unordered_map<std::string, uint32_t> at;
+      for (const Mesh& p : parts) {
+        std::vector<uint32_t> id(p.vertexCount());
+        // only the corners on a slice's cut edges are shared with the next slice
+        std::unordered_map<uint64_t, int> use;
+        for (size_t f = 0; f < p.faceCount(); ++f)
+          for (int k = 0; k < 3; ++k) use[ekey(p.idx[f * 3 + k], p.idx[f * 3 + (k + 1) % 3])]++;
+        std::vector<uint8_t> seam(p.vertexCount(), 0);
+        for (const auto& [e, n] : use)
+          if (n == 1) seam[e >> 32] = seam[e & 0xffffffffu] = 1;
+        for (size_t v = 0; v < p.vertexCount(); ++v) {
+          if (!seam[v] || K == 1) {
+            id[v] = uint32_t(all.pos.size() / 3);
+            all.pos.insert(all.pos.end(), {p.pos[v * 3], p.pos[v * 3 + 1], p.pos[v * 3 + 2]});
+            continue;
+          }
+          const std::string key(reinterpret_cast<const char*>(&p.pos[v * 3]), 12);
+          auto it = at.find(key);
+          if (it == at.end()) {
+            it = at.emplace(key, uint32_t(all.pos.size() / 3)).first;
+            all.pos.insert(all.pos.end(), {p.pos[v * 3], p.pos[v * 3 + 1], p.pos[v * 3 + 2]});
+          }
+          id[v] = it->second;
+        }
+        for (uint32_t x : p.idx) all.idx.push_back(id[x]);
+      }
+      m = std::move(all);
+    }
+  }
+  lap("fewer triangles");
+  StepOut o;
+  o.mesh = std::move(m);
+  lap("done");
+  size_t notSkin = 0;
+  for (int8_t x : out) notSkin += x == 0;
+  o.info = {{"method", "field"}, {"wall", T}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"times", times}};
+  return o;
+}
+
+}  // namespace anvil

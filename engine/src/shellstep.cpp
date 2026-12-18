@@ -63,7 +63,10 @@ double shellCell(const Mesh& mesh, double wall) {
 inline double r1(double x) { return std::round(x * 10) / 10; }
 }  // namespace
 
+StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params);
+
 StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+  if (params.value("method", std::string()) == "field") return applyFieldHollow(mesh, params);
   if (params.value("method", std::string()) != "shell") {
     StepOut o;
     o.mesh = mesh;

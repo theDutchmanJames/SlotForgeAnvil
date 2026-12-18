@@ -449,9 +449,19 @@ interface WinUi {
   smooth?: number[] | null;
 }
 type FixOpts = Record<string, unknown>;
-type HollowKind = 'stepped' | 'clay' | 'shell' | 'classic';
+type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'classic';
 /** The Shell Hollow's panel: the wall. */
 type ShellUi = { for: string | null; wall: number };
+type WrapUi = { for: string | null; wall: number; detail: 'normal' | 'fine' };
+/** What the Wrap Hollow (all in the engine) reports. */
+interface WrapInfo {
+  method: 'field';
+  outerFaces: number;
+  leftOut: number;
+  openings: { kind: string; length: number; at: [number, number, number]; size: [number, number, number] }[];
+  dropped: { volume: number; at: [number, number, number] }[];
+  times: Record<string, number>;
+}
 /** The Clay Hollow's usual clay size (mm across), as in clay.ts. */
 const CLAY_USUAL = 6;
 /** The Clay Hollow's panel: the wall, the clay's size, the detail. */
@@ -562,6 +572,7 @@ interface Ui {
   stepped?: SteppedUi | null;
   clay?: ClayUi | null;
   shell?: ShellUi | null;
+  wrap?: WrapUi | null;
   paint?: PaintUi;
   hammerOpts?: HammerUi;
   stretch?: StretchUi;
@@ -2694,6 +2705,7 @@ function tuneSummary(p: object, u: Units) {
     stepped && q.floor === false && 'floor kept',
     q.method === 'clay' && q.arches === false && 'wheel tubs kept',
     q.method === 'shell' && 'shell',
+    q.method === 'field' && 'wrap',
     q.method === 'shell' && !(p as { chassis?: unknown }).chassis && 'no arches cut (no chassis)',
   ].filter(Boolean);
   return bits.length ? ` · ${bits.join(', ')}` : '';
@@ -2713,15 +2725,16 @@ const HOLLOW_KINDS: [HollowKind, string, string][] = [
   ['stepped', 'Stepped', 'Four steps: the outside, the openings, the wall, the check'],
   ['clay', 'Clay', 'One step: clay pressed on the outside finds it, and the wall is carved behind it. No openings to find: where the clay gets in, it is open'],
   ['shell', 'Shell', 'One step: the outer skin kept exactly, the wall inwards from it as thick as set, the wheel arches cut out square for your chassis\'s tyres'],
+  ['field', 'Wrap', 'One step, all in the engine: the car is wrapped to find its outside and its inside, the outer skin found from that, the wall inwards from it. The openings are the body\'s own'],
   ['classic', 'Classic', 'One step: an even wall, with Clean out the inside and Lighten the top'],
 ];
 function hollowKind(editing: Step | undefined, kind: HollowKind) {
-  if (editing) return `<div class="hint">Made with the ${kind} Hollow.</div>`;
+  if (editing) return `<div class="hint">Made with the ${HOLLOW_KINDS.find((k) => k[0] === kind)?.[1] ?? kind} Hollow.</div>`;
   return `<span class="seg sh-kind">${HOLLOW_KINDS.map(([v, name, tip]) => `<button data-act="sh-kind" data-v="${v}" class="${kind === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>`;
 }
 const methodOf = (s: Step): HollowKind => {
   const m = (s.params as { method?: string }).method;
-  return m === 'stepped' || m === 'clay' || m === 'shell' ? m : 'classic';
+  return m === 'stepped' || m === 'clay' || m === 'shell' || m === 'field' ? m : 'classic';
 };
 
 function panelHollow(editing?: Step) {
@@ -2729,7 +2742,51 @@ function panelHollow(editing?: Step) {
   if (kind === 'classic') return panelHollowClassic(editing);
   if (kind === 'clay') return panelClay(editing);
   if (kind === 'shell') return panelShell(editing);
+  if (kind === 'field') return panelWrap(editing);
   return panelStepped(editing);
+}
+
+// ------------------------------------------------------------ the Wrap Hollow (Anvil 2.0, in the engine)
+
+function wrapEditing() {
+  const s = project!.steps.find((x) => x.id === ui.editStep && x.type === 'hollow');
+  return s && methodOf(s) === 'field' ? (s as unknown as Step<{ method: 'field'; wall: number; detail?: number }>) : undefined;
+}
+function wrapOptions(): WrapUi {
+  const editing = wrapEditing();
+  const d = PRINT_WALLS[printOf().process];
+  if (editing && ui.wrap?.for !== editing.id) ui.wrap = { for: editing.id, wall: editing.params.wall, detail: editing.params.detail ? 'fine' : 'normal' };
+  else if (!editing && (!ui.wrap || ui.wrap.for)) ui.wrap = { for: null, wall: snapWall(d.wall), detail: 'normal' };
+  return ui.wrap!;
+}
+function panelWrap(editing?: Step) {
+  const o = wrapOptions(),
+    u = project!.units;
+  const min = PRINT_WALLS[printOf().process].min;
+  const p = printOf();
+  const step = wrapEditing();
+  const rep = step && result!.results.find((r) => r.id === step.id);
+  const info = rep?.state === 'ok' ? (rep.info as unknown as WrapInfo | undefined) : undefined;
+  const vol = (mm3: number) => (u === 'in' ? `${round(mm3 / 16387.064, 4)} in³` : `${round(mm3, 2)} mm³`);
+  const kinds = info ? info.openings.reduce<Record<string, number>>((a, x) => ((a[x.kind] = (a[x.kind] ?? 0) + 1), a), {}) : {};
+  const check = !step
+    ? ''
+    : rep?.state === 'error'
+      ? `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`
+      : !info
+        ? '<div class="hint">Building…</div>'
+        : `<div class="kv"><div><span>Outer skin</span><b>${Math.round((info.outerFaces / (info.outerFaces + info.leftOut)) * 100)}% of the model</b></div><div><span>Openings</span><b>${info.openings.length}</b></div><div><span>Loose bits left out</span><b>${info.dropped.length}</b></div><div><span>Took</span><b>${round(info.times.done ?? 0, 1)} s</b></div></div>
+          ${info.openings.length ? `<div class="hint">Openings, as the body has them: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}${n === 1 ? '' : k.endsWith('h') ? 'es' : 's'}`).join(', ')}.</div>` : ''}
+          ${info.dropped.length ? `<div class="hint">Not joined to the body, so left out: ${info.dropped.slice(0, 8).map((l) => vol(l.volume)).join(', ')}${info.dropped.length > 8 ? ` and ${info.dropped.length - 8} more` : ''}.</div>` : ''}`;
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'The car is wrapped to find its outside; the wall goes inwards from its outer skin. The openings are the body\'s own.')}${hollowKind(editing, 'field')}
+    ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
+    ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('wrap-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
+      ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
+      <div class="f">Detail<span class="seg"><button data-act="wrap-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid an eighth of the wall">Normal</button><button data-act="wrap-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid half as big: slower, for thin walls and fine panel lines">Fine</button></span></div>
+      <div class="hint">The wall goes inwards from the outer skin, as thick as set; everything further in is taken away. Each opening (windows, the wheel arches, the underside) stays as the body has it, its edge cut square.</div>`, { open: true })}
+    ${check}
+    <div class="row"><button class="btn primary sm" data-act="wrap-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint"><b>How it works.</b> The car is wrapped: air a big ball can reach from outside is outside; air it cannot get to, behind the windows and above the floor line, is the car\'s inside. The faces with outside air in front are the outer skin, with those seen through an opening\'s frame. The wall is built inwards from that skin on a fine grid, its outside put back on the original surface, and the result is one closed piece. Needs the engine.</div>')}`;
 }
 
 // ------------------------------------------------------------ the Shell Hollow
@@ -8019,6 +8076,17 @@ const actions: Record<string, Action> = {
     Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL, smooth: 0, arches: true });
     renderPanel();
   },
+  'wrap-detail'(v: string) {
+    wrapOptions().detail = v as WrapUi['detail'];
+    renderPanel();
+  },
+  'wrap-apply'() {
+    const o = wrapOptions();
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
+    addOrUpdateStep('hollow', { method: 'field', wall: o.wall, ...(o.detail === 'fine' ? { detail: o.wall / 16 } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    o.for = ui.editStep;
+    if (!ui.look.thickness) actions.look('thickness');
+  },
   'shell-apply'() {
     const o = shellOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
@@ -9261,6 +9329,9 @@ document.addEventListener('change', (e) => {
       const o = steppedOptions();
       o.tune = tuneOf({ ...o.tune, gap: round(fromUnits(v, u), 2) });
     }
+    return renderPanel();
+  } else if (f === 'wrap-wall') {
+    if (v > 0) wrapOptions().wall = snapWall(fromUnits(v, u));
     return renderPanel();
   } else if (f === 'shell-wall') {
     if (v > 0) shellOptions().wall = snapWall(fromUnits(v, u));

@@ -651,6 +651,10 @@ export function applyDelete(mesh: Mesh, { faces, patch = 'open' }: DeleteParams,
 
 // untrusted: a step's params come from the project file; each step reads and checks its own.
 type StepOp = (mesh: Mesh, params: any, ctx?: StepContext) => StepOutput;
+/** The Wrap Hollow lives only in the native engine. */
+function noEngineHollow(): never {
+  throw new Error('The Wrap Hollow needs the Anvil engine, and it is not running. Restart Anvil, or choose another Hollow.');
+}
 const OPS: Record<string, StepOp> = {
   bodyshape: applyBodyShape,
   orient: applyOrient,
@@ -672,7 +676,7 @@ const OPS: Record<string, StepOp> = {
   scansmooth: applyScanSmooth,
   floor: applyFloor,
   // method 'stepped': the stepped Hollow (shellwall.ts); without: the Hollow as it was.
-  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams, ctx?.tape) : params.method === 'clay' ? applyClayHollow(mesh, params as ClayHollowParams, ctx?.tape) : params.method === 'shell' ? applyShellHollow(mesh, params as unknown as ShellHollowParams) : applyHollow(mesh, params, ctx ?? {})),
+  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams, ctx?.tape) : params.method === 'clay' ? applyClayHollow(mesh, params as ClayHollowParams, ctx?.tape) : params.method === 'shell' ? applyShellHollow(mesh, params as unknown as ShellHollowParams) : params.method === 'field' ? noEngineHollow() : applyHollow(mesh, params, ctx ?? {})),
   hammer: applyHammer,
   stretch: applyStretch,
   arches: applyArchCut,

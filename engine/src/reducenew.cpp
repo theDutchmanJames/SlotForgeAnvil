@@ -176,6 +176,10 @@ StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tap
     const auto t = tapedCorners(mesh.pos, tape);
     for (uint32_t v = 0; v < V; ++v) locked[v] = t[v];
   }
+  // A piece of a bigger mesh: its cut edges stay exactly where they are.
+  if (params.is_object() && params.value("lockOpen", false))
+    for (const auto& [key, fs] : edgeFaces)
+      if (fs.size() == 1) locked[(uint32_t)(key >> 32)] = locked[(uint32_t)key] = 1;
 
   // The original corners each corner stands for (to keep the real limit).
   std::vector<std::vector<V3>> swallowed(V);
