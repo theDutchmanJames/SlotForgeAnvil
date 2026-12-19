@@ -21,6 +21,14 @@ export interface GrooveOptions {
 }
 export interface PanelLineOptions extends GrooveOptions {
   depth?: number;
+  /** Anvil 2.0 (the engine): the groove cut as a clean V or U of this width (a step without it deepens as Anvil 1 did). */
+  profile?: 'v' | 'u';
+  width?: number;
+  /** Anvil 2.0: the shortest groove taken for a panel line (mm); shorter dips are left alone. */
+  shortest?: number;
+  /** Anvil 2.0: an even layer kept behind the groove, at least minWall (mm). */
+  backing?: boolean;
+  minWall?: number;
   /** Pairs of first face and face count (a selection), or null for the whole body. */
   faces?: ArrayLike<number> | null;
 }
@@ -243,6 +251,103 @@ export function grooves(mesh: Mesh, { radius = 1, min = 0.04 }: GrooveOptions = 
     up.set(n, v * 3);
   }
   return { depth, up };
+}
+
+// Anvil 2.0: the grooves' bottom lines, for the engine to cut a clean groove
+// along: each point where a groove runs (on the surface round it, so the cut
+// is measured from the panel) and the surface's facing, as x y z ux uy uz.
+// The bottom is where a corner lies deepest among its neighbours; points are
+// added along the bottom's edges until they are no more than `spacing` apart.
+// outer (optional): per face, 1 on the outer skin: a hollow body's inner wall has
+// a groove under every ridge of the outside, and those are left alone.
+export function grooveLine(mesh: Mesh, { radius = 1, min = 0.04, faces = null, shortest = 3 }: PanelLineOptions, spacing: number, outer: ArrayLike<number> | null = null): number[] {
+  const g = grooves(mesh, { radius, min });
+  const P = mesh.positions, T = mesh.indices, V = P.length / 3;
+  let only: Uint8Array | null = null;
+  if (faces) {
+    only = new Uint8Array(V);
+    for (let i = 0; i < faces.length; i += 2) for (let f = faces[i]; f < faces[i] + faces[i + 1]; f++) for (let k = 0; k < 3; k++) only[T[f * 3 + k]] = 1;
+  }
+  if (outer) {
+    const out = new Uint8Array(V);
+    for (let f = 0; f < T.length / 3; f++) if (outer[f] === 1) for (let k = 0; k < 3; k++) out[T[f * 3 + k]] = 1;
+    if (only) for (let v = 0; v < V; v++) only[v] &= out[v];
+    else only = out;
+  }
+  const deep = new Float32Array(V);
+  for (let f = 0; f < T.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = T[f + k], b = T[f + ((k + 1) % 3)];
+      deep[a] = Math.max(deep[a], g.depth[b]);
+      deep[b] = Math.max(deep[b], g.depth[a]);
+    }
+  // (The surface round it must face the way the corner does: at a lip that curls, it does not.)
+  const N = normals(P, T);
+  const agrees = (v: number) => g.up[v * 3] * N[v * 3] + g.up[v * 3 + 1] * N[v * 3 + 1] + g.up[v * 3 + 2] * N[v * 3 + 2] > 0.7;
+  const isBottom = (v: number) => g.depth[v] > 0 && (!only || only[v]) && g.depth[v] >= 0.6 * Math.max(deep[v], g.depth[v]) && agrees(v);
+  // A panel line is long and narrow: the bottom corners joined by edges into
+  // chains, and only chains at least `shortest` long and five times longer than
+  // wide are kept (a dent, a rivet or the dip between two bumps is not a line).
+  const parent = new Int32Array(V).map((_, i) => i);
+  const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+  for (let f = 0; f < T.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = T[f + k], b = T[f + ((k + 1) % 3)];
+      if (isBottom(a) && isBottom(b)) parent[find(a)] = find(b);
+    }
+  const groups = new Map<number, number[]>();
+  for (let v = 0; v < V; v++) if (isBottom(v)) (groups.get(find(v)) ?? groups.set(find(v), []).get(find(v))!).push(v);
+  const keep = new Uint8Array(V);
+  for (const vs of groups.values()) {
+    if (vs.length < 3) continue;
+    // Its spread: the principal axes of its corners.
+    const m = [0, 0, 0];
+    for (const v of vs) for (let k = 0; k < 3; k++) m[k] += P[v * 3 + k] / vs.length;
+    const C = [0, 0, 0, 0, 0, 0]; // xx xy xz yy yz zz
+    for (const v of vs) {
+      const d = [0, 1, 2].map((k) => P[v * 3 + k] - m[k]);
+      C[0] += d[0] * d[0], C[1] += d[0] * d[1], C[2] += d[0] * d[2], C[3] += d[1] * d[1], C[4] += d[1] * d[2], C[5] += d[2] * d[2];
+    }
+    // The largest axis by power iteration, then what is left across it.
+    let e = [1, 0.7, 0.3];
+    for (let it = 0; it < 30; it++) {
+      const n = [C[0] * e[0] + C[1] * e[1] + C[2] * e[2], C[1] * e[0] + C[3] * e[1] + C[4] * e[2], C[2] * e[0] + C[4] * e[1] + C[5] * e[2]];
+      const l = Math.hypot(...n) || 1;
+      e = n.map((x) => x / l);
+    }
+    let along = 0, across = 0, lo = Infinity, hi = -Infinity;
+    for (const v of vs) {
+      const d = [0, 1, 2].map((k) => P[v * 3 + k] - m[k]);
+      const t = d[0] * e[0] + d[1] * e[1] + d[2] * e[2];
+      lo = Math.min(lo, t), hi = Math.max(hi, t);
+      along += t * t;
+      across += d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - t * t;
+    }
+    // (A line that bends, round a wheel arch, is long by its corners' count too.)
+    const length = Math.max(hi - lo, vs.length * spacing * 0.5);
+    if (length >= shortest && along >= 25 * across) for (const v of vs) keep[v] = 1;
+  }
+  const bottom = (v: number) => keep[v] === 1;
+  const out: number[] = [];
+  const at = (v: number): number[] => [0, 1, 2].map((k) => P[v * 3 + k] + g.up[v * 3 + k] * g.depth[v]);
+  for (let v = 0; v < V; v++) if (bottom(v)) out.push(...at(v), g.up[v * 3], g.up[v * 3 + 1], g.up[v * 3 + 2]);
+  const seen = new Set<number>();
+  for (let f = 0; f < T.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = T[f + k], b = T[f + ((k + 1) % 3)];
+      if (!bottom(a) || !bottom(b)) continue;
+      const key = Math.min(a, b) * V + Math.max(a, b);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const pa = at(a), pb = at(b);
+      const n = Math.ceil(Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]) / spacing);
+      for (let i = 1; i < n; i++) {
+        const t = i / n;
+        const up = [0, 1, 2].map((q) => g.up[a * 3 + q] * (1 - t) + g.up[b * 3 + q] * t), l = Math.hypot(...up) || 1;
+        out.push(...[0, 1, 2].map((q) => pa[q] + (pb[q] - pa[q]) * t), ...up.map((x) => x / l));
+      }
+    }
+  return out;
 }
 
 // Make the grooves `depth` deep (measured from the surface round them).

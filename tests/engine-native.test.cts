@@ -862,3 +862,43 @@ test('Tyres (Anvil 2.0): each tyre measured against the body; the largest that f
   const low = (await client.query('tyrefit', mesh, { mode: 'lowest', chassis: { ...chassis, front: { ...pair, diameter: 12.5 }, rear: { ...pair, diameter: 12.5 } }, gap: 0.5 })).value as { clearance: number };
   assert.ok(Math.abs(low.clearance - 1) < 0.01, 'ride ' + low.clearance);
 });
+
+test('Text, stamps and panel lines (Anvil 2.0): exact, square-edged, the wall kept behind', { skip: !built && 'engine not built' }, async () => {
+  // A hollow box: walls 1 thick, the top at z 10 (outside) and 9 (inside).
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, 1], [19, 9, 9]);
+  const positions = Float32Array.from([...outer.positions, ...inner.positions]);
+  const indices = Uint32Array.from([...outer.triangles, ...Array.from(inner.triangles, (v, i) => inner.triangles[i - (i % 3) + [0, 2, 1][i % 3]]! + 8)]);
+  const hollow = { positions, indices };
+  const square = [[-2, -2], [2, -2], [2, 2], [-2, 2]];
+  const text = (mode: string, depth: number, extra = {}) => client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], up: [1, 0, 0], polys: [square], mode, depth }], minWall: 0.5, ...extra }, [], hollow);
+  // Raised 0.3: 16 x 0.3 more, its top at 10.3, its sides square.
+  const up = await text('raise', 0.3);
+  assert.ok(Math.abs((up.info as { volume: number }).volume - 4.8) < 0.05, JSON.stringify(up.info));
+  let top = -Infinity;
+  for (let i = 2; i < up.positions.length; i += 3) top = Math.max(top, up.positions[i]!);
+  assert.ok(Math.abs(top - 10.3) < 1e-3, 'top ' + top);
+  // Cut 0.8 into a 1 mm wall: the backing (the outline grown by 0.5, from 0.4 to 1.3 down) keeps 0.5 behind the cut.
+  const cut = await text('cut', 0.8);
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const st = meshStats(cut);
+  assert.equal(st.openEdges, 0);
+  // Looking up from inside the box under the letter: the backing at 8.7, then the cut's floor at 9.2.
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const cast = rayCaster(cut.positions, cut.indices);
+  const first = cast([0.3, 0.2, 5], [0, 0, 1]);
+  assert.ok(Math.abs(5 + first - 8.7) < 0.02, 'inside under the cut ' + (5 + first));
+  const floor = cast([0.3, 0.2, 12], [0, 0, -1]);
+  assert.ok(Math.abs(12 - floor - 9.2) < 0.02, 'the cut floor ' + (12 - floor));
+  // A chamfered raised square: less than the sharp one (its top edge taken off).
+  const ch = await text('raise', 0.3, { edges: 'chamfer', edgeSize: 0.2 });
+  const vc = (ch.info as { volume: number }).volume;
+  assert.ok(vc < 4.8 && vc > 4.0, 'chamfered ' + vc);
+  // Panel lines: a groove line across the top, cut V 0.4 wide, 0.4 deep: 0.08 a mm, 30 mm long.
+  const points = Array.from({ length: 151 }, (_, i) => [-15 + i * 0.2, 0, 10, 0, 0, 1]);
+  const pl = await client.step('panellines', { points, spacing: 0.2, depth: 0.4, width: 0.4, profile: 'v', backing: false }, [], hollow);
+  const v = (pl.info as { volume: number }).volume;
+  assert.ok(v < -2.2 && v > -2.8, 'groove volume ' + v);
+  // A body that is not closed is handed back.
+  const open = { positions: outer.positions.length ? Float32Array.from(outer.positions) : positions, indices: Uint32Array.from(outer.triangles.slice(3)) };
+  assert.equal((await client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], polys: [square], mode: 'raise', depth: 0.3 }] }, [], open)).info?.fallback, true);
+});

@@ -279,6 +279,7 @@ export default [
 <ul class="help-list">
   <li>The size of one (a louvre's length, a rivet's diameter, the cap, a slot, the duct's length), and its height where it has one.</li>
   <li><b>How many</b>, <b>Rows</b> (a grille) and the <b>Gap between them</b>.</li>
+  <li><b>Edges</b> sharp, chamfered or rounded, as for Text.</li>
   <li>How far it <b>stands out</b> or <b>goes in</b>, and its <b>Turn on the surface</b>.</li>
 </ul>
 <p>The outline shows on the body while you set it: green raised, red pressed in. Only the outside under it moves, as with Text, and the body is made finer there so its edges come out crisp.</p>
@@ -333,13 +334,14 @@ export default [
     related: ['hollow', 'select', 'smooth', 'text'],
     body: `<p>The grooves Anvil finds show in red before you deepen them.</p>
 <ul class="help-list">
-<li><b>Make them deep</b> how deep the lines end up.</li>
+<li><b>The groove</b>: <b>V</b> or <b>U</b>, its <b>Width</b> and <b>Depth</b>. With the engine, on a closed body (after Hollow), each line is cut as a clean groove of this shape along the bottom of the groove the model has. Keep it no deeper than the wall less the thinnest your printer makes. V prints well on a filament printer; U shows best in resin.</li>
+<li><b>Shortest line</b> only long, narrow grooves count as panel lines: a dip shorter than this, or not five times longer than it is wide (a dent, a rivet, the dip between two bumps), is left alone. Only the outer skin is looked at: a hollow body's inner wall has a groove under every ridge of the outside.</li>
 <li><b>Lines up to wide</b> only grooves up to this width are found.</li>
 <li><b>Grooves from deep</b> only grooves at least this deep are found. Raise it if it finds too much, such as a crease or a seam.</li>
 <li><b>Only in the selection</b> deepens just the lines you selected with the Select tools.</li>
 <li><b>Deepen</b> adds the step.</li>
 </ul>
-<p>The step goes before <b>Hollow</b> in the Steps list, where you can change it or switch it off.</p>
+<p>The step goes right after <b>Hollow</b> in the Steps list (before it when there is no Hollow yet), where you can change it or switch it off. A panel-lines step from Anvil 1 deepens as it always did.</p>
 <p class="help-tip"><b>Tip:</b> on a body that is hollow already, deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</p>`,
   },
   {
@@ -358,8 +360,10 @@ export default [
 <li><b>Height of the letters</b> how tall they are.</li>
 <li><b>Stands out by</b> (or <b>Cut in by</b>) how far the letters stand out of the body or sink into it.</li>
 <li><b>Turned</b> turns the text by degrees.</li>
+<li><b>Edges</b> <b>Sharp</b> (square to the surface, the outline exactly as drawn), <b>Chamfered</b> or <b>Rounded</b>, with an <b>Edge size</b>: round the top of raised letters, round the rim of letters cut in. Small raised letters print cleaner with a chamfer.</li>
 <li><b>On the body</b> lists the texts placed; the bin removes one.</li>
 </ul>
+<p>With the engine, on a closed body (after Hollow), each letter is made as a solid an even depth from the body's surface, its edges exactly your outline at any mesh density, and joined to the body or cut out of it. Letters cut in get an even layer behind them, so the wall stays at least the thinnest your printer makes. The Text step goes right after Hollow for this. On an open model it is done as before.</p>
 <p>All the texts are one step in the Steps list, put before <b>Hollow</b>. With <b>Mirror</b> on, the other side gets the same text, reading the right way round. The letters are kept in the project, so it builds the same anywhere.</p>
 <p class="help-tip"><b>Tip:</b> letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print. Use a bold font and letters at least 4 mm high.</p>`,
   },

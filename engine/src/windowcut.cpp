@@ -32,6 +32,7 @@
 #include <queue>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <manifold/cross_section.h>
@@ -39,6 +40,7 @@
 
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/VolumeToMesh.h>
+#include <openvdb/tools/Composite.h>
 #include <tbb/parallel_for.h>
 
 #include "bvh.h"
@@ -452,7 +454,9 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
         const size_t p = parts.part[f];
         // (A piece with no volume at all, a few triangles folded flat when the body was
         // rounded to float, goes wherever it is: it is not geometry.)
-        if (p != biggest && ((std::fabs(vol[p]) < 1.0 && touched(p) && !wasThere(p)) || (std::fabs(vol[p]) < 1e-4 && parts.sizes[p] <= 16))) drop[f] = 1, ++dropped;
+        // (Nor does a speck under a hundredth of a cubic millimetre that was not the model's own:
+        // the solid library makes one where a body's skins cut through each other.)
+        if (p != biggest && ((std::fabs(vol[p]) < 1.0 && touched(p) && !wasThere(p)) || (std::fabs(vol[p]) < 1e-4 && parts.sizes[p] <= 16) || (std::fabs(vol[p]) < 0.01 && !wasThere(p)))) drop[f] = 1, ++dropped;
       }
       if (std::getenv("ANVIL_DEBUG")) {
         std::vector<uint8_t> told(parts.sizes.size(), 0);
@@ -1407,6 +1411,357 @@ QueryOut buckHeights(const Mesh& mesh, const nlohmann::json& params) {
     r.buffers.push_back(bufferOf(glass));
   }
   return r;
+}
+
+
+// ------------------------------------------------------------ details (Anvil 2.0)
+//
+// Text, Detail stamps and Panel lines as exact solids. Anvil 1 split the
+// body's triangles under a letter and moved them, so the edges followed the
+// triangles and a cut letter on a hollow body moved the outside into the wall.
+// Here each letter (or stamp shape) is a solid that follows the body's real
+// surface, an even depth from it, joined to the body or cut out of it; its
+// edges are the outline itself, square to the surface, sharp, chamfered or
+// rounded. A cut letter gets an even backing on the inside first, so the wall
+// behind it stays at least minWall. A panel line is cut as a clean V or U
+// groove of a set width and depth along the groove the model has. A body
+// that is not one closed solid is handed back (info.fallback): the page then
+// does it the Anvil 1 way.
+
+namespace {
+
+// A solid from a dense field over a box in a frame (inside where < 0).
+Manifold gridSolid(const std::vector<float>& val, int nx, int ny, int nz, const WinFrame& fr, const double lo[3], double h, float outside) {
+  auto grid = openvdb::FloatGrid::create(outside);
+  {
+    auto acc = grid->getAccessor();
+    for (int k = 0; k < nz; ++k)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          const float v = val[(size_t(k) * ny + j) * nx + i];
+          if (v < outside) acc.setValue(openvdb::Coord(i, j, k), v);
+        }
+  }
+  const V3 o = fr.at(lo[0], lo[1], lo[2]);
+  openvdb::math::Mat4d M = openvdb::math::Mat4d::identity();
+  for (int k = 0; k < 3; ++k) M(0, k) = fr.u[k] * h, M(1, k) = fr.v[k] * h, M(2, k) = fr.w[k] * h, M(3, k) = o[k];
+  grid->setTransform(openvdb::math::Transform::createLinearTransform(M));
+  std::vector<openvdb::Vec3s> pts;
+  std::vector<openvdb::Vec3I> tris;
+  std::vector<openvdb::Vec4I> quads;
+  openvdb::tools::volumeToMesh(*grid, pts, tris, quads, 0.0, 0.0);
+  if (pts.empty()) return Manifold();
+  MeshGL64 gl;
+  gl.numProp = 3;
+  for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
+  for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+  for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {t[0], t[1], t[2]});
+  gl.Merge();
+  Manifold m(gl);
+  if (m.Status() != Manifold::Error::NoError) return Manifold();
+  if (m.Volume() < 0) {
+    for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
+    m = Manifold(gl);
+  }
+  return m;
+}
+
+// How far in from its outline a letter's side lies at height t (raised, from
+// the surface up) for an edge of size c: sharp (none), chamfer (45°) or round.
+double insetAt(const std::string& edge, double c, double depth, double t) {
+  if (edge == "sharp" || !(c > 0)) return 0;
+  const double from = depth - c;
+  if (t <= from) return 0;
+  const double e = std::min(t - from, c);
+  return edge == "round" ? c - std::sqrt(std::max(0.0, c * c - e * e)) : e;
+}
+
+Manifold bodySolid(const Mesh& mesh) {
+  MeshGL64 gl;
+  gl.numProp = 3;
+  gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
+  gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
+  gl.Merge();
+  Manifold body(gl);
+  if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return Manifold();
+  return body;
+}
+
+}  // namespace
+
+StepOut applyTextExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
+  if (!tape.empty()) return fallback("masking tape");
+  if (!params.contains("texts") || !params["texts"].is_array()) return fallback("no texts");
+  Manifold body = bodySolid(mesh);
+  if (body.IsEmpty()) return fallback("the body is not one closed solid");
+  {
+    static std::once_flag once;
+    std::call_once(once, [] { openvdb::initialize(); });
+  }
+  const double minWall = params.value("minWall", 0.5);
+  // ("edges": Anvil 1 already has "edge", a number: how fine along the outline.)
+  const std::string edge = params.contains("edges") && params["edges"].is_string() ? params["edges"].get<std::string>() : std::string("sharp");
+  const double edgeSize = params.value("edgeSize", 0.1);
+  const bool backing = params.value("backing", true);
+  const RayCaster cast(mesh.pos, mesh.idx);
+  nlohmann::json warnings = nlohmann::json::array();
+  std::vector<Manifold> adds, backs, subs;
+  std::vector<manifold::Box> regions;
+  int made = 0, i = 0;
+  for (const auto& t : params["texts"]) {
+    ++i;
+    const std::string name = t.value("name", std::string("Text ") + std::to_string(i));
+    const double depth = t.value("depth", 0.3);
+    if (!(depth > 0)) throw StepError("Enter how far the text stands out or goes in.");
+    const bool cut = t.value("mode", std::string("raise")) == "cut";
+    // The text's own frame: u across the letters, v up them, w into the body.
+    const V3 at{t["at"][0].get<double>(), t["at"][1].get<double>(), t["at"][2].get<double>()};
+    const V3 n = unit({t["normal"][0].get<double>(), t["normal"][1].get<double>(), t["normal"][2].get<double>()});
+    V3 up{0, 0, 1};
+    if (t.contains("up") && t["up"].is_array()) up = {t["up"][0].get<double>(), t["up"][1].get<double>(), t["up"][2].get<double>()};
+    V3 v = unit({up[0] - n[0] * dot(up, n), up[1] - n[1] * dot(up, n), up[2] - n[2] * dot(up, n)});
+    if (!(dot(v, v) > 0)) v = unit({1 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]});
+    V3 u = cross(v, n);
+    const double ang = t.value("angle", 0.0) * 3.141592653589793 / 180;
+    if (ang != 0) {
+      const double ca = std::cos(ang), sa = std::sin(ang);
+      const V3 u2{u[0] * ca + v[0] * sa, u[1] * ca + v[1] * sa, u[2] * ca + v[2] * sa}, v2{v[0] * ca - u[0] * sa, v[1] * ca - u[1] * sa, v[2] * ca - u[2] * sa};
+      u = u2, v = v2;
+    }
+    WinFrame fr;
+    fr.o = at, fr.u = u, fr.v = v, fr.w = {-n[0], -n[1], -n[2]};
+    // (u × v = -n here: turned so the frame is right-handed with w into the body.)
+    fr.u = {-u[0], -u[1], -u[2]};
+    const bool flip = t.value("flip", false);
+    Polygons polys;
+    for (const auto& r : t["polys"]) {
+      SimplePolygon ring;
+      for (const auto& q : r) ring.push_back({(flip ? 1 : -1) * q[0].get<double>(), q[1].get<double>()});
+      if (ring.size() >= 3) polys.push_back(ring);
+    }
+    if (polys.empty()) throw StepError("A text has no letters. Type it again.");
+    // Even-odd outlines (a letter and its holes) as one area.
+    const CrossSection letters = CrossSection::EvenOdd(polys);
+    if (!(letters.Area() > 0)) continue;
+    const Polygons area = letters.ToPolygons();
+    std::vector<V3> pts;
+    for (const SimplePolygon& r : area)
+      for (const vec2& q : r) pts.push_back(fr.at(q.x, q.y, 0));
+    const Surface sf = surfaceOf(cast, fr, pts, 1 + edgeSize, depth + 2);
+    double lo2[2] = {INFINITY, INFINITY}, hi2[2] = {-INFINITY, -INFINITY};
+    for (const SimplePolygon& r : area)
+      for (const vec2& q : r) lo2[0] = std::min(lo2[0], q.x), lo2[1] = std::min(lo2[1], q.y), hi2[0] = std::max(hi2[0], q.x), hi2[1] = std::max(hi2[1], q.y);
+    // Did the surface come out under the letters? (A text placed off the body.)
+    bool onBody = false;
+    for (double s2 : sf.s) onBody = onBody || std::fabs(s2) < depth + 2;
+    if (!onBody) {
+      warnings.push_back(name + " is not on the body");
+      continue;
+    }
+    const double overlap = 0.3;
+    Manifold solid;
+    if (edge == "sharp" || !(edgeSize > 0)) {
+      const double h = std::clamp(std::min(hi2[0] - lo2[0], hi2[1] - lo2[1]) / 40, 0.05, 0.3);
+      solid = cut ? plug(area, fr, sf, h, depth, 0.5) : plug(area, fr, sf, h, overlap, depth);
+    } else {
+      // Chamfered or rounded edges: the letter from a field over a fine grid.
+      const double c = std::min(edgeSize, depth);
+      const double h = std::clamp(std::min(c, depth) / 3, 0.02, 0.05);
+      const Flat flat = flatOf(area, h, c + 4 * h);
+      double sLo = INFINITY, sHi = -INFINITY;
+      for (double s2 : sf.s) sLo = std::min(sLo, s2), sHi = std::max(sHi, s2);
+      const double lo[3] = {lo2[0] - c - 3 * h, lo2[1] - c - 3 * h, sLo - (cut ? 0.6 : depth + 3 * h)}, hi[3] = {hi2[0] + c + 3 * h, hi2[1] + c + 3 * h, sHi + (cut ? depth + 3 * h : overlap + 3 * h)};
+      const int nx = (int)std::ceil((hi[0] - lo[0]) / h) + 1, ny = (int)std::ceil((hi[1] - lo[1]) / h) + 1, nz = (int)std::ceil((hi[2] - lo[2]) / h) + 1;
+      if (double(nx) * ny * nz > 6e7) throw StepError(name + " is too large for rounded or chamfered edges: make it sharp, or smaller.");
+      const float out = (float)(3 * h);
+      std::vector<float> val(size_t(nx) * ny * nz, out);
+      tbb::parallel_for(0, ny, [&](int j) {
+        for (int i2 = 1; i2 < nx - 1; ++i2) {
+          const double x = lo[0] + i2 * h, y = lo[1] + j * h;
+          if (j == 0 || j == ny - 1) continue;
+          const double fl = flat(x, y), s0 = sf(x, y);
+          for (int k = 1; k < nz - 1; ++k) {
+            const double z = lo[2] + k * h;
+            double f;
+            if (cut) {
+              const double s = z - s0;  // under the surface
+              const double outset = s < c ? (edge == "round" ? c - std::sqrt(std::max(0.0, c * c - (c - s) * (c - s))) : c - std::max(s, 0.0)) : 0;
+              f = std::max({fl - outset, s - depth, -s - 0.5});
+            } else {
+              const double tt = s0 - z;  // above the surface
+              f = std::max({fl + insetAt(edge, c, depth, tt), tt - depth, -tt - overlap});
+            }
+            val[(size_t(k) * ny + j) * nx + i2] = (float)std::clamp(f, -3 * h, 3 * h);
+          }
+        }
+      });
+      solid = gridSolid(val, nx, ny, nz, fr, lo, h, out);
+    }
+    if (solid.IsEmpty()) {
+      warnings.push_back(name + " could not be made");
+      continue;
+    }
+    regions.push_back(solid.BoundingBox());
+    if (cut) {
+      subs.push_back(solid);
+      // The backing: an even layer behind the cut, the outline grown by the wall.
+      if (backing && minWall > 0) {
+        const Polygons wide = letters.Offset(minWall, CrossSection::JoinType::Round).ToPolygons();
+        const double h = std::clamp(std::min(hi2[0] - lo2[0], hi2[1] - lo2[1]) / 40, 0.05, 0.3);
+        backs.push_back(plug(wide, fr, sf, h, depth + minWall, -depth * 0.5));
+      }
+    } else adds.push_back(solid);
+    ++made;
+  }
+  if (!made) return {mesh, {{"how", "exact"}, {"texts", 0}, {"warnings", warnings}}};
+  const double v0 = body.Volume();
+  if (!backs.empty()) body = Manifold::BatchBoolean({body, Manifold::BatchBoolean(backs, manifold::OpType::Add)}, manifold::OpType::Add);
+  if (!adds.empty()) body = Manifold::BatchBoolean({body, Manifold::BatchBoolean(adds, manifold::OpType::Add)}, manifold::OpType::Add);
+  if (!subs.empty()) body = body - Manifold::BatchBoolean(subs, manifold::OpType::Add);
+  int crumbs = 0;
+  Mesh out = finishSolid(body, crumbs, regions, &mesh);
+  return {std::move(out), {{"how", "exact"}, {"texts", made}, {"moved", made}, {"volume", body.Volume() - v0}, {"crumbs", crumbs}, {"warnings", warnings}}};
+}
+
+StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
+  if (!tape.empty()) return fallback("masking tape");
+  if (!params.contains("points") || !params["points"].is_array()) return fallback("no grooves");
+  Manifold body = bodySolid(mesh);
+  if (body.IsEmpty()) return fallback("the body is not one closed solid");
+  {
+    static std::once_flag once;
+    std::call_once(once, [] { openvdb::initialize(); });
+  }
+  const double D = params.value("depth", 0.4), W = params.value("width", 0.4), minWall = params.value("minWall", 0.5);
+  const std::string shape = params.value("profile", std::string("v"));
+  const bool backing = params.value("backing", true);
+  if (!(D > 0) || !(W > 0)) throw StepError("Enter how deep and how wide the panel lines should be.");
+  // The groove's bottom points: where each runs (on the surface round it) and the surface's facing.
+  struct G {
+    V3 s, up, t{0, 0, 0};  // where, the surface's facing, the line's direction
+  };
+  std::vector<G> gs;
+  for (const auto& q : params["points"]) gs.push_back({{q[0].get<double>(), q[1].get<double>(), q[2].get<double>()}, unit({q[3].get<double>(), q[4].get<double>(), q[5].get<double>()})});
+  if (gs.empty()) throw StepError("No panel lines found to deepen. Try a wider search or a smaller minimum depth.");
+  // Each point's line direction, from its neighbours (within two steps): so each
+  // point makes a short piece of groove along the line, and the pieces join
+  // without narrowing between them.
+  const double step = params.value("spacing", 0.15);
+  {
+    const double cell = 2 * step;
+    std::unordered_map<int64_t, std::vector<uint32_t>> hash;
+    const auto key = [&](const V3& p, int dx, int dy, int dz) { return ((int64_t)(std::floor(p[0] / cell) + dx) * 73856093) ^ ((int64_t)(std::floor(p[1] / cell) + dy) * 19349663) ^ ((int64_t)(std::floor(p[2] / cell) + dz) * 83492791); };
+    for (uint32_t i = 0; i < gs.size(); ++i) hash[key(gs[i].s, 0, 0, 0)].push_back(i);
+    tbb::parallel_for(size_t(0), gs.size(), [&](size_t i) {
+      G& g = gs[i];
+      double C[6] = {0, 0, 0, 0, 0, 0};
+      V3 far{0, 0, 0};  // the farthest neighbour's offset: where the power iteration starts
+      for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const auto it = hash.find(key(g.s, dx, dy, dz));
+            if (it == hash.end()) continue;
+            for (uint32_t j : it->second) {
+              V3 d{gs[j].s[0] - g.s[0], gs[j].s[1] - g.s[1], gs[j].s[2] - g.s[2]};
+              if (dot(d, d) > cell * cell) continue;
+              const double k = dot(d, g.up);
+              d = {d[0] - k * g.up[0], d[1] - k * g.up[1], d[2] - k * g.up[2]};
+              C[0] += d[0] * d[0], C[1] += d[0] * d[1], C[2] += d[0] * d[2], C[3] += d[1] * d[1], C[4] += d[1] * d[2], C[5] += d[2] * d[2];
+              if (dot(d, d) > dot(far, far)) far = d;
+            }
+          }
+      V3 e = dot(far, far) > 0 ? unit(far) : unit(cross(g.up, std::fabs(g.up[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0}));
+      for (int it = 0; it < 30; ++it) {
+        const V3 n{C[0] * e[0] + C[1] * e[1] + C[2] * e[2], C[1] * e[0] + C[3] * e[1] + C[4] * e[2], C[2] * e[0] + C[4] * e[1] + C[5] * e[2]};
+        if (!(dot(n, n) > 0)) break;
+        e = unit(n);
+      }
+      g.t = e;
+    });
+  }
+  const double halfLen = 0.75 * step;
+  const double h = std::clamp(W / 10, 0.02, 0.06);
+  const double back = backing ? minWall : 0;
+  const double R = W / 2 + back + 2 * h, Dd = D + back;
+  const openvdb::math::Transform::Ptr xf = openvdb::math::Transform::createLinearTransform(h);
+  // Each core fills its own grids from a share of the points; then they are merged, the least value kept.
+  const int chunks = std::max(1, std::min<int>(64, (int)gs.size() / 200));
+  std::vector<openvdb::FloatGrid::Ptr> cuts(chunks), backs(chunks);
+  tbb::parallel_for(0, chunks, [&](int ci) {
+    auto cg = openvdb::FloatGrid::create((float)(3 * h));
+    auto bg = openvdb::FloatGrid::create((float)(3 * h));
+    cg->setTransform(xf), bg->setTransform(xf);
+    auto ca = cg->getAccessor();
+    auto ba = bg->getAccessor();
+    const size_t from = gs.size() * ci / chunks, to = gs.size() * (ci + 1) / chunks;
+    const int r = (int)std::ceil(std::max(R, Dd + 0.4) / h) + 1;
+    for (size_t gi = from; gi < to; ++gi) {
+      const G& g = gs[gi];
+      const openvdb::Coord c0((int)std::lround(g.s[0] / h), (int)std::lround(g.s[1] / h), (int)std::lround(g.s[2] / h));
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dy = -r; dy <= r; ++dy)
+          for (int dx = -r; dx <= r; ++dx) {
+            const openvdb::Coord ck = c0.offsetBy(dx, dy, dz);
+            const V3 p{ck.x() * h, ck.y() * h, ck.z() * h}, d{p[0] - g.s[0], p[1] - g.s[1], p[2] - g.s[2]};
+            const double below = -dot(d, g.up);  // depth under the surface
+            if (below > Dd + 2 * h || below < -0.6) continue;
+            V3 lat{d[0] + below * g.up[0], d[1] + below * g.up[1], d[2] + below * g.up[2]};
+            // Along the line: a short piece, half a step and a bit each way.
+            const double along = dot(lat, g.t);
+            if (std::fabs(along) > halfLen + h) continue;
+            lat = {lat[0] - along * g.t[0], lat[1] - along * g.t[1], lat[2] - along * g.t[2]};
+            const double l = std::sqrt(dot(lat, lat));
+            if (l > R + 2 * h) continue;
+            double f;
+            if (shape == "u") f = std::max(std::hypot(l, std::max(0.0, below - (D - W / 2))) - W / 2, -below - 0.4);
+            else f = std::max({l - (W / 2) * (1 - below / D), below - D, -below - 0.4});
+            if (f < 3 * h && f < ca.getValue(ck)) ca.setValue(ck, (float)std::max(f, -3 * h));
+            if (back > 0) {
+              const double fb = std::max({l - (W / 2 + back) * (1 - std::max(0.0, below) / (Dd + back)), below - Dd, D * 0.3 - below});
+              if (fb < 3 * h && fb < ba.getValue(ck)) ba.setValue(ck, (float)std::max(fb, -3 * h));
+            }
+          }
+    }
+    cuts[ci] = cg, backs[ci] = bg;
+  });
+  openvdb::FloatGrid::Ptr cutGrid = cuts[0], backGrid = backs[0];
+  for (int ci = 1; ci < chunks; ++ci) {
+    openvdb::tools::compMin(*cutGrid, *cuts[ci]);
+    openvdb::tools::compMin(*backGrid, *backs[ci]);
+  }
+  const auto toSolid = [&](openvdb::FloatGrid& grid) {
+    std::vector<openvdb::Vec3s> pts;
+    std::vector<openvdb::Vec3I> tris;
+    std::vector<openvdb::Vec4I> quads;
+    openvdb::tools::volumeToMesh(grid, pts, tris, quads, 0.0, 0.1);  // (flat stretches in fewer, larger triangles)
+    if (pts.empty()) return Manifold();
+    MeshGL64 gl;
+    gl.numProp = 3;
+    for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
+    for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+    for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {t[0], t[1], t[2]});
+    gl.Merge();
+    Manifold m(gl);
+    if (m.Status() != Manifold::Error::NoError) return Manifold();
+    if (m.Volume() < 0) {
+      for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
+      m = Manifold(gl);
+    }
+    return m;
+  };
+  const Manifold cutter = toSolid(*cutGrid);
+  if (cutter.IsEmpty()) throw StepError("The panel lines could not be cut.");
+  const double v0 = body.Volume();
+  if (back > 0) {
+    const Manifold b = toSolid(*backGrid);
+    if (!b.IsEmpty()) body = body + b;
+  }
+  body = body - cutter;
+  int crumbs = 0;
+  Mesh out = finishSolid(body, crumbs, {cutter.BoundingBox()}, &mesh);
+  return {std::move(out), {{"how", "exact"}, {"moved", (int)gs.size()}, {"volume", body.Volume() - v0}, {"crumbs", crumbs}}};
 }
 
 }  // namespace anvil

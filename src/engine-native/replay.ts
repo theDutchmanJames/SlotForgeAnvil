@@ -5,6 +5,10 @@
 import { replaySteps, runStep } from '../geometry/engine.ts';
 import { joinMeshes } from '../geometry/topology.ts';
 import { cutter, windowOutlines, windowsForEngine } from '../geometry/windows.ts';
+import { grooveLine } from '../geometry/detail.ts';
+import { checkStamp, stampItems } from '../geometry/stamps.ts';
+import type { PanelLineOptions } from '../geometry/detail.ts';
+import type { StampParams } from '../geometry/stamps.ts';
 import { applyMounts } from '../geometry/mounts.ts';
 import type { MountsParams } from '../geometry/mounts.ts';
 import type { Light, LightsParams } from '../geometry/lights.ts';
@@ -48,6 +52,27 @@ export async function replayNative(
           out = await engine.step(c.type, { pieces, keep: (c.params as { keep?: number }).keep ?? 0.4 }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
           else out = { ...out, info: { ...shaped.info, ...(out.info as object), warnings: [...shaped.info.warnings, ...(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
+        } else if (c.type === 'stamp') {
+          // A stamp is shapes like letters: the engine makes them as it makes text.
+          const p = c.params as StampParams & { edges?: string; edgeSize?: number; backing?: boolean; minWall?: number };
+          checkStamp(p);
+          out = await engine.step(c.type, { texts: stampItems(p), edges: p.edges, edgeSize: p.edgeSize, backing: p.backing, minWall: p.minWall }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+          else out = { ...out, info: { ...(out.info as object), warnings: [...new Set(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
+        } else if (c.type === 'panellines' && (c.params as PanelLineOptions).profile) {
+          // The grooves are found here; the engine cuts a clean groove along their bottoms.
+          const p = c.params as PanelLineOptions;
+          const width = p.width ?? 0.4;
+          // Only the outer skin's grooves (the engine sorts the skins).
+          const skins = new Int8Array((await engine.query('skins', c.mesh)).buffers[0]!);
+          const spacing = Math.max(0.05, width / 3);
+          const points = grooveLine(c.mesh, p, spacing, skins);
+          if (!points.length) throw Error('No panel lines found to deepen. Try a wider search or a smaller minimum depth.');
+          out = await engine.step(c.type, { points: Array.from({ length: points.length / 6 }, (_, i) => points.slice(i * 6, i * 6 + 6)), spacing, depth: p.depth ?? 0.4, width, profile: p.profile, backing: false, minWall: p.minWall ?? 0.5 }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+        } else if (c.type === 'panellines') {
+          // A panel-lines step from Anvil 1 (no groove shape): as it was.
+          out = runStep(c);
         } else if (c.type === 'lights') {
           // A light that lights its whole lamp takes the outline of the window marked as
           // a light (in Windows) it was placed inside; the engine cuts exactly when the body is

@@ -30,6 +30,8 @@ StepOut applyRoundNew(const Mesh& mesh, const nlohmann::json& params, const Tape
 StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyTextExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

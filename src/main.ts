@@ -506,8 +506,10 @@ type HammerUi = { mode: string; side: string; radius: number; force: number; cur
 type StretchUi = { length: number; width: number; where: 'plain' | 'even'; widen: 'whole' | 'middle' | 'wings' };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined; keep?: number; gussets?: number };
-type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean };
+type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean; profile: 'v' | 'u'; width: number; shortest: number };
 type TextUi = { value: string; font: string; height: number; depth: number; mode: string; angle: number };
+/** Text and Detail stamps, Anvil 2.0: the letters' edges. */
+type EdgeUi = { edges: 'sharp' | 'chamfer' | 'round'; edgeSize: number };
 type LightUi = LightSettings & { size: string };
 type TabSizes = typeof TAB_DEFAULTS;
 type TabsUi = { kind: keyof TabSizes; screw: TabSizes['screw']; clip: TabSizes['clip']; afx: TabSizes['afx']; edge: number | null | undefined; catchZ: number | null | undefined };
@@ -537,7 +539,7 @@ interface Ui {
   linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
   tube?: TubeParams & { editingId: string | null; drawing: boolean };
-  stamp?: StampParams & { editingId: string | null; placed: boolean };
+  stamp?: StampParams & { editingId: string | null; placed: boolean } & Partial<EdgeUi>;
   round?: { radius: number; size: number; angle: number; profile?: 'round' | 'chamfer'; editingId?: string | null };
   perspective: boolean;
   lastView: string;
@@ -563,6 +565,7 @@ interface Ui {
   /** Orient's Auto: level the line the car rests on, or keep the file's pitch. */
   orientLevel?: 'resting' | 'keep';
   plines?: LinesUi | null;
+  textEdges?: EdgeUi;
   plinesFor?: string | null;
   text?: TextUi | null;
   solid?: SolidUi | null;
@@ -4434,10 +4437,10 @@ function panelPostEditor() {
 
 // Panel lines: deepened to at least what the printer shows (its minimum wall, roughly).
 function lineOptions(editing?: Step<PanelLineOptions>) {
-  ui.plines ??= { depth: PRINT_WALLS[printOf().process].min * 0.6, radius: 1, min: 0.03, onlySel: false };
+  ui.plines ??= { depth: PRINT_WALLS[printOf().process].min * 0.6, radius: 1, min: 0.03, onlySel: false, profile: 'v', width: 0.4, shortest: 3 };
   if (editing && ui.plinesFor !== editing.id) {
     ui.plinesFor = editing.id;
-    Object.assign(ui.plines, { depth: editing.params.depth, radius: editing.params.radius, min: editing.params.min, onlySel: !!editing.params.faces });
+    Object.assign(ui.plines, { depth: editing.params.depth, radius: editing.params.radius, min: editing.params.min, onlySel: !!editing.params.faces, profile: editing.params.profile ?? 'v', width: editing.params.width ?? 0.4, shortest: editing.params.shortest ?? 3 });
   }
   return ui.plines!;
 }
@@ -4470,15 +4473,39 @@ function panelLines(editing?: Step<PanelLineOptions>) {
   const g = editing ? null : groovesNow();
   const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   return `${head(editing ? 'Change panel lines' : 'Panel lines', 'Anvil finds the narrow grooves on the outside and makes them deeper.')}
-    ${hollow ? '<div class="hint">The body is hollow already: deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</div>' : ''}
-    ${S('depth', 'Depth', `${fmtLen(o.depth, u, 2)} deep`, `<div class="g2"><span class="fx">Make them deep${numField('pl-depth', round(toUnits(o.depth, u), 2), u)}</span></div>`)}
+    ${hollow ? `<div class="hint">The lines are cut after Hollow: keep them no deeper than the wall less ${fmtLen(PRINT_WALLS[printOf().process].min, u, 2)}, the thinnest your printer makes.</div>` : ''}
+    ${S('depth', 'The groove', `${o.profile === 'u' ? 'U' : 'V'} ${fmtLen(o.width, u, 2)} wide, ${fmtLen(o.depth, u, 2)} deep`, `<div class="f">Shape<span class="seg"><button data-act="pl-profile" data-v="v" class="${o.profile === 'v' ? 'on' : ''}">V</button><button data-act="pl-profile" data-v="u" class="${o.profile === 'u' ? 'on' : ''}">U</button></span></div>
+      <div class="g2"><span class="fx">Width${numField('pl-gwidth', round(toUnits(o.width, u), 2), u)}</span><span class="fx">Depth${numField('pl-depth', round(toUnits(o.depth, u), 2), u)}</span></div>
+      <div class="hint">Each line is cut as a clean groove of this shape along the bottom of the groove the model has. V prints well on a filament printer; U shows best in resin.</div>`, { open: true })}
     ${S('find', 'Which grooves', `up to ${fmtLen(o.radius * 2, u, 2)} wide${o.onlySel ? ' · selection' : ''}`, `<div class="g2"><span class="fx">Lines up to wide${numField('pl-width', round(toUnits(o.radius * 2, u), 2), u)}</span>
       <span class="fx">Grooves from deep${numField('pl-min', round(toUnits(o.min, u), 3), u)}</span></div>
-    <div class="hint">Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
+    <div class="g2"><span class="fx">Shortest line${numField('pl-shortest', round(toUnits(o.shortest, u), 1), u)}</span></div>
+    <div class="hint">Only long, narrow grooves count as panel lines: a dip shorter than <b>Shortest line</b>, or not five times longer than it is wide (a dent, a rivet), is left alone. Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
     <label class="chk"><input type="checkbox" data-field="pl-sel" ${o.onlySel ? 'checked' : ''}${selectedCount || editing ? '' : ' disabled'}>Only in the selection${selectedCount ? ` (${selectedCount.toLocaleString()} triangles)` : ''}</label>`, { open: true })}
     ${editing ? '' : g ? `<div class="note">${g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>` : '<div class="note">Looking for grooves…</div>'}
     <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Shallow panel lines vanish when printed small. Anvil finds the narrow grooves on the outside and makes them deeper. The grooves it found show in red.</div>')}`;
+}
+
+// Text, stamps and panel lines (Anvil 2.0) are cut exactly in the engine on a
+// closed body, with an even backing behind anything cut in: so they go right
+// after Hollow when there is one (before it, an open model can only be done
+// the Anvil 1 way). Without a Hollow step, where they went before.
+function afterHollowAt(): number {
+  const h = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
+  return h < 0 ? -1 : h + 1;
+}
+function insertDetailStep(step: Step<object>, fallbackAt: number) {
+  const at = afterHollowAt() >= 0 ? afterHollowAt() : fallbackAt;
+  if (at < 0) project!.steps.push(step as Step);
+  else project!.steps.splice(at, 0, step as Step);
+}
+// The letters' edges: sharp, chamfered or rounded, and how big.
+function edgeField(o: Partial<EdgeUi>, act: string, field: string, u: Project['units']) {
+  const e = o.edges ?? 'sharp';
+  return `<div class="f">Edges<span class="seg"><button data-act="${act}" data-v="sharp" class="${e === 'sharp' ? 'on' : ''}">Sharp</button><button data-act="${act}" data-v="chamfer" class="${e === 'chamfer' ? 'on' : ''}">Chamfered</button><button data-act="${act}" data-v="round" class="${e === 'round' ? 'on' : ''}">Rounded</button></span></div>
+    ${e === 'sharp' ? '' : `<div class="g2"><span class="fx">Edge size${numField(field, round(toUnits(o.edgeSize ?? 0.1, u), 2), u)}</span></div>`}
+    <div class="hint">${e === 'sharp' ? 'Sharp: the sides stand square to the surface, the outline exactly as drawn.' : e === 'chamfer' ? 'Chamfered: a 45° edge round the top (round the rim when cut in), so small raised letters print cleanly.' : 'Rounded: a round edge round the top (round the rim when cut in).'}</div>`;
 }
 
 // Text: what to put on next, and the texts on the body.
@@ -4486,19 +4513,22 @@ function textOptions() {
   ui.text ??= { value: '23', font: TEXT_FONTS[0]!, height: round(result!.stats.bounds.size[2] * 0.25, 1), depth: 0.4, mode: 'raise', angle: 0 };
   return ui.text!;
 }
+// The Text step's edges (one setting for all its texts).
+function textEdges(): EdgeUi {
+  const p = textStep()?.params as { edges?: EdgeUi['edges']; edgeSize?: number } | undefined;
+  return { edges: p?.edges ?? ui.textEdges?.edges ?? 'sharp', edgeSize: p?.edgeSize ?? ui.textEdges?.edgeSize ?? 0.1 };
+}
 // The Text step to change, even while it is switched off.
-const textStep = () => (project!.steps.find((s) => s.type === 'text') ?? null) as Step<{ texts: BodyText[] }> | null;
+const textStep = () => (project!.steps.find((s) => s.type === 'text') ?? null) as Step<{ texts: BodyText[]; edges?: EdgeUi['edges']; edgeSize?: number; backing?: boolean; minWall?: number }> | null;
 const currentTexts = () => textStep()?.params.texts ?? [];
 function setTexts(texts: BodyText[]) {
   commit(() => {
     const step = textStep();
     if (!texts.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
-    else if (step) step.params = { texts };
+    else if (step) step.params = { texts, ...textEdges(), backing: true, minWall: PRINT_WALLS[printOf().process].min };
     else if (texts.length) {
-      const s = { id: newId(), type: 'text', enabled: true, params: { texts } };
-      const at = project!.steps.findIndex((x) => x.type === 'hollow' && x.enabled);
-      if (at < 0) project!.steps.push(s);
-      else project!.steps.splice(at, 0, s);
+      const s = { id: newId(), type: 'text', enabled: true, params: { texts, ...textEdges(), backing: true, minWall: PRINT_WALLS[printOf().process].min } };
+      insertDetailStep(s, project!.steps.findIndex((x) => x.type === 'hollow' && x.enabled));
     }
   });
 }
@@ -4534,14 +4564,15 @@ function panelText(editing?: Step<{ texts: BodyText[] }>) {
     <div class="g2"><span class="fx">Height of the letters${numField('tx-height', round(toUnits(o.height, u), 2), u)}</span>
       <span class="fx">${o.mode === 'cut' ? 'Cut in by' : 'Stands out by'}${numField('tx-depth', round(toUnits(o.depth, u), 2), u)}</span>
       <span class="fx">Turned${numField('tx-angle', o.angle, '°')}</span></div>
-    <div class="hint">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project!.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>`, { open: true })}
+    <div class="hint">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project!.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>
+    ${edgeField(textEdges(), 'tx-edges', 'edge-tx', u)}`, { open: true })}
     ${texts.length ? S('list', 'On the body', `${texts.length} text${texts.length === 1 ? '' : 's'}`, `<div class="plist">${texts
       .map((t, i) => `<div class="prow"><span><b>${esc(t.label)}</b><small>${esc(t.font)} · ${fmtLen(t.height, u, 1)} · ${t.mode === 'cut' ? 'cut in' : 'raised'} ${fmtLen(t.depth, u, 2)}${t.flip ? ' · other side' : ''}</small></span><button class="btn sm icon ghost" data-act="tx-remove" data-v="${i}" title="Remove this text">${icon('trash')}</button></div>`)
       .join('')}</div>`, { open: true }) : ''}
     ${editing ? stepWarnings(editing) : textStep() ? stepWarnings(textStep()! as Step<object>) : ''}
     ${placing ? '<div class="note">Click on the body where the middle of the text goes.</div>' : ''}
     <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Cancel</button>' : `<button class="btn primary sm" data-act="pointer" data-v="textplace">${icon('text')}Place on the body</button>`}</div>
-    ${about('<div class="hint">The text follows the curve of the body. Type the text, then click on the body where it goes.</div>')}`;
+    ${about('<div class="hint">The text follows the curve of the body. Type the text, then click on the body where it goes.</div>', '<div class="hint">With the engine, on a closed body (after Hollow), each letter is made as a solid an even depth from the surface, its edges exactly your outline. Letters cut in get an even layer behind them, so the wall stays at least the thinnest your printer makes. The Text step goes right after Hollow for this.</div>')}`;
 }
 
 // ------------------------------------------------------------ variants
@@ -6253,7 +6284,7 @@ function stampOptions(editing?: Step<StampParams>) {
 function stampParams(): StampParams {
   const o = ui.stamp!;
   const d = STAMP_DEFAULTS[o.kind];
-  const p: StampParams = { kind: o.kind, at: o.at.map((x) => round(x, 3)), normal: o.normal.map((x) => round(x, 4)), angle: round(o.angle ?? 0, 1), size: round(o.size, 3), depth: round(o.depth, 3), mode: o.mode, pair: !!o.pair };
+  const p: StampParams & Partial<EdgeUi> & { backing?: boolean; minWall?: number } = { kind: o.kind, at: o.at.map((x) => round(x, 3)), normal: o.normal.map((x) => round(x, 4)), angle: round(o.angle ?? 0, 1), size: round(o.size, 3), depth: round(o.depth, 3), mode: o.mode, pair: !!o.pair, edges: o.edges ?? 'sharp', edgeSize: round(o.edgeSize ?? 0.1, 3), backing: true, minWall: PRINT_WALLS[printOf().process].min };
   if (d.height !== undefined) p.height = round(o.height ?? d.height, 3);
   if (d.count !== undefined) p.count = Math.round(o.count ?? d.count);
   if (d.rows !== undefined) p.rows = Math.round(o.rows ?? d.rows);
@@ -6310,12 +6341,13 @@ function panelStamp(editing?: Step<StampParams>) {
       ${d.count !== undefined ? num('stamp-count', o.kind === 'grille' ? 'Slots across' : 'How many', 40, o.count ?? d.count) : ''}
       ${d.rows !== undefined ? num('stamp-rows', 'Rows', 20, o.rows ?? d.rows) : ''}
       ${d.gap !== undefined ? len('stamp-gap', 'Gap between them', 0, 10, o.gap ?? d.gap) : ''}
-      ${len('stamp-depth', o.mode === 'raise' ? 'Stands out' : 'Goes in', 0.05, 2, o.depth)}`)}
+      ${len('stamp-depth', o.mode === 'raise' ? 'Stands out' : 'Goes in', 0.05, 2, o.depth)}
+      ${edgeField(o, 'stamp-edges', 'edge-stamp', u)}`)}
     ${S('where', 'Turn and sides', `${round(o.angle ?? 0, 0)}°${o.pair ? ', both sides' : ''}`, `${slider('stamp-angle', 'Turn on the surface', -180, 180, 1, o.angle ?? 0, `${o.angle ?? 0}°`)}
       <label class="chk"><input type="checkbox" data-field="stamp-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}
     ${sizeNotes('stamp', stampParams())}` : ''}
     <div class="row"><button class="btn primary sm" data-act="stamp-apply"${o.placed ? '' : ' disabled'}>${icon('stamp')}${editing ? 'Update stamp' : 'Stamp it'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    ${about(`<div class="hint">The stamp lies flat on the surface where you click, its outline shown on the body: green raised, red pressed in. Only the outside under it moves, as with Text; on a curved panel keep stamps small, or the far ends lift off the surface. On a coarse model the body is made finer under the stamp so its edges come out crisp.</div>`)}`;
+    ${about(`<div class="hint">The stamp lies flat on the surface where you click, its outline shown on the body: green raised, red pressed in. With the engine, on a closed body (after Hollow), it is made as a solid that follows the surface, its edges exactly its outline, and a stamp pressed in gets an even layer behind it so the wall stays thick enough. On an open model only the outside under it moves, as in Anvil 1.</div>`)}`;
 }
 function stampApply() {
   const params = stampParams();
@@ -6334,9 +6366,7 @@ function stampApply() {
       return;
     }
     const step = { id: newId(), type: 'stamp', enabled: true, params: params as unknown as StepParams };
-    const at = project!.steps.findIndex((s) => SHAPE_BEFORE.has(s.type));
-    if (at < 0) project!.steps.push(step);
-    else project!.steps.splice(at, 0, step);
+    insertDetailStep(step, project!.steps.findIndex((s) => SHAPE_BEFORE.has(s.type)));
     ui.stamp!.editingId = step.id;
   });
   toast(editing ? 'Stamp changed.' : 'Stamped. Click the step in the Steps list to change it.');
@@ -8156,7 +8186,24 @@ const actions: Record<string, Action> = {
       for (let f = 0; f < selection!.length; f++) if (selection![f]) list.push(f);
       faces = encodeRuns(list);
     }
-    addBeforeHollow('panellines', { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...(faces ? { faces } : {}) });
+    const params = { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...(faces ? { faces } : {}), profile: o.profile, width: round(o.width, 3), shortest: round(o.shortest, 2), backing: true, minWall: PRINT_WALLS[printOf().process].min };
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'panellines');
+    if (editing) return addOrUpdateStep('panellines', params);
+    commit(() => {
+      const step = { id: newId(), type: 'panellines', enabled: true, params: params as StepParams };
+      insertDetailStep(step, project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled));
+      ui.editStep = step.id;
+    });
+  },
+  'pl-profile'(v: string) {
+    lineOptions().profile = v === 'u' ? 'u' : 'v';
+    renderPanel();
+  },
+  'tx-edges'(v: string) {
+    const e = v === 'chamfer' || v === 'round' ? v : 'sharp';
+    ui.textEdges = { ...textEdges(), edges: e };
+    if (textStep()) setTexts(currentTexts());
+    else renderPanel();
   },
   'tx-mode'(v: string) {
     textOptions().mode = v;
@@ -9169,6 +9216,10 @@ const actions: Record<string, Action> = {
     setPointer('stampplace');
     renderAll();
   },
+  'stamp-edges'(v: string) {
+    ui.stamp!.edges = v === 'chamfer' || v === 'round' ? v : 'sharp';
+    renderPanel();
+  },
   'stamp-apply'() {
     stampApply();
   },
@@ -9786,6 +9837,17 @@ document.addEventListener('change', (e) => {
       if (f === 'pl-depth') o.depth = v;
       if (f === 'pl-width') o.radius = v / 2;
       if (f === 'pl-min') o.min = v;
+      if (f === 'pl-gwidth') o.width = v;
+      if (f === 'pl-shortest') o.shortest = v;
+    }
+    return renderPanel();
+  } else if (f === 'edge-tx' || f === 'edge-stamp') {
+    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
+    if (!(v > 0)) return;
+    if (f === 'edge-stamp' && ui.stamp) ui.stamp.edgeSize = v;
+    if (f === 'edge-tx') {
+      ui.textEdges = { ...textEdges(), edgeSize: v };
+      if (textStep()) setTexts(currentTexts());
     }
     return renderPanel();
   } else if (f.startsWith('tx-')) {

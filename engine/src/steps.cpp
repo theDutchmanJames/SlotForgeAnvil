@@ -185,6 +185,9 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"windows", applyWindowsExact},
       {"lights", applyLightsExact},  // Anvil 2.0 (windowcut.cpp)
       {"posts", applyPostsExact},  // Anvil 2.0 (windowcut.cpp)
+      {"text", applyTextExact},  // Anvil 2.0 (windowcut.cpp); stamps come as texts from the page
+      {"stamp", applyTextExact},
+      {"panellines", applyPanelLinesExact},  // Anvil 2.0 (windowcut.cpp); the page finds the grooves
       {"hollow", applyShellNative},  // Anvil 2.0 (shellstep.cpp): the Shell Hollow; the others fall back
       {"mounts", applyMountsExact},  // Anvil 2.0 (windowcut.cpp); the page shapes the tabs  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
       {"rebuild", applyRebuild},
