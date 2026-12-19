@@ -785,3 +785,51 @@ test('Check and the openings list in the engine: the same as before; the symmetr
   assert.ok(sym.turn === 0 && sym.tilt === 0, JSON.stringify(sym));
   assert.ok(sym.atBest.most <= symmetryReport(ball()).atBest.most * 1.05);
 });
+
+test('Stretch (Anvil 2.0): the length goes where the body is plainest, the ends stay; the wings widen alone', { skip: !built && 'engine not built' }, async () => {
+  // A side panel 80 mm long, 20 high, in 0.5 mm columns: plain, except a run of
+  // creases across it (a door edge, a pillar) between x -10 and -5.
+  const nx = 161,
+    nz = 21;
+  const positions = new Float32Array(nx * nz * 3);
+  for (let i = 0; i < nx; i++)
+    for (let k = 0; k < nz; k++) {
+      const x = -40 + i * 0.5,
+        v = 3 * (i * nz + k);
+      positions[v] = x;
+      positions[v + 1] = x >= -10 && x <= -5 ? (i % 2 ? 0.4 : -0.4) : 0;
+      positions[v + 2] = k;
+    }
+  const idx: number[] = [];
+  for (let i = 0; i + 1 < nx; i++)
+    for (let k = 0; k + 1 < nz; k++) {
+      const a = i * nz + k;
+      idx.push(a, a + nz, a + 1, a + 1, a + nz, a + nz + 1);
+    }
+  const panel = { positions, indices: Uint32Array.from(idx) };
+  const xAt = (m: { positions: Float32Array }, i: number) => m.positions[3 * (i * nz)]!;
+  const run = (where: string) => client.step('stretch', { axis: 'x', amount: 10, from: -30, to: 30, where }, [], panel);
+  const plain = await run('plain'),
+    even = await run('even');
+  for (const m of [plain, even]) {
+    assert.equal(xAt(m, 0), -40, 'ahead of the zone stays');
+    assert.ok(Math.abs(xAt(m, nx - 1) - 50) < 1e-4, 'behind the zone moves by the full amount');
+  }
+  // The creased run (columns 60 to 70) grows far less where the body is plainest.
+  const grew = (m: { positions: Float32Array }) => xAt(m, 70) - xAt(m, 60) - 5;
+  assert.ok(grew(plain) < grew(even) * 0.6, `creases grew ${grew(plain).toFixed(3)} against ${grew(even).toFixed(3)}`);
+  assert.ok((plain.info as { mostTo: number }).mostTo > -5 || (plain.info as { mostFrom: number }).mostFrom > -5);
+  // A step from Anvil 1 (no "where") is handed back to the page.
+  assert.equal((await client.step('stretch', { axis: 'x', amount: 10, from: -30, to: 30 }, [], panel)).info?.fallback, true);
+  // Widen the wings: a box car with an arch at x -20; its roof and its middle stay.
+  const b = box([-40, -10, 0], [40, 10, 20]);
+  const car = { positions: Float32Array.from(b.positions), indices: b.triangles };
+  const w = await client.step('stretch', { axis: 'y', amount: 4, widen: 'wings', arches: [{ x: -40, width: 10, top: 8 }] }, [], car);
+  const y = (m: { positions: Float32Array }, i: number) => m.positions[3 * i + 1]!;
+  // Corner 0 (x -40, y -10, z 0) is low at the arch: out by 2. Corner 4 (z 20) is the roof: stays.
+  assert.ok(Math.abs(y(w, 0) + 12) < 1e-4, 'low corner at the arch ' + y(w, 0));
+  assert.ok(Math.abs(y(w, 4) + 10) < 1e-4, 'roof corner ' + y(w, 4));
+  assert.ok(Math.abs(y(w, 1) + 10) < 1e-4, 'far from the arch ' + y(w, 1));
+  const mid = await client.step('stretch', { axis: 'y', amount: 4, widen: 'middle' }, [], car);
+  assert.ok(Math.abs(y(mid, 0) + 12) < 1e-4 && Math.abs(y(mid, 7) - 12) < 1e-4, 'the sides move out by half each');
+});

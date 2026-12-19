@@ -38,7 +38,7 @@ export default [
     note: 'Makes the body the right size for your scale: from the scale the file is at, from the real car, by a factor, or one size at a time.',
     words: 'size resize 1/32 1:32 1/24 1:24 1/43 1:43 1/64 1:64 ho wheelbase length width height factor real car spec sheet one way',
     related: ['orient', 'chassis', 'stretch', 'hollow'],
-    body: `<p>Scale the car after <b>Orient</b> and before <b>Hollow</b>. The steps run in order, so a Scale step added after Hollow scales the wall along with the body.</p>
+    body: `<p>Scale the car after <b>Orient</b> and before <b>Hollow</b>. With a Hollow step already there, a new Scale step goes before it, so the wall is built at the new size and keeps its thickness. Tick <b>Scale the wall too</b> to put it after Hollow instead, so the wall is scaled with the body; a Scale step after Hollow says how thick the wall becomes.</p>
 <p>Pick how you want to set the size at the top of the panel. Each way shows the new length, width and height before you press <b>Scale</b>.</p>
 <h4>From a scale</h4>
 <ul class="help-list">
@@ -92,7 +92,9 @@ export default [
   <li><b>Show the body as its outline only</b> draws the body's outline from this view in red over the picture, instead of the shaded body: where the two outlines differ is easy to see.</li>
   <li><b>Remove</b> takes the picture away.</li>
 </ul>
-<h4>Size it by the car</h4>
+<h4>Line it up</h4>
+<p><b>Line it up by itself</b>: Anvil finds the car in the picture (everything that is not the background, leaving out thin lines, titles and other views beside it) and sizes the picture so the car is as long as the body (as wide, from the front or rear). It moves it so their middles meet and the roof sits on the roof. Then it compares the two top edges and says how far the body is off the picture on average, and where most. Fine-tune with the sliders, or size it by the wheels.</p>
+<h4>Size it by the wheels</h4>
 <p><b>Mark its wheel centres</b>, then click the two wheel centres on the picture: Anvil sizes the picture and moves it so they meet the body's wheel centres (its wheelbase, measured between the wheel arches). From the front or rear, mark the widest points of the car instead, to match the body's width. With a chassis set, the picture's wheel centres go to the chassis axles, so it is lined up in height too; without one, set the height with <b>Move up</b>.</p>
 <h4>Pull the body to it</h4>
 <p><b>Pull to the picture</b>: press on a spot of the body, such as the tip of the nose, the top of the roof or a fender edge, and drag it to where it is on the picture; you see it move as you drag. (Or click the spot, then click its place.) The area round it moves there and the rest follows smoothly, as with <b>Hammer › Move</b>. <b>Head size</b> sets how much comes along: small for a corner, large to lift a whole roof. Each pull is a Hammer step, so Undo takes it back; with <b>Mirror</b> on both sides move. Click <b>Done</b> when you have finished.</p>

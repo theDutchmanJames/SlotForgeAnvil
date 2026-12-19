@@ -30,6 +30,7 @@ import { INTERIOR_DEFAULTS, interiorPieces } from './geometry/interior.ts';
 import { LED_SIZES, LIGHT_DEFAULTS } from './geometry/lights.ts';
 import { OPTIONAL_STEPS, variantFactor, variantSteps } from './variants.ts';
 import { fitReport, frontRear, suggestChassis } from './geometry/chassis.ts';
+import { BLUEPRINT_AXES, bodyTopEdge, carInPicture } from './geometry/blueprintfit.ts';
 import { checkClearance, guideZone } from './geometry/clearance.ts';
 import { flareBlows } from './geometry/arches.ts';
 import { applyOrientAt, guessOrient, orientShift } from './geometry/engine.ts';
@@ -171,6 +172,9 @@ interface StepInfo {
   moved?: number;
   mean?: number;
   most?: number;
+  /** Stretch, Anvil 2.0: where most of the length went along the car. */
+  mostFrom?: number;
+  mostTo?: number;
   creasePoints?: number;
   before?: number;
   after?: number;
@@ -319,6 +323,8 @@ interface Drag {
 }
 /** A step's settings as the step list reads them (stepLine): the fields of every step type; each step has some. */
 interface StepLineParams {
+  where?: string;
+  widen?: string;
   front: string;
   up: string;
   turn?: number;
@@ -397,6 +403,8 @@ interface Lookup<T> {
 type ParamsOf = object;
 
 interface ScaleUi {
+  /** With a Hollow step: scale the wall along with the body (the new step goes after Hollow) instead of keeping its thickness. */
+  withWall?: boolean;
   mode: string;
   from: number | null;
   to: number;
@@ -494,7 +502,7 @@ type SymUi = { keep: SymmetrySide; at: number; turn: number; tilt: number };
 /** Rebuild's settings in the panel (Anvil 2.0: engine/src/rebuild.cpp reads all of them). */
 type RebuildUi = { detail: string; cell: number | null; gap: number; thin: number | null; snap: boolean; triangles: string; smooth: number; drop: number | null };
 type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean; lock?: 'free' | 'up' | 'across' };
-type StretchUi = { length: number; width: number };
+type StretchUi = { length: number; width: number; where: 'plain' | 'even'; widen: 'whole' | 'middle' | 'wings' };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined; keep?: number; gussets?: number };
 type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean };
@@ -577,6 +585,8 @@ interface Ui {
   paint?: PaintUi;
   hammerOpts?: HammerUi;
   stretch?: StretchUi;
+  /** Fit to my chassis: how the wheelbase and the width are made to fit. */
+  fit?: { wb: 'stretch' | 'scale' | 'leave'; widen: 'wings' | 'whole' | 'middle' | 'leave' };
   stretchFor?: string | null;
   archOpts?: ArchUi;
   posts?: PostsUi;
@@ -1713,7 +1723,7 @@ function oneWayPlan() {
   if (d < 3) return { type: 'scale', params: { factor: want / now, along: 'xyz'[d] }, grow: [0, 1, 2].map((k) => (k === d ? want - now : 0)) };
   const a = lookup('arches');
   if (s.wheelbase! > 0 || a?.arches.length !== 2) return null;
-  return { type: 'stretch', params: { axis: 'x', amount: round(want - now, 3), ...stretchZone(a) }, grow: [want - now, 0, 0] };
+  return { type: 'stretch', params: { axis: 'x', amount: round(want - now, 3), ...stretchZone(a), where: stretchOptions().where }, grow: [want - now, 0, 0] };
 }
 
 function oneWayBody() {
@@ -1738,6 +1748,23 @@ function oneWayBody() {
     ${noArches ? '<div class="note warn">Anvil needs to find both wheel arches to stretch between them. Use Length instead.</div>' : ''}
     <div class="f">Make it<div class="row">${numField('scale-one-to', s.oneTo! > 0 ? round(toUnits(s.oneTo!, u)) : '', u)}${d === 3 && c ? `<button class="btn sm ghost" data-act="scale-one-chassis">Match the chassis (${fmtLen(c.wheelbase, u, 1)})</button>` : ''}</div></div>
     <div class="hint">${how}</div>`;
+}
+
+// Scale and Hollow: a new Scale step goes before Hollow, so the wall is built
+// at the new size and keeps its thickness; ticked, it goes after and the wall
+// is scaled with the body. A Scale step already after Hollow says so.
+function scaleWallNote(editing: Step<ScaleParams> | undefined, f: number) {
+  const steps = project!.steps;
+  const h = steps.findIndex((x) => x.type === 'hollow' && x.enabled);
+  if (h < 0) return '';
+  const wall = (steps[h]!.params as { wall?: number }).wall ?? 0,
+    u = project!.units;
+  if (editing) {
+    const after = steps.findIndex((x) => x.id === editing.id) > h;
+    return after ? `<div class="note warn" style="font-weight:400">This Scale step comes after Hollow, so the wall is scaled too${wall && Number.isFinite(f) ? `: ${fmtLen(wall, u)} becomes ${fmtLen(wall * f, u)}` : ''}. To keep the wall's thickness, remove it and scale again.</div>` : '';
+  }
+  return `<label class="chk"><input type="checkbox" data-act="scale-with-wall" ${ui.scale.withWall ? 'checked' : ''}>Scale the wall too</label>
+    <div class="hint">${ui.scale.withWall ? `The step goes after Hollow: the ${fmtLen(wall, u)} wall${Number.isFinite(f) && f > 0 ? ` becomes ${fmtLen(wall * f, u)}` : ' is scaled with the body'}.` : `The step goes before Hollow, so the wall is built at the new size and stays ${fmtLen(wall, u)} thick.`}</div>`;
 }
 
 function panelScale(editing?: Step<ScaleParams>) {
@@ -1802,7 +1829,7 @@ function panelScale(editing?: Step<ScaleParams>) {
     const after = plan ? `New size: ${fmtLen(size[0] + plan.grow[0]!, u)} long, ${fmtLen(size[1] + plan.grow[1]!, u)} wide, ${fmtLen(size[2] + plan.grow[2]!, u)} high${d === 3 ? `, wheelbase ${fmtLen(s.oneTo!, u)}` : ''}` : '';
     return `${head('Scale', 'Make the body the right size for your scale.')}
     ${modeSeg}${S('one', 'One way only', s.oneTo! > 0 ? `${name} to ${fmtLen(s.oneTo!, u)}` : name!, body)}
-    ${plan ? `<div class="note">${after}</div>` : ''}
+    ${plan ? `<div class="note">${after}</div>` : ''}${plan?.type === 'scale' ? scaleWallNote(undefined, (plan.params as { factor: number }).factor) : ''}
     <div class="row"><button class="btn primary sm" data-act="scale-one-apply"${plan ? '' : ' disabled'}>Set the ${name}</button></div>
     ${about('<div class="hint">Measure › distance can also set the scale from a known length.</div>')}`;
   }
@@ -1814,7 +1841,7 @@ function panelScale(editing?: Step<ScaleParams>) {
   const sum = s.mode === 'from' ? `1:${s.from} → 1:${s.to}` : ok ? `×${round(f, 4)}` : '';
   return `${head(editing ? 'Change scale step' : 'Scale', 'Make the body the right size for your scale.')}
     ${editing ? '' : modeSeg}
-    ${S(s.mode, title, sum, body)}${preview}
+    ${S(s.mode, title, sum, body)}${preview}${scaleWallNote(editing, f)}
     <div class="row"><button class="btn primary sm" data-act="scale-apply"${ok ? '' : ' disabled'}>${editing ? 'Update step' : 'Scale'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${editing ? '' : about('<div class="hint">Measure › distance can also set the scale from a known length.</div>')}`;
 }
@@ -3754,7 +3781,7 @@ function renderFitBar(show: boolean) {
     const longer = r.wheelbaseOff! > 0;
     const inRange = (c.wheelbaseMin == null || r.bodyWheelbase! >= c.wheelbaseMin) && (c.wheelbaseMax == null || r.bodyWheelbase! <= c.wheelbaseMax);
     html = `<div><b>The body is ${fmtLen(Math.abs(r.wheelbaseOff!), u)} ${longer ? 'longer' : 'shorter'} between the arches than this chassis.</b><br><span class="muted">Arches ${fmtLen(r.bodyWheelbase!, u)} apart · chassis ${fmtLen(c.wheelbase, u)}${c.wheelbaseMin != null || c.wheelbaseMax != null ? ` (can go from ${fmtLen(c.wheelbaseMin ?? c.wheelbase, u)} to ${fmtLen(c.wheelbaseMax ?? c.wheelbase, u)})` : ''}</span></div>
-      <div class="acts"><button class="btn primary sm" data-act="fit-wheelbase"${inRange ? '' : ' title="Outside the chassis\\u2019s range"'}>Set chassis to ${fmtLen(r.bodyWheelbase!, u, 1)}</button><button class="btn ghost sm" data-act="stretch-match">${longer ? 'Shorten' : 'Lengthen'} the body</button></div>`;
+      <div class="acts"><button class="btn primary sm" data-act="fit-wheelbase"${inRange ? '' : ' title="Outside the chassis\\u2019s range"'}>Set chassis to ${fmtLen(r.bodyWheelbase!, u, 1)}</button><button class="btn ghost sm" data-act="stretch-match">${longer ? 'Shorten' : 'Lengthen'} the body</button><button class="btn ghost sm" data-act="tool" data-v="stretch">Fit to my chassis…</button></div>`;
   } else if (r.frontOff != null && Math.abs(r.frontOff) > 0.5) {
     html = `<div><b>The front axle is ${fmtLen(Math.abs(r.frontOff), u)} ${r.frontOff > 0 ? 'ahead of' : 'behind'} the middle of the front arch.</b></div>
       <div class="acts"><button class="btn primary sm" data-act="fit-front">Line it up</button></div>`;
@@ -3904,13 +3931,67 @@ function stretchZone(a: Arches) {
   return { from: round(f.x + f.width / 2, 3), to: round(r.x - r.width / 2, 3) };
 }
 
+// A widening: the whole body, the middle, or the wings round the arches (which need the arches).
+function widenParams(amount: number, widen: StretchUi['widen'], a: Arches | null | undefined) {
+  if (widen === 'wings' && a?.arches.length) return { axis: 'y', amount, widen, arches: a.arches.map((r) => ({ x: round(r.x, 3), width: round(r.width, 3), top: round(r.top, 3) })) };
+  return { axis: 'y', amount, widen: widen === 'wings' ? 'whole' : widen };
+}
+
+// Fit to my chassis: the changes that put the arches over the axles and the
+// tyres inside the body, each shown before it is made. The wheelbase is
+// stretched between the arches (where the body is plainest) or the whole body
+// is scaled; tyres that stick out are covered by widening; the chassis is
+// then lined up with the front arch. One Undo takes it all back.
+function fitPlan() {
+  const c = project!.chassis,
+    a = lookup('arches');
+  if (!c || !a || a.arches.length !== 2) return null;
+  ui.fit ??= { wb: 'stretch', widen: 'wings' };
+  const o = ui.fit,
+    r = fitReport(c, a),
+    b = result!.stats.bounds;
+  const off = r.wheelbaseOff ?? 0;
+  const k = o.wb === 'scale' && Math.abs(off) > 0.05 ? c.wheelbase / r.bodyWheelbase! : 1;
+  const steps: { type: string; params: ParamsOf }[] = [];
+  if (Math.abs(off) > 0.05 && o.wb === 'stretch') steps.push({ type: 'stretch', params: { axis: 'x', amount: round(-off, 3), ...stretchZone(a), where: stretchOptions().where } });
+  if (k !== 1) steps.push({ type: 'scale', params: { factor: round(k, 5) } });
+  // The tyres against the body at its new size (scaling makes the body wider or narrower too).
+  const ends = frontRear(a);
+  const stick = Math.max(0, ...(['front', 'rear'] as const).map((key, i) => (ends[i]?.open ? 0 : r[key].outer - (ends[i]?.halfWidth ?? b.size[1] / 2) * k)));
+  const widen = stick > 0.05 && o.widen !== 'leave' ? round(stick * 2 + 0.2, 2) : 0;
+  if (widen) steps.push({ type: 'stretch', params: widenParams(widen, o.widen as StretchUi['widen'], k === 1 ? a : { ...a, arches: a.arches.map((x) => ({ ...x, x: x.x * k, width: x.width * k, top: x.top * k })) }) });
+  const frontX = round(a.arches[0]!.x * k, 2);
+  return { r, off, k, stick, widen, steps, frontX, moveChassis: Math.abs(frontX - c.frontX) > 0.05, length: b.size[0], size: b.size };
+}
+
+function fitSection() {
+  const p = fitPlan(),
+    u = project!.units;
+  if (!p) return '';
+  const o = ui.fit!;
+  const pct = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v * 100).toFixed(1)}%`;
+  const wb = Math.abs(p.off) > 0.05
+    ? `<div class="f">The wheelbase<div class="hint">The arches are ${fmtLen(p.r.bodyWheelbase!, u)} apart, the chassis ${fmtLen(project!.chassis!.wheelbase, u)}: ${fmtLen(Math.abs(p.off), u)} ${p.off > 0 ? 'too long' : 'too short'}.</div>
+      <span class="seg"><button data-act="fit-wb" data-v="stretch" class="${o.wb === 'stretch' ? 'on' : ''}">Stretch between the arches</button><button data-act="fit-wb" data-v="scale" class="${o.wb === 'scale' ? 'on' : ''}">Scale the whole body</button><button data-act="fit-wb" data-v="leave" class="${o.wb === 'leave' ? 'on' : ''}">Leave it</button></span>
+      <div class="hint">${o.wb === 'stretch' ? `The body gets ${fmtLen(Math.abs(p.off), u)} ${p.off > 0 ? 'shorter' : 'longer'} between the arches (${pct(-p.off / p.length)} of its length); its width, height and the arches stay as they are.` : o.wb === 'scale' ? `Every size changes by ${pct(p.k - 1)}: ${fmtLen(p.size[0] * p.k, u)} long, ${fmtLen(p.size[1] * p.k, u)} wide, ${fmtLen(p.size[2] * p.k, u)} high. The car keeps its proportions, but its scale is no longer exactly what it was.` : 'The arches stay where they are, off the axles.'}</div></div>`
+    : `<div class="hint">The arches are ${fmtLen(p.r.bodyWheelbase!, u)} apart: the chassis's wheelbase.</div>`;
+  const wd = p.stick > 0.05
+    ? `<div class="f">The width<div class="hint">The tyres stick out ${fmtLen(p.stick, u)} on each side${o.wb === 'scale' && p.k !== 1 ? ' at the new size' : ''}.</div>
+      <span class="seg"><button data-act="fit-widen" data-v="wings" class="${o.widen === 'wings' ? 'on' : ''}">Widen the wings</button><button data-act="fit-widen" data-v="whole" class="${o.widen === 'whole' ? 'on' : ''}">The whole body</button><button data-act="fit-widen" data-v="middle" class="${o.widen === 'middle' ? 'on' : ''}">The middle</button><button data-act="fit-widen" data-v="leave" class="${o.widen === 'leave' ? 'on' : ''}">Leave it</button></span>
+      <div class="hint">${o.widen === 'leave' ? 'The tyres stay sticking out.' : `${fmtLen(p.widen, u)} wider (${pct(p.widen / (p.size[1] * p.k))}): ${o.widen === 'wings' ? 'the wings round the arches come out as flares; the cabin stays.' : o.widen === 'middle' ? 'a strip down the middle; the sides keep their shape.' : 'everything by the same share.'}`}</div></div>`
+    : '<div class="hint">The tyres stay inside the body.</div>';
+  const line = p.moveChassis ? `<div class="hint">Then the chassis is lined up with the front arch (front axle at ${fmtLen(p.frontX, u, 1)}).</div>` : '';
+  return S('fit', 'Fit to my chassis', p.steps.length || p.moveChassis ? `${p.steps.length} change${p.steps.length === 1 ? '' : 's'}` : 'fits', `${wb}${wd}${line}
+    <div class="row"><button class="btn primary sm" data-act="fit-chassis"${p.steps.length || p.moveChassis ? '' : ' disabled'}>Fit</button></div>`, { open: true });
+}
+
 function stretchOptions() {
-  ui.stretch ??= { length: 0, width: 0 };
+  ui.stretch ??= { length: 0, width: 0, where: 'plain', widen: 'whole' };
   const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'stretch') as Step<StretchParams> | undefined;
   if (editing && ui.stretchFor !== editing.id) {
     ui.stretchFor = editing.id;
-    if (editing.params.axis === 'x') ui.stretch.length = editing.params.amount;
-    else ui.stretch.width = editing.params.amount;
+    if (editing.params.axis === 'x') (ui.stretch.length = editing.params.amount), (ui.stretch.where = editing.params.where ?? 'even');
+    else (ui.stretch.width = editing.params.amount), (ui.stretch.widen = editing.params.widen ?? 'whole');
   }
   if (!editing) ui.stretchFor = null;
   return ui.stretch;
@@ -3926,11 +4007,16 @@ function panelStretch(editing?: Step<StretchParams>) {
     showY = !editing || editing.params.axis === 'y';
   const by = (v: number) => (v ? `${v > 0 ? '+' : '−'}${fmtLen(Math.abs(v), u)}` : 'as it is');
   return `${head(editing ? 'Change stretch' : 'Stretch', 'Lengthen or shorten the body between the wheel arches, or make it wider.')}
+    ${!editing && hasChassis ? fitSection() : ''}
     ${showX ? S('length', 'Between the arches', by(o.length), `<div class="f">Between the arches${a?.arches.length === 2 ? `<div class="hint">The arches are ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart.</div>` : '<div class="note warn" style="font-weight:400">Anvil needs to find both wheel arches to stretch between them.</div>'}
       <div class="row">Make it ${numField('st-length', round(toUnits(o.length, u), 3), u)} longer${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="x">Match the chassis</button>' : ''}</div>
-      <div class="hint">Use a minus number to shorten. Doors and windows in between get a little longer or shorter.</div></div>`) : ''}
+      <div class="hint">Use a minus number to shorten.</div>
+      <div class="f">Where<span class="seg"><button data-act="stretch-where" data-v="plain" class="${o.where === 'plain' ? 'on' : ''}" title="The length goes in where the body is plainest, so pillars, door edges and badges keep their shape">Where it is plainest</button><button data-act="stretch-where" data-v="even" class="${o.where === 'even' ? 'on' : ''}" title="Everything between the arches gets longer by the same share, as in Anvil 1">Evenly</button></span></div>
+      <div class="hint">${o.where === 'plain' ? 'Plainest: the length goes into the plain panels (a door, a sill), and pillars, door edges, windows ends and badges keep their shape as far as it can.' : 'Evenly: doors and windows in between get a little longer or shorter.'}</div></div>`) : ''}
     ${showY ? S('width', 'Across the car', by(o.width), `<div class="f">Across the car<div class="hint">The body is ${fmtLen(b.size[1], u)} wide.</div>
-      <div class="row">Make it ${numField('st-width', round(toUnits(o.width, u), 3), u)} wider${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="y">Fit the tyres</button>' : ''}</div></div>`, { open: true }) : ''}
+      <div class="row">Make it ${numField('st-width', round(toUnits(o.width, u), 3), u)} wider${hasChassis && !editing ? '<button class="btn sm ghost" data-act="stretch-fill" data-v="y">Fit the tyres</button>' : ''}</div>
+      <div class="f">What gets wider<span class="seg"><button data-act="stretch-widen" data-v="whole" class="${o.widen === 'whole' ? 'on' : ''}">The whole body</button><button data-act="stretch-widen" data-v="middle" class="${o.widen === 'middle' ? 'on' : ''}">The middle</button><button data-act="stretch-widen" data-v="wings" class="${o.widen === 'wings' ? 'on' : ''}"${a?.arches.length ? '' : ' disabled title="Anvil needs to find the wheel arches"'}>The wings</button></span></div>
+      <div class="hint">${o.widen === 'whole' ? 'The whole body: everything gets wider by the same share.' : o.widen === 'middle' ? 'The middle: a strip down the centre line takes it all, so the sides, wings, arches and windows keep their shape; the roof and bonnet get a wider middle.' : 'The wings: only the wings round the arches come out, as flares; the cabin, roof and doors stay as they are.'}</div></div>`, { open: true }) : ''}
     <div class="row">${showX ? `<button class="btn primary sm" data-act="stretch-apply" data-v="x"${a?.arches.length === 2 ? '' : ' disabled'}>${editing ? 'Update step' : 'Stretch'}</button>` : ''}${showY ? `<button class="btn ${showX ? '' : 'primary '}sm" data-act="stretch-apply" data-v="y">${editing ? 'Update step' : 'Widen'}</button>` : ''}${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">The arches keep their shape: they only move.</div>')}`;
 }
@@ -5579,6 +5665,8 @@ let blueprintView: BlueprintView = 'side';
 // Size by the wheels: the clicks on the picture so far. Pull: the spot on the body taken hold of.
 let bpMarks: { across: number; up: number }[] = [];
 let bpPullAt: Vec3 | null = null;
+// Line up by itself: what it last found, per view (shown in the panel until the picture changes).
+const bpFitNote: Partial<Record<BlueprintView, string>> = {};
 let bpPullRadius = 0;
 const bpPullHead = () => (bpPullRadius ||= round(Math.hypot(...result!.stats.bounds.size) * 0.08, 1));
 // What the two clicks are matched to: the body's wheel centres (side, top), or its width (front, rear).
@@ -5614,6 +5702,10 @@ function panelBlueprint() {
     : `<div class="row"><button class="btn primary sm" data-act="bp-load">${icon('open')}Load a picture for the ${v}…</button></div>
     <div class="hint">A drawing or a straight-on photo of the real car from the ${v}: PNG, JPG or WebP.</div>`;
   const target = b ? bpTarget(v) : null;
+  const auto = b
+    ? `<div class="row"><button class="btn sm primary" data-act="bp-auto">${icon('ruler')}Line it up by itself</button></div>
+    <div class="hint">Anvil finds the car in the picture and sizes and moves it to match the body. Fine-tune it with the sliders, or size it by the wheels below.</div>${bpFitNote[v] ? `<div class="note">${esc(bpFitNote[v]!)}</div>` : ''}`
+    : '';
   const fit = b
     ? ui.pointer === 'bpwheel'
       ? `<div class="note">Click ${target?.what ?? 'the two points'} on the picture: ${bpMarks.length} of 2.</div><button class="btn sm ghost" data-act="pointer" data-v="look">Cancel</button>`
@@ -5628,7 +5720,8 @@ function panelBlueprint() {
   return `${head('Blueprint', 'A picture of the real car behind the body, to check and fix its shape and proportions.')}
     ${views}
     ${S('picture', `From the ${v}`, b ? `${Math.round(b.size * 100)}%` : 'none', settings, { open: true })}
-    ${b ? S('fit', 'Size it by the car', '', fit, { open: true }) : ''}
+    ${b ? S('auto', 'Line it up', '', auto, { open: true }) : ''}
+    ${b ? S('fit', 'Size it by the wheels', '', fit, { open: true }) : ''}
     ${b ? S('pull', 'Pull the body to it', '', pull, { open: true }) : ''}
     ${about('<div class="hint">The picture starts as wide as the body is long (side and top) or wide (front and rear). Set its size and move it until the wheels, or the ends of the car, line up. It shows only when you look from its side, behind the body. It never changes the body, is kept with it, and goes into the project file.</div>')}`;
 }
@@ -6663,7 +6756,9 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'hammer')
     return `${p.blows.length} blow${p.blows.length === 1 ? '' : 's'}${p.dollies?.length ? `, ${p.dollies.length} dolly spots` : ''}${info?.added ? ` · ${info.added.toLocaleString()} edges split` : ''}`;
   if (step.type === 'stretch')
-    return p.axis === 'x' ? `${p.amount >= 0 ? 'longer' : 'shorter'} by ${fmtLen(Math.abs(p.amount), u)} between the arches` : `${p.amount >= 0 ? 'wider' : 'narrower'} by ${fmtLen(Math.abs(p.amount), u)}`;
+    return p.axis === 'x'
+      ? `${p.amount >= 0 ? 'longer' : 'shorter'} by ${fmtLen(Math.abs(p.amount), u)} between the arches${p.where === 'plain' ? ', where it is plainest' : ''}${info?.mostTo != null && info.mostFrom != null ? ` · most of it in ${fmtLen(info.mostTo - info.mostFrom, u, 1)} round x ${fmtLen((info.mostFrom + info.mostTo) / 2, u, 1)}` : ''}`
+      : `${p.amount >= 0 ? 'wider' : 'narrower'} by ${fmtLen(Math.abs(p.amount), u)}${p.widen === 'middle' ? ' in the middle' : p.widen === 'wings' ? ' at the wings' : ''}`;
   if (step.type === 'arches') return `${(p.which ?? []).join(' and ')} cut round the tyres${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'mounts') {
     const n = (k: string) => p.tabs.filter((t) => t.kind === k).length;
@@ -7333,6 +7428,68 @@ canvas.addEventListener('pointerup', (e) => {
 // Size by the car: two clicks on the picture, matched to the body's wheel
 // centres (or its width from the front or rear). The picture is sized round
 // its middle and moved so the middle of the two clicks meets the body's.
+// Line up by itself: the car is found in the picture, the picture sized so
+// the car is as long (side, top) or wide (front, rear) as the body, and moved
+// so their middles meet, the roof on the roof. Then the two top edges are
+// compared, to show where the body differs from the picture.
+async function blueprintAuto() {
+  const v = blueprintView,
+    b = project!.blueprints?.[v];
+  if (!b || !result) return;
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(new Blob([b.bytes], { type: b.type }));
+  } catch {
+    return toast('Anvil could not read that picture.', 'bad');
+  }
+  const k = Math.min(1, 900 / bmp.width);
+  const W = Math.max(8, Math.round(bmp.width * k)),
+    H = Math.max(8, Math.round(bmp.height * k));
+  const cv = new OffscreenCanvas(W, H),
+    g = cv.getContext('2d')!;
+  g.drawImage(bmp, 0, 0, W, H);
+  const car = carInPicture(g.getImageData(0, 0, W, H).data, W, H);
+  if (!car) return toast('Anvil could not find the car in that picture. Size it by the wheels instead.', 'bad'), renderPanel();
+  const bins = 200;
+  const body = bodyTopEdge(result.positions, v, bins);
+  const span = body.hi - body.lo,
+    uc = (body.ulo + body.uhi) / 2;
+  const carW = car.right - car.left + 1;
+  const size = W / carW,
+    wWorld = span * size,
+    hWorld = (wWorld * H) / W,
+    f = b.flip ? -1 : 1;
+  const dx = -(((car.left + car.right + 1) / 2) / W - 0.5) * wWorld * f;
+  const dy = v === 'top' ? -(0.5 - (car.top + car.bottom + 1) / 2 / H) * hWorld : body.uhi - uc - (0.5 - car.top / H) * hWorld;
+  // The top edges compared, leaving out the steep ends (5% each).
+  let worst = 0,
+    worstAt = 0,
+    sum = 0,
+    n = 0;
+  for (let x = car.left; x <= car.right; x++) {
+    const row = car.topRow[x]!;
+    if (row < 0) continue;
+    const across = (body.lo + body.hi) / 2 + dx + ((x + 0.5) / W - 0.5) * wWorld * f;
+    const t = (across - body.lo) / span;
+    if (t < 0.05 || t > 0.95) continue;
+    const top = body.top[Math.min(bins - 1, Math.max(0, Math.floor(t * bins)))]!;
+    if (!Number.isFinite(top)) continue;
+    const pic = uc + dy + (0.5 - row / H) * hWorld;
+    const d = top - pic;
+    sum += Math.abs(d);
+    n++;
+    if (Math.abs(d) > Math.abs(worst)) (worst = d), (worstAt = across);
+  }
+  setBlueprint({ size: round(size, 4), dx: round(dx, 2), dy: round(dy, 2) });
+  const u = project!.units;
+  const where = v === 'side' || v === 'top' ? `${fmtLen(Math.abs(worstAt - body.lo), u, 1)} from the ${BLUEPRINT_AXES[v]!.right[0] > 0 ? 'front' : 'end'}` : `${fmtLen(Math.abs(worstAt - (body.lo + body.hi) / 2), u, 1)} ${worstAt > (body.lo + body.hi) / 2 ? 'right' : 'left'} of the middle`;
+  const picH = ((car.bottom - car.top + 1) / H) * hWorld;
+  bpFitNote[v] = n
+    ? `Lined up: the car in the picture is as ${v === 'front' || v === 'rear' ? 'wide' : 'long'} as the body, ${v === 'top' ? 'their middles meeting' : 'roof on roof'}. Along the top edge the body is ${fmtLen(sum / n, u, 2)} off the picture on average, most ${fmtLen(Math.abs(worst), u, 2)} ${worst > 0 ? 'higher' : 'lower'} at ${where}.${v !== 'top' ? ` The car in the picture is ${fmtLen(picH, u, 1)} high (with its wheels, if drawn), the body ${fmtLen(body.uhi - body.ulo, u, 1)}.` : ''}`
+    : 'Lined up by the size of the car in the picture.';
+  renderAll();
+}
+
 function blueprintMark(e: PointerEvent) {
   const v = blueprintView,
     b = project!.blueprints?.[v],
@@ -7682,15 +7839,21 @@ const actions: Record<string, Action> = {
   'scale-one-apply'() {
     const plan = oneWayPlan();
     if (!plan) return;
-    if (plan.type === 'scale') addOrUpdateStep('scale', plan.params);
+    if (plan.type === 'scale') (ui.scale.withWall ? addOrUpdateStep : addBeforeHollow)('scale', plan.params);
     else addBeforeHollow('stretch', plan.params);
     ui.scale.oneTo = null;
+  },
+  'scale-with-wall'() {
+    ui.scale.withWall = !ui.scale.withWall;
+    renderPanel();
   },
   'scale-apply'() {
     const f = scaleFactor();
     if (!(f > 0)) return;
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'scale');
-    addOrUpdateStep('scale', editing?.params.along ? { factor: f, along: editing.params.along } : { factor: f });
+    const params = editing?.params.along ? { factor: f, along: editing.params.along } : { factor: f };
+    if (editing || ui.scale.withWall) addOrUpdateStep('scale', params);
+    else addBeforeHollow('scale', params);
     if (ui.scale.mode === 'length') ui.scale.length = null;
     ui.scale.wheelbase = null; // a wheelbase typed in was the old size's
   },
@@ -8352,22 +8515,52 @@ const actions: Record<string, Action> = {
     const a = lookup('arches');
     const r = a && fitReport(project!.chassis!, a);
     if (!r?.bodyWheelbase) return toast('Both wheel arches are needed to stretch between them.', 'bad');
-    addBeforeHollow('stretch', { axis: 'x', amount: round(-r.wheelbaseOff!, 3), ...stretchZone(a!) });
+    addBeforeHollow('stretch', { axis: 'x', amount: round(-r.wheelbaseOff!, 3), ...stretchZone(a!), where: stretchOptions().where });
   },
   'widen-fit'() {
     const a = lookup('arches');
     const r = a && fitReport(project!.chassis!, a);
     if (!r) return;
     const out = Math.max(r.front.stickOut, r.rear.stickOut, 0);
-    addBeforeHollow('stretch', { axis: 'y', amount: round(out * 2 + 0.2, 2) });
+    addBeforeHollow('stretch', widenParams(round(out * 2 + 0.2, 2), stretchOptions().widen, a));
   },
   'stretch-apply'(v: string) {
     const a = lookup('arches');
     const o = stretchOptions();
     if (v === 'x') {
       if (!a || a.arches.length < 2) return toast('Both wheel arches are needed to stretch between them.', 'bad');
-      addBeforeHollow('stretch', { axis: 'x', amount: o.length, ...stretchZone(a) });
-    } else addBeforeHollow('stretch', { axis: 'y', amount: o.width });
+      addBeforeHollow('stretch', { axis: 'x', amount: o.length, ...stretchZone(a), where: o.where });
+    } else addBeforeHollow('stretch', widenParams(o.width, o.widen, a));
+  },
+  'fit-wb'(v: string) {
+    ui.fit!.wb = v === 'scale' || v === 'leave' ? v : 'stretch';
+    renderPanel();
+  },
+  'fit-widen'(v: string) {
+    ui.fit!.widen = v === 'whole' || v === 'middle' || v === 'leave' ? v : 'wings';
+    renderPanel();
+  },
+  'fit-chassis'() {
+    const p = fitPlan();
+    if (!p) return toast('Both wheel arches and a chassis are needed to fit the body to it.', 'bad');
+    commit(() => {
+      for (const st of p.steps) {
+        const at = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
+        const step = { id: newId(), type: st.type, enabled: true, params: st.params as StepParams };
+        if (at < 0) project!.steps.push(step);
+        else project!.steps.splice(at, 0, step);
+      }
+      if (p.moveChassis) project!.chassis = { ...project!.chassis!, frontX: p.frontX };
+    });
+    toast(`Fitted to the chassis: ${p.steps.length} step${p.steps.length === 1 ? '' : 's'} added before Hollow${p.moveChassis ? ', the chassis lined up with the front arch' : ''}. Undo takes it all back.`);
+  },
+  'stretch-where'(v: string) {
+    stretchOptions().where = v === 'even' ? 'even' : 'plain';
+    renderPanel();
+  },
+  'stretch-widen'(v: string) {
+    stretchOptions().widen = v === 'middle' || v === 'wings' ? v : 'whole';
+    renderPanel();
   },
   'stretch-fill'(v: string) {
     const a = lookup('arches');
@@ -8818,6 +9011,9 @@ const actions: Record<string, Action> = {
     ui.lastView = v;
     renderPanel();
     renderViewChrome();
+  },
+  'bp-auto'() {
+    void blueprintAuto();
   },
   'bp-wheels'() {
     bpMarks = [];
@@ -9739,6 +9935,7 @@ $('#blueprint-file').addEventListener('change', async (e) => {
   const type = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ? file.type : '';
   if (!type) return toast('Use a PNG, JPG or WebP picture.', 'bad');
   const old = project.blueprints?.[blueprintView];
+  delete bpFitNote[blueprintView];
   setBlueprint({ fileName: file.name, type, bytes: await file.arrayBuffer(), size: old?.size ?? 1, dx: old?.dx ?? 0, dy: old?.dy ?? 0, opacity: old?.opacity ?? 0.6, flip: old?.flip ?? false });
   viewport.view(blueprintView);
   ui.lastView = blueprintView;

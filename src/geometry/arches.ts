@@ -13,7 +13,12 @@ import type { Field, Tape } from './tape.ts';
 import type { Mesh, Vec3 } from './types.ts';
 
 /** Stretch: along the car (x) between `from` and `to`, or across it (y) by `amount` in total. */
-export type StretchParams = { axis: 'x'; amount: number; from: number; to: number } | { axis: 'y'; amount: number; from?: number; to?: number };
+// Anvil 2.0 (the engine): `where` puts the length where the body is plainest (or evenly);
+// `widen` widens the whole body, only the middle, or only the wings round the arches.
+// A step without them is Anvil 1's, built as it always was.
+export type StretchParams =
+  | { axis: 'x'; amount: number; from: number; to: number; where?: 'plain' | 'even'; zone?: [number, number] }
+  | { axis: 'y'; amount: number; from?: number; to?: number; widen?: 'whole' | 'middle' | 'wings'; arches?: { x: number; width: number; top: number }[] };
 export interface StretchResult extends Mesh {
   info: { axis: 'x' | 'y'; amount: number };
 }

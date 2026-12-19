@@ -128,9 +128,18 @@ export default [
     words: 'lengthen shorten widen wheelbase wider longer track width',
     related: ['chassis', 'tyres', 'scale', 'arches'],
     body: `<p>Use it when the body is the right scale but its wheelbase or width doesn't suit your chassis. The arches keep their shape: they only move.</p>
+<h4>Fit to my chassis</h4>
+<p>With a chassis set up, this section does it in one go. It shows how far the arches are off the axles and how far the tyres stick out, and what each change does, before anything is made:</p>
+<ul class="help-list">
+  <li><b>The wheelbase:</b> <b>Stretch between the arches</b> (the width and height stay), <b>Scale the whole body</b> (the car keeps its proportions, but every size changes), or <b>Leave it</b>.</li>
+  <li><b>The width:</b> if the tyres stick out, widen <b>the wings</b>, <b>the whole body</b> or <b>the middle</b> (as below), or <b>Leave it</b>.</li>
+  <li>Then the chassis is lined up with the front arch.</li>
+</ul>
+<p><b>Fit</b> adds the steps before Hollow; one Undo takes it all back.</p>
 <h4>Between the arches</h4>
 <ul class="help-list">
-  <li><b>Make it … longer</b> how much to add between the arches. Use a minus number to shorten. Doors and windows in between get a little longer or shorter.</li>
+  <li><b>Make it … longer</b> how much to add between the arches. Use a minus number to shorten.</li>
+  <li><b>Where</b>: <b>Where it is plainest</b> puts the length into the plain panels (a door, a sill), so pillars, door edges, window ends and badges keep their shape as far as they can; the step says where most of it went. <b>Evenly</b> makes everything between the arches longer by the same share, as Anvil 1 did. Either way the ends blend in, with no kink.</li>
   <li><b>Match the chassis</b> fills in the amount that makes the arches line up with your chassis's axles.</li>
   <li><b>Stretch</b> makes the change. Anvil needs to find both wheel arches.</li>
 </ul>
@@ -138,6 +147,7 @@ export default [
 <ul class="help-list">
   <li><b>Make it … wider</b> how much to add to the width.</li>
   <li><b>Fit the tyres</b> fills in the width that brings the tyres inside the body.</li>
+  <li><b>What gets wider</b>: <b>The whole body</b> by the same share; <b>The middle</b>, a strip down the centre line, so the sides, wings, arches and windows keep their shape (the roof and bonnet get a wider middle); or <b>The wings</b>, only the wings round the arches, as flares, with the cabin, roof and doors as they are.</li>
   <li><b>Widen</b> makes the change.</li>
 </ul>
 <p>Each change becomes a <b>Stretch</b> step, placed before Hollow so the wall is built on the stretched body. Click it in the Steps list to change the amount.</p>

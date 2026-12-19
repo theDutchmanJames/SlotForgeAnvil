@@ -188,6 +188,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"hollow", applyShellNative},  // Anvil 2.0 (shellstep.cpp): the Shell Hollow; the others fall back
       {"mounts", applyMountsExact},  // Anvil 2.0 (windowcut.cpp); the page shapes the tabs  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
       {"rebuild", applyRebuild},
+      {"stretch", applyStretchNew},  // Anvil 2.0 (stretch.cpp); steps from Anvil 1 fall back
   };
   return steps;
 }
