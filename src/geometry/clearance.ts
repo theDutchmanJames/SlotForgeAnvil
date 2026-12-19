@@ -125,6 +125,18 @@ export function chassisZones(c: ClearanceChassis, ground: number, withDeck = tru
 // corners to leave out (where the posts meet the chassis).
 // Returns { faces: Uint8Array (1 = hits), parts: [...] }, each part with
 // { key, label, kind, corners, depth (how far into the gap or the part), at, radius }.
+// How far a point is into the room round a tyre (the tyre grown by the gap),
+// > 0 when it is. Measured as the true distance from the tyre, so a point off
+// the tyre's edge counts by its distance round the edge, as Tyres measures it
+// (Anvil 1 grew the tyre into a square-edged block, so a point there was too
+// close by up to 0.4 of the gap more than it was).
+function tyreDepth(t: { x: number; y: number; z: number; r: number; half: number }, x: number, y: number, z: number, gap: number) {
+  const dr = Math.hypot(x - t.x, z - t.z) - t.r,
+    da = Math.abs(y - t.y) - t.half;
+  const d = dr <= 0 && da <= 0 ? Math.max(dr, da) : Math.hypot(Math.max(dr, 0), Math.max(da, 0));
+  return gap - d;
+}
+
 export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, { gap = 0.5, mesh = null, skip = null }: ClearanceOptions = {}): ClearanceResult {
   const P = body.positions, T = body.indices;
   const V = P.length / 3;
@@ -145,11 +157,9 @@ export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, 
   for (const t of zones.tyres) {
     const id = parts.push({ key: t.key, pair: t.pair, label: t.label, kind: 'tyre' }) - 1;
     for (let v = 0; v < V; v++) {
-      const dy = Math.abs(P[v * 3 + 1] - t.y);
-      if (dy >= t.half + gap) continue;
-      const rho = Math.hypot(P[v * 3] - t.x, P[v * 3 + 2] - t.z);
-      if (rho >= t.r + gap || left(v)) continue;
-      mark(v, id, Math.min(t.r + gap - rho, t.half + gap - dy));
+      const d = tyreDepth(t, P[v * 3], P[v * 3 + 1], P[v * 3 + 2], gap);
+      if (d <= 0 || left(v)) continue;
+      mark(v, id, d);
     }
   }
   {
@@ -234,10 +244,8 @@ export function checkClearance(body: Mesh, c: ClearanceChassis, ground: number, 
         if (d >= EDGE && (!best || d > best[1])) best = [id, d];
       };
       zones.tyres.forEach((t, i) => {
-        const dy = Math.abs(y - t.y);
-        if (dy >= t.half + gap) return;
-        const rho = Math.hypot(x - t.x, z - t.z);
-        if (rho < t.r + gap) take(tyreIds[i], Math.min(t.r + gap - rho, t.half + gap - dy));
+        const d = tyreDepth(t, x, y, z, gap);
+        if (d > 0) take(tyreIds[i], d);
       });
       const g = zones.guide;
       if (z < g.top + gap) {
