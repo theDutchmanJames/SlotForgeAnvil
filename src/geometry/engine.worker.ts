@@ -211,6 +211,13 @@ const methods = {
     }
     return { value: copy(w), transfer: (v: Float32Array) => [v.buffer] };
   },
+  // Chassis and Tyres: the tyres measured against the body (without its posts), in the engine; none without it.
+  async tyrefit(args: WorkerArgs['tyrefit']) {
+    if (!current) throw Error('No model is built yet.');
+    const engine = nativeEngine();
+    if (!engine) return null;
+    return (await engine.query('tyrefit', body ?? current, args)).value;
+  },
   // Where the wheel arches are, and how wide the body is there.
   async arches() {
     if (!current) throw Error('No model is built yet.');

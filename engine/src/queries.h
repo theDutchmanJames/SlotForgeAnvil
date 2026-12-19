@@ -23,6 +23,8 @@ const std::map<std::string, QueryFn>& engineQueries();
 QueryOut squareCar(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis: the wheel arches, seen from the sides with rays (arches.cpp). */
 QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
+/** Chassis and Tyres: each tyre's gap to the real body; the largest tyres and lowest ride that keep a gap (tyrefit.cpp). */
+QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
 /** The wall thickness at every corner, on every core (wallthick.cpp). */
 QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */

@@ -11,7 +11,7 @@ export default [
     body: `<p>Set up the chassis once the body is the right size. Anvil finds the wheel arches and suggests a chassis that fits; then you type in your own chassis's numbers. The chassis isn't a step in the list: it stays with the project, and undo works on it as usual.</p>
 <h4>Starting</h4>
 <ul class="help-list">
-  <li><b>New chassis that fits</b> a chassis and tyres that suit the arches Anvil found. It waits until Anvil has looked for them.</li>
+  <li><b>New chassis that fits</b> a chassis and tyres that suit the arches Anvil found. It waits until Anvil has looked for them. The tyres are then made as large as the real arches and wheel wells allow, measured on the body with the gap set under <b>Clearance</b>, and the body is set as low above the track as they clear.</li>
   <li><b>Use</b> picks a chassis you saved before from <b>Your library</b>.</li>
   <li><b>Load chassis from Frame</b>, at the top of the panel, opens an .anvilchassis file: from SlotForge Frame (<b>Body › Body and Anvil › Export for Anvil</b>), or one someone shared from Anvil. It is also under <b>Library</b> as <b>Load chassis file</b>. A file made for this body, by SlotForge Frame or shared from a project, puts the chassis where it was made to sit; on a body of another length, its front axle goes to the front arch.</li>
 </ul>
@@ -27,7 +27,7 @@ export default [
 <p>Moves the whole chassis under the body: axles, tyres, its STL, its parts and its post spots together. Posts already on its spots move with it, so they stay over the mounts.</p>
 <ul class="help-list">
   <li><b>Front axle behind the nose</b> moves it along the body. The <b>−</b> and <b>+</b> buttons move it 0.1 mm, <b>−−</b> and <b>++</b> 1 mm.</li>
-  <li><b>Body above the track</b> the gap under the lowest point of the body: more lifts the body on the chassis.</li>
+  <li><b>Body above the track</b> the gap under the lowest point of the body: more lifts the body on the chassis. <b>Lowest that clears</b> sets it as low as it can go with all four tyres still keeping the gap from the body (never under 0.3 mm).</li>
   <li><b>Front axle to the front arch</b> puts the front axle under the middle of the front arch.</li>
 </ul>
 <h4>Chassis STL</h4>
@@ -76,7 +76,8 @@ export default [
   <li><b>Height (Z)</b> set for you.</li>
   <li><b>Diameter</b> and <b>Width</b> the size of the tyre.</li>
 </ul>
-<p>Under each pair Anvil shows the outer width across both tyres, and how far inside the body they are, or how far they stick out.</p>
+<p>Under each pair Anvil shows the outer width across both tyres, and how far inside the body they are, or how far they stick out. It also measures each tyre against the real body: the gap, and where it is (above the tyre at the top of the arch, ahead of or behind it, or beside it at the liner). Parts of the model lying wholly inside a tyre's room, such as the model's own wheels, are left out. The line on the car and the status bar go by this measurement.</p>
+<p><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under <b>Clearance</b>: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</p>
 <p class="help-tip"><b>Tip:</b> if the tyres stick out or reach into the top of the arch, the line on the car offers a fix with one click: move them in, widen the body, fit them under the arch or cut the arch.</p>`,
   },
   {

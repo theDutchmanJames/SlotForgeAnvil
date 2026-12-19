@@ -17,6 +17,20 @@ export type BuckRequest = Omit<BuckParams, 'outlines' | 'posts' | 'plate'> & Len
 export type LensRequest = LensParams & { skip?: string[] };
 
 /** What each method is sent (see call in main.ts): the method's name, and its arguments. */
+/** One tyre measured against the body: its gap (negative: into the body), where, and the closest point. */
+export interface TyreGap {
+  tyre: string;
+  gap: number | null;
+  at: [number, number, number];
+  where: string;
+}
+export interface TyreFit {
+  gaps: TyreGap[];
+  front?: { diameter: number; width: number; inOut: number };
+  rear?: { diameter: number; width: number; inOut: number };
+  clearance?: number;
+}
+
 export interface WorkerArgs {
   previewSteps: { steps: Step[] };
   load: { bytes: ArrayBuffer };
@@ -25,6 +39,8 @@ export interface WorkerArgs {
   check: undefined;
   thickness: undefined;
   arches: undefined;
+  /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
+  tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
   buck: { opts: BuckRequest };
   trace: { opts: Partial<TraceOptions> };
   growOutline: { points: Vec3[]; normal: Vec3; by: number };

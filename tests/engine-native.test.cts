@@ -833,3 +833,32 @@ test('Stretch (Anvil 2.0): the length goes where the body is plainest, the ends 
   const mid = await client.step('stretch', { axis: 'y', amount: 4, widen: 'middle' }, [], car);
   assert.ok(Math.abs(y(mid, 0) + 12) < 1e-4 && Math.abs(y(mid, 7) - 12) < 1e-4, 'the sides move out by half each');
 });
+
+test('Tyres (Anvil 2.0): each tyre measured against the body; the largest that fits; the lowest ride that clears', { skip: !built && 'engine not built' }, async () => {
+  // A body: a slab 10 mm thick from z 12 to 22, 40 wide; its bottom 12 above
+  // its lowest point, a small block on the floor line (z 0) far from the wheels.
+  const slab = box([-40, -20, 12], [40, 20, 22]),
+    foot = box([-2, -1, 0], [2, 1, 1]);
+  const positions = Float32Array.from([...slab.positions, ...foot.positions]);
+  const indices = Uint32Array.from([...slab.triangles, ...Array.from(foot.triangles, (v) => v + 8)]);
+  const mesh = { positions, indices };
+  // Tyres 10 across under the slab: the track 0.5 below the lowest point (z 0), so the tops at 9.5: 2.5 below the slab.
+  const pair = { diameter: 10, width: 4, inOut: 15 };
+  const chassis = { frontX: -25, wheelbase: 50, clearance: 0.5, front: pair, rear: pair };
+  const check = (await client.query('tyrefit', mesh, { mode: 'check', chassis, gap: 0.5 })).value as { gaps: { gap: number; where: string }[] };
+  assert.equal(check.gaps.length, 4);
+  for (const g of check.gaps) assert.ok(Math.abs(g.gap - 2.5) < 0.05 && /above/.test(g.where), JSON.stringify(g));
+  // Largest: the tops come up to 0.5 under the slab: diameter 12 (the cap, 16, is not reached).
+  const big = (await client.query('tyrefit', mesh, { mode: 'largest', chassis, gap: 0.5 })).value as { front: { diameter: number; width: number; inOut: number } };
+  assert.ok(Math.abs(big.front.diameter - 12) < 0.02, 'diameter ' + big.front.diameter);
+  // The width stays as set.
+  assert.ok(big.front.width === 4 && big.front.inOut === 15, JSON.stringify(big.front));
+  // The model's own wheel (a box in the tyre's room) is left out of the measure.
+  const wheel = box([-28, -17, 0.6], [-22, -13, 8]);
+  const withWheel = { positions: Float32Array.from([...positions, ...wheel.positions]), indices: Uint32Array.from([...indices, ...Array.from(wheel.triangles, (v) => v + 16)]) };
+  const again = (await client.query('tyrefit', withWheel, { mode: 'check', chassis, gap: 0.5 })).value as { gaps: { gap: number }[] };
+  assert.ok(Math.abs(again.gaps[0]!.gap - 2.5) < 0.05, 'own wheel left out ' + again.gaps[0]!.gap);
+  // Lowest: tyres 12.5 across; the body comes down until they are 0.5 under the slab, at a ride of 1.0.
+  const low = (await client.query('tyrefit', mesh, { mode: 'lowest', chassis: { ...chassis, front: { ...pair, diameter: 12.5 }, rear: { ...pair, diameter: 12.5 } }, gap: 0.5 })).value as { clearance: number };
+  assert.ok(Math.abs(low.clearance - 1) < 0.01, 'ride ' + low.clearance);
+});

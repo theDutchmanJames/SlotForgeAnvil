@@ -102,7 +102,7 @@ import type { ThemeKey } from './app-theme.ts';
 import type { Variant } from './variants.ts';
 import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
-import type { BuckRequest, OneSolid, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { BuckRequest, OneSolid, TyreFit, TyreGap, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
 import type { ChassisPlacement } from './library-db.ts';
@@ -227,6 +227,7 @@ interface EngineAnswers {
   check: ModelCheck;
   thickness: Float32Array;
   arches: Arches;
+  tyrefit: TyreFit | null;
   buck: BuckAnswer;
   trace: { found: TracedWindow[] };
   growOutline: Vec3[];
@@ -995,6 +996,7 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   oneSolid: 'Joining posts and parts into one solid',
   solidMesh: 'Joining posts and parts into one solid',
   arches: 'Finding the wheel arches',
+  tyrefit: 'Measuring the tyres against the body',
   buck: 'Building the buck',
   trace: 'Tracing',
   lenses: 'Finding the lenses',
@@ -3663,6 +3665,7 @@ function panelChassis() {
     ${S('move', 'Move the chassis', `${fmtLen(front, u, 1)} behind the nose`, `<div class="hint">Moves the whole chassis under the body: axles, tyres, its STL, its parts and its post spots together.</div>
       ${nudgeRow('Front axle behind the nose', 'frontFromNose', front, 'Chassis forward', 'Chassis back')}
       ${nudgeRow('Body above the track', 'clearance', c.clearance, 'Body lower on the chassis', 'Body higher on the chassis')}
+      <div class="row"><button class="btn sm ghost" data-act="fit-lowest"${tyreGaps() ? '' : ' disabled title="Needs the engine"'}>Lowest that clears</button></div>
       ${(() => { const a2 = lookup('arches'); return a2 && frontRear(a2)[0]; })() ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
     ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
@@ -3755,14 +3758,78 @@ function panelTyres() {
         <span class="fx">In/out (Y)${chField(`${key}.inOut`, t.inOut)}</span>
         <span class="fx">Height (Z)<span class="num" style="color:var(--muted)">auto</span></span></div>
       <div class="g2"><span class="fx">Diameter${chField(`${key}.diameter`, t.diameter)}</span><span class="fx">Width${chField(`${key}.width`, t.width)}</span></div>
-      <span class="muted" style="font-size:11.5px">${note}</span>`;
+      <span class="muted" style="font-size:11.5px">${note}</span>${gapLine(key)}
+      <div class="row"><button class="btn sm ghost" data-act="fit-largest" data-v="${key}"${tyreGaps() ? '' : ' disabled title="Needs the engine"'}>Largest that fits</button></div>`;
   };
+  // The pair's gaps to the body, measured (the engine).
+  function gapLine(key: 'front' | 'rear') {
+    const g = (tyreGaps() ?? []).filter((t) => t.tyre.startsWith(key));
+    if (!g.length) return '';
+    return `<div class="hint" style="margin-top:4px">Gap to the body, measured: ${g.map((t) => `${t.tyre.split(' ')[1]} ${t.gap == null ? 'nothing near' : `<b style="color:var(${t.gap < clearGap() ? '--warn' : '--ok'})">${fmtLen(t.gap, u, 2)}</b>, ${t.where}`}`).join('; ')}.</div>`;
+  }
   const sum = (key: 'front' | 'rear') =>
  `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${r && r[key].stickOut > 0.05 ? ' · sticks out' : ''}`;
   return `${head('Tyres', 'Each pair moves together and stays mirrored.')}
     ${S('front', 'Front pair', sum('front'), card('front'))}${S('rear', 'Rear pair', sum('rear'), card('rear'), { open: true })}
     <div class="muted" style="font-size:12px">Wheelbase from the two pairs: <b style="color:var(--ink)">${fmtLen(c.wheelbase, u)}</b></div>
-    ${about('<div class="hint">Along is measured from the front axle, so the rear pair\'s value is the wheelbase.</div>')}`;
+    ${about('<div class="hint">Along is measured from the front axle, so the rear pair\'s value is the wheelbase.</div>', '<div class="hint"><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under Clearance: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</div>')}`;
+}
+
+// Chassis and Tyres, Anvil 2.0: each tyre measured against the real body in
+// the engine, for this build and this chassis (null until it answers, and
+// without the engine, when the arch guesses in fitReport stand).
+const tyreFitCache: { key: string; value: TyreFit | null; busy: boolean } = { key: '', value: null, busy: false };
+function tyreGaps(): TyreGap[] | null {
+  const c = project?.chassis;
+  if (!c || !result) return null;
+  const key = `${buildToken}|${JSON.stringify([c.frontX, c.wheelbase, c.clearance, c.front, c.rear, clearGap()])}`;
+  if (tyreFitCache.key === key) return tyreFitCache.value?.gaps ?? null;
+  if (!tyreFitCache.busy && !ui.busy) {
+    tyreFitCache.busy = true;
+    call('tyrefit', { mode: 'check', chassis: c, gap: clearGap() })
+      .then((v) => (tyreFitCache.value = v))
+      .catch(() => (tyreFitCache.value = null))
+      .finally(() => {
+        tyreFitCache.key = key;
+        tyreFitCache.busy = false;
+        renderFitBar(['chassis', 'tyres', 'arches', 'stretch'].includes(ui.panel));
+        renderStatus();
+        if (['chassis', 'tyres'].includes(ui.panel)) renderPanel();
+      });
+  }
+  return null;
+}
+// The tyre that comes closest to the body, if it comes within the gap to keep.
+function tightestTyre(): TyreGap | null {
+  const g = tyreGaps();
+  const close = (g ?? []).filter((t) => t.gap != null && t.gap < clearGap() - 1e-3).sort((a, b) => a.gap! - b.gap!);
+  return close[0] ?? null;
+}
+const gapWords = (t: TyreGap, u: Project['units']) => (t.gap! < 0 ? `runs ${fmtLen(-t.gap!, u, 2)} into the body` : `comes within ${fmtLen(t.gap!, u, 2)} of the body`);
+
+// New chassis that fits: a start from the arches, then (with the engine) its
+// tyres made the largest that keep the gap from the real arches and wells,
+// and the body set the lowest above the track that still clears. One Undo.
+async function newFittingChassis(a: Arches) {
+  let c = suggestChassis(a);
+  const gap = project!.chassis?.gap ?? 0.5;
+  let measured = false;
+  try {
+    const big = await call('tyrefit', { mode: 'largest', chassis: c, gap });
+    if (big?.front && big.rear) {
+      const pair = (p: { diameter: number; width: number; inOut: number }) => ({ diameter: round(p.diameter, 1), width: round(p.width, 1), inOut: round(p.inOut, 2) });
+      c = { ...c, front: { ...c.front, ...pair(big.front) }, rear: { ...c.rear, ...pair(big.rear) } };
+      const low = await call('tyrefit', { mode: 'lowest', chassis: c, gap });
+      if (low?.clearance != null) c = { ...c, clearance: Math.ceil(low.clearance * 20) / 20 };
+      measured = true;
+    }
+  } catch {
+    // (Without the engine: the start from the arches, as before.)
+  }
+  commit(() => (project!.chassis = c), false);
+  ui.look.chassis = true;
+  drawGhost();
+  toast(measured ? 'A chassis that fits this body: tyres as large as the arches and wells allow, measured on the body, and the body as low as they clear. Change any number to match yours.' : 'A chassis that fits this body. Change any number to match yours.');
 }
 
 // One plain sentence on the car about what does not fit, with the ways out.
@@ -3787,17 +3854,26 @@ function renderFitBar(show: boolean) {
       <div class="acts"><button class="btn primary sm" data-act="fit-front">Line it up</button></div>`;
   } else {
     const wide = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-wide`));
-    const tall = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-tall`));
+    const gaps = tyreGaps(),
+      tight = tightestTyre();
+    // Measured on the body (the engine) when it can be; else the arch guess.
+    const tall = gaps ? null : (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-tall`));
     if (wide)
       html = `<div><b>The ${wide} tyres stick out ${fmtLen(r[wide].stickOut, u)} on each side.</b><br><span class="muted">Body ${fmtLen((frontRear(a)[wide === 'front' ? 0 : 1]?.halfWidth ?? 0) * 2, u)} wide there · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-in" data-v="${wide}">Move tyres in ${fmtLen(r[wide].stickOut + 0.1, u, 1)}</button><button class="btn ghost sm" data-act="widen-fit">Widen the body</button></div>`;
-    else if (tall)
+    else if (tight) {
+      const pair = tight.tyre.startsWith('front') ? 'front' : 'rear';
+      html = `<div><b>The ${tight.tyre} tyre ${gapWords(tight, u)}, ${tight.where}.</b><br><span class="muted">Measured on the body · gap to keep ${fmtLen(clearGap(), u)}</span></div>
+        <div class="acts"><button class="btn primary sm" data-act="fit-largest" data-v="${pair}">Largest ${pair} tyres that fit</button><button class="btn ghost sm" data-act="fit-lowest">Lowest ride that clears</button><button class="btn ghost sm" data-act="arch-cut" data-v="${pair}">Cut the arch round the tyre</button></div>`;
+    } else if (tall)
       html = `<div><b>The ${tall} tyres reach into the top of the arch.</b></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-small" data-v="${tall}">Fit the tyres under the arch</button><button class="btn ghost sm" data-act="arch-cut" data-v="${tall}">Cut the arch round the tyre</button></div>`;
-    else html = `<div><b style="color:var(--ok)">Body and chassis fit.</b><br><span class="muted">Arches line up with the axles; tyres clear the body.</span></div>`;
+    else html = `<div><b style="color:var(--ok)">Body and chassis fit.</b><br><span class="muted">Arches line up with the axles; ${gaps ? `the tyres clear the body by ${fmtLen(Math.min(...gaps.map((g) => g.gap ?? Infinity)), u, 2)} or more (measured)` : 'tyres clear the body'}.</span></div>`;
   }
-  bar.innerHTML = `${icon(r.problems.length ? 'warn' : 'check')}${html}`;
-  bar.classList.toggle('ok', !r.problems.length);
+  // (Measured on the body, a tyre's fit is the measurement's, not the arch guess.)
+  const bad = (tyreGaps() ? r.problems.filter((p) => !p.endsWith('tall')) : r.problems).length > 0 || !!tightestTyre();
+  bar.innerHTML = `${icon(bad ? 'warn' : 'check')}${html}`;
+  bar.classList.toggle('ok', !bad);
   bar.hidden = false;
 }
 
@@ -3811,12 +3887,13 @@ function chassisStatus() {
   let text = 'fits';
   if (r.problems.includes('wheelbase')) text = `wheelbase ${fmtLen(Math.abs(r.wheelbaseOff!), u)} too ${r.wheelbaseOff! > 0 ? 'long' : 'short'}`;
   else if (r.problems.some((p) => p.endsWith('wide'))) text = 'tyres stick out';
-  else if (r.problems.some((p) => p.endsWith('tall'))) text = 'tyres too tall';
+  else if (tyreGaps() ? tightestTyre() : r.problems.some((p) => p.endsWith('tall'))) text = tyreGaps() ? `${tightestTyre()!.tyre} tyre ${tightestTyre()!.gap! < 0 ? 'into the body' : 'too close'}` : 'tyres too tall';
   else if (clearanceNow().parts.length) {
     text = 'touches the body';
     r.problems.push('clearance');
   }
-  return `<span class="sb"><span class="dot ${r.problems.length ? 'w' : 'ok'}"></span><b>Chassis</b>${text}</span>`;
+  const measured = tyreGaps() ? r.problems.filter((p) => !p.endsWith('tall')) : r.problems;
+  return `<span class="sb"><span class="dot ${measured.length || (tyreGaps() && tightestTyre()) ? 'w' : 'ok'}"></span><b>Chassis</b>${text}</span>`;
 }
 
 
@@ -8297,13 +8374,32 @@ const actions: Record<string, Action> = {
     addOrUpdateStep('hollow', { wall: o.wall, top: o.lighten ? o.top : null, strokes: editing?.params.strokes ?? [], ...(o.clean ? { clean: true } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), ...(o.smooth ? { smooth: o.smooth } : {}) });
     if (!ui.look.thickness) actions.look('thickness');
   },
+  async 'fit-largest'(v?: string) {
+    const c = project!.chassis;
+    if (!c) return;
+    const r = await call('tyrefit', { mode: 'largest', chassis: c, gap: clearGap() }).catch((e: Error) => (toast(e.message, 'bad'), null));
+    if (!r?.front || !r.rear) return;
+    const keys: ('front' | 'rear')[] = v === 'front' || v === 'rear' ? [v] : ['front', 'rear'];
+    const u = project!.units;
+    const was = keys.map((k) => `${fmtLen(c[k].diameter, u, 1)} × ${fmtLen(c[k].width, u, 1)}`);
+    commit(() => {
+      for (const k of keys) project!.chassis![k] = { ...project!.chassis![k], diameter: round(r[k]!.diameter, 1), width: round(r[k]!.width, 1), inOut: round(r[k]!.inOut, 2) };
+    }, false);
+    toast(`${keys.map((k, i) => `${k === 'front' ? 'Front' : 'Rear'} tyres ${was[i]} → ${fmtLen(round(r[k]!.diameter, 1), u, 1)} × ${fmtLen(round(r[k]!.width, 1), u, 1)}`).join('; ')}: the largest that keep ${fmtLen(clearGap(), u)} from the body.`);
+  },
+  async 'fit-lowest'() {
+    const c = project!.chassis;
+    if (!c) return;
+    const r = await call('tyrefit', { mode: 'lowest', chassis: c, gap: clearGap() }).catch((e: Error) => (toast(e.message, 'bad'), null));
+    if (r?.clearance == null) return;
+    const ride = Math.ceil(r.clearance * 20) / 20;
+    commit(() => (project!.chassis = { ...project!.chassis!, clearance: ride }), false);
+    toast(`The body ${fmtLen(ride, project!.units, 2)} above the track: the lowest at which all four tyres keep ${fmtLen(clearGap(), project!.units)} from it.`);
+  },
   'chassis-new'() {
     const a = lookup('arches');
     if (!a) return;
-    commit(() => (project!.chassis = suggestChassis(a)), false);
-    ui.look.chassis = true;
-    drawGhost();
-    toast('A chassis that fits this body. Change any number to match yours.');
+    void newFittingChassis(a);
   },
   'chassis-remove'() {
     commit(() => (project!.chassis = null), false);
