@@ -902,3 +902,49 @@ test('Text, stamps and panel lines (Anvil 2.0): exact, square-edged, the wall ke
   const open = { positions: outer.positions.length ? Float32Array.from(outer.positions) : positions, indices: Uint32Array.from(outer.triangles.slice(3)) };
   assert.equal((await client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], polys: [square], mode: 'raise', depth: 0.3 }] }, [], open)).info?.fallback, true);
 });
+
+test('Cuts (Anvil 2.0): exact slice with a lap joint and pins, a part found by its neck and cut off, a line cut', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A hollow box, walls 2 thick, open underneath? No: closed all round, 40 x 20 x 10.
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-18, -8, 2], [18, 8, 8]);
+  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const hollow = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
+  const plane = { planeN: [1, 0, 0], planeC: 0, axisIndex: 0 };
+  // Keep one side, closed: half the volume of the walls.
+  const half = await client.step('slice', { ...plane, keep: 'below', cap: true }, [], hollow);
+  const st = meshStats(half);
+  assert.equal(st.openEdges, 0);
+  // Both, lap: two closed pieces; the lower one longer by the lip.
+  const lap = await client.step('slice', { ...plane, keep: 'both', gap: 5, joint: 'lap', wall: 2, lapDepth: 2, clearance: 0.15 }, [], hollow);
+  assert.equal(meshStats(lap).parts, 2);
+  assert.equal(meshStats(lap).openEdges, 0);
+  let lowMaxX = -Infinity;
+  for (let i = 0; i < lap.positions.length; i += 3) if (lap.positions[i]! < 4) lowMaxX = Math.max(lowMaxX, lap.positions[i]!);
+  assert.ok(Math.abs(lowMaxX - 2) < 0.01, 'lip reaches 2 past the cut: ' + lowMaxX);
+  // Both, pins: 3 pins placed.
+  const pins = await client.step('slice', { ...plane, keep: 'both', gap: 5, joint: 'pins', pins: 3, pinDiameter: 0.8, pinLength: 1.5, clearance: 0.15 }, [], hollow);
+  assert.equal((pins.info as { pins: number }).pins, 3);
+  assert.equal(meshStats(pins).openEdges, 0);
+  // Open: the cut faces taken away.
+  const open = await client.step('slice', { ...plane, keep: 'below', cap: false }, [], hollow);
+  assert.ok(meshStats(open).openEdges > 0);
+  // A knob on a slab, joined by a thin neck: found and cut off.
+  const slab = box([-20, -20, 0], [20, 20, 4]), neck = box([-1, -1, 4], [1, 1, 8]), knob = box([-4, -4, 8], [4, 4, 12]);
+  const hs = [];
+  for (const p of [slab, neck, knob]) hs.push(await client.solid(p.positions, p.triangles));
+  const m = await client.mesh(await client.union(hs));
+  const joined = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  {
+    const found = (await client.query('neck', joined, { at: [0, 0, 12], normal: [0, 0, 1] })).value as { at: number[]; normal: number[]; up: number[]; w: number; h: number; error?: string };
+    assert.ok(!found.error, JSON.stringify(found));
+    assert.ok(found.at[2]! > 4 && found.at[2]! < 8.5, 'the cut in the neck: ' + JSON.stringify(found.at));
+    const cut = await client.step('cutoff', { cuts: [found] }, [], joined);
+    let top = -Infinity;
+    for (let i = 2; i < cut.positions.length; i += 3) top = Math.max(top, cut.positions[i]!);
+    assert.ok(top < 8.5, 'the knob is gone: top ' + top);
+  }
+  // A line cut: a closed outline from the top cuts a hole through the box's top and bottom.
+  const lc = await client.step('linecut', { regions: [[[-5, -3], [5, -3], [5, 3], [-5, 3]]], axes: [0, 1, 2], keepInside: false, rim: true }, [], hollow);
+  assert.equal(meshStats(lc).openEdges, 0);
+  assert.ok((lc.info as { removed: number }).removed > 50, JSON.stringify(lc.info));
+});

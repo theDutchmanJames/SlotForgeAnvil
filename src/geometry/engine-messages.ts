@@ -39,6 +39,8 @@ export interface WorkerArgs {
   check: undefined;
   thickness: undefined;
   arches: undefined;
+  /** A question for the engine about the body as built (Anvil 2.0): its answer, and its first buffer as numbers. */
+  engineQuery: { name: string; params: object };
   /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
   tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
   buck: { opts: BuckRequest };

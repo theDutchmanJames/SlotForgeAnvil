@@ -24,6 +24,10 @@ QueryOut squareCar(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis: the wheel arches, seen from the sides with rays (arches.cpp). */
 QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis and Tyres: each tyre's gap to the real body; the largest tyres and lowest ride that keep a gap (tyrefit.cpp). */
+/** Slice: the section along an axis, and the best places to slice (cuts.cpp). */
+QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params);
+/** Cut off: the narrowest neck joining a clicked part to the body (cuts.cpp). */
+QueryOut findNeck(const Mesh& mesh, const nlohmann::json& params);
 QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
 /** Panel lines: the faces on the grooves a rolling ball finds (windowcut.cpp). */
 QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params);

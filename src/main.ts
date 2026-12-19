@@ -228,6 +228,7 @@ interface EngineAnswers {
   thickness: Float32Array;
   arches: Arches;
   tyrefit: TyreFit | null;
+  engineQuery: { value: unknown; numbers: Float32Array | null } | null;
   buck: BuckAnswer;
   trace: { found: TracedWindow[] };
   growOutline: Vec3[];
@@ -324,6 +325,8 @@ interface Drag {
 }
 /** A step's settings as the step list reads them (stepLine): the fields of every step type; each step has some. */
 interface StepLineParams {
+  joint?: string;
+  pins?: number;
   where?: string;
   widen?: string;
   front: string;
@@ -432,6 +435,15 @@ type SliceUi = {
   pivot?: number | null;
   glue?: Glue | null;
   editingId?: string | null;
+  /** Anvil 2.0: how the two pieces join (both kept), and its sizes. */
+  joint?: 'plain' | 'tabs' | 'lap' | 'pins';
+  lapDepth?: number;
+  clearance?: number;
+  pins?: number;
+  pinDiameter?: number;
+  pinLength?: number;
+  /** Best place to slice: what the engine found, for this build and direction. */
+  best?: { key: string; list: { at: number; area: number; rings: number }[]; lo: number; hi: number; error?: string } | null;
 };
 type CutoffUi = {
   cuts: Cut[];
@@ -1000,6 +1012,7 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   solidMesh: 'Joining posts and parts into one solid',
   arches: 'Finding the wheel arches',
   tyrefit: 'Measuring the tyres against the body',
+  engineQuery: 'Asking the engine',
   buck: 'Building the buck',
   trace: 'Tracing',
   lenses: 'Finding the lenses',
@@ -1874,10 +1887,13 @@ function panelCutoff(editing?: Step<CutoffParams>) {
     `<div class="hint">${splitting ? 'Put a small cutting plane across where the part joins the body. It comes off as its own piece, with locating pins so it glues back in the same place.' : 'Put a small cutting plane across where the part joins the body: only what the plane cuts free goes, the rest stays.'}</div>`,
     '<div class="hint">Works best before Hollow: on a hollow body the cut is closed with a ring.</div>',
   );
+  const finding = ui.pointer === 'cutneck';
   const placeBtn = (label: string) =>
     placing
       ? `<div class="note">Click on the model where the part joins the body. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
-      : `<button class="btn sm${s.cuts.length ? '' : ' primary'}" data-act="cut-place">${icon('cutoff')}${label}</button>`;
+      : finding
+        ? `<div class="note">Click on the part (the mirror, the wing): Anvil finds where it is narrowest, joining the body, and puts the plane there. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
+        : `<button class="btn sm${s.cuts.length ? '' : ' primary'}" data-act="cut-find" title="Click on the part: Anvil finds its narrowest neck to the body">${icon('target')}Find the part</button><button class="btn sm ghost" data-act="cut-place">${icon('cutoff')}${label}</button>`;
   if (!s.cuts.length) return `${intro}<div class="row">${placeBtn('Place a cutting plane')}</div>${how}`;
   s.active = Math.min(s.active, s.cuts.length - 1);
   const c = s.cuts[s.active]!;
@@ -1942,6 +1958,23 @@ function cutoffPreviewNow() {
 
 // A new plane where the model was clicked, standing just off the surface and
 // facing out of it.
+// Cut off, Find the part (Anvil 2.0): the engine looks for the narrowest neck
+// joining the clicked part to the body, and the cutting plane goes there.
+async function findNeckAt(hit: PickHit) {
+  setPointer('look');
+  const r = await call('engineQuery', { name: 'neck', params: { at: hit.point.toArray(), normal: hit.normal.toArray() } }).catch((e: Error) => (toast(e.message, 'bad'), null));
+  const v = r?.value as { at?: number[]; normal?: number[]; up?: number[]; w?: number; h?: number; error?: string } | undefined;
+  if (!r) return toast('Find the part needs the engine: place the plane by hand.', 'bad'), renderPanel();
+  if (!v?.at || v.error) return toast(v?.error ?? 'No neck found: place the plane by hand.', 'bad'), renderPanel();
+  const q = (x: number) => round(x, 4);
+  ui.cutoff.cuts.push({ at: v.at.map(q), normal: v.normal!.map(q), up: v.up!.map(q), w: round(v.w!, 2), h: round(v.h!, 2) });
+  ui.cutoff.active = ui.cutoff.cuts.length - 1;
+  ui.cutoff.mode = 'translate';
+  toast('The plane is where the part is narrowest. Move, turn or size it if needed.');
+  renderPanel();
+  applyGuide();
+}
+
 function placeCut(hit: PickHit) {
 
   const n = hit.normal.clone().normalize();
@@ -1987,9 +2020,43 @@ function sliceParams() {
     ...(cap ? { cap: true } : {}),
     ...(keep === 'both' ? { gap: round(gap ?? 10, 3) } : {}),
     ...(tilt ? { tilt: round(tilt, 2), lean, pivot: pivot ?? slicePivot(lean) } : {}),
-    ...(keep === 'both' && ui.slice.glue?.tabs?.length ? { glue: structuredClone(ui.slice.glue) } : {}),
+    ...(keep === 'both' && (ui.slice.joint ?? 'tabs') === 'tabs' && ui.slice.glue?.tabs?.length ? { glue: structuredClone(ui.slice.glue) } : {}),
+    ...(keep === 'both' && ui.slice.joint && ui.slice.joint !== 'tabs' ? sliceJointParams() : {}),
   };
 }
+// Slice, both kept (Anvil 2.0): the joint's settings for the engine; the wall
+// from the Hollow step, for the lap joint's lip.
+function sliceJointParams() {
+  const s = ui.slice;
+  const wall = (project!.steps.find((x) => x.type === 'hollow' && x.enabled)?.params as { wall?: number } | undefined)?.wall ?? 1;
+  return {
+    joint: s.joint,
+    clearance: round(s.clearance ?? 0.15, 3),
+    ...(s.joint === 'lap' ? { wall: round(wall, 3), lapDepth: round(s.lapDepth ?? Math.max(1.5, wall * 2), 3) } : {}),
+    ...(s.joint === 'pins' ? { pins: s.pins ?? 3, pinDiameter: round(s.pinDiameter ?? 1, 3), pinLength: round(s.pinLength ?? 2, 3) } : {}),
+  };
+}
+function sliceJointField(u: Project['units']) {
+  const s = ui.slice,
+    j = s.joint ?? 'tabs';
+  const wall = (project!.steps.find((x) => x.type === 'hollow' && x.enabled)?.params as { wall?: number } | undefined)?.wall ?? 1;
+  return `<div class="f">Joint<span class="seg">${[['plain', 'Plain'], ['tabs', 'Glue tabs'], ['lap', 'Lap'], ['pins', 'Pins']].map(([k, n]) => `<button data-act="slice-joint" data-v="${k}" class="${j === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>
+    ${j === 'lap' ? `<div class="g2"><span class="fx">Lip length${numField('slice-lapdepth', round(toUnits(s.lapDepth ?? Math.max(1.5, wall * 2), u), 2), u)}</span><span class="fx">Fit clearance${numField('slice-clearance', round(toUnits(s.clearance ?? 0.15, u), 3), u)}</span></div>` : ''}
+    ${j === 'pins' ? `<div class="g3"><span class="fx">Pins${numField('slice-pins', s.pins ?? 3, '')}</span><span class="fx">Diameter${numField('slice-pindia', round(toUnits(s.pinDiameter ?? 1, u), 2), u)}</span><span class="fx">Length${numField('slice-pinlen', round(toUnits(s.pinLength ?? 2, u), 2), u)}</span></div><div class="g2"><span class="fx">Fit clearance${numField('slice-clearance', round(toUnits(s.clearance ?? 0.15, u), 3), u)}</span></div>` : ''}
+    <div class="hint">${j === 'plain' ? 'Plain: the two cut faces meet, to glue flat.' : j === 'tabs' ? 'Glue tabs: strips inside the wall that stick out past the cut, as below.' : j === 'lap' ? 'Lap: a lip on one piece (the inner half of the wall) slides into a rebate in the other, so the two line up and have more to glue to. With the engine, on a closed body.' : 'Pins: pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall. With the engine, on a closed body.'}</div>`;
+}
+function sliceBestSection(u: Project['units']) {
+  const s = ui.slice,
+    b = s.best && s.best.key === `${buildToken}|${s.axis}` ? s.best : null;
+  const rows = b?.list.length
+    ? `<div class="plist">${b.list.map((p, i) => `<div class="prow"><span><b>${i + 1}. at ${fmtLen(p.at, u, 1)}</b><small>section ${round(p.area, 1)} mm² · ${p.rings === 1 ? 'one outline' : `${p.rings} outlines`} · pieces ${fmtLen(p.at - b.lo, u, 0)} and ${fmtLen(b.hi - p.at, u, 0)} long</small></span><button class="btn sm ghost" data-act="slice-use" data-v="${p.at}">Use</button></div>`).join('')}</div>`
+    : b?.error
+      ? `<div class="note warn" style="font-weight:400">${esc(b.error)}</div>`
+      : '';
+  return `<div class="hint">Anvil sweeps the plane through the body and marks where the section is smallest and simplest (one ring of wall, not windows and details): the easiest cut to glue, and the strongest joint. Each says how long the two pieces are, to see which fits your printer.</div>
+    <div class="row"><button class="btn sm" data-act="slice-best">${icon('slice')}Find the best places</button></div>${rows}`;
+}
+
 
 // ------------------------------------------------------------ glue tabs
 
@@ -2064,13 +2131,14 @@ function panelSlice(editing?: Step<SliceParams>) {
     <div class="f">Tilt<div class="row"><button class="btn sm icon" data-act="slice-tilt" data-v="-1" title="Tilt 1° one way">−</button>${numField('slice-tilt', s.tilt, '°')}<button class="btn sm icon" data-act="slice-tilt" data-v="1" title="Tilt 1° the other way">+</button>${s.tilt ? '<button class="btn sm ghost" data-act="slice-tilt" data-v="0">Level</button>' : ''}</div></div>
     ${s.tilt ? `<div class="f">Slopes along<span class="seg">${leans.map((a) => `<button data-act="slice-lean" data-v="${a}" class="${s.lean === a ? 'on' : ''}">${LEAN_NAMES[a]![0]!.toUpperCase() + LEAN_NAMES[a]!.slice(1)}</button>`).join('')}</span><div class="hint">${tiltHint(s)} Check the red plane in the view.</div></div>` : ''}`;
   const keep = `<div class="f">Keep<span class="seg">${['below', 'above', 'both'].map((k) => `<button data-act="slice-keep" data-v="${k}" class="${s.keep === k ? 'on' : ''}">${k === 'both' ? 'Both' : KEEP_NAMES[s.axis]![k]}</button>`).join('')}</span></div>
-    ${s.keep === 'both' ? `<div class="f">Move the two apart by<div class="row">${numField('slice-gap', round(toUnits(s.gap!, u), 2), u)}</div></div>` : ''}
+    ${s.keep === 'both' ? `<div class="f">Move the two apart by<div class="row">${numField('slice-gap', round(toUnits(s.gap!, u), 2), u)}</div></div>${sliceJointField(u)}` : ''}
     <label class="chk"><input type="checkbox" data-field="slice-cap" ${s.cap ? 'checked' : ''}>Close the cut (along the wall on a hollow shell)</label>`;
   const keepName = s.keep === 'both' ? 'both' : KEEP_NAMES[s.axis]![s.keep]?.toLowerCase();
   return `${head(editing ? 'Change slice step' : 'Slice', 'Cut the model with a flat plane and keep one side, or both to print in two.')}
     ${S('plane', 'Plane', `${AXIS_NAMES[s.axis]!.toLowerCase()}${s.tilt ? ` · ${s.tilt}°` : ''}`, plane)}
     ${S('keep', 'Keep', keepName ?? '', keep, { open: true })}
-    ${s.keep === 'both' ? S('glue', 'Glue tabs', glueSum('slice'), glueSection('slice', [['below', KEEP_NAMES[s.axis]!.below!], ['above', KEEP_NAMES[s.axis]!.above!]], editing ? null : glueNow('slice')), { open: !!glueOf('slice') }) : ''}
+    ${S('best', 'Best place to slice', s.best?.list.length ? `${s.best.list.length} found` : '', sliceBestSection(u))}
+    ${s.keep === 'both' && (s.joint ?? 'tabs') === 'tabs' ? S('glue', 'Glue tabs', glueSum('slice'), glueSection('slice', [['below', KEEP_NAMES[s.axis]!.below!], ['above', KEEP_NAMES[s.axis]!.above!]], editing ? null : glueNow('slice')), { open: !!glueOf('slice') }) : ''}
     <div class="row"><button class="btn primary sm" data-act="slice-apply">${editing ? 'Update step' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">The cut is closed, so a hollow shell\'s wall stays solid between its skins.</div>')}`;
 }
@@ -6084,6 +6152,8 @@ function panelLineCut(editing?: Step<LineCutParams>) {
       <div class="row"><button class="btn sm ghost" data-act="lc-flip">Swap the side that goes</button></div>
       ${o.view === 'side' ? '' : `<label class="chk"><input type="checkbox" data-field="lc-mirror" ${o.mirror ? 'checked' : ''}>The same on the other side (mirrors)</label>`}
       <label class="chk"><input type="checkbox" data-field="lc-rim" ${o.rim !== false ? 'checked' : ''}>Close the cut edge</label>
+      <label class="chk"><input type="checkbox" data-field="lc-follow" ${lcFollow ? 'checked' : ''}>Follow the body's lines</label>
+      <div class="hint">On: a point you click near a panel line or crease (within 1 mm, as the view shows it) goes onto it, so the cut follows the body's own line.${lcFollow && grooveSnap.busy ? ' Finding the lines…' : ''}</div>
       <div class="hint">Where the body is hollow the outer and inner skins are joined along the cut, so the edge is a clean wall; where it is solid the cut is closed flat.</div>`, { open: lineCutReady() })}
     <div class="row"><button class="btn primary sm" data-act="lc-apply"${lineCutReady() ? '' : ' disabled'}>${icon('cutline')}${editing ? 'Update cut' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about(`<div class="hint">The cut goes straight through the whole body along the view, so a line drawn from the side cuts both sides of the car. Start and end an open line outside the body. The step goes before windows, posts and the details, after Hollow, so the wall shows along the cut.</div>`)}`;
@@ -6484,9 +6554,38 @@ function tubeClick(e: PointerEvent) {
   const q = viewport.onAxisPlane(e, o.view);
   if (!q) return;
   const [ia, ib] = VIEW_AXES[o.view];
-  o.points.push([round(q[ia]!, 3), round(q[ib]!, 3)]);
+  const snapped = lcFollow ? snapToLines(q[ia]!, q[ib]!, ia, ib) : null;
+  o.points.push(snapped ? [round(snapped[0], 3), round(snapped[1], 3)] : [round(q[ia]!, 3), round(q[ib]!, 3)]);
   renderPanel();
 }
+// Follow the body's lines (Anvil 2.0): the grooves the engine's rolling ball
+// finds (panel lines, shut lines), as points; a clicked point within 1 mm of
+// one (as the view shows it) goes onto it.
+let lcFollow = false;
+const grooveSnap: { key: number; points: Float32Array | null; busy: boolean } = { key: -1, points: null, busy: false };
+function snapPoints() {
+  if (grooveSnap.key === buildToken || grooveSnap.busy) return grooveSnap.points;
+  grooveSnap.busy = true;
+  call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 2, points: true } })
+    .then((r) => ((grooveSnap.points = r?.numbers ?? null), (grooveSnap.key = buildToken)))
+    .catch(() => ((grooveSnap.points = null), (grooveSnap.key = buildToken)))
+    .finally(() => {
+      grooveSnap.busy = false;
+      if (ui.panel === 'linecut') renderPanel();
+    });
+  return null;
+}
+function snapToLines(a: number, b: number, ia: number, ib: number): [number, number] | null {
+  const pts = snapPoints();
+  if (!pts) return null;
+  let best = 1, at: [number, number] | null = null;
+  for (let i = 0; i < pts.length; i += 3) {
+    const d = Math.hypot(pts[i + ia]! - a, pts[i + ib]! - b);
+    if (d < best) (best = d), (at = [pts[i + ia]!, pts[i + ib]!]);
+  }
+  return at;
+}
+
 
 // A new line cut goes after Hollow and the arches, before what is fitted to the cut body.
 const LINECUT_BEFORE = new Set(['windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
@@ -6839,7 +6938,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'orient') return `front ${p.front}, roof ${p.up}${p.turn ? `, turned ${p.turn}°` : ''}${p.tilt ? `, tilted ${p.tilt}°` : ''}${p.lean ? `, leaned ${p.lean}°` : ''}${p.mirror ? ', mirrored' : ''}`;
   if (step.type === 'scale') return `× ${round(p.factor, 4)}${p.along ? ` ${({ x: 'in length', y: 'in width', z: 'in height' } as Record<string, string>)[p.along!]} only` : ''}`;
   if (step.type === 'slice')
-    return `${AXIS_NAMES[p.axis].toLowerCase()} at ${fmtLen(p.at, u)}${p.tilt ? `, tilted ${p.tilt}° along the ${LEAN_NAMES[p.lean as string]}` : ''} · keep ${p.keep === 'both' ? 'both' : KEEP_NAMES[p.axis][p.keep].toLowerCase()}${p.cap ? ' · closed' : ''}${info?.glue ? ` · ${info.glue} glue tab${info.glue === 1 ? '' : 's'}` : ''}`;
+    return `${AXIS_NAMES[p.axis].toLowerCase()} at ${fmtLen(p.at, u)}${p.tilt ? `, tilted ${p.tilt}° along the ${LEAN_NAMES[p.lean as string]}` : ''} · keep ${p.keep === 'both' ? 'both' : KEEP_NAMES[p.axis][p.keep].toLowerCase()}${p.cap ? ' · closed' : ''}${info?.glue ? ` · ${info.glue} glue tab${info.glue === 1 ? '' : 's'}` : ''}${p.joint === 'lap' ? ' · lap joint' : p.joint === 'pins' ? ` · ${info?.pins ?? p.pins} pins` : ''}`;
   if (step.type === 'cutoff')
     return p.split
       ? `split off, ${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${info ? ` · ${info.pins} pin${info.pins === 1 ? '' : 's'}` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`
@@ -7524,6 +7623,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'textplace' && hit) placeText(hit);
   else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
+  else if (ui.pointer === 'cutneck' && hit) void findNeckAt(hit);
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
   else if (ui.pointer === 'cutline') lineCutClick(e);
   else if (ui.pointer === 'shapeplace' && hit) placeShape(hit);
@@ -8088,6 +8188,27 @@ const actions: Record<string, Action> = {
   'slice-keep'(v: string) {
     ui.slice.keep = v;
     renderPanel();
+  },
+  'cut-find'() {
+    setPointer('cutneck');
+    renderPanel();
+  },
+  'slice-joint'(v: string) {
+    ui.slice.joint = v === 'lap' || v === 'pins' || v === 'plain' ? v : 'tabs';
+    renderPanel();
+  },
+  async 'slice-best'() {
+    const s = ui.slice;
+    const key = `${buildToken}|${s.axis}`;
+    const r = await call('engineQuery', { name: 'slicebest', params: { axisIndex: 'xyz'.indexOf(s.axis) } }).catch((e: Error) => (toast(e.message, 'bad'), null));
+    const v = r?.value as { best?: { at: number; area: number; rings: number }[]; lo: number; hi: number; error?: string } | undefined;
+    s.best = { key, list: v?.best ?? [], lo: v?.lo ?? 0, hi: v?.hi ?? 0, ...(v?.error ? { error: v.error } : !r ? { error: 'Best place to slice needs the engine.' } : {}) };
+    renderPanel();
+  },
+  'slice-use'(v: string) {
+    ui.slice.at = round(Number(v), 3);
+    renderPanel();
+    applyGuide();
   },
   'slice-apply'() {
     addOrUpdateStep('slice', sliceParams());
@@ -9776,6 +9897,12 @@ document.addEventListener('change', (e) => {
   } else if (f === 'slice-gap') {
     if (v >= 0) ui.slice.gap = fromUnits(v, u);
     return;
+  } else if (f === 'slice-lapdepth' || f === 'slice-clearance' || f === 'slice-pindia' || f === 'slice-pinlen') {
+    if (v > 0) ui.slice[f === 'slice-lapdepth' ? 'lapDepth' : f === 'slice-clearance' ? 'clearance' : f === 'slice-pindia' ? 'pinDiameter' : 'pinLength'] = fromUnits(v, u);
+    return;
+  } else if (f === 'slice-pins') {
+    if (v >= 1) ui.slice.pins = Math.round(v);
+    return;
   } else if (f === 'cut-w' || f === 'cut-h') {
     const c = ui.cutoff.cuts[ui.cutoff.active];
     if (c && v > 0) c[f === 'cut-w' ? 'w' : 'h'] = round(fromUnits(v, u), 4);
@@ -9934,6 +10061,11 @@ document.addEventListener('change', (e) => {
     return;
   } else if (f === 'shape-pair' && ui.shape) {
     ui.shape.pair = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
+  } else if (f === 'lc-follow') {
+    lcFollow = (e.target as HTMLInputElement).checked;
+    if (lcFollow) snapPoints();
     renderPanel();
     return;
   } else if ((f === 'lc-closed' || f === 'lc-mirror' || f === 'lc-rim' || f === 'lc-smooth') && ui.linecut) {

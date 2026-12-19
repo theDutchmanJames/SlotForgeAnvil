@@ -64,9 +64,12 @@ export default [
 <li><b>Keep</b> one side (such as <b>Front</b> or <b>Back</b>, <b>Below</b> or <b>Above</b>), or <b>Both</b>.</li>
 <li><b>Move the two apart by</b> with Both, the gap left between the pieces.</li>
 <li><b>Close the cut</b> closes the cut face, along the wall on a hollow shell, so the wall prints solid between its skins.</li>
-<li><b>Glue tabs</b> with Both, strips inside the wall that stick out past the cut, so the other piece slides over them and lines up. They show in amber.</li>
+<li><b>Joint</b> with Both: <b>Plain</b> (the faces meet, to glue flat), <b>Glue tabs</b> (strips inside the wall that stick out past the cut, so the other piece slides over them and lines up; they show in amber), <b>Lap</b> (a lip on one piece, the inner half of the wall, slides into a rebate in the other, with a <b>Fit clearance</b>) or <b>Pins</b> (pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall). Lap and Pins are made with the engine, on a closed body.</li>
 <li><b>Cut</b> adds the slice as a step in the Steps list, which you can change or switch off.</li>
 </ul>
+<h4>Best place to slice</h4>
+<p><b>Find the best places</b>: Anvil sweeps the plane through the body and lists up to three places where the section is smallest and simplest (one ring of wall, not windows and details): the easiest cut to glue, and the strongest joint. Each says how long the two pieces are, so you can see which fits your printer. <b>Use</b> moves the plane there.</p>
+<p>With the engine, on a closed body (after Hollow), the cut is exact: every piece comes out closed, its wall and all.</p>
 <p class="help-tip"><b>Tip:</b> Slice cuts right across the model. To take off just a mirror or a spoiler, use <b>Shape › Cut off</b>.</p>`,
   },
   {
@@ -78,7 +81,7 @@ export default [
     related: ['slice', 'select', 'tape', 'hollow'],
     body: `<p>Only what the plane cuts free goes; the rest of the body stays. Choose <b>Cut off</b> to take the part away, or <b>Split off</b> to keep it as a piece of its own, such as a wing or mirrors to print separately.</p>
 <ol class="help-howto">
-<li>Click <b>Place a cutting plane</b>, then click on the model where the part joins the body.</li>
+<li>Click <b>Find the part</b>, then click on the part: Anvil finds where it is narrowest, joining the body, and puts the plane there. Or click <b>Place a cutting plane</b>, then click on the model where the part joins the body.</li>
 <li>Drag in the view to <b>Move</b>, <b>Turn</b> or <b>Size</b> the plane until it sits across the join.</li>
 <li>Check the part shown in red: that is what goes. The panel says how much of the model it is.</li>
 <li>Click <b>Cut off</b> (or <b>Split off</b>).</li>
@@ -99,7 +102,7 @@ export default [
 <li><b>Glue tabs</b> strips inside the wall that stick out past the cut, to line the pieces up and give more to glue to.</li>
 </ul>
 <p>The cut becomes a step in the Steps list you can change or switch off.</p>
-<p class="help-tip"><b>Tip:</b> it works best before <b>Hollow</b>. On a hollow body the cut is closed with a ring.</p>`,
+<p>With the engine, on a closed body (after Hollow), the cut is exact and the pins and their holes are solids with the room you set; each pin gets a small boss behind it inside the body, so it fits on a thin wall. <b>Auto</b> puts the pins on the larger piece.</p>`,
   },
   {
     id: 'select',
@@ -208,7 +211,8 @@ export default [
 <ul class="help-list">
   <li>The part that goes shows in red. An open line takes away the side up the screen to start with (the roof, from the side); <b>Swap the side that goes</b> takes the other. Swapped, a closed outline keeps only what is inside it.</li>
   <li><b>The same on the other side</b> (from the top or front) cuts the mirrored line too, so you draw one side only.</li>
-  <li><b>Close the cut edge</b> joins the outer and inner skins of a hollow body along the cut, so the edge is a clean wall; a solid body is closed flat. Off, the cut is left open.</li>
+  <li><b>Close the cut edge</b> joins the outer and inner skins of a hollow body along the cut, so the edge is a clean wall; a solid body is closed flat. Off, the cut is left open. With the engine, on a closed body, the cut is exact.</li>
+  <li><b>Follow the body's lines</b> a point you click within 1 mm of a panel line or crease (as the view shows it) goes onto it, so the cut follows the body's own line, such as the top of the doors.</li>
 </ul>
 <p><b>Cut</b> adds the step after Hollow and before windows, posts and the details. Click the step in the Steps list to change the line later: the part that goes shows in red again.</p>
 <p class="help-tip"><b>Tip:</b> for a convertible, look from the side and draw from in front of the windscreen, along the top of the doors, to behind the seats. Masking tape keeps an area from being cut.</p>`,

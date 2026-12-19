@@ -218,6 +218,15 @@ const methods = {
     if (!engine) return null;
     return (await engine.query('tyrefit', body ?? current, args)).value;
   },
+  // A question for the engine about the body as built; none without it.
+  async engineQuery({ name, params }: WorkerArgs['engineQuery']) {
+    if (!current) throw Error('No model is built yet.');
+    const engine = nativeEngine();
+    if (!engine) return null;
+    const r = await engine.query(name, current, params);
+    const last = r.buffers[r.buffers.length - 1];
+    return { value: r.value, numbers: last ? new Float32Array(last) : null };
+  },
   // Where the wheel arches are, and how wide the body is there.
   async arches() {
     if (!current) throw Error('No model is built yet.');

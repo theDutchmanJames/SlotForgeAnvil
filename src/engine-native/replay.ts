@@ -6,6 +6,10 @@ import { replaySteps, runStep } from '../geometry/engine.ts';
 import { joinMeshes } from '../geometry/topology.ts';
 import { cutter, windowOutlines, windowsForEngine } from '../geometry/windows.ts';
 import { grooveLine } from '../geometry/detail.ts';
+import { slicePlane } from '../geometry/engine.ts';
+import { VIEW_AXES, checkLineCut, cutRegions } from '../geometry/linecut.ts';
+import type { LineCutParams } from '../geometry/linecut.ts';
+import type { SliceParams } from '../geometry/engine.ts';
 import { checkStamp, stampItems } from '../geometry/stamps.ts';
 import type { PanelLineOptions } from '../geometry/detail.ts';
 import type { StampParams } from '../geometry/stamps.ts';
@@ -52,6 +56,18 @@ export async function replayNative(
           out = await engine.step(c.type, { pieces, keep: (c.params as { keep?: number }).keep ?? 0.4 }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
           else out = { ...out, info: { ...shaped.info, ...(out.info as object), warnings: [...shaped.info.warnings, ...(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
+        } else if (c.type === 'slice') {
+          // The plane as a normal and an offset (n·p = c); the engine splits exactly.
+          const p = c.params as SliceParams & { joint?: string };
+          const pl = slicePlane(p);
+          out = await engine.step(c.type, { ...p, planeN: pl.normal, planeC: -pl.dist(0, 0, 0), axisIndex: 'xyz'.indexOf(p.axis) }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+        } else if (c.type === 'linecut') {
+          // The line's region (as the step's own code makes it), swept through the body along the view.
+          const p = c.params as LineCutParams;
+          checkLineCut(p);
+          out = await engine.step(c.type, { regions: cutRegions(p), axes: VIEW_AXES[p.view], keepInside: !!(p.closed && p.flip), rim: p.rim !== false }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
         } else if (c.type === 'stamp') {
           // A stamp is shapes like letters: the engine makes them as it makes text.
           const p = c.params as StampParams & { edges?: string; edgeSize?: number; backing?: boolean; minWall?: number };

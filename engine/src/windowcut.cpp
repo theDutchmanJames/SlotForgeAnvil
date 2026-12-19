@@ -1961,6 +1961,13 @@ QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params) {
   QueryOut q;
   q.value = {{"count", count}, {"lines", info.value("lines", 0)}};
   q.buffers.push_back(bufferOf(faces));
+  // (With points: the grooves' corners too, for a line to snap to.)
+  if (params.value("points", false)) {
+    std::vector<float> pts;
+    for (size_t v = 0; v < keep.size(); ++v)
+      if (keep[v]) pts.insert(pts.end(), {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]});
+    q.buffers.push_back(bufferOf(pts));
+  }
   return q;
 }
 
