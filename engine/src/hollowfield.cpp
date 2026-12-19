@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/MeshToVolume.h>
@@ -411,6 +412,8 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   // to the bodywork. The arch itself, as the body has it, and the outer bodywork round it
   // are never cut: where a tyre would touch them, the step only says so.
   nlohmann::json wheels = nlohmann::json::array();
+  struct TyreRoom { double x, zc, r, y, hw; };
+  std::vector<TyreRoom> tyreRooms;
   if (params.contains("chassis") && params["chassis"].is_object()) {
     const auto& ch = params["chassis"];
     const double clr = params.value("tyreRoom", 0.5);
@@ -440,6 +443,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       if (!t.is_object()) continue;
       W.push_back({a2 ? fx + wb : fx, t.value("diameter", 0.0) / 2, t.value("width", 0.0), t.value("inOut", 0.0), a2 ? "rear" : "front"});
     }
+    for (const Wheel& wh : W) tyreRooms.push_back({wh.x, lo[2] + wh.r, wh.r + clr, wh.y, wh.w / 2 + clr});
     for (const Wheel& wh : W) {
       // the bodywork just above the arch, as far out as it reaches there: in the well,
       // anything deeper in than that is the well, not the bodywork
@@ -468,6 +472,34 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
     }
   }
+  // Thin parts, thickened: the faces nobody sees once the car is on the track (looking down,
+  // or into a wheel well at the tyre) are where a part thinner than the wall may grow; the
+  // wall then goes in from the faces you see only, so such a part is the wall thick, its
+  // seen side untouched.
+  const bool thicken = params.value("thinParts", std::string("model")) == "thicken";
+  const double wellMargin = params.value("wellMargin", 3.0);
+  std::vector<char> hiddenF(F, 0);
+  if (thicken)
+    for (size_t f = 0; f < F; ++f) {
+      if (!out[f]) continue;
+      const V3 n{fn[f][0] * out[f], fn[f][1] * out[f], fn[f][2] * out[f]};
+      if (n[2] < -0.5) {
+        hiddenF[f] = 1;
+        continue;
+      }
+      double o[3] = {0, 0, 0};
+      for (int k = 0; k < 3; ++k)
+        for (int cc = 0; cc < 3; ++cc) o[cc] += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + cc] / 3;
+      for (const TyreRoom& t : tyreRooms) {
+        const double dx = t.x - o[0], dz = t.zc - o[2], d = std::hypot(dx, dz);
+        if (d < 1e-9 || d > t.r + wellMargin || std::fabs(std::fabs(o[1]) - t.y) > t.hw + wellMargin) continue;
+        if ((n[0] * dx + n[2] * dz) / d > 0.5) {
+          hiddenF[f] = 1;
+          break;
+        }
+      }
+    }
+  std::vector<char> skinHidden;
   // the skin, welded, each face wound so its front is the outside
   std::vector<double> pos;
   std::vector<uint32_t> idx;
@@ -489,6 +521,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       if (a == b || b == c || a == c) continue;
       if (out[f] < 0) std::swap(b, c);
       idx.insert(idx.end(), {a, b, c});
+      skinHidden.push_back(hiddenF[f]);
     }
   }
   if (idx.empty()) throw StepError("Nothing of this model encloses an inside: there is no body to hollow.");
@@ -518,79 +551,104 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   const float band = float((T + 3 * vox) / vox + 2);
   openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
   std::vector<float> spos(pos.begin(), pos.end());
-  const MeshBVH tree(spos, idx);
   const double reach = band * vox;
-  // Which side of the skin a point is on, at an edge or a corner too: the normals of the
-  // faces meeting there, weighted by their angle there (a pseudo-normal), so a point just
-  // past a sharp outer edge is never taken for inside.
-  std::vector<V3> sn(SF), vn(pos.size() / 3, V3{0, 0, 0});
-  std::unordered_map<uint64_t, V3> en;
-  for (size_t f = 0; f < SF; ++f) {
-    const V3 P[3] = {{pos[size_t(idx[f * 3]) * 3], pos[size_t(idx[f * 3]) * 3 + 1], pos[size_t(idx[f * 3]) * 3 + 2]},
-                     {pos[size_t(idx[f * 3 + 1]) * 3], pos[size_t(idx[f * 3 + 1]) * 3 + 1], pos[size_t(idx[f * 3 + 1]) * 3 + 2]},
-                     {pos[size_t(idx[f * 3 + 2]) * 3], pos[size_t(idx[f * 3 + 2]) * 3 + 1], pos[size_t(idx[f * 3 + 2]) * 3 + 2]}};
-    sn[f] = vunit(vcross(vsub(P[1], P[0]), vsub(P[2], P[0])));
-    for (int k = 0; k < 3; ++k) {
-      const V3 a = vunit(vsub(P[(k + 1) % 3], P[k])), b = vunit(vsub(P[(k + 2) % 3], P[k]));
-      const double ang = std::acos(std::clamp(vdot(a, b), -1.0, 1.0));
-      V3& w = vn[idx[f * 3 + k]];
-      for (int c3 = 0; c3 < 3; ++c3) w[c3] += sn[f][c3] * ang;
-      V3& e = en[ekey(idx[f * 3 + k], idx[f * 3 + (k + 1) % 3])];
-      for (int c3 = 0; c3 < 3; ++c3) e[c3] += sn[f][c3];
+  // One skin's field: behind it, less than the wall from it, is wall; past a rim, the plane
+  // square to the skin there. Which side a point is on, at an edge or a corner too, is the
+  // normals of the faces meeting there weighted by their angle (a pseudo-normal), so a point
+  // just past a sharp outer edge is never taken for inside.
+  struct SkinField {
+    MeshBVH tree;
+    std::vector<V3> vn;
+    std::unordered_map<uint64_t, V3> en;
+    std::unordered_map<uint64_t, int> use;
+    SkinField(const std::vector<float>& sp, const std::vector<double>& P, const std::vector<uint32_t>& I) : tree(sp, I), vn(P.size() / 3, V3{0, 0, 0}) {
+      for (size_t f = 0; f < I.size() / 3; ++f) {
+        const V3 Q[3] = {{P[size_t(I[f * 3]) * 3], P[size_t(I[f * 3]) * 3 + 1], P[size_t(I[f * 3]) * 3 + 2]},
+                         {P[size_t(I[f * 3 + 1]) * 3], P[size_t(I[f * 3 + 1]) * 3 + 1], P[size_t(I[f * 3 + 1]) * 3 + 2]},
+                         {P[size_t(I[f * 3 + 2]) * 3], P[size_t(I[f * 3 + 2]) * 3 + 1], P[size_t(I[f * 3 + 2]) * 3 + 2]}};
+        const V3 n = vunit(vcross(vsub(Q[1], Q[0]), vsub(Q[2], Q[0])));
+        for (int k = 0; k < 3; ++k) {
+          const V3 a = vunit(vsub(Q[(k + 1) % 3], Q[k])), b = vunit(vsub(Q[(k + 2) % 3], Q[k]));
+          const double ang = std::acos(std::clamp(vdot(a, b), -1.0, 1.0));
+          V3& w = vn[I[f * 3 + k]];
+          for (int c3 = 0; c3 < 3; ++c3) w[c3] += n[c3] * ang;
+          const uint64_t key = ekey(I[f * 3 + k], I[f * 3 + (k + 1) % 3]);
+          V3& e = en[key];
+          for (int c3 = 0; c3 < 3; ++c3) e[c3] += n[c3];
+          use[key]++;
+        }
+      }
     }
-  }
+    double at(const V3& p, const std::vector<double>& P, double T, double reach) const {
+      const auto hit = tree.closestPointToPoint(p, reach);
+      if (!hit) return reach;
+      const auto cn = tree.corners(hit->face);
+      const V3 A{P[size_t(cn[0]) * 3], P[size_t(cn[0]) * 3 + 1], P[size_t(cn[0]) * 3 + 2]};
+      const V3 B{P[size_t(cn[1]) * 3], P[size_t(cn[1]) * 3 + 1], P[size_t(cn[1]) * 3 + 2]};
+      const V3 C{P[size_t(cn[2]) * 3], P[size_t(cn[2]) * 3 + 1], P[size_t(cn[2]) * 3 + 2]};
+      const V3 nrm = vunit(vcross(vsub(B, A), vsub(C, A)));  // outwards (the tree numbers faces its own way)
+      const V3 Q3[3] = {A, B, C};
+      V3 side = nrm;
+      {
+        const double tiny = 1e-6 * (1 + std::fabs(A[0]) + std::fabs(A[1]) + std::fabs(A[2]));
+        int atc = -1;
+        for (int k = 0; k < 3 && atc < 0; ++k)
+          if (vdot(vsub(hit->point, Q3[k]), vsub(hit->point, Q3[k])) < tiny * tiny) atc = k;
+        if (atc >= 0) side = vn[cn[atc]];
+        else
+          for (int k = 0; k < 3; ++k) {
+            const V3 ab = vsub(Q3[(k + 1) % 3], Q3[k]);
+            const double t = std::clamp(vdot(vsub(hit->point, Q3[k]), ab) / std::max(1e-18, vdot(ab, ab)), 0.0, 1.0);
+            const V3 on{Q3[k][0] + ab[0] * t, Q3[k][1] + ab[1] * t, Q3[k][2] + ab[2] * t};
+            if (vdot(vsub(hit->point, on), vsub(hit->point, on)) < tiny * tiny) {
+              const auto e = en.find(ekey(cn[k], cn[(k + 1) % 3]));
+              if (e != en.end()) side = e->second;
+              break;
+            }
+          }
+      }
+      const double d = hit->distance;
+      // behind the skin, less than the wall from it; in front: outside
+      double g = vdot(vsub(p, hit->point), side) > 0 ? d : d - T;
+      // past an opening's rim: the plane square to the skin there
+      for (int k = 0; k < 3; ++k) {
+        const auto u = use.find(ekey(cn[k], cn[(k + 1) % 3]));
+        if (u == use.end() || u->second != 1) continue;
+        const V3 &ea = Q3[k], &eb = Q3[(k + 1) % 3], &ec = Q3[(k + 2) % 3];
+        const V3 ab = vsub(eb, ea);
+        const double t = std::clamp(vdot(vsub(hit->point, ea), ab) / std::max(1e-12, vdot(ab, ab)), 0.0, 1.0);
+        const V3 on{ea[0] + ab[0] * t, ea[1] + ab[1] * t, ea[2] + ab[2] * t};
+        if (vdot(vsub(hit->point, on), vsub(hit->point, on)) > 1e-10) continue;
+        V3 m = vunit(vcross(ab, nrm));
+        if (vdot(m, vsub(ec, ea)) > 0) m = {-m[0], -m[1], -m[2]};
+        g = std::max(g, vdot(vsub(p, on), m));
+      }
+      return g;
+    }
+  };
+  const SkinField whole(spos, pos, idx);
+  std::vector<uint32_t> seenIdx;
+  size_t hiddenFaces = 0;
+  if (thicken)
+    for (size_t f = 0; f < SF; ++f) {
+      if (skinHidden[f]) ++hiddenFaces;
+      else seenIdx.insert(seenIdx.end(), {idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]});
+    }
+  std::unique_ptr<SkinField> seen;
+  if (thicken && hiddenFaces && !seenIdx.empty()) seen = std::make_unique<SkinField>(spos, pos, seenIdx);
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
     leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         const V3 p{w.x(), w.y(), w.z()};
-        const auto hit = tree.closestPointToPoint(p, reach);
-        if (!hit) {
-          it.setValue(float(reach));
-          continue;
-        }
-        const auto cn = tree.corners(hit->face);
-        const V3 A{pos[size_t(cn[0]) * 3], pos[size_t(cn[0]) * 3 + 1], pos[size_t(cn[0]) * 3 + 2]};
-        const V3 B{pos[size_t(cn[1]) * 3], pos[size_t(cn[1]) * 3 + 1], pos[size_t(cn[1]) * 3 + 2]};
-        const V3 C{pos[size_t(cn[2]) * 3], pos[size_t(cn[2]) * 3 + 1], pos[size_t(cn[2]) * 3 + 2]};
-        const V3 nrm = vunit(vcross(vsub(B, A), vsub(C, A)));  // outwards (the tree numbers faces its own way)
-        // at a corner or an edge: its pseudo-normal decides the side
-        V3 side = nrm;
-        {
-          const V3 Q3[3] = {A, B, C};
-          const double tiny = 1e-6 * (1 + std::fabs(A[0]) + std::fabs(A[1]) + std::fabs(A[2]));
-          int at = -1;
-          for (int k = 0; k < 3 && at < 0; ++k)
-            if (vdot(vsub(hit->point, Q3[k]), vsub(hit->point, Q3[k])) < tiny * tiny) at = k;
-          if (at >= 0) side = vn[cn[at]];
-          else
-            for (int k = 0; k < 3; ++k) {
-              const V3 ab = vsub(Q3[(k + 1) % 3], Q3[k]);
-              const double t = std::clamp(vdot(vsub(hit->point, Q3[k]), ab) / std::max(1e-18, vdot(ab, ab)), 0.0, 1.0);
-              const V3 on{Q3[k][0] + ab[0] * t, Q3[k][1] + ab[1] * t, Q3[k][2] + ab[2] * t};
-              if (vdot(vsub(hit->point, on), vsub(hit->point, on)) < tiny * tiny) {
-                side = en[ekey(cn[k], cn[(k + 1) % 3])];
-                break;
-              }
-            }
-        }
-        const double d = hit->distance;
-        // behind the skin, less than the wall from it; in front: outside
-        const double s0 = vdot(vsub(p, hit->point), side);
-        double g = s0 > 0 ? d : d - T;
-        // past an opening's rim: the plane square to the skin there
-        const V3 Q[3] = {A, B, C};
-        for (int k = 0; k < 3; ++k) {
-          if (edgeUse[ekey(cn[k], cn[(k + 1) % 3])] != 1) continue;
-          const V3 &ea = Q[k], &eb = Q[(k + 1) % 3], &ec = Q[(k + 2) % 3];
-          const V3 ab = vsub(eb, ea);
-          const double t = std::clamp(vdot(vsub(hit->point, ea), ab) / std::max(1e-12, vdot(ab, ab)), 0.0, 1.0);
-          const V3 on{ea[0] + ab[0] * t, ea[1] + ab[1] * t, ea[2] + ab[2] * t};
-          if (vdot(vsub(hit->point, on), vsub(hit->point, on)) > 1e-10) continue;
-          V3 m = vunit(vcross(ab, nrm));
-          if (vdot(m, vsub(ec, ea)) > 0) m = {-m[0], -m[1], -m[2]};
-          g = std::max(g, vdot(vsub(p, on), m));
+        double g = whole.at(p, pos, T, reach);
+        if (seen) {
+          // a thin part grows behind its seen side, never into a tyre's room
+          double g2 = seen->at(p, pos, T, reach);
+          for (const TyreRoom& t : tyreRooms)
+            if (std::hypot(p[0] - t.x, p[2] - t.zc) < t.r && std::fabs(std::fabs(p[1]) - t.y) < t.hw) g2 = std::max(g2, vox);
+          g = std::min(g, g2);
         }
         g = std::max(g, lo[2] - p[2]);  // never below the floor line
         it.setValue(float(g));
@@ -630,7 +688,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
     const std::vector<float> before = m.pos;
     std::vector<uint8_t> moved(m.vertexCount(), 0);
     tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
-      const auto hit = tree.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, vox);
+      const auto hit = whole.tree.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, vox);
       if (!hit || hit->distance > vox) return;
       for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(hit->point[k]);
       moved[v] = 1;
@@ -673,7 +731,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       tbb::parallel_for(size_t(0), want.size(), [&](size_t e) {
         const uint32_t a = uint32_t(want[e] >> 32), b = uint32_t(want[e] & 0xffffffffu);
         const V3 p{(double(m.pos[a * 3]) + m.pos[b * 3]) / 2, (double(m.pos[a * 3 + 1]) + m.pos[b * 3 + 1]) / 2, (double(m.pos[a * 3 + 2]) + m.pos[b * 3 + 2]) / 2};
-        const auto hit = tree.closestPointToPoint(p, vox);
+        const auto hit = whole.tree.closestPointToPoint(p, vox);
         if (!hit || hit->distance <= fine) return;
         split[e] = 1;
         at[e] = {float(hit->point[0]), float(hit->point[1]), float(hit->point[2])};
@@ -855,7 +913,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   lap("done");
   size_t notSkin = 0;
   for (int8_t x : out) notSkin += x == 0;
-  o.info = {{"method", "field"}, {"wall", T}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"times", times}};
+  o.info = {{"method", "field"}, {"wall", T}, {"thinParts", thicken ? "thicken" : "model"}, {"thickenedFrom", hiddenFaces}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"times", times}};
   return o;
 }
 

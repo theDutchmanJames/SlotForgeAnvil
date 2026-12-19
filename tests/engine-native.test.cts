@@ -699,6 +699,27 @@ test('The Wrap Hollow: a solid box becomes 1 mm walls, open underneath, its outs
   assert.deepEqual([...lo, ...hi].map((x) => Math.round(x * 100) / 100 + 0), [-30, -15, 0, 30, 15, 20], 'the outside stays where it was');
 });
 
+test('The Wrap Hollow, thin parts: a 0.4 mm ledge stays as modelled, or grows to the wall underneath, its top where it was', { skip: !built && 'engine not built' }, async () => {
+  const body0 = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
+  const ledge = await client.solid(box([-20, 14, 8], [20, 20, 8.4]).positions, box([-20, 14, 8], [20, 20, 8.4]).triangles);
+  const solid = await client.mesh(await client.union([body0, ledge]));
+  const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };
+  // the ledge's top and underside, measured where it sticks out (y 16..20)
+  const ledgeSpan = (r: { positions: Float32Array }) => {
+    let lo = Infinity, hi = -Infinity;
+    const P = r.positions;
+    for (let k = 0; k < P.length; k += 3) if (P[k + 1] > 16 && Math.abs(P[k]) < 18) (lo = Math.min(lo, P[k + 2])), (hi = Math.max(hi, P[k + 2]));
+    return [Math.round(lo * 100) / 100, Math.round(hi * 100) / 100];
+  };
+  const as = await client.step('hollow', { method: 'field', wall: 1 }, [], body);
+  const thick = await client.step('hollow', { method: 'field', wall: 1, thinParts: 'thicken' }, [], body);
+  assert.equal((thick.info as { thinParts: string }).thinParts, 'thicken');
+  const [aLo, aHi] = ledgeSpan(as), [tLo, tHi] = ledgeSpan(thick);
+  assert.ok(Math.abs(aHi - 8.4) < 0.05 && Math.abs(tHi - 8.4) < 0.05, `the top stays: ${aHi}, ${tHi}`);
+  assert.ok(Math.abs(aLo - 8) < 0.05, `as modelled, the ledge stays 0.4 mm: underside at ${aLo}`);
+  assert.ok(Math.abs(tLo - 7.4) < 0.1, `thickened, the ledge is the wall, 1 mm: underside at ${tLo}`);
+});
+
 test('LED lights cut exactly: a pocket and socket inside a hollow box, every kind one closed piece', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);

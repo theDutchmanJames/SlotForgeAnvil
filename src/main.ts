@@ -452,7 +452,7 @@ type FixOpts = Record<string, unknown>;
 type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'classic';
 /** The Shell Hollow's panel: the wall. */
 type ShellUi = { for: string | null; wall: number };
-type WrapUi = { for: string | null; wall: number; detail: 'normal' | 'fine' };
+type WrapUi = { for: string | null; wall: number; detail: 'normal' | 'fine'; thin: 'model' | 'thicken' };
 /** What the Wrap Hollow (all in the engine) reports. */
 interface WrapInfo {
   method: 'field';
@@ -2751,13 +2751,13 @@ function panelHollow(editing?: Step) {
 
 function wrapEditing() {
   const s = project!.steps.find((x) => x.id === ui.editStep && x.type === 'hollow');
-  return s && methodOf(s) === 'field' ? (s as unknown as Step<{ method: 'field'; wall: number; detail?: number }>) : undefined;
+  return s && methodOf(s) === 'field' ? (s as unknown as Step<{ method: 'field'; wall: number; detail?: number; thinParts?: 'model' | 'thicken' }>) : undefined;
 }
 function wrapOptions(): WrapUi {
   const editing = wrapEditing();
   const d = PRINT_WALLS[printOf().process];
-  if (editing && ui.wrap?.for !== editing.id) ui.wrap = { for: editing.id, wall: editing.params.wall, detail: editing.params.detail ? 'fine' : 'normal' };
-  else if (!editing && (!ui.wrap || ui.wrap.for)) ui.wrap = { for: null, wall: snapWall(d.wall), detail: 'normal' };
+  if (editing && ui.wrap?.for !== editing.id) ui.wrap = { for: editing.id, wall: editing.params.wall, detail: editing.params.detail ? 'fine' : 'normal', thin: editing.params.thinParts === 'thicken' ? 'thicken' : 'model' };
+  else if (!editing && (!ui.wrap || ui.wrap.for)) ui.wrap = { for: null, wall: snapWall(d.wall), detail: 'normal', thin: 'model' };
   return ui.wrap!;
 }
 function panelWrap(editing?: Step) {
@@ -2794,7 +2794,9 @@ function panelWrap(editing?: Step) {
     ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('wrap-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
       <div class="f">Detail<span class="seg"><button data-act="wrap-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid an eighth of the wall">Normal</button><button data-act="wrap-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid half as big: slower, for thin walls and fine panel lines">Fine</button></span></div>
-      <div class="hint">The wall goes inwards from the outer skin, as thick as set; everything further in is taken away. Each opening (windows, the wheel arches, the underside) stays as the body has it, its edge cut square.</div>`, { open: true })}
+      <div class="hint">The wall goes inwards from the outer skin, as thick as set; everything further in is taken away. Each opening (windows, the wheel arches, the underside) stays as the body has it, its edge cut square.</div>
+      <div class="f">Thin parts<span class="seg"><button data-act="wrap-thin" data-v="model" class="${o.thin === 'model' ? 'on' : ''}" title="Parts thinner than the wall keep the thickness the model gives them">As modelled</button><button data-act="wrap-thin" data-v="thicken" class="${o.thin === 'thicken' ? 'on' : ''}" title="Parts thinner than the wall grow to the wall, on their hidden side">Thicken</button></span></div>
+      <div class="hint">${o.thin === 'thicken' ? 'A part thinner than the wall (a sill, a wing\'s edge, a spoiler) grows to the wall on the side nobody sees: underneath, or inside a wheel well. The side you see stays where it is.' : 'A part thinner than the wall keeps the thickness the model gives it. Thicken grows it to the wall on its hidden side.'}</div>`, { open: true })}
     ${S('arches', 'Wheel wells', ch ? (stale ? 'chassis changed' : 'emptied for the chassis') : 'no chassis', wellText, { open: !ch || stale })}
     ${check}
     <div class="row"><button class="btn primary sm" data-act="wrap-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -8092,10 +8094,14 @@ const actions: Record<string, Action> = {
     wrapOptions().detail = v as WrapUi['detail'];
     renderPanel();
   },
+  'wrap-thin'(v: string) {
+    wrapOptions().thin = v === 'thicken' ? 'thicken' : 'model';
+    renderPanel();
+  },
   'wrap-apply'() {
     const o = wrapOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
-    addOrUpdateStep('hollow', { method: 'field', wall: o.wall, chassis: shellChassis(), ...(o.detail === 'fine' ? { detail: o.wall / 16 } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    addOrUpdateStep('hollow', { method: 'field', wall: o.wall, chassis: shellChassis(), ...(o.detail === 'fine' ? { detail: o.wall / 16 } : {}), ...(o.thin === 'thicken' ? { thinParts: 'thicken' } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
     if (!ui.look.thickness) actions.look('thickness');
   },
