@@ -114,6 +114,11 @@ export async function replayNative(
             info = { ...info, ...ri, pieces: ((info.pieces as number) ?? 0) + (ri.pieces ?? 0), warnings: [...((info.warnings as string[]) ?? []), ...(ri.warnings ?? [])] };
           }
           out = handed ? runStep(c) : { ...m, info: c.type === 'addpart' ? { joined: true, ...info } : info };
+        } else if (c.type === 'bodyshape' && (c.params as { handles?: unknown[] }).handles?.length) {
+          // The % shaping by the step's own code, then the outline's bend in the engine.
+          const first = runStep(c);
+          out = await engine.step(c.type, c.params, c.ctx.tape, first);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = first;
         } else if (c.type === 'slice') {
           // The plane as a normal and an offset (n·p = c); the engine splits exactly.
           const p = c.params as SliceParams & { joint?: string };

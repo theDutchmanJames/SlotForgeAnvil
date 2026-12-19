@@ -22,6 +22,8 @@ export default [
 <li><b>Preview</b> shows the shaped body without keeping it. <b>Cancel preview</b> goes back, <b>Apply shaping</b> keeps it.</li>
 </ul>
 <p>Each change is between −75% and +100%. The shaping becomes a step in the Steps list, so you can change it later or switch it off.</p>
+<h4>Shape by the outline</h4>
+<p>Look from the side, the top or the front, click <b>Drag a point</b>, click a point of the body and then where it should go; add as many as you like. <b>Bend the body</b> bends it there with a smooth warp (in the engine): each point lands exactly where you put it, and the details ride along unchanged. <b>Reach</b> is how far round each point the body bends with it. <b>Keep the arches round</b> pins points round the wheel arches, so they move whole but never go oval.</p>
 <p class="help-tip"><b>Tip:</b> windows, lights, posts and parts you placed already do not follow the new shape. Shape first, or check them afterwards.</p>
 <details class="help-more"><summary>Why are the blends a bit rough on my model?</summary><p>A coarse mesh has fewer points to bend, so its blends are coarser too. A project with body shaping needs this version of Anvil or newer to open; to share it with an older Anvil, export the STL.</p></details>`,
   },
@@ -40,9 +42,10 @@ export default [
 <li><b>Copies</b> how many to make when you repeat, from 1 to 20. Each copy sits one spacing further on.</li>
 <li><b>Move</b> moves what you picked by the offset.</li>
 <li><b>Repeat</b> adds the copies. Copies are separate features, not linked to the first.</li>
+<li><b>Onto the surface</b> (lights, text, windows) what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</li>
 </ul>
 <p>One click is one undo. With <b>Mirror</b> on, a light or text and its other side move together, mirrored across. An added part's copies each get a step of their own.</p>
-<p class="help-tip"><b>Tip:</b> lights, text and window outlines keep the direction they face and are not laid onto another panel. Check them where the body curves.</p>`,
+<p class="help-tip"><b>Tip:</b> with Onto the surface off, lights, text and window outlines keep the direction they face and are not laid onto another panel.</p>`,
   },
   {
     id: 'slice',
@@ -159,7 +162,7 @@ export default [
 <ul class="help-list">
   <li><b>Out</b> or <b>In</b> which way the area goes, along the facing of the surface.</li>
   <li><b>Distance</b> how far the area moves.</li>
-  <li><b>Soft edge</b> how wide the blend into the panel round it is. Long edges there are split first, so even a coarse model bends smoothly. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate.</li>
+  <li><b>Soft edge</b> how wide the blend into the panel round it is. Long edges there are split first, so even a coarse model bends smoothly. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate. With the engine, on a closed body, that step is exact: its sides square to the surface, its top an even distance from the panel.</li>
   <li><b>Raise the area</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
 </ul>
 <p>The step goes before Hollow, so the wall is built evenly behind the new shape. On a body that is already hollowed, the body is shown without Hollow while this panel is open, so you pick and raise its outside; Hollow is built again when you leave. Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
@@ -178,11 +181,12 @@ export default [
   <li><b>Window line (blue)</b> set it just under the side windows. Nothing below it moves.</li>
   <li><b>Roof edge (red)</b> set it just over the windows. Everything above it moves down whole.</li>
 </ul>
-<p>Look at the body from the side while you set them: the two levels show as lines across the car.</p>
+<p>Look at the body from the side while you set them: the two levels show as lines across the car. <b>Find the lines</b> sets them just under and over the side windows (from the openings, or the windows traced in Windows).</p>
 <h4>Lower the roof</h4>
 <ul class="help-list">
   <li><b>At the front</b> and <b>At the rear</b> how far the roof comes down at the nose and at the tail; in between it goes from one to the other. Lower the front more than the rear for a roof that slants down to the windscreen. <b>Rear the same as front</b> makes it even.</li>
   <li>The roof can come down by at most the height of the windows less 0.5 mm.</li>
+  <li><b>Keep the windscreen's rake</b> as the roof comes down it also comes forward along the windscreen's slope, so the windscreen keeps its angle, as in a real chop (the rear window gets a little steeper). Off, the pillars only get shorter and the windscreen stands steeper.</li>
 </ul>
 <h4>Rake</h4>
 <ul class="help-list">

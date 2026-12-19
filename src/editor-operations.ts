@@ -75,6 +75,45 @@ function twinsOf(items: FeatureItem[], type: string): number[] {
 // delta (mm, the spacing between copies), mirror (keep left and right mirrored:
 // a light or text and its other side move as a pair, the other side the other
 // way across).
+// Feature layout, onto the surface (Anvil 2.0): lights and text of a step put
+// back onto the body where they now are, facing it, and window outlines' points
+// onto it along their facing (a row of louvres follows a curved bonnet).
+// cast(origin, dir): the first hit on the body, its distance and facing.
+export function seatOnSurface(steps: Step[], id: string, cast: (o: number[], d: number[]) => { t: number; n: number[] } | null): { steps: Step[]; seated: number } {
+  let seated = 0;
+  const onto = (p: number[], n: number[]) => {
+    const l = Math.hypot(n[0]!, n[1]!, n[2]!) || 1, u = n.map((x) => x / l);
+    const o = p.map((x, k) => x + u[k]! * 3);
+    const h = cast(o, u.map((x) => -x));
+    if (!h || !(h.t < 6)) return null;
+    // The facing kept on the same side as before.
+    const face = h.n[0]! * u[0]! + h.n[1]! * u[1]! + h.n[2]! * u[2]! < 0 ? h.n.map((x) => -x) : h.n;
+    return { at: o.map((x, k) => Math.round((x - u[k]! * h.t) * 1e4) / 1e4), normal: face.map((x) => Math.round(x * 1e4) / 1e4) };
+  };
+  const out = steps.map((s) => {
+    if (s.id !== id || !['lights', 'text', 'windows'].includes(s.type)) return s;
+    const key = LAYOUT_KEYS[s.type]!;
+    const items = ((s.params[key] ?? []) as FeatureItem[]).map((item) => {
+      const q = structuredClone(item);
+      const n = q.normal as number[] | undefined;
+      if (!n) return q;
+      if (s.type === 'windows' && q.points) {
+        q.points = q.points.map((p) => {
+          const r = onto(p, n);
+          return r ? r.at : p;
+        });
+        seated++;
+      } else if (q.at) {
+        const r = onto(q.at, n);
+        if (r) (q.at = r.at), (q.normal = r.normal), seated++;
+      }
+      return q;
+    });
+    return { ...s, params: { ...s.params, [key]: items } };
+  });
+  return { steps: out, seated };
+}
+
 export function arrangeFeatures(steps: Step[], id: string, { item = 'all', mode = 'copy', count = 1, delta = [0, 0, 0], mirror = false }: LayoutOptions = {}): Step[] {
   const source = steps.find((s) => s.id === id);
   if (!source || !supportsLayout(source)) throw Error('Choose a placement step.');

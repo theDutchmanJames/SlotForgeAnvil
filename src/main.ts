@@ -9,7 +9,7 @@ import './update-ui.ts';
 import './editor-tools.css';
 import { createEditorTools } from './editor-panel.ts';
 import { createHelp, topicOfTool } from './help.ts';
-import { matchesStep, stepName } from './editor-operations.ts';
+import { matchesStep, shapeSteps, stepName } from './editor-operations.ts';
 import { applyThemeState, loadTheme, read as readTheme, saveTheme, STORAGE_KEY as THEME_STORAGE_KEY } from './app-theme.ts';
 import EngineWorker from './geometry/engine.worker.ts?worker&inline';
 import FrameWorker from './geometry/frame.worker.ts?worker&inline';
@@ -23,7 +23,7 @@ import { Viewport } from './viewport.ts';
 import { encodeSTL } from './geometry/stl-mesh.ts';
 import { AXES, bounds, encodeRuns, runCount, sliceTabs } from './geometry/engine.ts';
 import { partPieces } from './geometry/finish.ts';
-import { rayCaster } from './geometry/rays.ts';
+import { rayCaster, rayCasterFacing } from './geometry/rays.ts';
 import { PIN_DEFAULTS, cutoffPreview, splitTabPreview } from './geometry/cutoff.ts';
 import { GLUE_DEFAULTS, spreadTabs } from './geometry/gluetabs.ts';
 import { TEXT_FONTS, traceText } from './textoutline.ts';
@@ -548,7 +548,7 @@ interface Ui {
   panelAngle: number;
   raise?: { out: boolean; by: number; soft: number };
   /** Chop top: the settings being tried, for a new step (editingId null) or the one being changed. */
-  chop?: ChopParams & { editingId: string | null };
+  chop?: ChopParams & { editingId: string | null; keepRake?: boolean };
   linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
   tube?: TubeParams & { editingId: string | null; drawing: boolean };
@@ -719,9 +719,19 @@ $('#app').innerHTML = `
 
 const viewport = new Viewport($('#view'));
 // Body shaping, Feature layout, step names and notes, and the build sheet.
+// Feature layout's onto the surface: the built body's facing ray caster, made once per build.
+let surfaceCastFor: { token: number; cast: ((o: number[], d: number[]) => { t: number; n: number[] } | null) | null } = { token: -1, cast: null };
 const editor = createEditorTools({
   project: () => project,
   result: () => result,
+  surfaceCast: () => {
+    if (!result) return null;
+    if (surfaceCastFor.token !== buildToken) {
+      const c = rayCasterFacing(result.positions, result.indices);
+      surfaceCastFor = { token: buildToken, cast: (o, d) => c(o, d) };
+    }
+    return surfaceCastFor.cast;
+  },
   editing: () => project?.steps.find((s) => s.id === ui.editStep),
   busy: () => ui.busy,
   commit,
@@ -1585,7 +1595,7 @@ function renderPanel() {
   help.follow(topicOfTool(panel));
   panelMenu = MENUS.find((m) => m.tools.some(([id]) => id === panel))?.name ?? '';
   el.innerHTML = ({
-    bodyshape: editor.shapePanel,
+    bodyshape: (editing?: Step) => editor.shapePanel(editing) + warpSection(),
     featurelayout: editor.layoutPanel,
     home: panelHome,
     orient: panelOrient,
@@ -1959,6 +1969,65 @@ function cutoffPreviewNow() {
 
 // A new plane where the model was clicked, standing just off the surface and
 // facing out of it.
+// Body shaping by the outline (Anvil 2.0): points of the body dragged to new
+// places in a straight-on view; the engine bends the body there with a smooth
+// warp, the arches pinned (Keep the arches round), the details riding along.
+type WarpUi = { view: 'side' | 'top' | 'front'; handles: { from: Vec3; to: Vec3 }[]; reach: number; keep: boolean; from: Vec3 | null };
+let warpUi: WarpUi | null = null;
+function warpOptions(): WarpUi {
+  warpUi ??= { view: 'side', handles: [], reach: round((result?.stats.bounds.size[0] ?? 100) * 0.15, 1), keep: true, from: null };
+  return warpUi;
+}
+// Points round each wheel arch, both sides, that the bend must not move.
+function archPins(): Vec3[] {
+  const a = lookup('arches');
+  if (!a || !result) return [];
+  const zb = result.stats.bounds.min[2]!;
+  const pins: Vec3[] = [];
+  for (const arch of a.arches)
+    for (let i = 0; i <= 6; i++) {
+      const t = (i / 6) * Math.PI;
+      for (const side of [-1, 1]) pins.push([round(arch.x - (arch.width / 2) * Math.cos(t), 3), round(side * arch.halfWidth, 3), round(zb + (arch.top - zb) * Math.sin(t), 3)]);
+    }
+  return pins;
+}
+function warpSection() {
+  if (!result) return '';
+  const o = warpOptions(),
+    u = project!.units;
+  const views: [WarpUi['view'], string][] = [['side', 'Side'], ['top', 'Top'], ['front', 'Front']];
+  const picking = ui.pointer === 'warpfrom' || ui.pointer === 'warpto';
+  const list = o.handles.length
+    ? `<div class="plist">${o.handles.map((h, i) => `<div class="prow"><span><b>Point ${i + 1}</b><small>moved ${fmtLen(Math.hypot(h.to[0] - h.from[0], h.to[1] - h.from[1], h.to[2] - h.from[2]), u, 2)}</small></span><button class="btn sm icon ghost" data-act="warp-remove" data-v="${i}" title="Take this point out">${icon('trash')}</button></div>`).join('')}</div>`
+    : '';
+  return S('outline', 'Shape by the outline', o.handles.length ? `${o.handles.length} point${o.handles.length === 1 ? '' : 's'}` : '', `<div class="hint">Drag points of the body to where you want them, seen from the side, the top or the front: the body bends there smoothly, its details riding along unchanged.</div>
+    <div class="f">Look from<span class="seg">${views.map(([v, n]) => `<button data-act="warp-view" data-v="${v}" class="${o.view === v ? 'on' : ''}">${n}</button>`).join('')}</span></div>
+    ${picking ? `<div class="note">${ui.pointer === 'warpfrom' ? 'Click the point of the body to move.' : 'Now click where it goes.'}</div><button class="btn sm ghost" data-act="pointer" data-v="look">Cancel</button>` : `<div class="row"><button class="btn sm" data-act="warp-pick">${icon('move')}Drag a point</button></div>`}
+    ${list}
+    <div class="g2"><span class="fx">Reach${numField('warp-reach', round(toUnits(o.reach, u), 1), u)}</span></div>
+    <label class="chk"><input type="checkbox" data-field="warp-keep" ${o.keep ? 'checked' : ''}>Keep the arches round</label>
+    <div class="hint">Reach: how far round each point the body bends with it. Keep the arches round pins points round the wheel arches, so they move whole but never go oval. With the engine.</div>
+    <div class="row"><button class="btn primary sm" data-act="warp-apply"${o.handles.length ? '' : ' disabled'}>Bend the body</button></div>`, { open: !!o.handles.length });
+}
+function warpClick(e: PointerEvent, hit: PickHit | null) {
+  const o = warpOptions();
+  if (ui.pointer === 'warpfrom') {
+    if (!hit) return;
+    o.from = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
+    setPointer('warpto');
+    return renderPanel();
+  }
+  const q = viewport.onAxisPlane(e, o.view);
+  if (!q || !o.from) return;
+  // On the plane of the view through the picked point: its depth into the view stays.
+  const [, , depth] = VIEW_AXES[o.view];
+  const to = q.map((x, k) => (k === depth ? o.from![k]! : round(x, 3))) as Vec3;
+  o.handles.push({ from: o.from, to });
+  o.from = null;
+  setPointer('warpfrom');
+  renderPanel();
+}
+
 // Cut off, Find the part (Anvil 2.0): the engine looks for the narrowest neck
 // joining the clicked part to the body, and the cutting plane goes there.
 async function findNeckAt(hit: PickHit) {
@@ -5989,6 +6058,52 @@ function chopPivot() {
     a = lookup('arches');
   return a?.arches.length === 2 ? round(a.arches[1]!.x, 3) : round(b.min[0]! + b.size[0]! * 0.78, 3);
 }
+// Chop top, Find the lines (Anvil 2.0): the side windows' openings (from the
+// openings list, else the windows drawn in Windows): the window line just
+// under their lowest point, the roof edge just over their highest.
+function chopFindLines(): { belt: number; top: number } | null {
+  const b = result!.stats.bounds,
+    half = b.size[1]! / 2,
+    zmid = (b.min[2]! + b.max[2]!) / 2;
+  const loops: ArrayLike<number>[] = [];
+  for (const o of lookup('openings') ?? []) loops.push(o.points);
+  const win = project!.steps.find((s) => s.type === 'windows' && s.enabled)?.params as { windows?: { points: number[][] }[] } | undefined;
+  for (const w of win?.windows ?? []) loops.push(w.points.flat());
+  let lo = Infinity, hi = -Infinity;
+  for (const pts of loops) {
+    let side = 0, n = 0, zl = Infinity, zh = -Infinity, xl = Infinity, xh = -Infinity;
+    for (let i = 0; i + 2 < pts.length; i += 3) {
+      n++;
+      if (Math.abs(pts[i + 1]!) > half * 0.5) side++;
+      zl = Math.min(zl, pts[i + 2]!), zh = Math.max(zh, pts[i + 2]!), xl = Math.min(xl, pts[i]!), xh = Math.max(xh, pts[i]!);
+    }
+    // A side window: on the side, above the middle, longer than high, not tiny.
+    if (!n || side < n * 0.7 || zl < zmid - b.size[2]! * 0.1 || xh - xl < b.size[0]! * 0.08) continue;
+    lo = Math.min(lo, zl), hi = Math.max(hi, zh);
+  }
+  if (!Number.isFinite(lo) || hi - lo < 1) return null;
+  return { belt: round(lo - 0.3, 2), top: round(hi + 0.3, 2) };
+}
+// Keep the windscreen's rake: how far the windscreen's front edge goes along
+// per mm up (seen from the side, near the middle), between the two lines.
+function windscreenLean(belt: number, top: number): number {
+  const P = result!.positions;
+  const levels = 8, xs: number[] = [];
+  for (let k = 0; k <= levels; k++) {
+    const z = belt + ((top - belt) * k) / levels;
+    let x = Infinity;
+    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i + 1]!) < 4 && Math.abs(P[i + 2]! - z) < (top - belt) / levels / 2) x = Math.min(x, P[i]!);
+    xs.push(x);
+  }
+  const ok = xs.map((x, k) => [x, belt + ((top - belt) * k) / levels] as const).filter(([x]) => Number.isFinite(x));
+  if (ok.length < 3) return 0;
+  // Least squares of x on z.
+  const n = ok.length, mz = ok.reduce((s, [, z]) => s + z, 0) / n, mx = ok.reduce((s, [x]) => s + x, 0) / n;
+  let sxz = 0, szz = 0;
+  for (const [x, z] of ok) (sxz += (x - mx) * (z - mz)), (szz += (z - mz) ** 2);
+  return szz > 0 ? Math.max(-5, Math.min(5, sxz / szz)) : 0;
+}
+
 function chopOptions(editing?: Step<ChopParams>) {
   const b = result!.stats.bounds;
   if (editing && ui.chop?.editingId !== editing.id) ui.chop = { ...editing.params, editingId: editing.id };
@@ -6016,7 +6131,9 @@ function chopPreview() {
   viewport.bandGuide([o.belt, o.top]);
   try {
     checkChop(o);
-    const move = chopMover(o, b.min[0]!, b.max[0]!), tape = tapeField(chopTape());
+    // (The preview leans the roof forward as the step will.)
+    const lean = o.keepRake !== false && (o.front || o.rear) ? windscreenLean(o.belt, o.top) : 0;
+    const move = chopMover({ ...o, ...(lean ? { lean } : {}) }, b.min[0]!, b.max[0]!), tape = tapeField(chopTape());
     // Taped corners stay where they are, as in the step.
     viewport.previewWarp(o.front || o.rear || o.rake ? (tape ? (out, i) => tape([out[i]!, out[i + 1]!, out[i + 2]!]) > 0 && move(out, i) : move) : null);
   } catch {
@@ -6036,10 +6153,12 @@ function panelChop(editing?: Step<ChopParams>) {
   const arches = lookup('arches')?.arches.length === 2;
   return `${head(editing ? 'Change chop top' : 'Chop top', 'Bring the roof down by cutting the pillars shorter, as with a real chopped roof, and rake the body nose down.')}
     ${chopTape().length ? '<div class="note">Parts under masking tape stay where they are.</div>' : ''}
-    ${S('band', 'The windows', `${fmtLen(o.belt - lo, u, 1)} to ${fmtLen(o.top - lo, u, 1)} up`, `${slider('chop-belt', 'Window line (blue)', lo, hi, 0.05, o.belt)}${slider('chop-top', 'Roof edge (red)', lo, hi, 0.05, o.top)}
+    ${S('band', 'The windows', `${fmtLen(o.belt - lo, u, 1)} to ${fmtLen(o.top - lo, u, 1)} up`, `<div class="row"><button class="btn sm" data-act="chop-find">${icon('target')}Find the lines</button></div>${slider('chop-belt', 'Window line (blue)', lo, hi, 0.05, o.belt)}${slider('chop-top', 'Roof edge (red)', lo, hi, 0.05, o.top)}
     <div class="hint">Look from the side and set the blue level just under the side windows and the red one just over them. Below blue nothing moves; above red the roof moves down whole; the pillars in between get shorter.</div>`, { open: true })}
     ${S('lower', 'Lower the roof', `${fmtLen(o.front, u, 1)} front · ${fmtLen(o.rear, u, 1)} rear`, `${slider('chop-front', 'At the front', 0, round(room, 2), 0.05, Math.min(o.front, room))}${slider('chop-rear', 'At the rear', 0, round(room, 2), 0.05, Math.min(o.rear, room))}
     <div class="row"><button class="btn sm ghost" data-act="chop-same">Rear the same as front</button></div>
+    <label class="chk"><input type="checkbox" data-field="chop-keeprake" ${o.keepRake !== false ? 'checked' : ''}>Keep the windscreen's rake</label>
+    <div class="hint">On: as the roof comes down it also comes forward along the windscreen's slope, so the windscreen keeps its angle, as in a real chop (the rear window gets a little steeper). Off: the pillars only get shorter, and the windscreen stands steeper.</div>
     <div class="hint">Lower the front more than the rear to slant the roof down to the windscreen, or the other way. At most ${fmtLen(room, u, 1)}: the windows must keep some height.</div>`, { open: true })}
     ${S('rake', 'Rake', o.rake ? `nose ${o.rake > 0 ? 'down' : 'up'} ${fmtLen(Math.abs(o.rake), u, 1)}` : 'none', `${slider('chop-rake', 'Nose down (minus: up)', -10, 10, 0.05, o.rake)}
     <div class="hint">The whole body turns about the rear axle${arches ? '' : ' (no wheel arches found, so a point three quarters of the way back)'}, so the nose comes down by this much. The chassis stays where it is: check the front wheels with Clearance afterwards.</div>`)}
@@ -6049,7 +6168,8 @@ function panelChop(editing?: Step<ChopParams>) {
 
 function chopApply() {
   const o = ui.chop!;
-  const params: ChopParams = { belt: round(o.belt, 3), top: round(o.top, 3), front: round(o.front, 3), rear: round(o.rear, 3), rake: round(o.rake, 3), pivot: round(o.pivot, 3) };
+  const lean = o.keepRake !== false && (o.front || o.rear) ? round(windscreenLean(o.belt, o.top), 4) : 0;
+  const params: ChopParams = { belt: round(o.belt, 3), top: round(o.top, 3), front: round(o.front, 3), rear: round(o.rear, 3), rake: round(o.rake, 3), pivot: round(o.pivot, 3), ...(lean ? { lean } : {}) };
   try {
     checkChop(params);
   } catch (e) {
@@ -7646,6 +7766,7 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
   else if (ui.pointer === 'cutneck' && hit) void findNeckAt(hit);
+  else if (ui.pointer === 'warpfrom' || ui.pointer === 'warpto') warpClick(e, hit);
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
   else if (ui.pointer === 'cutline') lineCutClick(e);
   else if (ui.pointer === 'shapeplace' && hit) placeShape(hit);
@@ -8210,6 +8331,33 @@ const actions: Record<string, Action> = {
   'slice-keep'(v: string) {
     ui.slice.keep = v;
     renderPanel();
+  },
+  'warp-view'(v: string) {
+    warpOptions().view = v === 'top' || v === 'front' ? v : 'side';
+    viewport.view(warpOptions().view);
+    ui.lastView = warpOptions().view;
+    renderAll();
+  },
+  'warp-pick'() {
+    viewport.view(warpOptions().view);
+    ui.lastView = warpOptions().view;
+    setPointer('warpfrom');
+    renderAll();
+  },
+  'warp-remove'(v: string) {
+    warpOptions().handles.splice(Number(v), 1);
+    renderPanel();
+  },
+  'warp-apply'() {
+    const o = warpOptions();
+    if (!o.handles.length || !result) return;
+    const b = result.stats.bounds;
+    // A shaping step with no % change: the bend alone.
+    const params = { from: round(b.min[0]!, 3), to: round(b.max[0]!, 3), blend: 0.05, base: round(b.min[2]!, 3), front: 0, rear: 0, height: 0, handles: structuredClone(o.handles), reach: o.reach, ...(o.keep ? { pins: archPins() } : {}) };
+    commit(() => (project!.steps = shapeSteps(project!.steps, params as never)));
+    o.handles = [];
+    setPointer('look');
+    toast('The body is bent. The shaping step is in the Steps list.');
   },
   'cut-find'() {
     setPointer('cutneck');
@@ -9502,6 +9650,13 @@ const actions: Record<string, Action> = {
   'chop-apply'() {
     chopApply();
   },
+  'chop-find'() {
+    const f = chopFindLines();
+    if (!f) return toast('No side windows found to set the lines by: set them by eye, or trace the windows first (Windows › Find windows).', 'bad');
+    Object.assign(ui.chop!, f);
+    renderPanel();
+    toast('The window line and roof edge are set just under and over the side windows.');
+  },
   'chop-same'() {
     ui.chop!.rear = ui.chop!.front;
     renderPanel();
@@ -10133,6 +10288,16 @@ document.addEventListener('change', (e) => {
   } else if (f === 'shape-pair' && ui.shape) {
     ui.shape.pair = (e.target as HTMLInputElement).checked;
     renderPanel();
+    return;
+  } else if (f === 'warp-keep') {
+    warpOptions().keep = (e.target as HTMLInputElement).checked;
+    return;
+  } else if (f === 'warp-reach') {
+    const v2 = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
+    if (v2 > 0) warpOptions().reach = round(v2, 2);
+    return;
+  } else if (f === 'chop-keeprake' && ui.chop) {
+    ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     return;
   } else if (f === 'lc-follow') {
     lcFollow = (e.target as HTMLInputElement).checked;

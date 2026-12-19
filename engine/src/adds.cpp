@@ -14,6 +14,7 @@
 // page then does it the Anvil 1 way.
 #include <algorithm>
 #include <array>
+#include <map>
 #include <cmath>
 #include <vector>
 
@@ -29,6 +30,7 @@
 #undef far
 #include <mutex>
 
+#include "bvh.h"
 #include "rays.h"
 #include "steps.h"
 
@@ -301,6 +303,85 @@ StepOut applyAttach(const Mesh& mesh, const nlohmann::json& params, const Tape& 
   if (out.IsEmpty()) throw StepError("This would take away all of the body.");
   const int crumbs = dropCrumbs(out, body);
   return {meshOf(out), {{"how", "solid"}, {"pieces", (int)list.size()}, {"filled", filled}, {"rounded", rounded}, {"volume", out.Volume() - v0}, {"crumbs", crumbs}, {"pieceVolume", pieces.Volume()}, {"warnings", warnings}}};
+}
+
+}  // namespace anvil
+
+// ------------------------------------------------------------ Raise or sink, a real step (Anvil 2.0)
+//
+// With no soft edge, the area raised (or sunk) as an exact solid: every point
+// whose nearest point on the body lies in the area, from the surface out to
+// `by` (or in to it), so the step's sides stand square to the surface and the
+// top follows the panel's curve, an even distance from it. Joined to the body,
+// or cut from it.
+namespace anvil {
+
+StepOut applyRaiseExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto back = [&](const char* why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
+  if (!tape.empty()) return back("masking tape");
+  if (params.value("soft", 0.0) > 0) return back("a soft edge");
+  if (!params.contains("area") || !params["area"].is_array()) return back("no area");
+  Manifold body = solidOf(mesh.pos, mesh.idx);
+  if (body.IsEmpty()) return back("the body is not one closed solid");
+  const double by = params.value("by", 0.0), a = std::fabs(by);
+  if (!(a > 0)) throw StepError("Enter how far the area goes out or in.");
+  // The area as a patch: its corners welded, each with the area's facing there.
+  std::vector<double> P;
+  std::vector<uint32_t> T;
+  {
+    std::map<std::array<long long, 3>, uint32_t> at;
+    const auto& v = params["area"];
+    for (size_t i = 0; i + 2 < v.size(); i += 3) {
+      const std::array<long long, 3> key{std::llround(v[i].get<double>() * 1e5), std::llround(v[i + 1].get<double>() * 1e5), std::llround(v[i + 2].get<double>() * 1e5)};
+      auto [it, fresh] = at.try_emplace(key, (uint32_t)(P.size() / 3));
+      if (fresh) P.insert(P.end(), {v[i].get<double>(), v[i + 1].get<double>(), v[i + 2].get<double>()});
+      T.push_back(it->second);
+    }
+  }
+  if (T.size() < 3) throw StepError("Select an area first.");
+  const size_t V = P.size() / 3, F = T.size() / 3;
+  std::vector<V3> N(V, V3{0, 0, 0});
+  for (size_t f = 0; f < F; ++f) {
+    const uint32_t i = T[f * 3], j = T[f * 3 + 1], k = T[f * 3 + 2];
+    const V3 n = cross({P[j * 3] - P[i * 3], P[j * 3 + 1] - P[i * 3 + 1], P[j * 3 + 2] - P[i * 3 + 2]}, {P[k * 3] - P[i * 3], P[k * 3 + 1] - P[i * 3 + 1], P[k * 3 + 2] - P[i * 3 + 2]});
+    for (uint32_t q : {i, j, k})
+      for (int d = 0; d < 3; ++d) N[q][d] += n[d];
+  }
+  for (V3& n : N) n = unit(n);
+  // Its border: edges used once.
+  std::map<std::pair<uint32_t, uint32_t>, int> use;
+  for (size_t f = 0; f < F; ++f)
+    for (int e = 0; e < 3; ++e) {
+      const uint32_t i = T[f * 3 + e], j = T[f * 3 + (e + 1) % 3];
+      use[{std::min(i, j), std::max(i, j)}]++;
+    }
+  // The solid: the patch pushed out along each corner's facing to `hi`, and in to `lo`, its sides along the border.
+  const double hi = by > 0 ? a : 0.2, lo = by > 0 ? -0.2 : -a;
+  MeshGL64 gl;
+  gl.numProp = 3;
+  for (size_t q = 0; q < V; ++q)
+    for (double o : {hi, lo})
+      for (int d = 0; d < 3; ++d) gl.vertProperties.push_back(P[q * 3 + d] + N[q][d] * o);
+  const auto top = [](uint32_t q) { return q * 2; };
+  const auto bot = [](uint32_t q) { return q * 2 + 1; };
+  for (size_t f = 0; f < F; ++f) {
+    const uint32_t i = T[f * 3], j = T[f * 3 + 1], k = T[f * 3 + 2];
+    gl.triVerts.insert(gl.triVerts.end(), {top(i), top(j), top(k), bot(i), bot(k), bot(j)});
+    for (int e = 0; e < 3; ++e) {
+      const uint32_t u = T[f * 3 + e], w = T[f * 3 + (e + 1) % 3];
+      if (use[{std::min(u, w), std::max(u, w)}] != 1) continue;
+      gl.triVerts.insert(gl.triVerts.end(), {top(w), top(u), bot(u), top(w), bot(u), bot(w)});
+    }
+  }
+  Manifold step(gl);
+  if (step.Status() != Manifold::Error::NoError || step.IsEmpty()) throw StepError("The area could not be raised as one piece: select a simpler area (one panel, no holes through it touching).");
+  if (step.Volume() < 0) {
+    for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
+    step = Manifold(gl);
+  }
+  Manifold out = by > 0 ? body + step : body - step;
+  const int crumbs = dropCrumbs(out, body);
+  return {meshOf(out), {{"how", "exact"}, {"moved", (int)V}, {"blended", 0}, {"volume", out.Volume() - body.Volume()}, {"crumbs", crumbs}}};
 }
 
 }  // namespace anvil

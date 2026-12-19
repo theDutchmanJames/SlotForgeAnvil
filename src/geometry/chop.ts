@@ -27,6 +27,8 @@ export interface ChopParams {
   rake: number;
   /** The rear axle, model X in mm: the body turns about it on the ground. */
   pivot: number;
+  /** Anvil 2.0, Keep the windscreen's rake: how far the windscreen goes back per mm up; each point comes forward by this much per mm it comes down, so the windscreen keeps its angle. */
+  lean?: number;
 }
 export interface ChopResult extends Mesh {
   info: { moved: number };
@@ -42,6 +44,7 @@ export function checkChop(p: any): ChopParams {
     if (p[k] < -20 || p[k] > room)
       throw Error(`The roof can come down by at most ${Math.max(0, Math.floor(room * 10) / 10)} mm here (0.5 mm less than the window band), or go up by 20 mm.`);
   if (Math.abs(p.rake) > 20) throw Error('Rake the nose by no more than 20 mm up or down.');
+  if (p.lean !== undefined && !(Number.isFinite(p.lean) && Math.abs(p.lean) <= 5)) throw Error('The windscreen lean is damaged: find the lines again.');
   return p;
 }
 
@@ -59,9 +62,13 @@ export function chopMover(p: ChopParams, noseX: number, tailX: number) {
     let z = out[i + 2];
     const t = Math.max(0, Math.min(1, (x - noseX) / len)),
       drop = p.front + (p.rear - p.front) * t;
+    const z0 = z;
     if (drop && z > p.belt) z = z >= p.top ? z - drop : p.belt + ((z - p.belt) * (band - drop)) / band;
+    // Keeping the windscreen's rake: forward as far as the pillar's slope says for the drop.
+    const x1 = p.lean ? x - (z0 - z) * p.lean : x;
+    out[i] = x1;
     if (angle) {
-      const dx = x - p.pivot;
+      const dx = x1 - p.pivot;
       out[i] = p.pivot + dx * c - z * s;
       z = dx * s + z * c;
     }

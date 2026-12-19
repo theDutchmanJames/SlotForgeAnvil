@@ -1,7 +1,7 @@
 // Panels for Body shaping, Feature layout, step names and notes, and the
 // build sheet. main.js hands in what they need through `api`; nothing here
 // changes the project except through api.commit, so undo always works.
-import { arrangeFeatures, layoutItems, shapeSteps, stepMetadata, stepName, supportsLayout } from './editor-operations.ts';
+import { arrangeFeatures, layoutItems, seatOnSurface, shapeSteps, stepMetadata, stepName, supportsLayout } from './editor-operations.ts';
 import type { FeatureItem } from './editor-operations.ts';
 import { buildSheet, escapeHTML as esc } from './build-sheet.ts';
 import { fromUnits, toUnits, snapshot } from './project.ts';
@@ -15,6 +15,8 @@ export interface EditorToolsApi {
   project(): Project | null;
   /** The last build, or null while there is none. */
   result(): BuildResult | null;
+  /** The built body's first hit along a ray, with its facing (Feature layout, onto the surface). */
+  surfaceCast?(): ((o: number[], d: number[]) => { t: number; n: number[] } | null) | null;
   /** The step being changed, if any. */
   editing(): Step | undefined;
   busy(): boolean;
@@ -40,6 +42,8 @@ export interface EditorToolsApi {
 }
 /** Feature layout's fields as typed. item: 'all' or an index. */
 interface LayoutFields {
+  /** Anvil 2.0: moved or copied lights, text and windows put back onto the body. */
+  onSurface?: boolean;
   step: string;
   item: string;
   x: number;
@@ -57,7 +61,7 @@ export function createEditorTools(api: EditorToolsApi) {
     shapeKey: string | null = null,
     generation = 0,
     previewing = false;
-  let layout: LayoutFields = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1 };
+  let layout: LayoutFields = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1, onSurface: true };
   let search = '';
 
   const field = (key: string, label: string, value: unknown, unit = '') =>
@@ -81,7 +85,7 @@ export function createEditorTools(api: EditorToolsApi) {
     search = '';
     const input = document.querySelector<HTMLInputElement>('[data-editor="search"]');
     if (input) input.value = '';
-    layout = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1 };
+    layout = { step: '', item: 'all', x: 0, y: 0, z: 0, count: 1, onSurface: true };
   }
 
   // The nose: the front of the body as it is now (X grows toward the rear).
@@ -140,6 +144,7 @@ export function createEditorTools(api: EditorToolsApi) {
       ${step.type === 'posts' ? '<span class="hint">Posts move in X and Y: their height follows the body.</span>' : ''}</div>
       <div class="hint">Each copy sits one spacing further on. One click is one undo.</div>`, { open: true })}
     ${p.mirror ? '<div class="note">Mirror is on: a light or text and its other side move together, mirrored across.</div>' : ''}
+    ${['lights', 'text', 'windows'].includes(step.type) ? `<label class="chk"><input type="checkbox" data-editor="layout-surface" ${layout.onSurface ? 'checked' : ''}>Onto the surface</label><div class="hint">On: what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</div>` : ''}
     <div class="row"><button class="btn sm" data-editor-act="layout-move">Move</button><button class="btn primary sm" data-editor-act="layout-copy">Repeat</button></div>
     ${api.about('<div class="hint">Positions are measured as they are at this step. Lights, text and window outlines keep the direction they face and are not laid onto another panel: check them on curved panels. Copies are separate features, not linked.</div>')}`;
   }
@@ -177,6 +182,8 @@ export function createEditorTools(api: EditorToolsApi) {
       layout[key.slice(7) as 'step' | 'item'] = (e.target as HTMLSelectElement).value;
       if (key === 'layout-step') layout.item = 'all';
       api.render();
+    } else if (key === 'layout-surface') {
+      layout.onSurface = (e.target as HTMLInputElement).checked;
     } else if (key.startsWith('layout-')) {
       const k = key.slice(7);
       layout[k as 'x' | 'y' | 'z' | 'count'] = k === 'count' ? v : round(fromUnits(v, api.project()!.units), 4);
@@ -216,13 +223,16 @@ export function createEditorTools(api: EditorToolsApi) {
       } else if (act === 'layout-move' || act === 'layout-copy') {
         const p = api.project()!,
           source = p.steps.find((s) => s.id === layout.step);
-        const steps = arrangeFeatures(p.steps, layout.step, {
+        let steps = arrangeFeatures(p.steps, layout.step, {
           item: layout.item,
           mode: act === 'layout-move' ? 'move' : 'copy',
           count: layout.count,
           delta: [layout.x, layout.y, source?.type === 'posts' ? 0 : layout.z],
           mirror: !!p.mirror,
         });
+        // Onto the surface: lights, text and window outlines put back onto the body where they now are.
+        const cast = layout.onSurface && source && ['lights', 'text', 'windows'].includes(source.type) ? api.surfaceCast?.() : null;
+        if (cast) steps = seatOnSurface(steps, layout.step, cast).steps;
         api.commit(() => (p.steps = steps));
       } else if (act === 'step-save') {
         const step = api.editing();

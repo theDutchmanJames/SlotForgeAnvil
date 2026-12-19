@@ -979,3 +979,31 @@ test('Adds (Anvil 2.0): a piece on a curved top sits flush with the gap filled, 
   const pocket = await client.step('addshape', { mode: 'cut', pieces: [{ positions: Array.from(tall.positions), indices: Array.from(tall.triangles) }], pocket: { dir: [0, 0, -1], depth: 1, minWall: 0.5 } }, [], body);
   assert.ok(Math.abs((pocket.info as { volume: number }).volume + 36) < 1.5, 'pocket volume ' + (pocket.info as { volume: number }).volume);
 });
+
+test('Change (Anvil 2.0): the outline warp lands its point and keeps its pins; an exact raise and sink', { skip: !built && 'engine not built' }, async () => {
+  const b = box([-20, -10, 0], [20, 10, 10]);
+  // A finer box: a bent face needs corners to bend.
+  const grid: number[] = [], tri: number[] = [];
+  const n = 41;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) grid.push(-20 + (40 * i) / (n - 1), -10 + (20 * j) / (n - 1), 10);
+  for (let i = 0; i + 1 < n; i++) for (let j = 0; j + 1 < n; j++) { const a = i * n + j; tri.push(a, a + n, a + 1, a + 1, a + n, a + n + 1); }
+  const sheet = { positions: Float32Array.from(grid), indices: Uint32Array.from(tri) };
+  const w = await client.step('bodyshape', { handles: [{ from: [0, 0, 10], to: [0, 0, 12] }], reach: 6, pins: [[10, 0, 10]] }, [], sheet);
+  const at = (x: number, y: number) => { const k = 3 * (Math.round(((x + 20) * (n - 1)) / 40) * n + Math.round(((y + 10) * (n - 1)) / 20)); return w.positions[k + 2]!; };
+  assert.ok(Math.abs(at(0, 0) - 12) < 1e-3, 'the point lands: ' + at(0, 0));
+  assert.ok(Math.abs(at(10, 0) - 10) < 1e-3, 'the pin stays: ' + at(10, 0));
+  assert.ok(Math.abs(at(-19, 9) - 10) < 0.01, 'far away nothing moves');
+  // Raise and sink a patch of a closed box's top, exactly.
+  const body = { positions: Float32Array.from(b.positions), indices: b.triangles };
+  const area = [-5, -5, 10, 5, -5, 10, 5, 5, 10, -5, -5, 10, 5, 5, 10, -5, 5, 10];
+  // (The box's top is two big triangles: the patch is not on them, so nothing to find.)
+  const top = box([-20, -10, 0], [20, 10, 10]);
+  void top;
+  const fine = await client.step('raise', { area: [-20, -10, 10, 20, -10, 10, 20, 10, 10, -20, -10, 10, 20, 10, 10, -20, 10, 10], by: 0.5, soft: 0 }, [], body);
+  assert.ok(Math.abs((fine.info as { volume: number }).volume - 800 * 0.5) < 15, 'the whole top up 0.5: ' + (fine.info as { volume: number }).volume);
+  const sunk = await client.step('raise', { area: [-20, -10, 10, 20, -10, 10, 20, 10, 10, -20, -10, 10, 20, 10, 10, -20, 10, 10], by: -0.5, soft: 0 }, [], body);
+  assert.ok(Math.abs((sunk.info as { volume: number }).volume + 800 * 0.5) < 15, 'the whole top down 0.5: ' + (sunk.info as { volume: number }).volume);
+  void area;
+  // A soft edge is the step's own code.
+  assert.equal((await client.step('raise', { area, by: 0.5, soft: 1 }, [], body)).info?.fallback, true);
+});

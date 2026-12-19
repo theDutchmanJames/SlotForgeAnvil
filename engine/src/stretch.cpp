@@ -15,9 +15,12 @@
 // A step saved by Anvil 1 (no "where" or "widen") is handed back to the page,
 // so an old project builds exactly as before.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <vector>
+
+#include <tbb/parallel_for.h>
 
 #include "steps.h"
 
@@ -250,6 +253,84 @@ StepOut applyStretchNew(const Mesh& mesh, const nlohmann::json& params, const Ta
     return widen(mesh, params);
   }
   throw StepError("Choose along or across the car.");
+}
+
+}  // namespace anvil
+
+// ------------------------------------------------------------ Body shaping by the outline (Anvil 2.0)
+//
+// Points of the body dragged to new places (from the side, the top or the
+// front): the body is bent there by a smooth warp, a sum of soft bumps (a
+// Gaussian of `reach`) solved so each dragged point lands exactly where it was
+// put, and each pinned point (round the wheel arches, with Keep the arches
+// round) stays exactly where it is. The warp is smooth at the scale of the
+// reach, so panel lines, badges and lights ride along unchanged.
+namespace anvil {
+
+StepOut applyWarp(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+  if (!params.contains("handles") || !params["handles"].is_array() || params["handles"].empty()) return {mesh, {{"fallback", true}, {"why", "no handles"}}};
+  struct C {
+    double p[3], d[3];
+  };
+  std::vector<C> cs;
+  for (const auto& h : params["handles"]) {
+    C c{};
+    for (int k = 0; k < 3; ++k) c.p[k] = h["from"][k].get<double>(), c.d[k] = h["to"][k].get<double>() - c.p[k];
+    cs.push_back(c);
+  }
+  for (const auto& a : params.value("pins", nlohmann::json::array())) {
+    C c{};
+    for (int k = 0; k < 3; ++k) c.p[k] = a[k].get<double>(), c.d[k] = 0;
+    cs.push_back(c);
+  }
+  const double s = params.value("reach", 15.0);
+  if (!(s > 0)) throw StepError("Give the bend a reach above 0.");
+  const size_t n = cs.size();
+  const auto phi = [&](const double* a, const double* b) {
+    const double r2 = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+    return std::exp(-r2 / (s * s));
+  };
+  // (Φ + εI) W = D, by elimination (a few dozen points).
+  std::vector<double> A(n * (n + 3), 0.0);
+  for (size_t i = 0; i < n; ++i) {
+    for (size_t j = 0; j < n; ++j) A[i * (n + 3) + j] = phi(cs[i].p, cs[j].p) + (i == j ? 1e-6 : 0);
+    for (int k = 0; k < 3; ++k) A[i * (n + 3) + n + k] = cs[i].d[k];
+  }
+  const size_t w = n + 3;
+  for (size_t c = 0; c < n; ++c) {
+    size_t piv = c;
+    for (size_t r = c + 1; r < n; ++r)
+      if (std::fabs(A[r * w + c]) > std::fabs(A[piv * w + c])) piv = r;
+    if (std::fabs(A[piv * w + c]) < 1e-12) throw StepError("Two points of the bend are on top of each other: move one.");
+    for (size_t k = 0; k < w; ++k) std::swap(A[c * w + k], A[piv * w + k]);
+    for (size_t r = 0; r < n; ++r) {
+      if (r == c) continue;
+      const double f = A[r * w + c] / A[c * w + c];
+      if (f != 0)
+        for (size_t k = c; k < w; ++k) A[r * w + k] -= f * A[c * w + k];
+    }
+  }
+  std::vector<std::array<double, 3>> W(n);
+  for (size_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) W[i][k] = A[i * w + n + k] / A[i * w + i];
+  Mesh out = mesh;
+  const size_t V = out.vertexCount();
+  double most = 0;
+  std::vector<double> moved(V, 0);
+  tbb::parallel_for(size_t(0), V, [&](size_t v) {
+    const double p[3] = {out.pos[v * 3], out.pos[v * 3 + 1], out.pos[v * 3 + 2]};
+    double d[3] = {0, 0, 0};
+    for (size_t i = 0; i < n; ++i) {
+      const double f = phi(p, cs[i].p);
+      if (f < 1e-9) continue;
+      for (int k = 0; k < 3; ++k) d[k] += W[i][k] * f;
+    }
+    for (int k = 0; k < 3; ++k) out.pos[v * 3 + k] = (float)(p[k] + d[k]);
+    moved[v] = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  });
+  int count = 0;
+  for (double m : moved) most = std::max(most, m), count += m > 1e-3;
+  return {std::move(out), {{"how", "warp"}, {"handles", params["handles"].size()}, {"pins", params.value("pins", nlohmann::json::array()).size()}, {"moved", count}, {"most", most}}};
 }
 
 }  // namespace anvil
