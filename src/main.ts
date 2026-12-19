@@ -229,7 +229,7 @@ interface EngineAnswers {
   thickness: Float32Array;
   arches: Arches;
   tyrefit: TyreFit | null;
-  engineQuery: { value: unknown; numbers: Float32Array | null } | null;
+  engineQuery: { value: unknown; numbers: Float32Array | null; bytes?: Uint8Array | null } | null;
   buck: BuckAnswer;
   trace: { found: TracedWindow[] };
   growOutline: Vec3[];
@@ -302,7 +302,7 @@ type PostChoice = PostType & { id: string; builtin?: boolean };
 /** The post editor's draft. */
 type PostDraft = { id: string | null; name: string; kind: PostType['kind']; outer: number; hole: number; depth: number; fillet?: number };
 /** The Measure panel: the picked points, and the wall measured. */
-type Measure = PickHit[] & { wall?: number; wallMiss?: boolean };
+type Measure = PickHit[] & { wall?: number; wallMiss?: boolean; along?: { length: number; straight: number }; thin?: number };
 /** A drag on the car with the left mouse button: where it started, the lasso's points, and what the tool collected. */
 interface Drag {
   x: number;
@@ -546,6 +546,8 @@ interface Ui {
   frontOnly: Record<string, boolean>;
   /** Connected select: stop at edges sharper than this many degrees (one panel), or 0 for the whole part. */
   panelAngle: number;
+  /** Anvil 2.0: Connected also stops at shut lines (the rolling ball's grooves). */
+  shutLines?: boolean;
   raise?: { out: boolean; by: number; soft: number };
   /** Chop top: the settings being tried, for a new step (editingId null) or the one being changed. */
   chop?: ChopParams & { editingId: string | null; keepRake?: boolean };
@@ -2220,6 +2222,8 @@ function panelSelect() {
     ${
       ui.pointer === 'connected'
         ? `<label class="chk"><input type="checkbox" data-field="panel-only" ${ui.panelAngle > 0 ? 'checked' : ''}>Stop at sharp edges: one panel</label>
+      <label class="chk"><input type="checkbox" data-field="shut-lines" ${ui.shutLines ? 'checked' : ''}>Stop at shut lines too</label>${ui.shutLines && !shutLineFaces() ? '<div class="hint">Finding the shut lines…</div>' : ''}
+      <div class="hint">Stop at shut lines: the selection also stops at the panel lines the engine finds (a ball rolled over the outside, as Panel lines does), so a bonnet ends at its shut line even where the panels meet smoothly.</div>
       <label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly.connected ? 'checked' : ''}>Only surfaces facing me</label>
       ${ui.panelAngle > 0 ? `<div class="f">Sharper than<div class="row"><input type="range" data-field="panel-angle" min="5" max="60" step="1" value="${ui.panelAngle}"><span class="mono" id="panel-angle-val">${ui.panelAngle}°</span></div></div><div class="hint">Click a bonnet, a door or a roof: the selection stops at its shut lines and creases. A lower angle stops at softer edges.</div>` : ''}`
         : `<label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly[ui.pointer] ? 'checked' : ''}>Only surfaces facing me</label>`
@@ -2241,9 +2245,19 @@ function panelSelect() {
 function panelMeasure() {
   const u = project!.units,
     m = ui.measure;
-  const mode = ui.pointer === 'wall' ? 'wall' : 'distance';
+  const mode = ui.pointer === 'wall' || ui.pointer === 'along' || ui.pointer === 'thinwall' ? ui.pointer : 'distance';
   let body;
-  if (mode === 'distance') {
+  if (mode === 'along') {
+    body = m.along
+      ? `<div><div class="big-num">${fmtLen(m.along.length, u)}</div><div class="hint">along the surface, as a tape measure on the car reads it (${fmtLen(m.along.straight, u)} in a straight line)</div></div>`
+      : `<div class="note">Click two points on the car.${m.length === 1 ? ' Now click the second point.' : ''}</div>`;
+  } else if (mode === 'thinwall') {
+    body = m.thin
+      ? `<div><div class="big-num">${fmtLen(m.thin, u)}</div><div class="hint">the thinnest wall within 3 mm of the click, marked in red</div></div>`
+      : m.wallMiss
+        ? '<div class="note warn">No wall measured within 3 mm there: the model is solid or open at that point.</div>'
+        : '<div class="note">Click anywhere on the body: Anvil finds the thinnest wall within 3 mm and marks it.</div>';
+  } else if (mode === 'distance') {
     const d = m.length === 2 ? m[0]!.point.distanceTo(m[1]!.point) : null;
     body = d == null
       ? `<div class="note">Click two points on the car.${m.length === 1 ? ' Now click the second point.' : ''}</div>`
@@ -2258,7 +2272,8 @@ function panelMeasure() {
         : '<div class="note">Click anywhere on the body to measure its wall.</div>';
   }
   return `${head('Measure', 'Measure lengths and wall thickness on the body.')}
-    <span class="seg"><button data-act="pointer" data-v="distance" class="${mode === 'distance' ? 'on' : ''}">Distance</button><button data-act="pointer" data-v="wall" class="${mode === 'wall' ? 'on' : ''}">Wall thickness</button></span>
+    <span class="seg"><button data-act="pointer" data-v="distance" class="${mode === 'distance' ? 'on' : ''}">Distance</button><button data-act="pointer" data-v="along" class="${mode === 'along' ? 'on' : ''}">Along the surface</button></span>
+    <span class="seg"><button data-act="pointer" data-v="wall" class="${mode === 'wall' ? 'on' : ''}">Wall thickness</button><button data-act="pointer" data-v="thinwall" class="${mode === 'thinwall' ? 'on' : ''}">Thinnest wall round here</button></span>
     ${body}`;
 }
 
@@ -7286,7 +7301,7 @@ function setPointer(tool: string) {
   } else if (tool === 'round') {
     ui.panel = 'round';
     ui.editStep = null;
-  } else if (tool === 'distance' || tool === 'wall') {
+  } else if (tool === 'distance' || tool === 'wall' || tool === 'along' || tool === 'thinwall') {
     ui.panel = 'measure';
     ui.editStep = null;
     clearMeasure();
@@ -7344,7 +7359,21 @@ function faceNormal(f: number): Vec3 {
 // sharper than it (one panel: a bonnet up to its shut lines and creases);
 // with facing, only triangles turned towards the view (not round the edge of
 // a thin panel onto its underside).
-function connectedFaces(start: number, sharp = 0, facing: Vec3 | null = null) {
+// Panel to its shut lines (Anvil 2.0): the faces on the shut lines the engine's rolling ball finds, for this build.
+const shutLines: { token: number; faces: Uint8Array | null; busy: boolean } = { token: -1, faces: null, busy: false };
+function shutLineFaces(): Uint8Array | null {
+  if (shutLines.token === buildToken) return shutLines.faces;
+  if (!shutLines.busy && result) {
+    shutLines.busy = true;
+    const token = buildToken;
+    call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 3 } })
+      .then((r) => ((shutLines.faces = r?.bytes ?? null), (shutLines.token = token)))
+      .catch(() => ((shutLines.faces = null), (shutLines.token = token)))
+      .finally(() => ((shutLines.busy = false), renderPanel()));
+  }
+  return null;
+}
+function connectedFaces(start: number, sharp = 0, facing: Vec3 | null = null, barrier: Uint8Array | null = null) {
   const twins = result!.twins,
     seen = new Uint8Array(selection!.length),
     out = [start],
@@ -7362,6 +7391,8 @@ function connectedFaces(start: number, sharp = 0, facing: Vec3 | null = null) {
         const ng = faceNormal(g);
         if (nf[0] * ng[0] + nf[1] * ng[1] + nf[2] * ng[2] < limit) continue;
       }
+      // (A shut line stops it: the face on it is taken, its other side not.)
+      if (barrier && barrier[f] && !seen[g]) continue;
       if (facing && !seen[g]) {
         const ng = faceNormal(g);
         if (ng[0] * facing[0] + ng[1] * facing[1] + ng[2] * facing[2] > 0) continue;
@@ -7412,8 +7443,59 @@ function clearMeasure() {
   viewport.clearOverlay();
 }
 
+// Measure, Anvil 2.0: along the surface (the engine's shortest way over the
+// body, as a tape measure on the car reads it) and the thinnest wall round a
+// click (from the wall map, within 3 mm).
+async function measureAlong(a: PickHit, b: PickHit) {
+  const u = project!.units;
+  const r = await call('engineQuery', { name: 'along', params: { from: a.point.toArray(), to: b.point.toArray() } }).catch((e: Error) => (toast(e.message, 'bad'), null));
+  const v = r?.value as { length?: number; straight?: number; error?: string } | undefined;
+  if (!r) return toast('Along the surface needs the engine.', 'bad');
+  if (!v?.length || v.error) return toast(v?.error ?? 'No way over the surface was found.', 'bad');
+  const pts = r.numbers!;
+  for (let i = 3; i < pts.length; i += 3) viewport.segment({ x: pts[i - 3]!, y: pts[i - 2]!, z: pts[i - 1]! }, { x: pts[i]!, y: pts[i + 1]!, z: pts[i + 2]! }, 0xf2b705);
+  const mid = Math.floor(pts.length / 6) * 3;
+  viewport.label(a.point.clone().set(pts[mid]!, pts[mid + 1]!, pts[mid + 2]!), fmtLen(v.length, u));
+  ui.measure.along = { length: v.length, straight: v.straight ?? a.point.distanceTo(b.point) };
+  renderPanel();
+}
+function measureThinnest(hit: PickHit) {
+  const u = project!.units;
+  const t = lookup('thickness');
+  if (!t || !result) return toast('The wall map is still being made: click again in a moment.'), renderPanel();
+  const P = result.positions,
+    p = hit.point,
+    r2 = 3 * 3;
+  let best = Infinity, at = -1;
+  for (let v = 0; v < t.length; v++) {
+    const w = t[v]!;
+    if (!(w > 0) || w >= best) continue;
+    const dx = P[v * 3]! - p.x, dy = P[v * 3 + 1]! - p.y, dz = P[v * 3 + 2]! - p.z;
+    if (dx * dx + dy * dy + dz * dz <= r2) (best = w), (at = v);
+  }
+  clearMeasure();
+  viewport.marker(hit.point);
+  if (at < 0) {
+    ui.measure.wallMiss = true;
+    return renderPanel();
+  }
+  const q = { x: P[at * 3]!, y: P[at * 3 + 1]!, z: P[at * 3 + 2]! };
+  viewport.marker(q, 0xe5484d);
+  viewport.label(hit.point.clone().set(q.x, q.y, q.z), fmtLen(best, u));
+  ui.measure.thin = best;
+  renderPanel();
+}
+
 function measureClick(hit: PickHit) {
   const u = project!.units;
+  if (ui.pointer === 'thinwall') return measureThinnest(hit);
+  if (ui.pointer === 'along') {
+    if (ui.measure.length >= 2) clearMeasure();
+    ui.measure.push(hit);
+    viewport.marker(hit.point);
+    if (ui.measure.length === 2) void measureAlong(ui.measure[0]!, ui.measure[1]!);
+    return renderPanel();
+  }
   if (ui.pointer === 'distance') {
     if (ui.measure.length >= 2) clearMeasure();
     ui.measure.push(hit);
@@ -7757,9 +7839,9 @@ canvas.addEventListener('pointerup', (e) => {
   if (ui.pointer === 'face') {
     if (hit) applyFaces([hit.face], d.mode === 'replace' ? 'add' : d.mode);
   } else if (ui.pointer === 'connected') {
-    if (hit) applyFaces(connectedFaces(hit.face, ui.panelAngle, ui.frontOnly.connected ? viewport.screenAxes().into : null), d.mode);
+    if (hit) applyFaces(connectedFaces(hit.face, ui.panelAngle, ui.frontOnly.connected ? viewport.screenAxes().into : null, ui.shutLines ? shutLineFaces() : null), d.mode);
     else if (d.mode === 'replace') applyFaces([], 'replace');
-  } else if ((ui.pointer === 'distance' || ui.pointer === 'wall') && hit) measureClick(hit);
+  } else if ((ui.pointer === 'distance' || ui.pointer === 'wall' || ui.pointer === 'along' || ui.pointer === 'thinwall') && hit) measureClick(hit);
   else if (ui.pointer === 'post' && hit) placePost(hit);
   else if (ui.pointer === 'tab' && hit) placeTab(hit);
   else if (ui.pointer === 'textplace' && hit) placeText(hit);
@@ -8051,7 +8133,7 @@ const actions: Record<string, Action> = {
       setPointer('paint');
       if (!ui.look.thickness) actions.look('thickness');
     }
-    if (!['select', 'paint', 'hammer', 'posts', 'tabs', 'tape'].includes(v) && ui.pointer !== 'look' && !['distance', 'wall'].includes(ui.pointer)) setPointer('look');
+    if (!['select', 'paint', 'hammer', 'posts', 'tabs', 'tape'].includes(v) && ui.pointer !== 'look' && !['distance', 'wall', 'along', 'thinwall'].includes(ui.pointer)) setPointer('look');
     if (v === 'tabs' && ui.pointer !== 'tab') setPointer('look');
     if (v === 'cutoff' && !ui.cutoff.cuts.length) setPointer('cutplace');
     if ((v === 'select' || v === 'smooth') && protectActive()) lookup('skins');
@@ -10299,6 +10381,10 @@ document.addEventListener('change', (e) => {
   } else if (f === 'chop-keeprake' && ui.chop) {
     ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     return;
+  } else if (f === 'shut-lines') {
+    ui.shutLines = (e.target as HTMLInputElement).checked;
+    if (ui.shutLines) shutLineFaces();
+    return renderPanel();
   } else if (f === 'lc-follow') {
     lcFollow = (e.target as HTMLInputElement).checked;
     if (lcFollow) snapPoints();

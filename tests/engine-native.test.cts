@@ -1007,3 +1007,19 @@ test('Change (Anvil 2.0): the outline warp lands its point and keeps its pins; a
   // A soft edge is the step's own code.
   assert.equal((await client.step('raise', { area, by: 0.5, soft: 1 }, [], body)).info?.fallback, true);
 });
+
+test('Measure along the surface (Anvil 2.0): over the edge of a box, longer than the straight line', { skip: !built && 'engine not built' }, async () => {
+  // A finely made box: 20 wide, 10 high; from the middle of its top to the middle of a side.
+  const hs: number[] = [];
+  const b = box([-10, -10, 0], [10, 10, 10]);
+  const solid = await client.solid(b.positions, b.triangles);
+  void hs;
+  const m = await client.mesh(solid);
+  const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const r = await client.query('along', mesh, { from: [-10, -10, 10], to: [10, 10, 0] });
+  const v = r.value as { length: number; straight: number };
+  // Over the corners: at least as long as the straight line through the box.
+  assert.ok(v.length >= v.straight - 1e-6, JSON.stringify(v));
+  const same = await client.query('along', mesh, { from: [-10, -10, 10], to: [10, -10, 10] });
+  assert.ok(Math.abs((same.value as { length: number }).length - 20) < 1e-6, 'along one edge: ' + JSON.stringify(same.value));
+});

@@ -46,6 +46,8 @@
 #include <openvdb/tools/LevelSetRebuild.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <tbb/parallel_for.h>
+#include <tbb/blocked_range.h>
+#include <tbb/enumerable_thread_specific.h>
 // (The level-set headers bring in Windows' old near and far words: not wanted here.)
 #undef near
 #undef far
@@ -1968,6 +1970,77 @@ QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params) {
       if (keep[v]) pts.insert(pts.end(), {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]});
     q.buffers.push_back(bufferOf(pts));
   }
+  return q;
+}
+
+
+
+// Measure along the surface (Anvil 2.0): the shortest way over the body from
+// one point to another, along the mesh's edges, each cut short by going
+// across the triangles beside it (a path along edges alone runs long on a
+// coarse mesh: the straightened path is measured). Answers the length and the
+// path's points.
+QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params) {
+  const V3 a{params["from"][0].get<double>(), params["from"][1].get<double>(), params["from"][2].get<double>()};
+  const V3 b{params["to"][0].get<double>(), params["to"][1].get<double>(), params["to"][2].get<double>()};
+  const size_t V = mesh.vertexCount(), F = mesh.faceCount();
+  const auto P = [&](uint32_t v) { return V3{mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]}; };
+  const auto dist = [](const V3& p, const V3& q) { return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])); };
+  uint32_t va = 0, vb = 0;
+  double da = INFINITY, db = INFINITY;
+  for (uint32_t v = 0; v < V; ++v) {
+    const double x = dist(P(v), a), y = dist(P(v), b);
+    if (x < da) da = x, va = v;
+    if (y < db) db = y, vb = v;
+  }
+  std::vector<std::vector<uint32_t>> nbr(V);
+  for (size_t f = 0; f < F; ++f)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t p = mesh.idx[f * 3 + k], q = mesh.idx[f * 3 + (k + 1) % 3];
+      nbr[p].push_back(q), nbr[q].push_back(p);
+    }
+  std::vector<double> d(V, INFINITY);
+  std::vector<uint32_t> from(V, UINT32_MAX);
+  using QE = std::pair<double, uint32_t>;
+  std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+  d[va] = 0, pq.push({0, va});
+  while (!pq.empty()) {
+    const auto [dv, v] = pq.top();
+    pq.pop();
+    if (dv > d[v]) continue;
+    if (v == vb) break;
+    for (uint32_t w : nbr[v]) {
+      const double nd = dv + dist(P(v), P(w));
+      if (nd < d[w]) d[w] = nd, from[w] = v, pq.push({nd, w});
+    }
+  }
+  QueryOut q;
+  if (!std::isfinite(d[vb])) {
+    q.value = {{"error", "The two points are not joined over the surface (on different pieces)."}};
+    return q;
+  }
+  std::vector<V3> path;
+  for (uint32_t v = vb; v != UINT32_MAX; v = from[v]) path.push_back(P(v));
+  std::reverse(path.begin(), path.end());
+  path.front() = a, path.back() = b;
+  // Straightened: each inner point pulled towards the line between its neighbours, staying
+  // on the surface (kept close to where it was), a few times over.
+  const MeshBVH bvh(mesh.pos, mesh.idx);
+  for (int it = 0; it < 40; ++it)
+    for (size_t i = 1; i + 1 < path.size(); ++i) {
+      const V3 m{(path[i - 1][0] + path[i + 1][0]) / 2, (path[i - 1][1] + path[i + 1][1]) / 2, (path[i - 1][2] + path[i + 1][2]) / 2};
+      const V3 t{path[i][0] * 0.5 + m[0] * 0.5, path[i][1] * 0.5 + m[1] * 0.5, path[i][2] * 0.5 + m[2] * 0.5};
+      // (Only a short way: on a thin wall the far skin is near too.)
+      const double seg = std::min(dist(path[i], path[i - 1]), dist(path[i], path[i + 1]));
+      const auto h = bvh.closestPointToPoint(t, std::max(0.05, 0.5 * seg));
+      if (h && dist(h->point, path[i]) < seg) path[i] = h->point;
+    }
+  double len = 0;
+  for (size_t i = 1; i < path.size(); ++i) len += dist(path[i - 1], path[i]);
+  std::vector<float> pts;
+  for (const V3& p : path) pts.insert(pts.end(), {(float)p[0], (float)p[1], (float)p[2]});
+  q.value = {{"length", len}, {"edges", d[vb]}, {"straight", dist(a, b)}};
+  q.buffers.push_back(bufferOf(pts));
   return q;
 }
 

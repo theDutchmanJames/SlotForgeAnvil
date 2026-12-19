@@ -225,7 +225,7 @@ const methods = {
     if (!engine) return null;
     const r = await engine.query(name, current, params);
     const last = r.buffers[r.buffers.length - 1];
-    return { value: r.value, numbers: last ? new Float32Array(last) : null };
+    return { value: r.value, numbers: last ? new Float32Array(last) : null, bytes: r.buffers[0] ? new Uint8Array(r.buffers[0]) : null };
   },
   // Where the wheel arches are, and how wide the body is there.
   async arches() {

@@ -118,7 +118,7 @@ export default [
 <ul class="help-list">
 <li><b>Brush</b> paint over what you want, with a <b>Brush size</b> to suit.</li>
 <li><b>Lasso</b> draw round an area.</li>
-<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at. <b>Only surfaces facing me</b> (on to start) keeps it from going round the edge of a thin panel onto its underside.</li>
+<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at. <b>Only surfaces facing me</b> (on to start) keeps it from going round the edge of a thin panel onto its underside. <b>Stop at shut lines too</b> also stops it at the panel lines the engine finds (a ball rolled over the outside, as Panel lines does), so a bonnet ends at its shut line even where the panels meet smoothly.</li>
 <li><b>Only surfaces facing me</b> for the brush and lasso: leaves the side turned away from you alone.</li>
 <li><b>Clear</b> and <b>Invert</b> empty the selection or swap it for everything else.</li>
 <li><b>Grow</b> and <b>Shrink</b> (or the <b>+</b> and <b>−</b> keys) take in the triangles round the selection, or let go of its rim, one row at a time. Also on the bar over the view.</li>
@@ -408,7 +408,9 @@ export default [
     body: `<p>Open it from the ruler and wall buttons in the tools at the left of the view.</p>
 <ul class="help-list">
 <li><b>Distance</b> click two points on the car to see the straight line between them.</li>
+<li><b>Along the surface</b> click two points: the length over the body between them, as a tape measure laid on the car reads it (and the straight line, to compare). With the engine.</li>
 <li><b>Wall thickness</b> click anywhere on the body to see how thick its wall is there.</li>
+<li><b>Thinnest wall round here</b> click anywhere: the thinnest wall within 3 mm of the click, from the wall map, marked in red.</li>
 <li><b>Set the scale from this distance</b> type how long the distance should be in <b>It should be</b> and click <b>Scale</b>: Anvil scales the whole body to match, as a Scale step.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> if Wall thickness finds no inner surface, the model is solid or open at that point. Hollow it first.</p>`,

@@ -28,6 +28,8 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params);
 /** Cut off: the narrowest neck joining a clicked part to the body (cuts.cpp). */
 QueryOut findNeck(const Mesh& mesh, const nlohmann::json& params);
+/** Measure: the shortest way over the body between two points (windowcut.cpp). */
+QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params);
 QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
 /** Panel lines: the faces on the grooves a rolling ball finds (windowcut.cpp). */
 QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params);
