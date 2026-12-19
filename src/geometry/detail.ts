@@ -18,6 +18,8 @@ export interface Grooves {
 export interface GrooveOptions {
   radius?: number;
   min?: number;
+  /** Anvil 2.0: the shortest groove taken for a panel line (mm). */
+  shortest?: number;
 }
 export interface PanelLineOptions extends GrooveOptions {
   depth?: number;

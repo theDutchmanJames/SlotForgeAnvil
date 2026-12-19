@@ -335,7 +335,8 @@ export default [
     body: `<p>The grooves Anvil finds show in red before you deepen them.</p>
 <ul class="help-list">
 <li><b>The groove</b>: <b>V</b> or <b>U</b>, its <b>Width</b> and <b>Depth</b>. With the engine, on a closed body (after Hollow), each line is cut as a clean groove of this shape along the bottom of the groove the model has. Keep it no deeper than the wall less the thinnest your printer makes. V prints well on a filament printer; U shows best in resin.</li>
-<li><b>Shortest line</b> only long, narrow grooves count as panel lines: a dip shorter than this, or not five times longer than it is wide (a dent, a rivet, the dip between two bumps), is left alone. Only the outer skin is looked at: a hollow body's inner wall has a groove under every ridge of the outside.</li>
+<li><b>Lines up to wide</b> with the engine, a ball this wide rolls over the outside: a slot it cannot roll into is a groove, and the surface it rolls on is the panel each groove is cut from. A wide dip, a curved panel or a crease it rolls through is not a groove.</li>
+<li><b>Shortest line</b> only long, narrow grooves count as panel lines: one shorter than this, or not five times longer than it is wide (a rivet hole), is left alone. Only the outer skin is looked at. A groove is never cut deeper than the wall behind it allows.</li>
 <li><b>Lines up to wide</b> only grooves up to this width are found.</li>
 <li><b>Grooves from deep</b> only grooves at least this deep are found. Raise it if it finds too much, such as a crease or a seam.</li>
 <li><b>Only in the selection</b> deepens just the lines you selected with the Select tools.</li>

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -41,7 +42,13 @@
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/VolumeToMesh.h>
 #include <openvdb/tools/Composite.h>
+#include <openvdb/tools/Interpolation.h>
+#include <openvdb/tools/LevelSetRebuild.h>
+#include <openvdb/tools/MeshToVolume.h>
 #include <tbb/parallel_for.h>
+// (The level-set headers bring in Windows' old near and far words: not wanted here.)
+#undef near
+#undef far
 
 #include "bvh.h"
 #include "mesh.h"
@@ -1624,10 +1631,146 @@ StepOut applyTextExact(const Mesh& mesh, const nlohmann::json& params, const Tap
   return {std::move(out), {{"how", "exact"}, {"texts", made}, {"moved", made}, {"volume", body.Volume() - v0}, {"crumbs", crumbs}, {"warnings", warnings}}};
 }
 
+namespace {
+
+// A groove point: where the groove runs on the panel round it, and the panel's facing.
+struct GroovePoint {
+  V3 s, up;
+};
+
+// Panel lines found with a rolling ball (Anvil 2.0). A panel line is a slot
+// too narrow for a ball of radius r to roll into; a wide dip, a curved panel
+// or a crease the ball rolls through is not one. The body as a level set is
+// closed with the ball (grown by r, then shrunk by r): the closed surface is
+// the panel the ball rolls on, and how far a point of the outer skin lies
+// under it is the groove's depth there. The deepest points of each groove,
+// joined into long narrow chains, are its bottom line; each is put on the
+// panel (s), with the panel's facing (up).
+std::vector<GroovePoint> ballGrooves(const Mesh& mesh, double r, double minDepth, double shortest, double spacing, nlohmann::json& info, std::vector<uint8_t>* keptCorners = nullptr) {
+  const auto clk = std::chrono::steady_clock::now();
+  const auto ms = [&] { return (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - clk).count(); };
+  const double h = std::clamp(r / 5, 0.03, 0.1);
+  const auto xf = openvdb::math::Transform::createLinearTransform(h);
+  std::vector<openvdb::Vec3s> pts(mesh.vertexCount());
+  for (size_t v = 0; v < pts.size(); ++v) pts[v] = {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]};
+  std::vector<openvdb::Vec3I> tris(mesh.faceCount());
+  for (size_t f = 0; f < tris.size(); ++f) tris[f] = openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]);
+  // The body grown by the ball (its distance field, r out), measured again from
+  // that grown surface, and taken back by r: what the ball cannot reach stays filled.
+  auto body = openvdb::tools::meshToLevelSet<openvdb::FloatGrid>(*xf, pts, tris, float(r / h + 3));
+  auto closed = openvdb::tools::levelSetRebuild(*body, float(r), 3.0f, float(r / h + 3), xf.get());
+  for (auto it = closed->beginValueOn(); it; ++it) it.setValue(*it + float(r));
+  info["tClosed"] = ms();
+  const auto& tree = closed->tree();
+  const auto phi = [&](const V3& p) {
+    const openvdb::Vec3d q = xf->worldToIndex(openvdb::Vec3d(p[0], p[1], p[2]));
+    return (double)openvdb::tools::BoxSampler::sample(tree, q);
+  };
+  // The outer skin's corners.
+  const std::vector<int8_t> skin = classifySkins(mesh.pos, mesh.idx, RayCaster(mesh.pos, mesh.idx));
+  const size_t V = mesh.vertexCount(), F = mesh.faceCount();
+  std::vector<uint8_t> outer(V, 0);
+  for (size_t f = 0; f < F; ++f)
+    if (skin[f] == 1)
+      for (int k = 0; k < 3; ++k) outer[mesh.idx[f * 3 + k]] = 1;
+  info["tSkins"] = ms();
+  // Depth under the panel, and the panel's facing (the closed surface's gradient).
+  std::vector<float> depth(V, 0);
+  std::vector<V3> up(V, V3{0, 0, 0});
+  tbb::parallel_for(size_t(0), V, [&](size_t v) {
+    if (!outer[v]) return;
+    const V3 p{mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]};
+    const double d = -phi(p);
+    if (d < minDepth) return;
+    const double e = h;
+    const V3 g{phi({p[0] + e, p[1], p[2]}) - phi({p[0] - e, p[1], p[2]}), phi({p[0], p[1] + e, p[2]}) - phi({p[0], p[1] - e, p[2]}), phi({p[0], p[1], p[2] + e}) - phi({p[0], p[1], p[2] - e})};
+    if (!(dot(g, g) > 0)) return;
+    depth[v] = (float)d;
+    up[v] = unit(g);
+  });
+  // The bottom: as deep as its neighbours, nearly.
+  std::vector<float> deep(V, 0);
+  for (size_t f = 0; f < F; ++f)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t a = mesh.idx[f * 3 + k], b = mesh.idx[f * 3 + (k + 1) % 3];
+      deep[a] = std::max(deep[a], depth[b]), deep[b] = std::max(deep[b], depth[a]);
+    }
+  const auto isBottom = [&](uint32_t v) { return depth[v] > 0 && depth[v] >= 0.6 * std::max(deep[v], depth[v]); };
+  // Chains of bottom corners; only long, narrow ones are panel lines.
+  std::vector<uint32_t> parent(V);
+  for (size_t v = 0; v < V; ++v) parent[v] = (uint32_t)v;
+  const std::function<uint32_t(uint32_t)> find = [&](uint32_t x) { while (parent[x] != x) x = parent[x] = parent[parent[x]]; return x; };
+  for (size_t f = 0; f < F; ++f)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t a = mesh.idx[f * 3 + k], b = mesh.idx[f * 3 + (k + 1) % 3];
+      if (isBottom(a) && isBottom(b)) parent[find(a)] = find(b);
+    }
+  std::unordered_map<uint32_t, std::vector<uint32_t>> groups;
+  for (uint32_t v = 0; v < V; ++v)
+    if (isBottom(v)) groups[find(v)].push_back(v);
+  std::vector<uint8_t> keep(V, 0);
+  int lines = 0;
+  for (const auto& [root, vs] : groups) {
+    if (vs.size() < 3) continue;
+    V3 m{0, 0, 0};
+    for (uint32_t v : vs)
+      for (int k = 0; k < 3; ++k) m[k] += mesh.pos[v * 3 + k] / vs.size();
+    double C[6] = {0, 0, 0, 0, 0, 0};
+    for (uint32_t v : vs) {
+      const V3 d{mesh.pos[v * 3] - m[0], mesh.pos[v * 3 + 1] - m[1], mesh.pos[v * 3 + 2] - m[2]};
+      C[0] += d[0] * d[0], C[1] += d[0] * d[1], C[2] += d[0] * d[2], C[3] += d[1] * d[1], C[4] += d[1] * d[2], C[5] += d[2] * d[2];
+    }
+    V3 e{1, 0.7, 0.3};
+    for (int it = 0; it < 40; ++it) {
+      const V3 n{C[0] * e[0] + C[1] * e[1] + C[2] * e[2], C[1] * e[0] + C[3] * e[1] + C[4] * e[2], C[2] * e[0] + C[4] * e[1] + C[5] * e[2]};
+      if (!(dot(n, n) > 0)) break;
+      e = unit(n);
+    }
+    double lo = INFINITY, hi = -INFINITY, along = 0, across = 0;
+    for (uint32_t v : vs) {
+      const V3 d{mesh.pos[v * 3] - m[0], mesh.pos[v * 3 + 1] - m[1], mesh.pos[v * 3 + 2] - m[2]};
+      const double t = dot(d, e);
+      lo = std::min(lo, t), hi = std::max(hi, t), along += t * t, across += dot(d, d) - t * t;
+    }
+    // (A line that bends, round a wheel arch, is long by its corners too.)
+    const double length = std::max(hi - lo, vs.size() * spacing * 0.5);
+    if (length >= shortest && along >= 25 * across) {
+      for (uint32_t v : vs) keep[v] = 1;
+      ++lines;
+    }
+  }
+  if (keptCorners) *keptCorners = keep;
+  std::vector<GroovePoint> out;
+  const auto onPanel = [&](uint32_t v) { return V3{mesh.pos[v * 3] + up[v][0] * depth[v], mesh.pos[v * 3 + 1] + up[v][1] * depth[v], mesh.pos[v * 3 + 2] + up[v][2] * depth[v]}; };
+  for (uint32_t v = 0; v < V; ++v)
+    if (keep[v]) out.push_back({onPanel(v), up[v]});
+  // Between bottom corners joined by an edge, points no more than `spacing` apart.
+  std::unordered_map<uint64_t, uint8_t> seen;
+  for (size_t f = 0; f < F; ++f)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t a = mesh.idx[f * 3 + k], b = mesh.idx[f * 3 + (k + 1) % 3];
+      if (!keep[a] || !keep[b]) continue;
+      const uint64_t key = (uint64_t)std::min(a, b) << 32 | std::max(a, b);
+      if (!seen.emplace(key, 1).second) continue;
+      const V3 pa = onPanel(a), pb = onPanel(b);
+      const int n = (int)std::ceil(std::sqrt(dot({pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]}, {pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]})) / spacing);
+      for (int i = 1; i < n; ++i) {
+        const double t = double(i) / n;
+        out.push_back({{pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t}, unit({up[a][0] * (1 - t) + up[b][0] * t, up[a][1] * (1 - t) + up[b][1] * t, up[a][2] * (1 - t) + up[b][2] * t})});
+      }
+    }
+  info["lines"] = lines;
+  info["tFound"] = ms();
+  return out;
+}
+
+}  // namespace
+
 StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
   if (!tape.empty()) return fallback("masking tape");
-  if (!params.contains("points") || !params["points"].is_array()) return fallback("no grooves");
+  const bool byBall = params.value("find", std::string("")) == "ball";
+  if (!byBall && (!params.contains("points") || !params["points"].is_array())) return fallback("no grooves");
   Manifold body = bodySolid(mesh);
   if (body.IsEmpty()) return fallback("the body is not one closed solid");
   {
@@ -1641,9 +1784,14 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
   // The groove's bottom points: where each runs (on the surface round it) and the surface's facing.
   struct G {
     V3 s, up, t{0, 0, 0};  // where, the surface's facing, the line's direction
+    double D = 0;          // how deep it is cut here
   };
   std::vector<G> gs;
-  for (const auto& q : params["points"]) gs.push_back({{q[0].get<double>(), q[1].get<double>(), q[2].get<double>()}, unit({q[3].get<double>(), q[4].get<double>(), q[5].get<double>()})});
+  nlohmann::json found = nlohmann::json::object();
+  if (byBall) {
+    for (const GroovePoint& g : ballGrooves(mesh, params.value("radius", 0.5), params.value("min", 0.04), params.value("shortest", 3.0), params.value("spacing", 0.15), found)) gs.push_back({g.s, g.up});
+  } else
+    for (const auto& q : params["points"]) gs.push_back({{q[0].get<double>(), q[1].get<double>(), q[2].get<double>()}, unit({q[3].get<double>(), q[4].get<double>(), q[5].get<double>()})});
   if (gs.empty()) throw StepError("No panel lines found to deepen. Try a wider search or a smaller minimum depth.");
   // Each point's line direction, from its neighbours (within two steps): so each
   // point makes a short piece of groove along the line, and the pieces join
@@ -1657,7 +1805,7 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
     tbb::parallel_for(size_t(0), gs.size(), [&](size_t i) {
       G& g = gs[i];
       double C[6] = {0, 0, 0, 0, 0, 0};
-      V3 far{0, 0, 0};  // the farthest neighbour's offset: where the power iteration starts
+      V3 farOff{0, 0, 0};  // the farthest neighbour's offset: where the power iteration starts
       for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
           for (int dx = -1; dx <= 1; ++dx) {
@@ -1669,10 +1817,10 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
               const double k = dot(d, g.up);
               d = {d[0] - k * g.up[0], d[1] - k * g.up[1], d[2] - k * g.up[2]};
               C[0] += d[0] * d[0], C[1] += d[0] * d[1], C[2] += d[0] * d[2], C[3] += d[1] * d[1], C[4] += d[1] * d[2], C[5] += d[2] * d[2];
-              if (dot(d, d) > dot(far, far)) far = d;
+              if (dot(d, d) > dot(farOff, farOff)) farOff = d;
             }
           }
-      V3 e = dot(far, far) > 0 ? unit(far) : unit(cross(g.up, std::fabs(g.up[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0}));
+      V3 e = dot(farOff, farOff) > 0 ? unit(farOff) : unit(cross(g.up, std::fabs(g.up[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0}));
       for (int it = 0; it < 30; ++it) {
         const V3 n{C[0] * e[0] + C[1] * e[1] + C[2] * e[2], C[1] * e[0] + C[3] * e[1] + C[4] * e[2], C[2] * e[0] + C[4] * e[1] + C[5] * e[2]};
         if (!(dot(n, n) > 0)) break;
@@ -1682,6 +1830,32 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
     });
   }
   const double halfLen = 0.75 * step;
+  // How deep each point may be cut: no deeper than the wall behind it less
+  // minWall, measured looking in from the panel (the groove's floor, then the
+  // inside of the wall). A point already as deep as that is left out.
+  {
+    const RayCaster cast(mesh.pos, mesh.idx);
+    std::vector<uint8_t> drop(gs.size(), 0);
+    tbb::parallel_for(size_t(0), gs.size(), [&](size_t i) {
+      G& g = gs[i];
+      const V3 in{-g.up[0], -g.up[1], -g.up[2]};
+      const double t0 = cast.first({g.s[0] + g.up[0] * 0.5, g.s[1] + g.up[1] * 0.5, g.s[2] + g.up[2] * 0.5}, in);
+      if (!std::isfinite(t0)) {
+        drop[i] = 1;
+        return;
+      }
+      const double d0 = t0 - 0.5, e = 1e-3;
+      const double t1 = cast.first({g.s[0] - g.up[0] * (d0 + e), g.s[1] - g.up[1] * (d0 + e), g.s[2] - g.up[2] * (d0 + e)}, in);
+      const double d1 = std::isfinite(t1) ? d0 + e + t1 : INFINITY;
+      g.D = std::min(D, d1 - minWall);
+      if (g.D < d0 + 0.02) drop[i] = 1;
+    });
+    size_t k = 0;
+    for (size_t i = 0; i < gs.size(); ++i)
+      if (!drop[i]) gs[k++] = gs[i];
+    gs.resize(k);
+    if (gs.empty()) throw StepError("The panel lines are as deep as the wall allows already.");
+  }
   const double h = std::clamp(W / 10, 0.02, 0.06);
   const double back = backing ? minWall : 0;
   const double R = W / 2 + back + 2 * h, Dd = D + back;
@@ -1696,17 +1870,19 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
     auto ca = cg->getAccessor();
     auto ba = bg->getAccessor();
     const size_t from = gs.size() * ci / chunks, to = gs.size() * (ci + 1) / chunks;
-    const int r = (int)std::ceil(std::max(R, Dd + 0.4) / h) + 1;
     for (size_t gi = from; gi < to; ++gi) {
       const G& g = gs[gi];
       const openvdb::Coord c0((int)std::lround(g.s[0] / h), (int)std::lround(g.s[1] / h), (int)std::lround(g.s[2] / h));
-      for (int dz = -r; dz <= r; ++dz)
-        for (int dy = -r; dy <= r; ++dy)
-          for (int dx = -r; dx <= r; ++dx) {
+      // The piece's reach along each axis: across it (R), along the line, and in and out along up.
+      int rk[3];
+      for (int k = 0; k < 3; ++k) rk[k] = (int)std::ceil((R + halfLen + std::fabs(g.up[k]) * (Dd + 0.3)) / h) + 1;
+      for (int dz = -rk[2]; dz <= rk[2]; ++dz)
+        for (int dy = -rk[1]; dy <= rk[1]; ++dy)
+          for (int dx = -rk[0]; dx <= rk[0]; ++dx) {
             const openvdb::Coord ck = c0.offsetBy(dx, dy, dz);
             const V3 p{ck.x() * h, ck.y() * h, ck.z() * h}, d{p[0] - g.s[0], p[1] - g.s[1], p[2] - g.s[2]};
             const double below = -dot(d, g.up);  // depth under the surface
-            if (below > Dd + 2 * h || below < -0.6) continue;
+            if (below > Dd + 2 * h || below < -0.3) continue;
             V3 lat{d[0] + below * g.up[0], d[1] + below * g.up[1], d[2] + below * g.up[2]};
             // Along the line: a short piece, half a step and a bit each way.
             const double along = dot(lat, g.t);
@@ -1715,8 +1891,8 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
             const double l = std::sqrt(dot(lat, lat));
             if (l > R + 2 * h) continue;
             double f;
-            if (shape == "u") f = std::max(std::hypot(l, std::max(0.0, below - (D - W / 2))) - W / 2, -below - 0.4);
-            else f = std::max({l - (W / 2) * (1 - below / D), below - D, -below - 0.4});
+            if (shape == "u") f = std::max({std::hypot(l, std::max(0.0, below - (D - W / 2))) - W / 2, below - g.D, -below - 0.2});
+            else f = std::max({l - (W / 2) * (1 - below / D), below - g.D, -below - 0.2});
             if (f < 3 * h && f < ca.getValue(ck)) ca.setValue(ck, (float)std::max(f, -3 * h));
             if (back > 0) {
               const double fb = std::max({l - (W / 2 + back) * (1 - std::max(0.0, below) / (Dd + back)), below - Dd, D * 0.3 - below});
@@ -1751,7 +1927,9 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
     }
     return m;
   };
+  const auto clk2 = std::chrono::steady_clock::now();
   const Manifold cutter = toSolid(*cutGrid);
+  found["tMesh"] = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - clk2).count();
   if (cutter.IsEmpty()) throw StepError("The panel lines could not be cut.");
   const double v0 = body.Volume();
   if (back > 0) {
@@ -1761,7 +1939,29 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
   body = body - cutter;
   int crumbs = 0;
   Mesh out = finishSolid(body, crumbs, {cutter.BoundingBox()}, &mesh);
-  return {std::move(out), {{"how", "exact"}, {"moved", (int)gs.size()}, {"volume", body.Volume() - v0}, {"crumbs", crumbs}}};
+  return {std::move(out), {{"how", "exact"}, {"moved", (int)gs.size()}, {"lines", found.value("lines", 0)}, {"times", found}, {"volume", body.Volume() - v0}, {"crumbs", crumbs}}};
+}
+
+
+// Panel lines' preview (Anvil 2.0): the faces on the grooves the rolling ball
+// finds, as the Panel lines step will cut them.
+QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params) {
+  {
+    static std::once_flag once;
+    std::call_once(once, [] { openvdb::initialize(); });
+  }
+  nlohmann::json info = nlohmann::json::object();
+  std::vector<uint8_t> keep;
+  ballGrooves(mesh, params.value("radius", 0.5), params.value("min", 0.04), params.value("shortest", 3.0), params.value("spacing", 0.15), info, &keep);
+  std::vector<uint8_t> faces(mesh.faceCount(), 0);
+  int count = 0;
+  for (uint8_t k : keep) count += k;
+  for (size_t f = 0; f < faces.size(); ++f)
+    if (keep[mesh.idx[f * 3]] || keep[mesh.idx[f * 3 + 1]] || keep[mesh.idx[f * 3 + 2]]) faces[f] = 1;
+  QueryOut q;
+  q.value = {{"count", count}, {"lines", info.value("lines", 0)}};
+  q.buffers.push_back(bufferOf(faces));
+  return q;
 }
 
 }  // namespace anvil

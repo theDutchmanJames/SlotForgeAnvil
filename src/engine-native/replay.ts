@@ -63,12 +63,16 @@ export async function replayNative(
           // The grooves are found here; the engine cuts a clean groove along their bottoms.
           const p = c.params as PanelLineOptions;
           const width = p.width ?? 0.4;
-          // Only the outer skin's grooves (the engine sorts the skins).
-          const skins = new Int8Array((await engine.query('skins', c.mesh)).buffers[0]!);
+          // The engine finds the grooves with a rolling ball (a slot it cannot roll into)
+          // on the outer skin, and cuts a clean groove along each one's bottom.
+          // (A selection: the grooves found by the old way, inside it.)
           const spacing = Math.max(0.05, width / 3);
-          const points = grooveLine(c.mesh, p, spacing, skins);
-          if (!points.length) throw Error('No panel lines found to deepen. Try a wider search or a smaller minimum depth.');
-          out = await engine.step(c.type, { points: Array.from({ length: points.length / 6 }, (_, i) => points.slice(i * 6, i * 6 + 6)), spacing, depth: p.depth ?? 0.4, width, profile: p.profile, backing: false, minWall: p.minWall ?? 0.5 }, c.ctx.tape, c.mesh);
+          if (p.faces) {
+            const skins = new Int8Array((await engine.query('skins', c.mesh)).buffers[0]!);
+            const points = grooveLine(c.mesh, p, spacing, skins);
+            if (!points.length) throw Error('No panel lines found to deepen. Try a wider search or a smaller minimum depth.');
+            out = await engine.step(c.type, { points: Array.from({ length: points.length / 6 }, (_, i) => points.slice(i * 6, i * 6 + 6)), spacing, depth: p.depth ?? 0.4, width, profile: p.profile, backing: false }, c.ctx.tape, c.mesh);
+          } else out = await engine.step(c.type, { find: 'ball', radius: p.radius ?? 0.5, min: p.min ?? 0.04, shortest: p.shortest ?? 3, spacing, depth: p.depth ?? 0.4, width, profile: p.profile, backing: false }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
         } else if (c.type === 'panellines') {
           // A panel-lines step from Anvil 1 (no groove shape): as it was.

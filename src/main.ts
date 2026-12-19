@@ -4437,7 +4437,7 @@ function panelPostEditor() {
 
 // Panel lines: deepened to at least what the printer shows (its minimum wall, roughly).
 function lineOptions(editing?: Step<PanelLineOptions>) {
-  ui.plines ??= { depth: PRINT_WALLS[printOf().process].min * 0.6, radius: 1, min: 0.03, onlySel: false, profile: 'v', width: 0.4, shortest: 3 };
+  ui.plines ??= { depth: PRINT_WALLS[printOf().process].min * 0.6, radius: 0.5, min: 0.03, onlySel: false, profile: 'v', width: 0.4, shortest: 3 };
   if (editing && ui.plinesFor !== editing.id) {
     ui.plinesFor = editing.id;
     Object.assign(ui.plines, { depth: editing.params.depth, radius: editing.params.radius, min: editing.params.min, onlySel: !!editing.params.faces, profile: editing.params.profile ?? 'v', width: editing.params.width ?? 0.4, shortest: editing.params.shortest ?? 3 });
@@ -4449,11 +4449,11 @@ function lineOptions(editing?: Step<PanelLineOptions>) {
 let grooveView: { key: string | null; value: { faces: Uint8Array | null; count: number; error?: string } | null; busy: boolean } = { key: null, value: null, busy: false };
 function groovesNow() {
   const o = lineOptions();
-  const key = `${buildToken}|${o.radius}|${o.min}`;
+  const key = `${buildToken}|${o.radius}|${o.min}|${o.shortest}`;
   if (grooveView.key === key) return grooveView.value;
   if (!grooveView.busy && result) {
     grooveView.busy = true;
-    call('grooves', { radius: o.radius, min: o.min })
+    call('grooves', { radius: o.radius, min: o.min, shortest: o.shortest })
       .then((v) => (grooveView = { key, value: v, busy: false }))
       .catch((e: Error) => {
         grooveView = { key, value: { faces: null, count: 0, error: (e as Error).message }, busy: false };
@@ -4480,7 +4480,7 @@ function panelLines(editing?: Step<PanelLineOptions>) {
     ${S('find', 'Which grooves', `up to ${fmtLen(o.radius * 2, u, 2)} wide${o.onlySel ? ' · selection' : ''}`, `<div class="g2"><span class="fx">Lines up to wide${numField('pl-width', round(toUnits(o.radius * 2, u), 2), u)}</span>
       <span class="fx">Grooves from deep${numField('pl-min', round(toUnits(o.min, u), 3), u)}</span></div>
     <div class="g2"><span class="fx">Shortest line${numField('pl-shortest', round(toUnits(o.shortest, u), 1), u)}</span></div>
-    <div class="hint">Only long, narrow grooves count as panel lines: a dip shorter than <b>Shortest line</b>, or not five times longer than it is wide (a dent, a rivet), is left alone. Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
+    <div class="hint">With the engine a ball as wide as <b>Lines up to wide</b> rolls over the outside: a slot it cannot roll into is a groove; a wide dip, a curved panel or a crease it rolls through is not. Only long, narrow grooves count as panel lines: one shorter than <b>Shortest line</b>, or not five times longer than it is wide (a rivet hole), is left alone. Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
     <label class="chk"><input type="checkbox" data-field="pl-sel" ${o.onlySel ? 'checked' : ''}${selectedCount || editing ? '' : ' disabled'}>Only in the selection${selectedCount ? ` (${selectedCount.toLocaleString()} triangles)` : ''}</label>`, { open: true })}
     ${editing ? '' : g ? `<div class="note">${g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>` : '<div class="note">Looking for grooves…</div>'}
     <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>

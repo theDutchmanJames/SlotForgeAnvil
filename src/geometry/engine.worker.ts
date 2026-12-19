@@ -429,8 +429,16 @@ const methods = {
     };
   },
   // Panel lines found: the faces they run through, for the red preview.
-  grooves({ radius, min }) {
+  async grooves({ radius, min, shortest }) {
     if (!current) throw Error('No model is built yet.');
+    // With the engine: the grooves its rolling ball finds, as the step will cut them.
+    const engine = nativeEngine();
+    if (engine) {
+      const mesh = current;
+      const r = await engine.query('panelgrooves', mesh, { radius, min, shortest: shortest ?? 3 });
+      const faces = new Uint8Array(r.buffers[0]!);
+      return { value: { faces, count: (r.value as { count: number }).count }, transfer: (v: { faces: Uint8Array }) => [v.faces.buffer] };
+    }
     const g = grooves(current, { radius, min });
     const T = current.indices;
     const faces = new Uint8Array(T.length / 3);

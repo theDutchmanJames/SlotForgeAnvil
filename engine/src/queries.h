@@ -25,6 +25,8 @@ QueryOut squareCar(const Mesh& mesh, const nlohmann::json& params);
 QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis and Tyres: each tyre's gap to the real body; the largest tyres and lowest ride that keep a gap (tyrefit.cpp). */
 QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
+/** Panel lines: the faces on the grooves a rolling ball finds (windowcut.cpp). */
+QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params);
 /** The wall thickness at every corner, on every core (wallthick.cpp). */
 QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */

@@ -169,6 +169,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"square", squareCar},  // Anvil 2.0 (square.cpp)
       {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)
       {"tyrefit", tyreFit},  // Anvil 2.0 (tyrefit.cpp)
+      {"panelgrooves", panelGroovesQuery},  // Anvil 2.0 (windowcut.cpp)
       {"walls", wallThicknessMap},  // on every core (wallthick.cpp)
       {"clearparts", clearParts},  // Anvil 2.0 (windowcut.cpp)
       {"buckheights", buckHeights},  // Anvil 2.0 (windowcut.cpp)
