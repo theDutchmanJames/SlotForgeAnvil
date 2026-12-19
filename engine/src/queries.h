@@ -27,7 +27,7 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 /** Slice: the section along an axis, and the best places to slice (cuts.cpp). */
 QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params);
 /** Cut off: the narrowest neck joining a clicked part to the body (cuts.cpp). */
-QueryOut findNeck(const Mesh& mesh, const nlohmann::json& params);
+QueryOut findPart(const Mesh& mesh, const nlohmann::json& params);
 /** Measure: the shortest way over the body between two points (windowcut.cpp). */
 QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params);
 QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);

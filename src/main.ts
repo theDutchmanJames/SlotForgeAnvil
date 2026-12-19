@@ -1905,10 +1905,10 @@ function panelCutoff(editing?: Step<CutoffParams>) {
   const finding = ui.pointer === 'cutneck';
   const placeBtn = (label: string) =>
     placing
-      ? `<div class="note">Click on the model where the part joins the body. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
+      ? `<div class="note">Click on the model where the part joins the body. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div><div class="row"><button class="btn sm" data-act="cut-find" title="Click on the part: Anvil finds where it joins the body">${icon('target')}Find the part instead</button></div>`
       : finding
-        ? `<div class="note">Click on the part (the mirror, the wing): Anvil finds where it is narrowest, joining the body, and puts the plane there. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
-        : `<button class="btn sm${s.cuts.length ? '' : ' primary'}" data-act="cut-find" title="Click on the part: Anvil finds its narrowest neck to the body">${icon('target')}Find the part</button><button class="btn sm ghost" data-act="cut-place">${icon('cutoff')}${label}</button>`;
+        ? `<div class="note">Click on the part (the mirror, the spoiler): Anvil follows it out to the crease where it joins the body and puts the plane across that joint. <button class="btn sm ghost" data-act="cut-place-stop">Cancel</button></div>`
+        : `<button class="btn sm${s.cuts.length ? '' : ' primary'}" data-act="cut-find" title="Click on the part: Anvil finds where it joins the body">${icon('target')}Find the part</button><button class="btn sm ghost" data-act="cut-place">${icon('cutoff')}${label}</button>`;
   if (!s.cuts.length) return `${intro}<div class="row">${placeBtn('Place a cutting plane')}</div>${how}`;
   s.active = Math.min(s.active, s.cuts.length - 1);
   const c = s.cuts[s.active]!;
@@ -2032,10 +2032,11 @@ function warpClick(e: PointerEvent, hit: PickHit | null) {
   renderPanel();
 }
 
-// Cut off, Find the part (Anvil 2.0): the engine looks for the narrowest neck
-// joining the clicked part to the body, and the cutting plane goes there.
+// Cut off, Find the part (Anvil 2.0): the engine follows the clicked part out
+// to the crease where it joins the body; the cutting plane goes across it.
 async function findNeckAt(hit: PickHit) {
   setPointer('look');
+  toast('Finding where the part joins the body…');
   const r = await call('engineQuery', { name: 'neck', params: { at: hit.point.toArray(), normal: hit.normal.toArray() } }).catch((e: Error) => (toast(e.message, 'bad'), null));
   const v = r?.value as { at?: number[]; normal?: number[]; up?: number[]; w?: number; h?: number; error?: string } | undefined;
   if (!r) return toast('Find the part needs the engine: place the plane by hand.', 'bad'), renderPanel();
@@ -2044,7 +2045,7 @@ async function findNeckAt(hit: PickHit) {
   ui.cutoff.cuts.push({ at: v.at.map(q), normal: v.normal!.map(q), up: v.up!.map(q), w: round(v.w!, 2), h: round(v.h!, 2) });
   ui.cutoff.active = ui.cutoff.cuts.length - 1;
   ui.cutoff.mode = 'translate';
-  toast('The plane is where the part is narrowest. Move, turn or size it if needed.');
+  toast('The plane is across where the part joins the body, just on the part\'s side. Move, turn or size it if needed.');
   renderPanel();
   applyGuide();
 }

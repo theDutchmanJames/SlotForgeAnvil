@@ -392,7 +392,8 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
       bool inside = s.Area() > 0;
       if (inside) {
         const manifold::Rect r = s.Bounds();
-        inside = r.min.x >= -c.w / 2 - 0.05 && r.max.x <= c.w / 2 + 0.05 && r.min.y >= -c.h / 2 - 0.05 && r.max.y <= c.h / 2 + 0.05;
+        // (As the page draws it: the width runs along `up` (local y), the height across it (local x).)
+        inside = r.min.y >= -c.w / 2 - 0.05 && r.max.y <= c.w / 2 + 0.05 && r.min.x >= -c.h / 2 - 0.05 && r.max.x <= c.h / 2 + 0.05;
       }
       (inside ? freed : other) = (inside ? freed : other) + piece;
     }
@@ -433,87 +434,6 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
   part = moved(part, {f0.n[0] * gap, f0.n[1] * gap, f0.n[2] * gap});
   info["split"] = true, info["pins"] = pins, info["warnings"] = warnings;
   return {joinMeshes({meshOf(rest, false, id), meshOf(part, false, id)}), info};
-}
-
-// The narrowest neck joining a clicked part to the body: planes through the
-// line from the click towards the body's middle (and round it, up to 50°),
-// each moved in from the click; the section round that line grows little
-// while still in the part and much once in the body. The first plane after
-// which it more than doubles, in the direction where it is smallest, is the cut.
-QueryOut findNeck(const Mesh& mesh, const nlohmann::json& params) {
-  QueryOut q;
-  Manifold body = solidOf(mesh);
-  if (body.IsEmpty()) {
-    q.value = {{"error", "The body is not one closed solid yet: hollow it first."}};
-    return q;
-  }
-  const V3 p = v3(params["at"]);
-  const manifold::Box bb = body.BoundingBox();
-  const V3 mid{(bb.min.x + bb.max.x) / 2, 0, (bb.min.z + bb.max.z) / 2};
-  V3 toward{mid[0] - p[0], mid[1] - p[1], mid[2] - p[2]};
-  const double dist = std::sqrt(dot(toward, toward));
-  toward = unit(toward);
-  if (params.contains("normal")) {
-    // From a click on the part's surface, the way into the body is against its facing, mostly.
-    const V3 nn = unit(v3(params["normal"]));
-    toward = unit({toward[0] - 0.7 * nn[0], toward[1] - 0.7 * nn[1], toward[2] - 0.7 * nn[2]});
-  }
-  // Only what is near the click matters.
-  const double reach = std::max(std::min(1.5 * dist, std::max(bb.max.x - bb.min.x, bb.max.y - bb.min.y) * 0.4), 2.0);
-  // (Made simpler, to a hundredth of a millimetre: many sections are cut.)
-  const Manifold near = (body ^ Manifold::Cube({2 * reach, 2 * reach, 2 * reach}, true).Translate({p[0], p[1], p[2]})).Simplify(0.01);
-  std::vector<V3> dirs{toward};
-  const CutFrame f0 = frameOf(toward, p);
-  for (double tilt : {25.0, 50.0})
-    for (int k = 0; k < 8; ++k) {
-      const double a = k * 3.141592653589793 / 4, t = tilt * 3.141592653589793 / 180;
-      dirs.push_back(unit({toward[0] * std::cos(t) + (f0.u[0] * std::cos(a) + f0.v[0] * std::sin(a)) * std::sin(t), toward[1] * std::cos(t) + (f0.u[1] * std::cos(a) + f0.v[1] * std::sin(a)) * std::sin(t), toward[2] * std::cos(t) + (f0.u[2] * std::cos(a) + f0.v[2] * std::sin(a)) * std::sin(t)}));
-    }
-  double bestA = INFINITY;
-  nlohmann::json best;
-  const int steps = 28;
-  for (const V3& d : dirs) {
-    std::vector<double> A(steps, 0);
-    std::vector<manifold::Rect> box(steps);
-    for (int i = 0; i < steps; ++i) {
-      const double s = reach * 0.9 * (i + 1) / steps;
-      const CutFrame f = frameOf(d, {p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s});
-      // The outline round the line only (other parts the plane cuts do not count).
-      double a = 0;
-      manifold::Rect r;
-      r.min = {INFINITY, INFINITY}, r.max = {-INFINITY, -INFINITY};
-      for (const CrossSection& piece : sectionAt(near, f).Decompose()) {
-        const manifold::Rect pr = piece.Bounds();
-        const double cx = std::clamp(0.0, pr.min.x, pr.max.x), cy = std::clamp(0.0, pr.min.y, pr.max.y);
-        if (std::hypot(cx, cy) < 0.5) {
-          a += piece.Area();
-          r.min = {std::min(r.min.x, pr.min.x), std::min(r.min.y, pr.min.y)}, r.max = {std::max(r.max.x, pr.max.x), std::max(r.max.y, pr.max.y)};
-        }
-      }
-      A[i] = a, box[i] = r;
-    }
-    // The first place, coming in from the click, after which the section more than doubles.
-    int at = -1;
-    for (int i = 1; i + 2 < steps && at < 0; ++i)  // (not at the very tip, which always grows at first)
-      if (A[i] > 0 && (A[i + 1] > 2 * A[i] || A[i + 2] > 2.5 * A[i])) at = i;
-    for (int i = at; i >= 0 && i == at; --i) {
-      {
-        if (A[i] < bestA) {
-          bestA = A[i];
-          const double s = reach * 0.9 * (i + 1) / steps;
-          const CutFrame f = frameOf(d, {p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s});
-          const vec2 c2{(box[i].min.x + box[i].max.x) / 2, (box[i].min.y + box[i].max.y) / 2};
-          const V3 at{f.o[0] + f.u[0] * c2.x + f.v[0] * c2.y, f.o[1] + f.u[1] * c2.x + f.v[1] * c2.y, f.o[2] + f.u[2] * c2.x + f.v[2] * c2.y};
-          // The cut's normal points to the side that goes: back towards the click.
-          best = {{"at", {at[0], at[1], at[2]}}, {"normal", {-d[0], -d[1], -d[2]}}, {"up", {f.v[0], f.v[1], f.v[2]}}, {"w", (box[i].max.x - box[i].min.x) * 1.4 + 1}, {"h", (box[i].max.y - box[i].min.y) * 1.4 + 1}, {"area", A[i]}};
-        }
-        break;
-      }
-    }
-  }
-  if (best.is_null()) q.value = {{"error", "No neck found: place the plane by hand."}};
-  else q.value = best;
-  return q;
 }
 
 // ------------------------------------------------------------ Cut along a line

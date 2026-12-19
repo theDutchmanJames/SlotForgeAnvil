@@ -2084,4 +2084,267 @@ QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params) {
   return q;
 }
 
+
+// Find the part (Anvil 2.0), for Cut off: a mirror, a wing, a scoop is the
+// outer skin round the click up to the crease where it joins the body. The
+// creases are where a ball of radius r cannot reach (the body closed with the
+// ball, as Panel lines finds its grooves, but every concave corner counts,
+// not only long narrow ones). The skin is flooded from the click and stops at
+// them; the joint is the crease round what was flooded, and the cut is the
+// plane through the joint, facing the part (the side that goes).
+QueryOut findPart(const Mesh& mesh, const nlohmann::json& params) {
+  {
+    static std::once_flag once;
+    std::call_once(once, [] { openvdb::initialize(); });
+  }
+  QueryOut q;
+  const double r = std::clamp(params.value("radius", 0.6), 0.2, 3.0), minDepth = params.value("min", 0.05);
+  const auto v3 = [](const nlohmann::json& j) { return V3{j[0].get<double>(), j[1].get<double>(), j[2].get<double>()}; };
+  const V3 click = v3(params["at"]);
+  const bool hasN = params.contains("normal");
+  const V3 cn = hasN ? unit(v3(params["normal"])) : V3{0, 0, 0};
+  const size_t V = mesh.vertexCount(), F = mesh.faceCount();
+  const auto P = [&](uint32_t v) { return V3{mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]}; };
+  // The creases: corners of the outer skin under the ball's surface.
+  const double h = std::clamp(r / 5, 0.03, 0.1);
+  const auto xf = openvdb::math::Transform::createLinearTransform(h);
+  std::vector<openvdb::Vec3s> pts(V);
+  for (size_t v = 0; v < V; ++v) pts[v] = {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]};
+  std::vector<openvdb::Vec3I> tris(F);
+  for (size_t f = 0; f < F; ++f) tris[f] = openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]);
+  auto grid = openvdb::tools::meshToLevelSet<openvdb::FloatGrid>(*xf, pts, tris, float(r / h + 3));
+  auto closed = openvdb::tools::levelSetRebuild(*grid, float(r), 3.0f, float(r / h + 3), xf.get());
+  const auto& tree = closed->tree();
+  const std::vector<int8_t> skin = classifySkins(mesh.pos, mesh.idx, RayCaster(mesh.pos, mesh.idx));
+  std::vector<uint8_t> crease(V, 0);
+  tbb::parallel_for(size_t(0), V, [&](size_t v) {
+    const openvdb::Vec3d p = xf->worldToIndex(openvdb::Vec3d(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]));
+    if (-((double)openvdb::tools::BoxSampler::sample(tree, p) + r) > minDepth) crease[v] = 1;
+  });
+  // The face clicked: the nearest outer face facing the same way.
+  const auto faceNormal = [&](size_t f) {
+    const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
+    return cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+  };
+  int64_t seed = -1;
+  double best = INFINITY, outerArea = 0;
+  for (size_t f = 0; f < F; ++f) {
+    if (skin[f] != 1) continue;
+    const V3 n = faceNormal(f);
+    outerArea += 0.5 * std::sqrt(dot(n, n));
+    if (hasN && dot(unit(n), cn) < 0.2) continue;
+    V3 c{0, 0, 0};
+    for (int k = 0; k < 3; ++k)
+      for (int d = 0; d < 3; ++d) c[d] += mesh.pos[mesh.idx[f * 3 + k] * 3 + d] / 3;
+    const double dd = dot({c[0] - click[0], c[1] - click[1], c[2] - click[2]}, {c[0] - click[0], c[1] - click[1], c[2] - click[2]});
+    if (dd < best) best = dd, seed = (int64_t)f;
+  }
+  if (seed < 0) {
+    q.value = {{"error", "No outside surface where you clicked: click on the part itself."}};
+    return q;
+  }
+  // The outer skin in panels: flooded between the creases, then each crease
+  // face given to the nearest panel, so every outer face is in one panel and
+  // the panels meet along the creases.
+  const EdgePairs ep = pairEdges(mesh.idx, V, &mesh.pos);
+  const auto onCrease = [&](size_t f) { return crease[mesh.idx[f * 3]] || crease[mesh.idx[f * 3 + 1]] || crease[mesh.idx[f * 3 + 2]]; };
+  const auto nextFace = [&](size_t f, int e) -> int64_t {
+    const int32_t tw = ep.twins[f * 3 + e];
+    return tw < 0 ? -1 : tw / 3;
+  };
+  std::vector<int32_t> label(F, -1);
+  std::vector<double> farea(F, 0);
+  for (size_t f = 0; f < F; ++f)
+    if (skin[f] == 1) {
+      const V3 n = faceNormal(f);
+      farea[f] = 0.5 * std::sqrt(dot(n, n));
+    }
+  int panels = 0;
+  std::vector<uint32_t> st;
+  for (size_t f0 = 0; f0 < F; ++f0) {
+    if (skin[f0] != 1 || label[f0] >= 0 || onCrease(f0)) continue;
+    label[f0] = panels, st.push_back((uint32_t)f0);
+    while (!st.empty()) {
+      const uint32_t f = st.back();
+      st.pop_back();
+      for (int e = 0; e < 3; ++e) {
+        const int64_t g = nextFace(f, e);
+        if (g < 0 || label[g] >= 0 || skin[g] != 1 || onCrease((size_t)g)) continue;
+        label[g] = panels, st.push_back((uint32_t)g);
+      }
+    }
+    ++panels;
+  }
+  {
+    std::queue<uint32_t> bq;
+    for (size_t f = 0; f < F; ++f)
+      if (label[f] >= 0) bq.push((uint32_t)f);
+    while (!bq.empty()) {
+      const uint32_t f = bq.front();
+      bq.pop();
+      for (int e = 0; e < 3; ++e) {
+        const int64_t g = nextFace(f, e);
+        // (Crease faces whatever skin they are on: a mirror's stalk, shaded by
+        // the mirror, may not count as outer skin, but it joins the panels.)
+        if (g < 0 || label[g] >= 0 || !(skin[g] == 1 || onCrease((size_t)g))) continue;
+        label[g] = label[f], bq.push((uint32_t)g);
+      }
+    }
+  }
+  const int seedPanel = label[seed];
+  if (seedPanel < 0) {
+    q.value = {{"error", "No outside surface where you clicked: click on the part itself."}};
+    return q;
+  }
+  // Each panel's area, and the length of crease it shares with each other panel.
+  std::vector<double> parea(panels, 0);
+  for (size_t f = 0; f < F; ++f)
+    if (label[f] >= 0) parea[label[f]] += farea[f];
+  std::vector<std::unordered_map<int, double>> border(panels);
+  for (size_t f = 0; f < F; ++f) {
+    if (label[f] < 0) continue;
+    for (int e = 0; e < 3; ++e) {
+      const int64_t g = nextFace(f, e);
+      if (g < 0 || label[g] < 0 || label[g] == label[f]) continue;
+      const V3 p = P(mesh.idx[f * 3 + e]), r2 = P(mesh.idx[f * 3 + (e + 1) % 3]);
+      border[label[f]][label[g]] += 0.5 * std::sqrt(dot({r2[0] - p[0], r2[1] - p[1], r2[2] - p[2]}, {r2[0] - p[0], r2[1] - p[1], r2[2] - p[2]}));
+    }
+  }
+  // The part: panels grown out from the one clicked, each time taking the
+  // neighbour that leaves the shortest joint for the size; of all the sets on
+  // the way, the one whose joint is shortest for its size (a spoiler's top
+  // alone has a long rim; with its sides and underside only its base is left).
+  std::vector<uint8_t> inS(panels, 0);
+  inS[seedPanel] = 1;
+  double A = parea[seedPanel], L = 0;
+  for (const auto& [o, len] : border[seedPanel]) L += len;
+  const auto ratio = [](double l, double a) { return l / std::sqrt(std::max(a, 1e-9)); };
+  double bestR = L > 0 ? ratio(L, A) : INFINITY;
+  std::vector<int> order{seedPanel};
+  size_t bestN = 1;
+  for (int step = 0; step < 200; ++step) {
+    int pick = -1;
+    double pickR = INFINITY, pickL = 0;
+    std::unordered_map<int, uint8_t> seenN;
+    for (int s2 : order)
+      for (const auto& [o, len] : border[s2]) {
+        if (inS[o] || seenN.count(o)) continue;
+        seenN[o] = 1;
+        if (A + parea[o] > 0.2 * outerArea) continue;
+        // The joint after taking it: its own borders, less those with the set.
+        double nl = L;
+        for (const auto& [o2, l2] : border[o]) nl += inS[o2] ? -l2 : l2;
+        const double rr = ratio(nl, A + parea[o]);
+        if (rr < pickR) pickR = rr, pick = o, pickL = nl;
+      }
+    if (pick < 0) break;
+    inS[pick] = 1, order.push_back(pick), A += parea[pick], L = pickL;
+    if (L <= 1e-9) break;  // (a loose piece: nothing joins it)
+    if (ratio(L, A) < bestR) bestR = ratio(L, A), bestN = order.size();
+  }
+  std::fill(inS.begin(), inS.end(), 0);
+  for (size_t i = 0; i < bestN; ++i) inS[order[i]] = 1;
+  std::vector<uint8_t> part(F, 0), joint(F, 0);
+  double area = 0;
+  for (size_t f = 0; f < F; ++f)
+    if (label[f] >= 0 && inS[label[f]]) part[f] = 1, area += farea[f];
+  // The joint: the part's faces along a neighbour that stays.
+  for (size_t f = 0; f < F; ++f) {
+    if (!part[f]) continue;
+    for (int e = 0; e < 3; ++e) {
+      const int64_t g = nextFace(f, e);
+      if (g >= 0 && label[g] >= 0 && !part[g]) joint[f] = 1;
+    }
+  }
+  if (!std::isfinite(bestR) || area > 0.2 * outerArea) {
+    q.value = {{"error", "No joint found round what you clicked (it runs on into the body): place the plane by hand."}, {"share", area / outerArea}};
+    return q;
+  }
+  // The joint's corners: the plane through them (the two widest ways across it lie in the plane).
+  std::vector<V3> ring;
+  {
+    std::vector<uint8_t> seen(V, 0);
+    for (size_t f = 0; f < F; ++f)
+      if (joint[f])
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t v = mesh.idx[f * 3 + k];
+          if (!seen[v]) seen[v] = 1, ring.push_back(P(v));
+        }
+  }
+  if (ring.size() < 4) {
+    q.value = {{"error", "No joint found round what you clicked: place the plane by hand."}};
+    return q;
+  }
+  V3 m{0, 0, 0};
+  for (const V3& p : ring)
+    for (int d = 0; d < 3; ++d) m[d] += p[d] / ring.size();
+  double C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+  for (const V3& p : ring)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) C[i][j] += (p[i] - m[i]) * (p[j] - m[j]);
+  const auto mul = [&](const V3& e) { return V3{C[0][0] * e[0] + C[0][1] * e[1] + C[0][2] * e[2], C[1][0] * e[0] + C[1][1] * e[1] + C[1][2] * e[2], C[2][0] * e[0] + C[2][1] * e[1] + C[2][2] * e[2]}; };
+  V3 e1{1, 0.6, 0.3};
+  for (int it = 0; it < 60; ++it) e1 = unit(mul(e1));
+  V3 e2 = unit(cross(e1, {0.3, 0.5, 1}));
+  for (int it = 0; it < 60; ++it) {
+    V3 n = mul(e2);
+    const double t = dot(n, e1);
+    e2 = unit({n[0] - t * e1[0], n[1] - t * e1[1], n[2] - t * e1[2]});
+  }
+  V3 normal = unit(cross(e1, e2));
+  // Facing the part: the side that goes.
+  V3 pc{0, 0, 0};
+  double pn = 0;
+  for (size_t f = 0; f < F; ++f)
+    if (part[f])
+      for (int k = 0; k < 3; ++k) {
+        for (int d = 0; d < 3; ++d) pc[d] += mesh.pos[mesh.idx[f * 3 + k] * 3 + d];
+        pn += 1;
+      }
+  for (double& c : pc) c /= pn;
+  const V3 out = unit({pc[0] - m[0], pc[1] - m[1], pc[2] - m[2]});
+  if (dot(out, normal) < 0) normal = {-normal[0], -normal[1], -normal[2]};
+  // A joint that is not a flat ring (a thin neck all along, a stalk) does not
+  // give its plane by itself: then the plane faces from the joint to the part.
+  double r1 = 0, r2 = 0, rb = 0;
+  for (const V3& p : ring) {
+    const V3 d{p[0] - m[0], p[1] - m[1], p[2] - m[2]};
+    r1 = std::max(r1, std::abs(dot(d, e1))), r2 = std::max(r2, std::abs(dot(d, e2))), rb = std::max(rb, std::abs(dot(d, normal)));
+  }
+  if (dot(out, out) > 0 && rb > 0.5 * std::min(r1, r2)) {
+    normal = out;
+    e1 = unit(cross(normal, std::abs(normal[2]) < 0.9 ? V3{0, 0, 1} : V3{1, 0, 0}));
+    e2 = cross(normal, e1);
+  }
+  // Just past the joint's highest point, on the part's side: the plane cuts
+  // the part off all round and never into the body (where the joint is not
+  // flat, the low side keeps a short stub).
+  double off = 0, top = -INFINITY;
+  for (const V3& p : ring) {
+    const double t = dot({p[0] - m[0], p[1] - m[1], p[2] - m[2]}, normal);
+    off = std::max(off, std::abs(t)), top = std::max(top, t);
+  }
+  for (int d = 0; d < 3; ++d) m[d] += normal[d] * (top + 0.05);
+  // Big enough for the part where the plane cuts it.
+  double a1 = 0, a2 = 0;
+  const auto widen = [&](const V3& p) {
+    const V3 d{p[0] - m[0], p[1] - m[1], p[2] - m[2]};
+    a1 = std::max(a1, std::abs(dot(d, e1))), a2 = std::max(a2, std::abs(dot(d, e2)));
+  };
+  for (const V3& p : ring)
+    if (std::abs(dot({p[0] - m[0], p[1] - m[1], p[2] - m[2]}, normal)) <= 0.5) widen(p);
+  for (size_t f = 0; f < F; ++f)
+    if (part[f])
+      for (int k = 0; k < 3; ++k) {
+        const V3 p = P(mesh.idx[f * 3 + k]);
+        if (std::abs(dot({p[0] - m[0], p[1] - m[1], p[2] - m[2]}, normal)) <= 0.5) widen(p);
+      }
+  if (!(a1 > 0) || !(a2 > 0))
+    for (const V3& p : ring) widen(p);
+  q.value = {{"at", {m[0], m[1], m[2]}}, {"normal", {normal[0], normal[1], normal[2]}}, {"up", {e1[0], e1[1], e1[2]}}, {"w", 2 * a1 * 1.15 + 1}, {"h", 2 * a2 * 1.15 + 1},  // (the width along up, as the page has it)
+            
+             {"faces", (int)std::count(part.begin(), part.end(), 1)}, {"share", area / outerArea}, {"bend", off}};
+  return q;
+}
+
 }  // namespace anvil

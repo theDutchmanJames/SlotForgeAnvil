@@ -84,7 +84,7 @@ export default [
     related: ['slice', 'select', 'tape', 'hollow'],
     body: `<p>Only what the plane cuts free goes; the rest of the body stays. Choose <b>Cut off</b> to take the part away, or <b>Split off</b> to keep it as a piece of its own, such as a wing or mirrors to print separately.</p>
 <ol class="help-howto">
-<li>Click <b>Find the part</b>, then click on the part: Anvil finds where it is narrowest, joining the body, and puts the plane there. Or click <b>Place a cutting plane</b>, then click on the model where the part joins the body.</li>
+<li>Click <b>Find the part</b>, then click on the part: Anvil follows its surface out to the crease where it joins the body (the creases a small ball cannot reach into, as Panel lines finds them), takes in the part's sides and underside, and puts the plane across that joint, just on the part's side so the body is never cut. If the surface runs on into the body with no crease round it, it says so and you place the plane by hand. Or click <b>Place a cutting plane</b>, then click on the model where the part joins the body.</li>
 <li>Drag in the view to <b>Move</b>, <b>Turn</b> or <b>Size</b> the plane until it sits across the join.</li>
 <li>Check the part shown in red: that is what goes. The panel says how much of the model it is.</li>
 <li>Click <b>Cut off</b> (or <b>Split off</b>).</li>
