@@ -99,7 +99,7 @@ struct Heap {
 
 }  // namespace
 
-StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const Tape& tape, const std::vector<uint8_t>* keep) {
   const auto num = [&](const char* k, double dflt) {
     if (!params.is_object() || !params.contains(k) || params[k].is_null()) return dflt;
     return params[k].is_number() ? params[k].get<double>() : NAN;
@@ -180,6 +180,10 @@ StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tap
   if (params.is_object() && params.value("lockOpen", false))
     for (const auto& [key, fs] : edgeFaces)
       if (fs.size() == 1) locked[(uint32_t)(key >> 32)] = locked[(uint32_t)key] = 1;
+  // Corners the caller holds (another step's own reasons).
+  if (keep)
+    for (uint32_t v = 0; v < V && v < keep->size(); ++v)
+      if ((*keep)[v]) locked[v] = 1;
 
   // The original corners each corner stands for (to keep the real limit).
   std::vector<std::vector<V3>> swallowed(V);
@@ -343,5 +347,8 @@ StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tap
   const size_t after = out.idx.size() / 3;
   return {std::move(out), {{"before", F}, {"after", after}, {"moved", most}, {"typical", V ? sum / V : 0.0}, {"creases", creases}}};
 }
+
+StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) { return reduceImpl(mesh, params, tape, nullptr); }
+StepOut applyReduceNewHolding(const Mesh& mesh, const nlohmann::json& params, const std::vector<uint8_t>& keep) { return reduceImpl(mesh, params, Tape{}, &keep); }
 
 }  // namespace anvil

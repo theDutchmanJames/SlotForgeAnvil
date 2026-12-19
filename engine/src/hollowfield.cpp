@@ -123,6 +123,7 @@ std::vector<uint8_t> fromBorder(const Dims& g, Ok ok) {
 }  // namespace
 
 StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyReduceNewHolding(const Mesh& mesh, const nlohmann::json& params, const std::vector<uint8_t>& keep);
 
 StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   const auto t0 = std::chrono::steady_clock::now();
@@ -847,6 +848,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   size_t before = m.faceCount();
   {
     const double tol = params.value("reduceTolerance", std::max(0.005, vox * 0.08));
+    const double innerTol = params.value("innerTolerance", 0.05 * T);
     if (tol > 0) {
       // in slices along the car, side by side; each slice's cut edges stay put, so the
       // slices fit back together exactly
@@ -875,6 +877,17 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
           }
         if (sub.idx.empty()) return;
         parts[k] = applyReduceNew(sub, {{"target", 0.02}, {"tolerance", tol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, Tape{}).mesh;
+        // the inner surface nobody sees needs no hair's accuracy: thinned again, looser,
+        // every corner on the outside held where it is
+        if (innerTol > tol) {
+          Mesh& q = parts[k];
+          std::vector<uint8_t> onSkin(q.vertexCount(), 0);
+          for (size_t v = 0; v < q.vertexCount(); ++v) {
+            const auto h = whole.tree.closestPointToPoint({q.pos[v * 3], q.pos[v * 3 + 1], q.pos[v * 3 + 2]}, 2 * tol);
+            onSkin[v] = h && h->distance <= 2 * tol;
+          }
+          q = applyReduceNewHolding(q, {{"target", 0.02}, {"tolerance", innerTol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, onSkin).mesh;
+        }
       });
       // back together: the cut edges' corners are the same numbers in both slices
       Mesh all;
