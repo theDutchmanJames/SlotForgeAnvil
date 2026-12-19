@@ -1986,12 +1986,28 @@ QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params) {
   const size_t V = mesh.vertexCount(), F = mesh.faceCount();
   const auto P = [&](uint32_t v) { return V3{mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]}; };
   const auto dist = [](const V3& p, const V3& q) { return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])); };
+  // Each corner's facing (area-weighted), so the path keeps to the side clicked.
+  std::vector<V3> N(V, V3{0, 0, 0});
+  std::vector<double> edgeLens;
+  for (size_t f = 0; f < F; ++f) {
+    const uint32_t i = mesh.idx[f * 3], j = mesh.idx[f * 3 + 1], k = mesh.idx[f * 3 + 2];
+    const V3 pi = P(i), pj = P(j), pk = P(k);
+    const V3 n = cross({pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]}, {pk[0] - pi[0], pk[1] - pi[1], pk[2] - pi[2]});
+    for (uint32_t v : {i, j, k})
+      for (int d = 0; d < 3; ++d) N[v][d] += n[d];
+    if (f % 7 == 0) edgeLens.push_back(dist(pi, pj));
+  }
+  for (V3& n : N) n = unit(n);
+  const auto dot3 = [](const V3& p, const V3& q) { return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]; };
+  const bool hasNa = params.contains("fromNormal"), hasNb = params.contains("toNormal");
+  const V3 na = hasNa ? unit(V3{params["fromNormal"][0].get<double>(), params["fromNormal"][1].get<double>(), params["fromNormal"][2].get<double>()}) : V3{0, 0, 0};
+  const V3 nb = hasNb ? unit(V3{params["toNormal"][0].get<double>(), params["toNormal"][1].get<double>(), params["toNormal"][2].get<double>()}) : V3{0, 0, 0};
   uint32_t va = 0, vb = 0;
   double da = INFINITY, db = INFINITY;
   for (uint32_t v = 0; v < V; ++v) {
     const double x = dist(P(v), a), y = dist(P(v), b);
-    if (x < da) da = x, va = v;
-    if (y < db) db = y, vb = v;
+    if (x < da && (!hasNa || dot3(N[v], na) > 0.2)) da = x, va = v;
+    if (y < db && (!hasNb || dot3(N[v], nb) > 0.2)) db = y, vb = v;
   }
   std::vector<std::vector<uint32_t>> nbr(V);
   for (size_t f = 0; f < F; ++f)
@@ -1999,6 +2015,30 @@ QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params) {
       const uint32_t p = mesh.idx[f * 3 + k], q = mesh.idx[f * 3 + (k + 1) % 3];
       nbr[p].push_back(q), nbr[q].push_back(p);
     }
+  // Bridges over seams: a model's surface is often several pieces, or pieces
+  // crossing each other, not joined by edges. Close corners facing the same
+  // way are linked, so the path can cross a seam instead of going round it.
+  // (A wall's other side faces the other way, so it is never linked.)
+  if (!edgeLens.empty()) {
+    std::nth_element(edgeLens.begin(), edgeLens.begin() + edgeLens.size() / 2, edgeLens.end());
+    const double reach = std::max(1e-3, 1.5 * edgeLens[edgeLens.size() / 2]);
+    std::unordered_map<int64_t, std::vector<uint32_t>> cells;
+    const auto key = [&](int64_t x, int64_t y, int64_t z) { return (x * 73856093) ^ (y * 19349663) ^ (z * 83492791); };
+    const auto cellOf = [&](double c) { return (int64_t)std::floor(c / reach); };
+    for (uint32_t v = 0; v < V; ++v) cells[key(cellOf(P(v)[0]), cellOf(P(v)[1]), cellOf(P(v)[2]))].push_back(v);
+    for (uint32_t v = 0; v < V; ++v) {
+      const V3 p = P(v);
+      const int64_t cx = cellOf(p[0]), cy = cellOf(p[1]), cz = cellOf(p[2]);
+      for (int64_t dx = -1; dx <= 1; ++dx)
+        for (int64_t dy = -1; dy <= 1; ++dy)
+          for (int64_t dz = -1; dz <= 1; ++dz) {
+            const auto it = cells.find(key(cx + dx, cy + dy, cz + dz));
+            if (it == cells.end()) continue;
+            for (uint32_t w : it->second)
+              if (w > v && dist(p, P(w)) <= reach && dot3(N[v], N[w]) > 0.7) nbr[v].push_back(w), nbr[w].push_back(v);
+          }
+    }
+  }
   std::vector<double> d(V, INFINITY);
   std::vector<uint32_t> from(V, UINT32_MAX);
   using QE = std::pair<double, uint32_t>;

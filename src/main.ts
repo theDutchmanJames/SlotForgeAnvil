@@ -720,6 +720,8 @@ $('#app').innerHTML = `
 <footer class="status" id="status"></footer>`;
 
 const viewport = new Viewport($('#view'));
+// For the app checks only: where a point of the car is on screen (page pixels). Reads nothing else.
+(window as unknown as { __anvilScreenOf?: (p: Vec3) => { x: number; y: number; behind: boolean } }).__anvilScreenOf = (p) => viewport.screenOf(p);
 // Body shaping, Feature layout, step names and notes, and the build sheet.
 // Feature layout's onto the surface: the built body's facing ray caster, made once per build.
 let surfaceCastFor: { token: number; cast: ((o: number[], d: number[]) => { t: number; n: number[] } | null) | null } = { token: -1, cast: null };
@@ -1324,7 +1326,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', round: 'Rounding an edge', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', along: 'Measuring along the surface', thinwall: 'Finding the thinnest wall', cutneck: 'Finding the part', warpfrom: 'Picking a point to move', warpto: 'Picking where it goes', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', round: 'Rounding an edge', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -2009,7 +2011,7 @@ function warpSection() {
     <div class="g2"><span class="fx">Reach${numField('warp-reach', round(toUnits(o.reach, u), 1), u)}</span></div>
     <label class="chk"><input type="checkbox" data-field="warp-keep" ${o.keep ? 'checked' : ''}>Keep the arches round</label>
     <div class="hint">Reach: how far round each point the body bends with it. Keep the arches round pins points round the wheel arches, so they move whole but never go oval. With the engine.</div>
-    <div class="row"><button class="btn primary sm" data-act="warp-apply"${o.handles.length ? '' : ' disabled'}>Bend the body</button></div>`, { open: !!o.handles.length });
+    <div class="row"><button class="btn primary sm" data-act="warp-apply"${o.handles.length ? '' : ' disabled'}>Bend the body</button></div>`, { open: true });
 }
 function warpClick(e: PointerEvent, hit: PickHit | null) {
   const o = warpOptions();
@@ -6096,6 +6098,23 @@ function chopFindLines(): { belt: number; top: number } | null {
     if (!n || side < n * 0.7 || zl < zmid - b.size[2]! * 0.1 || xh - xl < b.size[0]! * 0.08) continue;
     lo = Math.min(lo, zl), hi = Math.max(hi, zh);
   }
+  // On a closed body (hollowed) there are no openings to read: look through it
+  // from the side instead. Along the middle of the car, rays from the side at
+  // each height: where one goes in past the side (through a window) above the
+  // middle, that height is in the windows.
+  if (!Number.isFinite(lo) && result) {
+    const cast = rayCaster(result.positions, result.indices);
+    let zl = Infinity, zh = -Infinity;
+    for (let xi = 1; xi <= 9; xi++) {
+      const x = b.min[0]! + (b.size[0]! * (2 + xi)) / 13;
+      for (let z = zmid; z <= b.max[2]!; z += 0.1) {
+        const t = cast([x, b.min[1]! - 5, z], [0, 1, 0]);
+        // Through a window: the first thing met is well inside the side (the cabin, the far side), or nothing.
+        if (!Number.isFinite(t) || b.min[1]! - 5 + t > b.min[1]! + half * 0.5) (zl = Math.min(zl, z)), (zh = Math.max(zh, z));
+      }
+    }
+    if (Number.isFinite(zl) && zh - zl > 1) (lo = zl), (hi = zh);
+  }
   if (!Number.isFinite(lo) || hi - lo < 1) return null;
   return { belt: round(lo - 0.3, 2), top: round(hi + 0.3, 2) };
 }
@@ -7088,7 +7107,9 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'bodyshape') {
     const p = step.params as object as BodyShapeParams,
       pc = (v: number) => `${v > 0 ? '+' : ''}${v}%`;
-    return `width ${pc(p.front)} → ${pc(p.rear)}, height ${pc(p.height)}, X ${fmtLen(p.from, project!.units, 1)} to ${fmtLen(p.to, project!.units, 1)}`;
+    const handles = (p as { handles?: unknown[] }).handles?.length ?? 0;
+    if (handles && !p.front && !p.rear && !p.height) return `bent by the outline, ${handles} point${handles === 1 ? '' : 's'}`;
+    return `width ${pc(p.front)} → ${pc(p.rear)}, height ${pc(p.height)}, X ${fmtLen(p.from, project!.units, 1)} to ${fmtLen(p.to, project!.units, 1)}${handles ? `, bent by the outline (${handles} point${handles === 1 ? '' : 's'})` : ''}`;
   }
   const p = step.params as object as StepLineParams,
     u = project!.units;
@@ -7448,7 +7469,7 @@ function clearMeasure() {
 // click (from the wall map, within 3 mm).
 async function measureAlong(a: PickHit, b: PickHit) {
   const u = project!.units;
-  const r = await call('engineQuery', { name: 'along', params: { from: a.point.toArray(), to: b.point.toArray() } }).catch((e: Error) => (toast(e.message, 'bad'), null));
+  const r = await call('engineQuery', { name: 'along', params: { from: a.point.toArray(), to: b.point.toArray(), fromNormal: a.normal.toArray(), toNormal: b.normal.toArray() } }).catch((e: Error) => (toast(e.message, 'bad'), null));
   const v = r?.value as { length?: number; straight?: number; error?: string } | undefined;
   if (!r) return toast('Along the surface needs the engine.', 'bad');
   if (!v?.length || v.error) return toast(v?.error ?? 'No way over the surface was found.', 'bad');
@@ -7466,13 +7487,19 @@ function measureThinnest(hit: PickHit) {
   const P = result.positions,
     p = hit.point,
     r2 = 3 * 3;
-  let best = Infinity, at = -1;
+  // The thinnest 2% of the readings round the click are passed over, as the
+  // status bar's "min" does: where a model's skins cross, the wall map reads
+  // near nothing, which is not a wall.
+  const near: number[] = [];
   for (let v = 0; v < t.length; v++) {
     const w = t[v]!;
-    if (!(w > 0) || w >= best) continue;
+    if (!(w > 0)) continue;
     const dx = P[v * 3]! - p.x, dy = P[v * 3 + 1]! - p.y, dz = P[v * 3 + 2]! - p.z;
-    if (dx * dx + dy * dy + dz * dz <= r2) (best = w), (at = v);
+    if (dx * dx + dy * dy + dz * dz <= r2) near.push(v);
   }
+  near.sort((x, y) => t[x]! - t[y]!);
+  const at = near.length ? near[Math.floor(near.length * 0.02)]! : -1;
+  const best = at >= 0 ? t[at]! : Infinity;
   clearMeasure();
   viewport.marker(hit.point);
   if (at < 0) {
