@@ -1,0 +1,282 @@
+// The Scan Hollow (Anvil 2.0), for scans and game rips that are already a shell:
+// often open underneath and at the cockpit, and paper-thin. Wrap sees the inside
+// face of such a shell from outside (through the openings) and leaves it as thin
+// as it came. Here the shell is thickened inwards with a distance field:
+//
+//  1. The outer faces: each face's two sides look at the sky (the floor line is
+//     ground, not sky). A face that sees none is not the outside; of a thin
+//     sheet's two faces only the one seeing more sky is (the inside face of an
+//     open shell sees the sky only through its openings). Each outer face is
+//     turned to face its sky.
+//  2. The wall: every point behind the outer faces, less than the wall from them,
+//     is wall. Past a rim (an opening's edge) the wall stops, so the openings stay
+//     as the model has them. The model's own sheet lies inside this, so nothing
+//     of the outside is lost and no hole is opened.
+//  3. One surface from the field, its outer corners put back on the original.
+//
+// params: wall (mm), detail (grid mm; default wall / 6).
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <mutex>
+#include <openvdb/openvdb.h>
+#include <openvdb/tools/MeshToVolume.h>
+#include <openvdb/tools/VolumeToMesh.h>
+#include <openvdb/tree/LeafManager.h>
+#include <tbb/parallel_for.h>
+
+#include "bvh.h"
+#include "mesh.h"
+#include "rays.h"
+#include "steps.h"
+
+namespace anvil {
+namespace {
+using V3 = std::array<double, 3>;
+inline double dot3(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline V3 cross3(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
+inline V3 unit3(const V3& a) {
+  const double l = std::sqrt(dot3(a, a));
+  return l > 0 ? V3{a[0] / l, a[1] / l, a[2] / l} : V3{0, 0, 0};
+}
+}  // namespace
+
+StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
+  const auto t0 = std::chrono::steady_clock::now();
+  nlohmann::json times = nlohmann::json::object();
+  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const double T = std::max(0.2, params.value("wall", 1.0));
+  const double h = std::clamp(params.value("detail", T / 6), 0.03, 0.4);
+  {
+    static std::once_flag once;
+    std::call_once(once, [] { openvdb::initialize(); });
+  }
+  const size_t F = mesh.faceCount();
+  if (!F) throw StepError("There is no model to hollow.");
+  const auto P = [&](uint32_t v) { return V3{mesh.pos[size_t(v) * 3], mesh.pos[size_t(v) * 3 + 1], mesh.pos[size_t(v) * 3 + 2]}; };
+  double zlo = INFINITY;
+  for (size_t v = 0; v < mesh.vertexCount(); ++v) zlo = std::min(zlo, double(mesh.pos[v * 3 + 2]));
+  // ---- 1. the outer faces, by the sky each side sees
+  const RayCaster rays(mesh.pos, mesh.idx);
+  std::vector<V3> dirs;
+  for (int i = 0; i < 64; ++i) {
+    const double z = 1 - 2 * (i + 0.5) / 64, r = std::sqrt(std::max(0.0, 1 - z * z)), a = i * 2.399963229728653;
+    dirs.push_back({r * std::cos(a), r * std::sin(a), z});
+  }
+  std::vector<V3> fn(F), fc(F);
+  std::vector<float> sky[2] = {std::vector<float>(F, 0), std::vector<float>(F, 0)};
+  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
+    fn[f] = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+    fc[f] = {(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3};
+    if (dot3(fn[f], fn[f]) == 0) return;
+    int n[2] = {0, 0}, s[2] = {0, 0};
+    for (const V3& d : dirs) {
+      const double dn = dot3(d, fn[f]);
+      if (std::fabs(dn) < 0.1) continue;
+      const int side = dn > 0 ? 0 : 1;
+      ++n[side];
+      if (d[2] < -0.05) continue;  // ground
+      if (!std::isfinite(rays.first({fc[f][0] + d[0] * 1e-4, fc[f][1] + d[1] * 1e-4, fc[f][2] + d[2] * 1e-4}, d))) ++s[side];
+    }
+    for (int k = 0; k < 2; ++k) sky[k][f] = n[k] ? float(s[k]) / n[k] : 0.f;
+  });
+  const double minSky = params.value("minSky", 0.03);
+  std::vector<int8_t> out(F, 0);  // +1: the front sees the sky, -1: the back
+  for (size_t f = 0; f < F; ++f) {
+    const float best = std::max(sky[0][f], sky[1][f]);
+    if (best >= minSky) out[f] = sky[0][f] >= sky[1][f] ? 1 : -1;
+  }
+  // of a thin sheet, only the face that sees more sky
+  size_t inner = 0;
+  {
+    std::vector<uint8_t> drop(F, 0);
+    tbb::parallel_for(size_t(0), F, [&](size_t f) {
+      if (!out[f]) return;
+      const V3 d{-fn[f][0] * out[f], -fn[f][1] * out[f], -fn[f][2] * out[f]};
+      const auto hit = rays.firstHit({fc[f][0] + d[0] * 1e-4, fc[f][1] + d[1] * 1e-4, fc[f][2] + d[2] * 1e-4}, d);
+      if (hit.face < 0 || hit.t > 1.5 * T) return;
+      const size_t g = size_t(hit.face);
+      if (!out[g]) return;
+      const V3 ng{fn[g][0] * out[g], fn[g][1] * out[g], fn[g][2] * out[g]};
+      if (dot3(ng, d) < 0.5) return;  // the sheet's other face, turned the other way
+      const float sf = out[f] > 0 ? sky[0][f] : sky[1][f], sg = out[g] > 0 ? sky[0][g] : sky[1][g];
+      if (sg > sf || (sg == sf && g < f)) drop[f] = 1;
+    });
+    for (size_t f = 0; f < F; ++f)
+      if (drop[f]) out[f] = 0, ++inner;
+  }
+  // the outer faces, each wound to face its sky
+  std::vector<uint32_t> oidx;
+  for (size_t f = 0; f < F; ++f) {
+    if (!out[f]) continue;
+    uint32_t a = mesh.idx[f * 3], b = mesh.idx[f * 3 + 1], c = mesh.idx[f * 3 + 2];
+    if (out[f] < 0) std::swap(b, c);
+    oidx.insert(oidx.end(), {a, b, c});
+  }
+  if (oidx.empty()) throw StepError("No outside found on this model: nothing to hollow.");
+  lap("outer faces");
+  // ---- 2. the wall's field
+  const auto xform = openvdb::math::Transform::createLinearTransform(h);
+  std::vector<openvdb::Vec3s> pts(mesh.vertexCount());
+  for (size_t v = 0; v < pts.size(); ++v) pts[v] = openvdb::Vec3s(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]);
+  std::vector<openvdb::Vec3I> tris(oidx.size() / 3);
+  for (size_t f = 0; f < tris.size(); ++f) tris[f] = openvdb::Vec3I(oidx[f * 3], oidx[f * 3 + 1], oidx[f * 3 + 2]);
+  const float band = float((T + 3 * h) / h + 1);
+  openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
+  const MeshBVH bvh(mesh.pos, oidx);
+  const float outsideV = float(band * h);
+  {
+    openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
+    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+      for (auto it = leaf.beginValueOn(); it; ++it) {
+        const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
+        const V3 p{w.x(), w.y(), w.z()};
+        const auto hit = bvh.closestPointToPoint(p, (T + 3 * h) * 1.5);
+        if (!hit) {
+          it.setValue(outsideV);
+          continue;
+        }
+        const auto cn = bvh.corners(hit->face);
+        const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
+        const V3 n = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+        const V3 off{p[0] - hit->point[0], p[1] - hit->point[1], p[2] - hit->point[2]};
+        const double dist = hit->distance, along = dot3(off, n);
+        // behind the face, square to it (not past a rim): wall, as deep as the wall
+        if (along < 0 && -along >= 0.7 * dist - 1e-9) it.setValue(float(dist - T));
+        else it.setValue(float(dist));
+      }
+    });
+  }
+  // The model's own sheet (every face any sky reaches, both its sides) is wall
+  // too: whatever the faces decided, nothing of the outside is lost or holed.
+  {
+    std::vector<openvdb::Vec3I> seen;
+    for (size_t f = 0; f < F; ++f)
+      if (std::max(sky[0][f], sky[1][f]) > 0) seen.push_back(openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]));
+    if (!seen.empty()) {
+      auto film = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, seen, {}, 3.0f);
+      auto acc = grid->getAccessor();
+      const float r = float(1.0 * h);  // (a full grid cell: a thinner film can fall between the grid points)
+      for (auto it = film->cbeginValueOn(); it; ++it) {
+        const float v = *it - r;
+        const openvdb::Coord c = it.getCoord();
+        if (!acc.isValueOn(c) || v < acc.getValue(c)) acc.setValue(c, v);
+      }
+    }
+  }
+  grid->setGridClass(openvdb::GRID_LEVEL_SET);
+  lap("wall field");
+  // ---- 3. one surface
+  std::vector<openvdb::Vec3s> op;
+  std::vector<openvdb::Vec3I> ot;
+  std::vector<openvdb::Vec4I> oq;
+  openvdb::tools::volumeToMesh(*grid, op, ot, oq, 0.0, 0.0);
+  Mesh m;
+  m.pos.reserve(op.size() * 3);
+  for (const auto& p : op) m.pos.insert(m.pos.end(), {p.x(), p.y(), p.z()});
+  for (const auto& q : oq) {
+    if ((op[q[0]] - op[q[2]]).lengthSqr() <= (op[q[1]] - op[q[3]]).lengthSqr()) m.idx.insert(m.idx.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+    else m.idx.insert(m.idx.end(), {q[0], q[1], q[3], q[1], q[2], q[3]});
+  }
+  for (const auto& t : ot) m.idx.insert(m.idx.end(), {t[0], t[1], t[2]});
+  if (m.idx.empty()) throw StepError("No wall came out: the model may be too small for this wall.");
+  {
+    double sv = 0;
+    for (size_t f = 0; f < m.faceCount(); ++f) {
+      const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+      sv += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+    }
+    if (sv < 0)
+      for (size_t f = 0; f < m.faceCount(); ++f) std::swap(m.idx[f * 3 + 1], m.idx[f * 3 + 2]);
+  }
+  lap("surface");
+  // the outer corners (within a grid cell of the outer faces) back on the original,
+  // unless a triangle would turn over
+  int snapped = 0;
+  {
+    std::vector<V3> n0(m.faceCount());
+    const auto normalOf = [&](size_t f) {
+      const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+      return cross3({double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]});
+    };
+    for (size_t f = 0; f < n0.size(); ++f) n0[f] = normalOf(f);
+    const std::vector<float> before = m.pos;
+    std::vector<uint8_t> moved(m.vertexCount(), 0);
+    // (only a corner facing the way the outer face does: the inside of a thin film,
+    // facing the other way, stays put, so the film never collapses onto its sheet)
+    std::vector<V3> vn(m.vertexCount(), V3{0, 0, 0});
+    for (size_t f = 0; f < n0.size(); ++f)
+      for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c) vn[m.idx[f * 3 + k]][c] += n0[f][c];
+    tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
+      const auto hit = bvh.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, 1.6 * h);
+      if (!hit || hit->distance > 1.6 * h) return;
+      const auto cn = bvh.corners(hit->face);
+      const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
+      const V3 fnn = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+      if (dot3(unit3(vn[v]), fnn) < 0.3) return;
+      for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(hit->point[k]);
+      moved[v] = 1;
+    });
+    for (int round = 0; round < 8; ++round) {
+      int back = 0;
+      for (size_t f = 0; f < n0.size(); ++f) {
+        const V3 n = normalOf(f);
+        if (dot3(n, n0[f]) > 0.2 * std::sqrt(dot3(n0[f], n0[f])) * std::sqrt(dot3(n, n))) continue;
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t v = m.idx[f * 3 + k];
+          if (!moved[v]) continue;
+          for (int c = 0; c < 3; ++c) m.pos[size_t(v) * 3 + c] = before[size_t(v) * 3 + c];
+          moved[v] = 0, ++back;
+        }
+      }
+      if (!back) break;
+    }
+    for (uint8_t x : moved) snapped += x;
+  }
+  lap("on the original");
+  // crumbs: loose pieces of less than half a percent of the volume, dropped and counted
+  int crumbs = 0;
+  {
+    const size_t NF = m.faceCount();
+    const EdgePairs ep = pairEdges(m.idx, m.vertexCount(), &m.pos);
+    std::vector<int32_t> part(NF, -1);
+    std::vector<double> vol;
+    for (size_t f0 = 0; f0 < NF; ++f0) {
+      if (part[f0] >= 0) continue;
+      const int id = int(vol.size());
+      vol.push_back(0);
+      std::vector<uint32_t> st{uint32_t(f0)};
+      part[f0] = id;
+      while (!st.empty()) {
+        const uint32_t f = st.back();
+        st.pop_back();
+        const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+        vol[id] += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+        for (int e = 0; e < 3; ++e) {
+          const int32_t tw = ep.twins[f * 3 + e];
+          if (tw >= 0 && part[tw / 3] < 0) part[tw / 3] = id, st.push_back(uint32_t(tw / 3));
+        }
+      }
+    }
+    double total = 0;
+    for (double v : vol) total += std::max(0.0, v);
+    std::vector<uint8_t> keepP(vol.size(), 0);
+    for (size_t i = 0; i < vol.size(); ++i) keepP[i] = vol[i] >= 0.005 * total;
+    for (uint8_t k : keepP) crumbs += !k;
+    std::vector<uint32_t> idx2;
+    for (size_t f = 0; f < NF; ++f)
+      if (keepP[part[f]]) idx2.insert(idx2.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
+    m.idx.swap(idx2);
+    const Compacted cm = compact(m.pos, m.idx);
+    m = cm.mesh;
+  }
+  (void)zlo;
+  StepOut o;
+  o.mesh = std::move(m);
+  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"times", times}};
+  return o;
+}
+
+}  // namespace anvil
