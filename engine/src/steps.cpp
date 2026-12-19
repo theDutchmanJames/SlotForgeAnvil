@@ -194,6 +194,9 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"slice", applySliceExact},  // Anvil 2.0 (cuts.cpp)
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
+      {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
+      {"tube", applyAttach},
+      {"addpart", applyAttach},
       {"stretch", applyStretchNew},  // Anvil 2.0 (stretch.cpp); steps from Anvil 1 fall back
   };
   return steps;

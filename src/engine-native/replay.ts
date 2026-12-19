@@ -6,6 +6,13 @@ import { replaySteps, runStep } from '../geometry/engine.ts';
 import { joinMeshes } from '../geometry/topology.ts';
 import { cutter, windowOutlines, windowsForEngine } from '../geometry/windows.ts';
 import { grooveLine } from '../geometry/detail.ts';
+import { checkShape, shapeMeshes, shapeUp } from '../geometry/addshape.ts';
+import { checkTube, tubeMeshes } from '../geometry/tube.ts';
+import { partPieces } from '../geometry/finish.ts';
+import { rayCaster } from '../geometry/rays.ts';
+import type { ShapeParams } from '../geometry/addshape.ts';
+import type { TubeParams } from '../geometry/tube.ts';
+import type { AddPartParams } from '../geometry/finish.ts';
 import { slicePlane } from '../geometry/engine.ts';
 import { VIEW_AXES, checkLineCut, cutRegions } from '../geometry/linecut.ts';
 import type { LineCutParams } from '../geometry/linecut.ts';
@@ -56,6 +63,57 @@ export async function replayNative(
           out = await engine.step(c.type, { pieces, keep: (c.params as { keep?: number }).keep ?? 0.4 }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
           else out = { ...out, info: { ...shaped.info, ...(out.info as object), warnings: [...shaped.info.warnings, ...(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
+        } else if (c.type === 'addshape' || c.type === 'tube' || c.type === 'addpart') {
+          // The pieces are made here (a NACA duct, a tube whose ends reach the body, a
+          // part placed); the engine joins them exactly: the gap under them filled,
+          // a fillet where they meet, or a pocket with the wall kept behind it.
+          let groups: { pieces: Mesh[]; params: object }[] = [];
+          let ownCode = false;
+          if (c.type === 'addshape') {
+            const p = c.params as ShapeParams;
+            checkShape(p);
+            const up = shapeUp(p);
+            const ms = shapeMeshes(p);
+            groups = ms.map((m, i) => {
+              const w = i === 1 ? [up[0], -up[1], up[2]] : up;
+              const into = [-w[0], -w[1], -w[2]];
+              const hz = p.size[2]! / 2;
+              return {
+                pieces: [m],
+                params: {
+                  mode: p.mode,
+                  ...(p.mode === 'add' && p.seat === 'surface' ? { seat: { dir: into, maxGap: Math.max(hz * 2, 3), grid: Math.max(0.05, Math.min(p.size[0]!, p.size[1]!) / 80) } } : {}),
+                  ...(p.mode === 'add' && p.fillet ? { fillet: p.fillet } : {}),
+                  ...(p.mode === 'cut' && p.cut === 'pocket' ? { pocket: { dir: into, depth: p.depth ?? 0.5, minWall: p.minWall ?? 0.5 } } : {}),
+                },
+              };
+            });
+          } else if (c.type === 'tube') {
+            const p = c.params as TubeParams;
+            checkTube(p);
+            const cast = p.reach ? rayCaster(c.mesh.positions, c.mesh.indices) : null;
+            groups = [{ pieces: tubeMeshes(p, cast ? (from, dir) => cast(from, dir) : null), params: { mode: p.mode, ...(p.mode === 'add' && p.fillet ? { fillet: p.fillet } : {}) } }];
+          } else {
+            const p = c.params as AddPartParams;
+            const src = c.ctx.parts?.get(p.part);
+            // (Its own print, or its file missing: the step's own code says so.)
+            if (!src || p.join === false) ownCode = true;
+            else groups = [{ pieces: partPieces(src, p.place ?? {}), params: { mode: 'add', ...(p.fill ? { seat: { dir: [0, 0, -1], maxGap: p.fill, grid: 0.08 } } : {}), ...(p.fillet ? { fillet: p.fillet } : {}) } }];
+          }
+          let m = c.mesh;
+          let info: Record<string, unknown> = {};
+          let handed = ownCode;
+          for (const g of handed ? [] : groups) {
+            const r = await engine.step(c.type, { ...g.params, pieces: g.pieces.map((q) => ({ positions: Array.from(q.positions), indices: Array.from(q.indices) })) }, c.ctx.tape, m);
+            if ((r.info as { fallback?: boolean } | undefined)?.fallback) {
+              handed = true;
+              break;
+            }
+            m = r;
+            const ri = r.info as { warnings?: string[]; pieces?: number };
+            info = { ...info, ...ri, pieces: ((info.pieces as number) ?? 0) + (ri.pieces ?? 0), warnings: [...((info.warnings as string[]) ?? []), ...(ri.warnings ?? [])] };
+          }
+          out = handed ? runStep(c) : { ...m, info: c.type === 'addpart' ? { joined: true, ...info } : info };
         } else if (c.type === 'slice') {
           // The plane as a normal and an offset (n·p = c); the engine splits exactly.
           const p = c.params as SliceParams & { joint?: string };

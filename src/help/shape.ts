@@ -227,9 +227,11 @@ export default [
     body: `<p>Simple shapes to build on or cut into the body, the way a modeller adds a block of styrene or drills a vent.</p>
 <h4>The shape</h4>
 <ul class="help-list">
-  <li><b>Box</b>, <b>Round</b> (a cylinder, or an oval one) or <b>Wedge</b> (low and sharp at its front, full height at its rear: a ramp, the start of a duct).</li>
+  <li><b>Box</b>, <b>Rounded box</b> (with a <b>Corner radius</b>), <b>Round</b> (a cylinder, or an oval one), <b>Wedge</b> (low and sharp at its front, full height at its rear: a ramp, the start of a duct) or <b>NACA duct</b> (narrow at its front, its walls opening out in the classic curve to its mouth, its floor a ramp down to it: cut it away for a sunken intake).</li>
   <li><b>Added</b> makes it part of the body; <b>Cut away</b> takes the body away where the shape reaches.</li>
-  <li><b>Place it on the body</b> then click where it goes. It stands square to the surface there, half in and half out. Placed off the centre line it is put on both sides to start with.</li>
+  <li><b>Place it on the body</b> then click where it goes. It stands square to the surface there. Placed off the centre line it is put on both sides to start with.</li>
+  <li><b>It sits</b> (added): <b>On the surface</b>, its base where you clicked and the gap under it on a curved panel filled down to the body, so it sits flush; or <b>Half in, half out</b>, as before. <b>Fillet</b> rounds where it meets the body (0 for none), like a moulded part.</li>
+  <li><b>The cut</b> (cut away): <b>Right through</b>, or <b>A pocket</b> only so <b>Deep</b> under the surface, with a layer of wall kept behind it.</li>
 </ul>
 <h4>Size, where and turn</h4>
 <ul class="help-list">
@@ -237,7 +239,7 @@ export default [
   <li><b>Along</b>, <b>Across</b> and <b>Up</b> move it; <b>Both sides</b> mirrors it across the centre line.</li>
   <li><b>Turn</b>, <b>Tilt</b> and <b>Lean</b> point it; <b>Straight</b> squares it to the car again.</li>
 </ul>
-<p>The shape shows see-through while you set it: green added, red cut. Where the body is a closed solid, or a closed wall after Hollow, the shape is joined or cut cleanly. On an open body an added shape is kept as its own piece overlapping the body (the slicer joins them), and a cut opens the wall where the shape meets it, with the edge closed as for <b>Cut along a line</b>.</p>
+<p>The shape shows see-through while you set it: green added, red cut. Where the body is a closed solid, or a closed wall after Hollow, the shape is joined or cut cleanly, in the engine (sitting on the surface, the fillet and the pocket need it). On an open body an added shape is kept as its own piece overlapping the body (the slicer joins them), and a cut opens the wall where the shape meets it, with the edge closed as for <b>Cut along a line</b>.</p>
 <p class="help-tip"><b>Tip:</b> for a vent through a hollow body, cut a box a little deeper than the wall. For a bonnet scoop, add a wedge pointing forwards and cut a smaller box into its mouth.</p>`,
   },
   {
@@ -259,10 +261,11 @@ export default [
   <li><b>Diameter</b> how thick it is.</li>
   <li>Where it lies into the view: <b>Along</b> the car when drawn from the front (where a roll bar's hoop stands), <b>Across</b> from the side (out to the sill for an exhaust), <b>Up</b> from the top.</li>
   <li><b>Round ends</b> or flat ones; <b>Both sides</b> mirrors it across the centre line.</li>
+  <li><b>Ends reach the body</b> each end goes on along the tube until it meets the body (up to 40 mm) and joins it, so a roll bar's feet need not be drawn inside it. <b>Fillet</b> rounds where an added tube meets the body.</li>
   <li>Once drawn, <b>drag a point</b> to move it; <b>Shift-click</b> on the line puts a point in, <b>Alt-click</b> a point takes it out.</li>
 </ul>
 <p>The tube shows see-through while you set it: green added, red cut. It is joined to or cut from the body as <b>Add or cut a shape</b> does: cleanly on a closed body, as its own piece (or a walled cut) on an open one.</p>
-<p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, starting and ending a little inside the body so it meets it, then set Along to just behind the seats.</p>
+<p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, then set Along to just behind the seats: with Ends reach the body, its feet go down to the body by themselves.</p>
 <p>Anvil warns when a tube is too thin to print: under two nozzle widths for FDM, or 0.6 mm in resin (a channel cut away only has to be wider than one line).</p>`,
   },
   {
@@ -381,7 +384,7 @@ export default [
     related: ['featurelayout', 'cutoff', 'library', 'export'],
     body: `<p>Click <b>Load a part (STL)</b>. The part arrives on top of the body, in the middle, at its own size. Put it in place with the numbers.</p>
 <ul class="help-list">
-<li><b>Joined to the body</b> the part overlaps the body as its own piece, and the slicer joins them when it prints.</li>
+<li><b>Joined to the body</b> with the engine, on a closed body, the part is joined into one solid with the body (else it overlaps the body as its own piece, and the slicer joins them). <b>Fill the gap up to</b>: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. <b>Fillet</b> rounds where it meets the body. <b>Seat it on the body</b> brings the part straight down until it touches.</li>
 <li><b>Its own print</b> the part shows see-through and is exported on its own; <b>Export this part</b> saves it as an STL.</li>
 <li><b>Along (from the nose)</b>, <b>Across</b> and <b>Height</b> where it sits.</li>
 <li><b>Turn (top view)</b>, <b>Tilt (side view)</b> and <b>Roll (front view)</b> turn it, in degrees.</li>

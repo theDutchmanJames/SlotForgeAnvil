@@ -23,6 +23,7 @@ import { Viewport } from './viewport.ts';
 import { encodeSTL } from './geometry/stl-mesh.ts';
 import { AXES, bounds, encodeRuns, runCount, sliceTabs } from './geometry/engine.ts';
 import { partPieces } from './geometry/finish.ts';
+import { rayCaster } from './geometry/rays.ts';
 import { PIN_DEFAULTS, cutoffPreview, splitTabPreview } from './geometry/cutoff.ts';
 import { GLUE_DEFAULTS, spreadTabs } from './geometry/gluetabs.ts';
 import { TEXT_FONTS, traceText } from './textoutline.ts';
@@ -6185,7 +6186,7 @@ function lineCutApply() {
 }
 // ------------------------------------------------------------ add or cut a shape
 
-const SHAPE_KINDS: [ShapeKind, string][] = [['box', 'Box'], ['round', 'Round'], ['wedge', 'Wedge']];
+const SHAPE_KINDS: [ShapeKind, string][] = [['box', 'Box'], ['rbox', 'Rounded box'], ['round', 'Round'], ['wedge', 'Wedge'], ['naca', 'NACA duct']];
 function shapeOptions(editing?: Step<ShapeParams>) {
   if (editing && ui.shape?.editingId !== editing.id) ui.shape = { ...editing.params, at: [...editing.params.at], size: [...editing.params.size], turn: [...(editing.params.turn ?? [0, 0, 0])], editingId: editing.id, placed: true };
   else if (!editing && (!ui.shape || ui.shape.editingId)) {
@@ -6197,7 +6198,17 @@ function shapeOptions(editing?: Step<ShapeParams>) {
 }
 function shapeParams(): ShapeParams {
   const o = ui.shape!;
-  return { kind: o.kind, mode: o.mode, at: o.at.map((x) => round(x, 3)), size: o.size.map((x) => round(x, 3)), turn: (o.turn ?? [0, 0, 0]).map((x) => round(x, 2)), pair: !!o.pair };
+  return {
+    kind: o.kind,
+    mode: o.mode,
+    at: o.at.map((x) => round(x, 3)),
+    size: o.size.map((x) => round(x, 3)),
+    turn: (o.turn ?? [0, 0, 0]).map((x) => round(x, 2)),
+    pair: !!o.pair,
+    ...(o.kind === 'rbox' ? { radius: round(o.radius ?? Math.min(o.size[0]!, o.size[1]!) * 0.15, 3) } : {}),
+    ...(o.mode === 'add' ? { seat: o.seat ?? 'surface', ...(o.fillet ? { fillet: round(o.fillet, 3) } : {}) } : {}),
+    ...(o.mode === 'cut' && o.cut === 'pocket' ? { cut: 'pocket' as const, depth: round(o.depth ?? 0.5, 3), minWall: PRINT_WALLS[printOf().process].min } : {}),
+  };
 }
 // The shape about to be made, see-through: green added, red cut.
 function shapePreview() {
@@ -6237,7 +6248,12 @@ function panelShape(editing?: Step<ShapeParams>) {
     ${madeWarnings('addshape', editing)}
     ${S('kind', 'The shape', `${what[0]!.toUpperCase()}${what.slice(1)}, ${o.mode === 'add' ? 'added' : 'cut'}`, `<div class="f">Shape${seg('shape-kind', SHAPE_KINDS, o.kind)}</div>
       <div class="f">It is${seg('shape-mode', [['add', 'Added'], ['cut', 'Cut away']], o.mode)}</div>
-      ${o.kind === 'wedge' ? '<div class="hint">The wedge is low at its front and full height at its rear; turn it to point it another way.</div>' : ''}
+      ${o.kind === 'wedge' ? '<div class="hint">The wedge is low at its front and full height at its rear; turn it to point it another way.</div>' : o.kind === 'naca' ? '<div class="hint">A NACA duct: narrow at its front, its walls opening out in the classic curve to its mouth at the rear, its floor a ramp down to the mouth. Cut it away into a panel for a sunken intake.</div>' : ''}
+      ${o.kind === 'rbox' ? `<div class="g2"><span class="fx">Corner radius${numField('shape-radius', round(toUnits(o.radius ?? Math.min(o.size[0]!, o.size[1]!) * 0.15, u), 2), u)}</span></div>` : ''}
+      ${o.mode === 'add' ? `<div class="f">It sits<span class="seg"><button data-act="shape-seat" data-v="surface" class="${(o.seat ?? 'surface') === 'surface' ? 'on' : ''}">On the surface</button><button data-act="shape-seat" data-v="half" class="${o.seat === 'half' ? 'on' : ''}">Half in, half out</button></span></div>
+      <div class="g2"><span class="fx">Fillet${numField('shape-fillet', round(toUnits(o.fillet ?? 0, u), 2), u)}</span></div>
+      <div class="hint">On the surface: its base where you click, the gap under it (on a curved panel) filled down to the body, so it sits flush. A fillet (0 for none) rounds where it meets the body, like a moulded part. With the engine, on a closed body.</div>` : `<div class="f">The cut<span class="seg"><button data-act="shape-cut" data-v="through" class="${(o.cut ?? 'through') === 'through' ? 'on' : ''}">Right through</button><button data-act="shape-cut" data-v="pocket" class="${o.cut === 'pocket' ? 'on' : ''}">A pocket</button></span></div>
+      ${o.cut === 'pocket' ? `<div class="g2"><span class="fx">Depth${numField('shape-depth', round(toUnits(o.depth ?? 0.5, u), 2), u)}</span></div><div class="hint">A pocket: only this deep under the surface, with a layer of wall kept behind it (the thinnest your printer makes). With the engine, on a closed body.</div>` : ''}`}
       ${place}`, { open: true })}
     ${o.placed ? `${S('size', 'Size', `${fmtLen(o.size[0]!, u, 1)} × ${fmtLen(o.size[1]!, u, 1)} × ${fmtLen(o.size[2]!, u, 1)}`, `${slider('shape-size-0', o.kind === 'round' ? 'Across, one way' : 'Length', 0.5, big, 0.1, o.size[0]!)}${slider('shape-size-1', o.kind === 'round' ? 'Across, the other way' : 'Width', 0.5, big, 0.1, o.size[1]!)}${slider('shape-size-2', o.kind === 'round' ? 'Deep' : 'Height', 0.5, big, 0.1, o.size[2]!)}`)}
     ${sizeNotes('addshape', shapeParams())}
@@ -6460,7 +6476,7 @@ function tubeOptions(editing?: Step<TubeParams>) {
 }
 function tubeParams(): TubeParams {
   const o = ui.tube!;
-  return { view: o.view, points: o.points.map((p) => p.map((x) => round(x, 3))), depth: round(o.depth, 3), diameter: round(o.diameter, 3), mode: o.mode, smooth: !!o.smooth, round: !!o.round, pair: !!o.pair };
+  return { view: o.view, points: o.points.map((p) => p.map((x) => round(x, 3))), depth: round(o.depth, 3), diameter: round(o.diameter, 3), mode: o.mode, smooth: !!o.smooth, round: !!o.round, pair: !!o.pair, ...(o.reach !== false ? { reach: true } : {}), ...(o.mode === 'add' && o.fillet ? { fillet: round(o.fillet, 3) } : {}) };
 }
 const tubeReady = () => !!ui.tube && !ui.tube.drawing && ui.tube.points.length >= 2;
 // While drawing: the line, at the depth set. Drawn: the tube, see-through.
@@ -6514,6 +6530,9 @@ function panelTube(editing?: Step<TubeParams>) {
     ${S('tube', 'The tube', `${fmtLen(o.diameter, u, 1)} across${o.pair ? ', both sides' : ''}`, `${slider('tube-diameter', 'Diameter', 0.2, 10, 0.1, o.diameter)}
       ${slider('tube-depth', `${TUBE_DEPTH[o.view]} (where it lies into the view)`, b.min[id]! - 5, b.max[id]! + 5, 0.1, o.depth)}
       <label class="chk"><input type="checkbox" data-field="tube-round" ${o.round ? 'checked' : ''}>Round ends</label>
+      <label class="chk"><input type="checkbox" data-field="tube-reach" ${o.reach !== false ? 'checked' : ''}>Ends reach the body</label>
+      ${o.mode === 'add' ? `<div class="g2"><span class="fx">Fillet${numField('tube-fillet', round(toUnits(o.fillet ?? 0, project!.units), 2), project!.units)}</span></div>` : ''}
+      <div class="hint">Ends reach the body: each end goes on along the tube until it meets the body (up to 40 mm) and joins it, so a roll bar's feet need not be drawn inside. A fillet (0 for none) rounds where it meets the body. With the engine, on a closed body.</div>
       <label class="chk"><input type="checkbox" data-field="tube-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`, { open: tubeReady() })}
     ${sizeNotes('tube', tubeParams())}
     <div class="row"><button class="btn primary sm" data-act="tube-apply"${tubeReady() ? '' : ' disabled'}>${icon('tube')}${editing ? 'Update tube' : o.mode === 'add' ? 'Add tube' : 'Cut tube'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -6708,6 +6727,9 @@ function panelAddPart(editing?: Step<PartParams>) {
         <div class="g3">${field(s, 'rz', 'Turn (top view)', '°')}${field(s, 'ry', 'Tilt (side view)', '°')}${field(s, 'rx', 'Roll (front view)', '°')}</div>
         <div class="g3">${field(s, 'scale', 'Size ×', '×', p.scale ?? 1)}</div>
         <label class="chk"><input type="checkbox" data-field="ap-${s.id}-pair" ${p.pair ? 'checked' : ''}>A pair, mirrored on the other side (mirrors, scoops)</label>
+        ${s.params.join ? `<div class="g2"><span class="fx">Fill the gap up to<span class="num"><input data-field="ap-${s.id}-fill" type="number" step="any" min="0" value="${round(toUnits(s.params.fill ?? 0, u), 3)}"><small>${u}</small></span></span><span class="fx">Fillet<span class="num"><input data-field="ap-${s.id}-fillet" type="number" step="any" min="0" value="${round(toUnits(s.params.fillet ?? 0, u), 3)}"><small>${u}</small></span></span></div>
+        <div class="hint">With the engine, on a closed body, the part is joined into one solid with the body. Fill the gap: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. A fillet (0 for none) rounds where it meets the body.</div>
+        <div class="row"><button class="btn sm ghost" data-act="ap-seat" data-v="${s.id}">Seat it on the body</button></div>` : ''}
         ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
         <div class="row">${s.params.join ? '' : `<button class="btn sm" data-act="ap-export" data-v="${s.id}">${icon('export')}Export this part</button>`}
           <button class="btn sm ghost" data-act="ap-save" data-v="${s.id}">${icon('save')}Keep in library</button>
@@ -8920,6 +8942,27 @@ const actions: Record<string, Action> = {
   'ap-load'() {
     $('#part-file').click();
   },
+  // Seat it on the body: the part comes straight down until it touches.
+  'ap-seat'(id: string) {
+    const s = project!.steps.find((x) => x.id === id) as Step<PartParams> | undefined;
+    const src = s && partMesh(s.params.part);
+    if (!s || !src || !result) return;
+    const placed = partPieces(src, s.params.place ?? {})[0]!;
+    // (Rays start just under the part, so the part itself, joined to the body, is not met.)
+    const cast = rayCaster(result.positions, result.indices);
+    let zmin = Infinity;
+    for (let i = 2; i < placed.positions.length; i += 3) zmin = Math.min(zmin, placed.positions[i]!);
+    let drop = Infinity;
+    const n = placed.positions.length / 3, every = Math.max(1, Math.floor(n / 3000));
+    for (let v = 0; v < n; v += every) {
+      const x = placed.positions[v * 3]!, y = placed.positions[v * 3 + 1]!, z = placed.positions[v * 3 + 2]!;
+      const t = cast([x, y, zmin - 0.01], [0, 0, -1]);
+      if (Number.isFinite(t)) drop = Math.min(drop, z - (zmin - 0.01 - t));
+    }
+    if (!Number.isFinite(drop)) return toast('There is no body under the part.', 'bad');
+    commit(() => (s.params = { ...s.params, place: { ...s.params.place, z: round((s.params.place?.z ?? 0) - drop + 0.05, 4) } }));
+    toast(`The part came down ${fmtLen(drop - 0.05, project!.units, 2)} onto the body.`);
+  },
   'ap-join'(v: string) {
     const [id, j] = v.split('|');
     const s = project!.steps.find((x) => x.id === id);
@@ -9394,6 +9437,14 @@ const actions: Record<string, Action> = {
     ui.shape!.kind = v as ShapeKind;
     renderPanel();
   },
+  'shape-seat'(v: string) {
+    ui.shape!.seat = v === 'half' ? 'half' : 'surface';
+    renderPanel();
+  },
+  'shape-cut'(v: string) {
+    ui.shape!.cut = v === 'pocket' ? 'pocket' : 'through';
+    renderPanel();
+  },
   'shape-mode'(v: string) {
     ui.shape!.mode = v as 'add' | 'cut';
     renderPanel();
@@ -9673,6 +9724,12 @@ document.addEventListener('change', (e) => {
     const s = project!.steps.find((x) => x.id === id) as Step<PartParams> | undefined;
     if (!s) return;
     let v;
+    if (key === 'fill' || key === 'fillet') {
+      const v2 = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
+      if (!(v2 >= 0)) return renderPanel();
+      commit(() => (s.params = { ...s.params, [key]: round(v2, 3) }));
+      return;
+    }
     if (key === 'pair') v = (e.target as HTMLInputElement).checked;
     else {
       v = Number((e.target as HTMLInputElement).value);
@@ -10055,8 +10112,22 @@ document.addEventListener('change', (e) => {
     ui.stamp.pair = (e.target as HTMLInputElement).checked;
     renderPanel();
     return;
+  } else if (f === 'tube-reach' && ui.tube) {
+    ui.tube.reach = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
+  } else if (f === 'tube-fillet' && ui.tube) {
+    const v2 = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
+    if (v2 >= 0) ui.tube.fillet = v2;
+    renderPanel();
+    return;
   } else if ((f === 'tube-smooth' || f === 'tube-round' || f === 'tube-pair') && ui.tube) {
     ui.tube[f === 'tube-smooth' ? 'smooth' : f === 'tube-round' ? 'round' : 'pair'] = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
+  } else if ((f === 'shape-radius' || f === 'shape-fillet' || f === 'shape-depth') && ui.shape) {
+    const v2 = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
+    if (v2 >= 0) ui.shape[f === 'shape-radius' ? 'radius' : f === 'shape-fillet' ? 'fillet' : 'depth'] = v2;
     renderPanel();
     return;
   } else if (f === 'shape-pair' && ui.shape) {

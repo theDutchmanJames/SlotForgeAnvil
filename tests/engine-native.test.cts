@@ -948,3 +948,34 @@ test('Cuts (Anvil 2.0): exact slice with a lap joint and pins, a part found by i
   assert.equal(meshStats(lc).openEdges, 0);
   assert.ok((lc.info as { removed: number }).removed > 50, JSON.stringify(lc.info));
 });
+
+test('Adds (Anvil 2.0): a piece on a curved top sits flush with the gap filled, a fillet, a pocket with the wall behind', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A slab, its top at z 10; a block floating 0.5 above it.
+  const slab = box([-20, -20, 0], [20, 20, 10]);
+  const body = { positions: Float32Array.from(slab.positions), indices: slab.triangles };
+  const block = box([-3, -3, 10.5], [3, 3, 13.5]);
+  const piece = { positions: Array.from(block.positions), indices: Array.from(block.triangles) };
+  // Without a fill it stays apart (warned); with one, the gap is filled: one piece.
+  const apart = await client.step('addpart', { mode: 'add', pieces: [piece] }, [], body);
+  assert.ok(((apart.info as { warnings: string[] }).warnings ?? []).length > 0);
+  const filled = await client.step('addpart', { mode: 'add', pieces: [piece], seat: { dir: [0, 0, -1], maxGap: 1, grid: 0.1 } }, [], body);
+  assert.equal(meshStats(filled).parts, 1);
+  const v = (filled.info as { volume: number }).volume;
+  assert.ok(Math.abs(v - 36 * 3.5) < 2, 'the block and its 0.5 fill: ' + v);
+  // A gap wider than maxGap is not filled.
+  const far = await client.step('addpart', { mode: 'add', pieces: [piece], seat: { dir: [0, 0, -1], maxGap: 0.2, grid: 0.1 } }, [], body);
+  assert.ok(meshStats(far).parts === 2);
+  // A fillet adds a little round the foot.
+  const sitting = box([-3, -3, 9.5], [3, 3, 13.5]);
+  const plain = await client.step('addshape', { mode: 'add', pieces: [{ positions: Array.from(sitting.positions), indices: Array.from(sitting.triangles) }] }, [], body);
+  const round = await client.step('addshape', { mode: 'add', pieces: [{ positions: Array.from(sitting.positions), indices: Array.from(sitting.triangles) }], fillet: 0.8 }, [], body);
+  const extra = (round.info as { volume: number }).volume - (plain.info as { volume: number }).volume;
+  // A 0.8 fillet round a 24 mm foot: about 24 × 0.8² × (1 − π/4) ≈ 3.3 mm³.
+  assert.ok(extra > 1.5 && extra < 6, 'fillet volume ' + extra);
+  assert.equal(meshStats(round).parts, 1);
+  // A pocket 1 deep from a tall cutter, with the wall kept behind: only 1 deep is taken.
+  const tall = box([-3, -3, 5], [3, 3, 15]);
+  const pocket = await client.step('addshape', { mode: 'cut', pieces: [{ positions: Array.from(tall.positions), indices: Array.from(tall.triangles) }], pocket: { dir: [0, 0, -1], depth: 1, minWall: 0.5 } }, [], body);
+  assert.ok(Math.abs((pocket.info as { volume: number }).volume + 36) < 1.5, 'pocket volume ' + (pocket.info as { volume: number }).volume);
+});

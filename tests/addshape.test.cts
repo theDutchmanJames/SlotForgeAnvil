@@ -105,7 +105,7 @@ test('an open body (two skins, not joined): an added shape is its own piece, and
 });
 
 test('shapes refuse damaged settings', () => {
-  assert.throws(() => checkShape({ ...base, kind: 'star' as 'box' }), /box, a round or a wedge/);
+  assert.throws(() => checkShape({ ...base, kind: 'star' as 'box' }), /a box, a round, a wedge, a rounded box or a NACA duct/);
   assert.throws(() => checkShape({ ...base, kind: 'box', size: [0, 1, 1] }), /length, width and height/);
   assert.throws(() => checkShape({ ...base, kind: 'box', at: [1, 2] }), /Place the shape/);
   assert.throws(() => checkShape({ ...base, kind: 'box', mode: 'melt' as 'add' }), /added or cut/);

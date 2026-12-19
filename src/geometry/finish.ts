@@ -50,6 +50,10 @@ export interface AddPartParams {
   name?: string;
   place?: PartPlace;
   join?: boolean;
+  /** Anvil 2.0: the gap under the part filled down to the body where no wider than this (0: none). */
+  fill?: number;
+  /** Anvil 2.0: a round of this size where the part meets the body (0: none). */
+  fillet?: number;
 }
 export interface AddPartContext {
   parts?: Map<string, Mesh>;

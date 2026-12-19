@@ -41,6 +41,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
 StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLineCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyAttach(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyStretchNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 
 /** The steps the engine runs, by their type in a project. */

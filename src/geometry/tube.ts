@@ -24,6 +24,10 @@ export interface TubeParams {
   round?: boolean;
   /** The same on the other side of the centre line. */
   pair?: boolean;
+  /** Anvil 2.0: each end carried on along the tube until it meets the body. */
+  reach?: boolean;
+  /** Anvil 2.0: a round of this size where an added tube meets the body (0: none). */
+  fillet?: number;
 }
 
 const SIDES = 24;
@@ -96,8 +100,21 @@ function frames(path: Vec3[]) {
 }
 
 /** The tube as closed meshes (one, or two with pair). */
-export function tubeMeshes(p: TubeParams): Mesh[] {
+// reach (Anvil 2.0): how far from a point along a direction the body is (Infinity: not there);
+// with it, each end goes on until it meets the body, 0.3 into it (up to 40 mm).
+export function tubeMeshes(p: TubeParams, reach: ((from: Vec3, dir: Vec3) => number) | null = null): Mesh[] {
   const path = tubePath(p);
+  if (reach && path.length >= 2) {
+    for (const [i, j] of [[0, 1], [path.length - 1, path.length - 2]] as const) {
+      const d = unit(sub(path[i]!, path[j]!)) as Vec3;
+      const t = reach(path[i]!, d);
+      if (Number.isFinite(t) && t > 0.05 && t < 40) {
+        const end = path[i]!.map((x, k) => x + d[k]! * (t + 0.3)) as Vec3;
+        if (i === 0) path.unshift(end);
+        else path.push(end);
+      }
+    }
+  }
   const r = p.diameter / 2;
   const { tan, u, v } = frames(path);
   const pos: number[] = [], tri: number[] = [];
