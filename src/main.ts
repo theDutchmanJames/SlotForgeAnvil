@@ -471,10 +471,20 @@ interface WinUi {
   smooth?: number[] | null;
 }
 type FixOpts = Record<string, unknown>;
-type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'classic';
+type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'scan' | 'classic';
 /** The Shell Hollow's panel: the wall. */
 type ShellUi = { for: string | null; wall: number };
 type WrapUi = { for: string | null; wall: number; detail: 'normal' | 'fine'; thin: 'model' | 'thicken' };
+/** The Scan Hollow's panel. */
+type ScanHollowUi = { for: string | null; wall: number; detail: 'normal' | 'fine' };
+/** What the Scan Hollow (in the engine) reports. */
+interface ScanInfo {
+  method: 'scan';
+  outerFaces: number;
+  innerFaces: number;
+  crumbs: number;
+  times: Record<string, number>;
+}
 /** What the Wrap Hollow (all in the engine) reports. */
 interface WrapInfo {
   method: 'field';
@@ -601,6 +611,7 @@ interface Ui {
   clay?: ClayUi | null;
   shell?: ShellUi | null;
   wrap?: WrapUi | null;
+  scanHollow?: ScanHollowUi | null;
   paint?: PaintUi;
   hammerOpts?: HammerUi;
   stretch?: StretchUi;
@@ -2895,6 +2906,7 @@ function tuneSummary(p: object, u: Units) {
     q.method === 'clay' && q.arches === false && 'wheel tubs kept',
     q.method === 'shell' && 'shell',
     q.method === 'field' && 'wrap',
+    q.method === 'scan' && 'scan',
     q.method === 'shell' && !(p as { chassis?: unknown }).chassis && 'no arches cut (no chassis)',
   ].filter(Boolean);
   return bits.length ? ` · ${bits.join(', ')}` : '';
@@ -2915,6 +2927,7 @@ const HOLLOW_KINDS: [HollowKind, string, string][] = [
   ['clay', 'Clay', 'One step: clay pressed on the outside finds it, and the wall is carved behind it. No openings to find: where the clay gets in, it is open'],
   ['shell', 'Shell', 'One step: the outer skin kept exactly, the wall inwards from it as thick as set, the wheel arches cut out square for your chassis\'s tyres'],
   ['field', 'Wrap', 'One step, all in the engine: the car is wrapped to find its outside and its inside, the outer skin found from that, the wall inwards from it. The openings are the body\'s own'],
+  ['scan', 'Scan', 'For scans and game rips that are already a shell, often open underneath and paper-thin: the shell is thickened inwards to the wall, its outside kept'],
   ['classic', 'Classic', 'One step: an even wall, with Clean out the inside and Lighten the top'],
 ];
 function hollowKind(editing: Step | undefined, kind: HollowKind) {
@@ -2923,7 +2936,7 @@ function hollowKind(editing: Step | undefined, kind: HollowKind) {
 }
 const methodOf = (s: Step): HollowKind => {
   const m = (s.params as { method?: string }).method;
-  return m === 'stepped' || m === 'clay' || m === 'shell' || m === 'field' ? m : 'classic';
+  return m === 'stepped' || m === 'clay' || m === 'shell' || m === 'field' || m === 'scan' ? m : 'classic';
 };
 
 function panelHollow(editing?: Step) {
@@ -2932,7 +2945,48 @@ function panelHollow(editing?: Step) {
   if (kind === 'clay') return panelClay(editing);
   if (kind === 'shell') return panelShell(editing);
   if (kind === 'field') return panelWrap(editing);
+  if (kind === 'scan') return panelScanHollow(editing);
   return panelStepped(editing);
+}
+
+// ------------------------------------------------------------ the Scan Hollow (Anvil 2.0, in the engine)
+
+function scanHollowEditing() {
+  const s = project!.steps.find((x) => x.id === ui.editStep && x.type === 'hollow');
+  return s && methodOf(s) === 'scan' ? (s as unknown as Step<{ method: 'scan'; wall: number; detail?: number }>) : undefined;
+}
+function scanHollowOptions(): ScanHollowUi {
+  const editing = scanHollowEditing();
+  const d = PRINT_WALLS[printOf().process];
+  if (editing && ui.scanHollow?.for !== editing.id) ui.scanHollow = { for: editing.id, wall: editing.params.wall, detail: editing.params.detail != null && editing.params.detail < editing.params.wall / 7 ? 'fine' : 'normal' };
+  else if (!editing && (!ui.scanHollow || ui.scanHollow.for)) ui.scanHollow = { for: null, wall: snapWall(d.wall), detail: 'normal' };
+  return ui.scanHollow!;
+}
+function panelScanHollow(editing?: Step) {
+  const o = scanHollowOptions(),
+    u = project!.units;
+  const min = PRINT_WALLS[printOf().process].min;
+  const p = printOf();
+  const step = scanHollowEditing();
+  const rep = step && result!.results.find((r) => r.id === step.id);
+  const info = rep?.state === 'ok' ? (rep.info as unknown as ScanInfo | undefined) : undefined;
+  const check = !step
+    ? ''
+    : rep?.state === 'error'
+      ? `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`
+      : !info
+        ? '<div class="hint">Building…</div>'
+        : `<div class="kv"><div><span>Outside faces</span><b>${info.outerFaces.toLocaleString()}</b></div><div><span>Inside faces of thin sheets</span><b>${info.innerFaces.toLocaleString()}</b></div><div><span>Crumbs left out</span><b>${info.crumbs.toLocaleString()}</b></div><div><span>Took</span><b>${round(Object.values(info.times).reduce((a, b) => Math.max(a, b), 0), 1)} s</b></div></div>`;
+  return `${head(editing ? 'Change hollow step' : 'Hollow', 'For scans and game rips that are already a shell: the shell is thickened inwards to the wall, its outside kept.')}${hollowKind(editing, 'scan')}
+    ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
+    ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('scanh-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
+      ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
+      <div class="f">Detail<span class="seg"><button data-act="scanh-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid a sixth of the wall: fast">Normal</button><button data-act="scanh-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid a tenth of the wall: a smoother inside, slower">Fine</button></span></div>
+      <div class="hint">The wall goes inwards from the faces you see, as thick as set. Of a paper-thin sheet only its outside face counts (the one that sees more sky), so the sheet thickens towards the inside. The model's own sheet is kept wherever it shows, and the openings stay as the model has them. A closed underside, facing only the ground, is opened for the chassis.</div>`, { open: true })}
+    ${S('notyet', 'Not yet', '', '<div class="hint">The wheel wells are not emptied for a chassis yet, and windows are not opened from Find windows: use Wrap for a CAD body that needs those.</div>', { open: false })}
+    ${check}
+    <div class="row"><button class="btn primary sm" data-act="scanh-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint"><b>How it works.</b> Each face looks at the sky from both its sides (the ground below the car does not count). A face that sees none is inside; of a thin sheet, the face seeing more sky is its outside. Every point behind those faces, nearer than the wall, is wall, stopping at an opening\'s edge; the model\'s own sheet is kept as well. The surface is made from that on a grid, its outside put back on the original, and loose crumbs are left out. Needs the engine.</div>')}`;
 }
 
 // ------------------------------------------------------------ the Wrap Hollow (Anvil 2.0, in the engine)
@@ -8778,6 +8832,17 @@ const actions: Record<string, Action> = {
     Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL, smooth: 0, arches: true });
     renderPanel();
   },
+  'scanh-detail'(v: string) {
+    scanHollowOptions().detail = v === 'fine' ? 'fine' : 'normal';
+    renderPanel();
+  },
+  'scanh-apply'() {
+    const o = scanHollowOptions();
+    const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
+    addOrUpdateStep('hollow', { method: 'scan', wall: o.wall, detail: o.detail === 'fine' ? o.wall / 10 : o.wall / 6, strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    o.for = ui.editStep;
+    if (!ui.look.thickness) actions.look('thickness');
+  },
   'wrap-detail'(v: string) {
     wrapOptions().detail = v as WrapUi['detail'];
     renderPanel();
@@ -10133,6 +10198,9 @@ document.addEventListener('change', (e) => {
       const o = steppedOptions();
       o.tune = tuneOf({ ...o.tune, gap: round(fromUnits(v, u), 2) });
     }
+    return renderPanel();
+  } else if (f === 'scanh-wall') {
+    if (v > 0) scanHollowOptions().wall = snapWall(fromUnits(v, u));
     return renderPanel();
   } else if (f === 'wrap-wall') {
     if (v > 0) wrapOptions().wall = snapWall(fromUnits(v, u));
