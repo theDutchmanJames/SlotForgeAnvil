@@ -28,6 +28,7 @@
 
 #include "bvh.h"
 #include "mesh.h"
+#include "skinrefine.h"
 #include "rays.h"
 #include "steps.h"
 
@@ -249,6 +250,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
     });
   }
+  std::vector<uint32_t> filmIdx;  // the film's faces, each wound to face its sky (the pull-back's target)
   // The model's own sheet (every face any sky reaches, both its sides) is wall
   // too: whatever the faces decided, nothing of the outside is lost or holed.
   {
@@ -264,7 +266,11 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
           const openvdb::Coord c = xform->worldToIndexCellCentered(openvdb::Vec3d(fc[f][0], fc[f][1], fc[f][2]));
           keep = uacc.isValueOn(c);  // within the wall's band of an outer face
         }
-        if (keep) seen.push_back(openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]));
+        if (!keep) continue;
+        seen.push_back(openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]));
+        const int sgn = out[f] ? out[f] : (sky[0][f] >= sky[1][f] ? 1 : -1);
+        if (sgn > 0) filmIdx.insert(filmIdx.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
+        else filmIdx.insert(filmIdx.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 2], mesh.idx[f * 3 + 1]});
       }
     }
     if (!seen.empty()) {
@@ -278,14 +284,48 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
     }
   }
-  // Nothing below the model's lowest point: the body keeps its height over the track
-  // (a floor flange's wall would otherwise grow down under it).
+  // Nothing below the model's lowest point, nor, at the bottom, below its underside where it stands:
+  // the body keeps its height over the track and its lower edges their line (a
+  // floor's wall would otherwise grow down under it, a sill's below its edge).
   {
+    double xl = INFINITY, yl = INFINITY, xh = -INFINITY, yh = -INFINITY;
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) xl = std::min(xl, double(mesh.pos[v * 3])), xh = std::max(xh, double(mesh.pos[v * 3])), yl = std::min(yl, double(mesh.pos[v * 3 + 1])), yh = std::max(yh, double(mesh.pos[v * 3 + 1]));
+    const double cs = h;
+    const int NX = int((xh - xl) / cs) + 3, NY = int((yh - yl) / cs) + 3;
+    std::vector<float> low(size_t(NX) * NY, INFINITY);
+    // the underside of every face the film keeps, sampled finer than a column
+    for (size_t t = 0; t < filmIdx.size(); t += 3) {
+      const V3 A = P(filmIdx[t]), B = P(filmIdx[t + 1]), C = P(filmIdx[t + 2]);
+      const double L = std::max({std::hypot(B[0] - A[0], B[1] - A[1]), std::hypot(C[0] - A[0], C[1] - A[1]), std::hypot(C[0] - B[0], C[1] - B[1])});
+      const int n = std::max(1, int(std::ceil(L / (0.5 * cs))));
+      for (int i = 0; i <= n; ++i)
+        for (int j = 0; j <= n - i; ++j) {
+          const double u = double(i) / n, w = double(j) / n;
+          const double x = A[0] + u * (B[0] - A[0]) + w * (C[0] - A[0]), y = A[1] + u * (B[1] - A[1]) + w * (C[1] - A[1]), z = A[2] + u * (B[2] - A[2]) + w * (C[2] - A[2]);
+          const int cx = int((x - xl) / cs) + 1, cy = int((y - yl) / cs) + 1;
+          float& l = low[size_t(cy) * NX + cx];
+          l = std::min(l, float(z));
+        }
+    }
+    // (a column with nothing of the body in it takes the lowest of its neighbours)
+    std::vector<float> low2 = low;
+    for (int cy = 1; cy < NY - 1; ++cy)
+      for (int cx = 1; cx < NX - 1; ++cx) {
+        float m = low[size_t(cy) * NX + cx];
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) m = std::min(m, low[size_t(cy + dy) * NX + cx + dx]);
+        low2[size_t(cy) * NX + cx] = m;
+      }
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
     leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
-        const double z = xform->indexToWorld(it.getCoord()).z();
-        if (z < zlo) it.setValue(std::max(*it, float(zlo - z)));
+        const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
+        const int cx = int((w.x() - xl) / cs) + 1, cy = int((w.y() - yl) / cs) + 1;
+        double floorZ = zlo;
+        // (only at the bottom of the car: higher up, a panel with nothing under it, a
+        // bonnet over an open underside, still has its wall going in, down)
+        if (cx >= 0 && cy >= 0 && cx < NX && cy < NY && std::isfinite(low2[size_t(cy) * NX + cx]) && low2[size_t(cy) * NX + cx] < zlo + wmap.most + 2 * h) floorZ = std::max(zlo, double(low2[size_t(cy) * NX + cx]));
+        if (w.z() < floorZ) it.setValue(std::max(*it, float(floorZ - w.z())));
       }
     });
   }
@@ -355,6 +395,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   // the outer corners (within a grid cell of the outer faces) back on the original,
   // unless a triangle would turn over
   int snapped = 0;
+  const MeshBVH skin(mesh.pos, filmIdx.empty() ? oidx : filmIdx);
   {
     std::vector<V3> n0(m.faceCount());
     const auto normalOf = [&](size_t f) {
@@ -371,9 +412,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       for (int k = 0; k < 3; ++k)
         for (int c = 0; c < 3; ++c) vn[m.idx[f * 3 + k]][c] += n0[f][c];
     tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
-      const auto hit = bvh.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, 1.6 * h);
+      const auto hit = skin.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, 1.6 * h);
       if (!hit || hit->distance > 1.6 * h) return;
-      const auto cn = bvh.corners(hit->face);
+      const auto cn = skin.corners(hit->face);
       const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
       const V3 fnn = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
       // (at the bottom edge, flattened onto the lowest point, a corner faces down: there
@@ -388,7 +429,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         moved[v] = 1;
         return;
       }
-      if (dot3(unit3(vn[v]), fnn) < 0.3) return;
+      // (a corner in front of the outer face always goes back: the outside is never proud;
+      // one behind it only when it faces the same way, so a film keeps its inner side)
+      if (dot3(off, fnn) < 0 && dot3(unit3(vn[v]), fnn) < 0.3) return;
       for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(hit->point[k]);
       moved[v] = 1;
     });
@@ -407,6 +450,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       if (!back) break;
     }
     for (uint8_t x : moved) snapped += x;
+    // edges on the outside whose middles lie off the original split onto it
+    const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { return skin.closestPointToPoint({p[0], p[1], p[2]}, r); }, 1.6 * h, params.value("refineTolerance", 0.01), int(params.value("refineRounds", 3)));
+    for (size_t r = 0; r < per.size(); ++r) times["refined" + std::to_string(r)] = per[r];
   }
   lap("on the original");
   // crumbs: loose pieces of less than half a percent of the volume, dropped and counted

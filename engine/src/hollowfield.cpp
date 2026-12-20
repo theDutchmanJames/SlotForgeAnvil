@@ -36,6 +36,7 @@
 #include "bvh.h"
 #include "rays.h"
 #include "mesh.h"
+#include "skinrefine.h"
 #include "steps.h"
 #include "tape.h"
 
@@ -751,65 +752,8 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
     // Edges on the outside whose middles lie off the original are split, their new
     // corners put on it, a few rounds: creases and panel lines come back crisp.
     const double fine = params.value("refineTolerance", 0.01);
-    for (int round = 0; round < int(params.value("refineRounds", 3)) && fine > 0; ++round) {
-      std::unordered_map<uint64_t, uint32_t> mid;
-      std::mutex lock;
-      const size_t NF = m.faceCount();
-      std::vector<uint64_t> want;
-      for (size_t f = 0; f < NF; ++f) {
-        const uint32_t* t = &m.idx[f * 3];
-        if (!moved[t[0]] || !moved[t[1]] || !moved[t[2]]) continue;
-        for (int k = 0; k < 3; ++k) want.push_back(ekey(t[k], t[(k + 1) % 3]));
-      }
-      std::sort(want.begin(), want.end());
-      want.erase(std::unique(want.begin(), want.end()), want.end());
-      std::vector<std::array<float, 3>> at(want.size());
-      std::vector<uint8_t> split(want.size(), 0);
-      tbb::parallel_for(size_t(0), want.size(), [&](size_t e) {
-        const uint32_t a = uint32_t(want[e] >> 32), b = uint32_t(want[e] & 0xffffffffu);
-        const V3 p{(double(m.pos[a * 3]) + m.pos[b * 3]) / 2, (double(m.pos[a * 3 + 1]) + m.pos[b * 3 + 1]) / 2, (double(m.pos[a * 3 + 2]) + m.pos[b * 3 + 2]) / 2};
-        const auto hit = whole.tree.closestPointToPoint(p, vox);
-        if (!hit || hit->distance <= fine) return;
-        split[e] = 1;
-        at[e] = {float(hit->point[0]), float(hit->point[1]), float(hit->point[2])};
-      });
-      size_t added = 0;
-      for (size_t e = 0; e < want.size(); ++e) {
-        if (!split[e]) continue;
-        mid[want[e]] = uint32_t(m.pos.size() / 3);
-        m.pos.insert(m.pos.end(), {at[e][0], at[e][1], at[e][2]});
-        moved.push_back(1);
-        ++added;
-      }
-      if (!added) break;
-      std::vector<uint32_t> nidx;
-      nidx.reserve(m.idx.size() + added * 6);
-      for (size_t f = 0; f < NF; ++f) {
-        const uint32_t t[3] = {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]};
-        uint32_t mv[3];
-        int n = 0;
-        for (int k = 0; k < 3; ++k) {
-          const auto it = mid.find(ekey(t[k], t[(k + 1) % 3]));
-          mv[k] = it == mid.end() ? UINT32_MAX : it->second;
-          n += it != mid.end();
-        }
-        if (!n) {
-          nidx.insert(nidx.end(), {t[0], t[1], t[2]});
-        } else if (n == 3) {
-          nidx.insert(nidx.end(), {t[0], mv[0], mv[2], mv[0], t[1], mv[1], mv[2], mv[1], t[2], mv[0], mv[1], mv[2]});
-        } else if (n == 1) {
-          int k = mv[0] != UINT32_MAX ? 0 : mv[1] != UINT32_MAX ? 1 : 2;
-          const uint32_t A = t[k], B = t[(k + 1) % 3], C = t[(k + 2) % 3], M = mv[k];
-          nidx.insert(nidx.end(), {A, M, C, M, B, C});
-        } else {
-          int k = mv[0] == UINT32_MAX ? 0 : mv[1] == UINT32_MAX ? 1 : 2;  // the edge not split: t[k] -> t[k+1]
-          const uint32_t A = t[k], B = t[(k + 1) % 3], C = t[(k + 2) % 3], MB = mv[(k + 1) % 3], MC = mv[(k + 2) % 3];
-          nidx.insert(nidx.end(), {A, B, MB, A, MB, MC, MC, MB, C});
-        }
-      }
-      m.idx.swap(nidx);
-      times["refined" + std::to_string(round)] = added;
-    }
+    const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { return whole.tree.closestPointToPoint({p[0], p[1], p[2]}, r); }, vox, fine, int(params.value("refineRounds", 3)));
+    for (size_t r = 0; r < per.size(); ++r) times["refined" + std::to_string(r)] = per[r];
   }
   lap("on the original");
   // pieces: bubbles shut in the wall are filled, crumbs dropped and listed
