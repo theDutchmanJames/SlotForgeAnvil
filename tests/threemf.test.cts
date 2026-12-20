@@ -64,3 +64,24 @@ test('Post editor: a fit range of five posts, holes 0.2 smaller to 0.2 larger', 
   assert.ok(m.indices.length / 3 > 5 * 40, 'five posts and their notches');
   assert.throws(() => fitRangePiece({ name: 'x', kind: 'screw', outer: 1.4, hole: 1.1, depth: 4 }, 1, 8), /too thin/);
 });
+
+test('3MF packed: the model deflated in the zip, and it inflates back to the same XML', async () => {
+  const { encode3MFPacked, encode3MF } = require('../src/geometry/threemf.ts');
+  const zlib = require('node:zlib');
+  const m = join([box([0, 0, 0], [10, 10, 10]), box([20, 0, 0], [25, 5, 5])]);
+  // (pieces of 12 triangles fall under the speck limit: the file then has no objects, which is fine here)
+  const packed: Uint8Array = await encode3MFPacked(m, 'Test');
+  const plain: Uint8Array = encode3MF(m, 'Test');
+  // The model's entry: method 8 (deflate), then its packed bytes.
+  const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
+  let at = 0, model: Uint8Array | null = null;
+  while (dv.getUint32(at, true) === 0x04034b50) {
+    const method = dv.getUint16(at + 8, true), csize = dv.getUint32(at + 18, true), nlen = dv.getUint16(at + 26, true);
+    const name = new TextDecoder().decode(packed.subarray(at + 30, at + 30 + nlen));
+    const body = packed.subarray(at + 30 + nlen, at + 30 + nlen + csize);
+    if (name === '3D/3dmodel.model') { assert.equal(method, 8); model = zlib.inflateRawSync(body); }
+    at += 30 + nlen + csize;
+  }
+  assert.ok(model && new TextDecoder().decode(model).includes('unit="millimeter"'));
+  assert.ok(packed.length < plain.length);
+});

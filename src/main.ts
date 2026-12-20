@@ -21,7 +21,7 @@ import collectionDark from './assets/slotforge-dark.svg?inline';
 import collectionLight from './assets/slotforge-light.svg?inline';
 import { Viewport } from './viewport.ts';
 import { encodeSTL } from './geometry/stl-mesh.ts';
-import { encode3MF, placeForPrint, trappedHollows } from './geometry/threemf.ts';
+import { encode3MFPacked, placeForPrint, trappedHollows } from './geometry/threemf.ts';
 import { AXES, bounds, encodeRuns, runCount, sliceTabs } from './geometry/engine.ts';
 import { partPieces } from './geometry/finish.ts';
 import { rayCaster, rayCasterFacing } from './geometry/rays.ts';
@@ -736,6 +736,9 @@ $('#app').innerHTML = `
 const viewport = new Viewport($('#view'));
 // For the app checks only: where a point of the car is on screen (page pixels). Reads nothing else.
 (window as unknown as { __anvilScreenOf?: (p: Vec3) => { x: number; y: number; behind: boolean } }).__anvilScreenOf = (p) => viewport.screenOf(p);
+(window as unknown as { __anvilPick?: (x: number, y: number) => number[] | null }).__anvilPick = (x, y) => viewport.pick({ clientX: x, clientY: y })?.point.toArray() ?? null;
+// (and the steps as they stand, as text, and the line being drawn: read only)
+(window as unknown as { __anvilSteps?: () => string }).__anvilSteps = () => JSON.stringify({ steps: project?.steps ?? [], drawing: ui.linecut?.points ?? null });
 // Body shaping, Feature layout, step names and notes, and the build sheet.
 // Feature layout's onto the surface: the built body's facing ray caster, made once per build.
 let surfaceCastFor: { token: number; cast: ((o: number[], d: number[]) => { t: number; n: number[] } | null) | null } = { token: -1, cast: null };
@@ -4849,7 +4852,7 @@ async function exportVariants() {
       // As Export does: the same file kind, placed the same way for printing.
       const pr = printOf(), placed = placeForPrint({ positions: m.positions, indices: m.indices }, pr.place ?? 'model');
       const base = `${fileName('stl').replace(/\.stl$/, '')} - ${(v.name || `variant ${i + 1}`).replace(/[\\/:*?"<>|]+/g, '-')}`;
-      if (pr.format === '3mf') download(`${base}.3mf`, encode3MF(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/3mf');
+      if (pr.format === '3mf') download(`${base}.3mf`, await encode3MFPacked(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/3mf');
       else download(`${base}.stl`, encodeSTL(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/stl');
     }
     toast(`${vs.length} variant${vs.length === 1 ? '' : 's'} exported.`);
@@ -6813,8 +6816,7 @@ function tubeClick(e: PointerEvent) {
   const q = viewport.onAxisPlane(e, o.view);
   if (!q) return;
   const [ia, ib] = VIEW_AXES[o.view];
-  const snapped = lcFollow ? snapToLines(q[ia]!, q[ib]!, ia, ib) : null;
-  o.points.push(snapped ? [round(snapped[0], 3), round(snapped[1], 3)] : [round(q[ia]!, 3), round(q[ib]!, 3)]);
+  o.points.push([round(q[ia]!, 3), round(q[ib]!, 3)]);
   renderPanel();
 }
 // Follow the body's lines (Anvil 2.0): the grooves the engine's rolling ball
@@ -6834,12 +6836,16 @@ function snapPoints() {
     });
   return null;
 }
-function snapToLines(a: number, b: number, ia: number, ib: number): [number, number] | null {
+// From the point of the body under the click (the side you see), the nearest
+// groove point within 1 mm on the surface: never one on the far side, or inside.
+function snapToLines(e: PointerEvent, ia: number, ib: number): [number, number] | null {
   const pts = snapPoints();
-  if (!pts) return null;
+  const hit = viewport.pick(e);
+  if (!pts || !hit) return null;
+  const p = hit.point;
   let best = 1, at: [number, number] | null = null;
   for (let i = 0; i < pts.length; i += 3) {
-    const d = Math.hypot(pts[i + ia]! - a, pts[i + ib]! - b);
+    const d = Math.hypot(pts[i]! - p.x, pts[i + 1]! - p.y, pts[i + 2]! - p.z);
     if (d < best) (best = d), (at = [pts[i + ia]!, pts[i + ib]!]);
   }
   return at;
@@ -6854,7 +6860,12 @@ function lineCutClick(e: PointerEvent) {
   const q = viewport.onAxisPlane(e, o.view);
   if (!q) return;
   const [ia, ib] = VIEW_AXES[o.view];
-  o.points.push([round(q[ia]!, 3), round(q[ib]!, 3)]);
+  const snapped = lcFollow ? snapToLines(e, ia, ib) : null;
+  // On the body: the point of the surface under the click (no parallax with a view in
+  // perspective); off it, the view's plane through the car's middle.
+  const on = snapped ? null : viewport.pick(e)?.point.toArray();
+  const at = snapped ?? (on ? [on[ia]!, on[ib]!] : [q[ia]!, q[ib]!]);
+  o.points.push([round(at[0]!, 3), round(at[1]!, 3)]);
   renderPanel();
 }
 function lineCutFinish() {
@@ -8239,7 +8250,7 @@ const actions: Record<string, Action> = {
     const joinedMesh = await call('solidMesh').catch((e: Error) => (toast(`Exported without joining: ${e.message}`, 'bad'), result!));
     // Placed for printing as asked: as modelled, roof down (resin), or open side down on the bed (FDM).
     const mesh = placeForPrint({ positions: joinedMesh.positions, indices: joinedMesh.indices }, pr.place ?? 'model');
-    if (pr.format === '3mf') download(name.replace(/\.stl$/i, '.3mf'), encode3MF(mesh, `SlotForge Anvil · ${project!.name}`), 'model/3mf');
+    if (pr.format === '3mf') download(name.replace(/\.stl$/i, '.3mf'), await encode3MFPacked(mesh, `SlotForge Anvil · ${project!.name}`), 'model/3mf');
     else download(name, encodeSTL(mesh, `SlotForge Anvil · ${project!.name}`), 'model/stl');
   },
   undo() {

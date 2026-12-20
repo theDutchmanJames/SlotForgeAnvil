@@ -18,23 +18,24 @@ function crc32(b: Uint8Array) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** A zip holding the files as they are (method 0, stored). */
-export function zipStored(files: { name: string; data: Uint8Array }[]): Uint8Array {
+/** A zip of the files: as they are (method 0), or deflated (method 8) when an entry brings its packed bytes. */
+export function zipStored(files: { name: string; data: Uint8Array; packed?: Uint8Array }[]): Uint8Array {
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
   for (const f of files) {
     const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const body = f.packed ?? f.data, method = f.packed ? 8 : 0;
     const local = new DataView(new ArrayBuffer(30));
-    local.setUint32(0, 0x04034b50, true), local.setUint16(4, 20, true), local.setUint16(8, 0, true);
-    local.setUint32(14, crc, true), local.setUint32(18, size, true), local.setUint32(22, size, true), local.setUint16(26, name.length, true);
-    parts.push(new Uint8Array(local.buffer), name, f.data);
+    local.setUint32(0, 0x04034b50, true), local.setUint16(4, 20, true), local.setUint16(8, method, true);
+    local.setUint32(14, crc, true), local.setUint32(18, body.length, true), local.setUint32(22, size, true), local.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(local.buffer), name, body);
     const c = new DataView(new ArrayBuffer(46));
-    c.setUint32(0, 0x02014b50, true), c.setUint16(4, 20, true), c.setUint16(6, 20, true), c.setUint16(10, 0, true);
-    c.setUint32(16, crc, true), c.setUint32(20, size, true), c.setUint32(24, size, true), c.setUint16(28, name.length, true), c.setUint32(42, offset, true);
+    c.setUint32(0, 0x02014b50, true), c.setUint16(4, 20, true), c.setUint16(6, 20, true), c.setUint16(10, method, true);
+    c.setUint32(16, crc, true), c.setUint32(20, body.length, true), c.setUint32(24, size, true), c.setUint16(28, name.length, true), c.setUint32(42, offset, true);
     central.push(new Uint8Array(c.buffer), name);
-    offset += 30 + name.length + size;
+    offset += 30 + name.length + body.length;
   }
   const cdSize = central.reduce((n, b) => n + b.length, 0);
   const end = new DataView(new ArrayBuffer(22));
@@ -81,8 +82,8 @@ export function meshPieces({ positions, indices }: Mesh, minTriangles = 20): Mes
   return out.sort((a, b) => b.indices.length - a.indices.length);
 }
 
-/** A 3MF of the mesh: each piece its own object, in millimetres. */
-export function encode3MF(mesh: Mesh, title = 'SlotForge Anvil'): Uint8Array {
+/** The files of a 3MF of the mesh: each piece its own object, in millimetres. */
+function files3MF(mesh: Mesh, title: string): { name: string; data: Uint8Array }[] {
   const enc = new TextEncoder();
   const pieces = meshPieces(mesh);
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -98,11 +99,25 @@ export function encode3MF(mesh: Mesh, title = 'SlotForge Anvil'): Uint8Array {
   const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Title">${esc(title)}</metadata><metadata name="Application">SlotForge Anvil</metadata><resources>${objects.join('')}</resources><build>${items.join('')}</build></model>`;
   const types = `<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`;
   const rels = `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
-  return zipStored([
+  return [
     { name: '[Content_Types].xml', data: enc.encode(types) },
     { name: '_rels/.rels', data: enc.encode(rels) },
     { name: '3D/3dmodel.model', data: enc.encode(model) },
-  ]);
+  ];
+}
+/** A 3MF, stored (not compressed). */
+export function encode3MF(mesh: Mesh, title = 'SlotForge Anvil'): Uint8Array {
+  return zipStored(files3MF(mesh, title));
+}
+/** A 3MF with its model deflated (about a fifth of the size), with the platform's CompressionStream. */
+export async function encode3MFPacked(mesh: Mesh, title = 'SlotForge Anvil'): Promise<Uint8Array> {
+  const files = files3MF(mesh, title);
+  const Stream = (globalThis as { CompressionStream?: new (f: string) => TransformStream<Uint8Array, Uint8Array> }).CompressionStream;
+  if (!Stream) return zipStored(files);
+  const pack = async (b: Uint8Array) => new Uint8Array(await new Response(new Blob([b as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new Stream('deflate-raw'))).arrayBuffer());
+  const packed = [];
+  for (const f of files) packed.push({ ...f, packed: await pack(f.data) });
+  return zipStored(packed);
 }
 
 /** The mesh placed for printing: as modelled, roof down (resin: the open side up, so it drains), or sitting on the bed open side down (FDM). Centred over the bed, on it. */
