@@ -435,7 +435,12 @@ StepOut applyInteriorExact(const Mesh& mesh, const nlohmann::json& params, const
     gl.triVerts.assign(fi.begin(), fi.end());
     gl.Merge();
     Manifold fig(gl);
-    if (fig.Status() == Manifold::Error::NoError && !fig.IsEmpty()) tray = tray + fig;
+    // (each part on its own, then joined: helmet, torso, shoulders and wheel overlap)
+    if (fig.Status() == Manifold::Error::NoError && !fig.IsEmpty()) {
+      std::vector<Manifold> parts = fig.Decompose();
+      parts.push_back(tray);
+      tray = Manifold::BatchBoolean(parts, manifold::OpType::Add);
+    }
     else warnings.push_back("The driver could not be joined to the tray exactly");
   }
   Manifold out = body;

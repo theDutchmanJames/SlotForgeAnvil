@@ -7267,7 +7267,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     ].filter(([n]) => n);
     return bits.length ? bits.map(([n, t]) => `${n!.toLocaleString()} ${t}`).join(', ') : 'nothing needed fixing';
   }
-  if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}`;
+  if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${(p as unknown as { atRear?: number }).atRear != null ? `, ${fmtLen((p as unknown as { atRear: number }).atRear, u)} at the back` : ''}${(p as unknown as { lip?: number }).lip ? ` · floor opened, ${fmtLen((p as unknown as { lip: number }).lip, u)} lip kept` : ''}${(info as { how?: string } | undefined)?.how === 'exact' ? ' · exact' : ''}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'hollow')
     return `wall ${fmtLen(p.wall, u)}${Number.isFinite(p.top) ? `, roof ${fmtLen(p.top, u)}` : ''}${p.strokes?.length ? `, ${p.strokes.length} painted` : ''}${p.clean ? ' · cleaned out' : ''}${tuneSummary(p, u)}${info?.oldWall ? ` · old wall was ${fmtLen(info.oldWall, u)}` : ''}${info?.solid ? ' · thin parts kept solid' : ''}`;
   if (step.type === 'hammer')

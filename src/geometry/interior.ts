@@ -173,7 +173,12 @@ export function interiorPieces(mesh: Mesh, params: InteriorParams): InteriorPiec
     // Helmet: on top, a little forward.
     tray.push(ball([x - h * 0.05, y, top + torso[2] + h * 0.42], h / 2));
     // The wheel leans back, its top resting against the chest (so it holds on).
-    if (o.wheel) tray.push(ring([x - h * 0.62, y, top + torso[2] * 0.62], h * 0.62, h * 0.09));
+    if (o.wheel) {
+      const wz = top + torso[2] * 0.62;
+      tray.push(ring([x - h * 0.62, y, wz], h * 0.62, h * 0.09));
+      // A steering column down to the tray, so the wheel is held and prints with it.
+      tray.push(block([x - h * 0.62, y, (top - 0.3 + wz) / 2], [h * 0.14, h * 0.14, wz - top + 0.3]));
+    }
     // Check the helmet clears the roof: from the tray up to the roof's underside.
     const roof = cast([x - h * 0.05, y, top + 0.01], [0, 0, 1]);
     const helmetTop = torso[2] + h * 0.42 + h / 2;
