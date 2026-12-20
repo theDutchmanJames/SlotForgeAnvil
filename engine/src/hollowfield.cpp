@@ -159,7 +159,61 @@ struct WallMap {
   }
 };
 
+StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params);
+
+namespace {
+// How much of the model (by area) is a sheet thinner than limit: looked at from
+// each face, both ways along its facing, the nearest other surface. A model that
+// is already a thin open shell (a game rip, a printed-body scan) is mostly such sheets.
+double thinSheetShare(const Mesh& mesh, double limit) {
+  const RayCaster rc(mesh.pos, mesh.idx);
+  const size_t F = mesh.faceCount(), step = std::max<size_t>(1, F / 40000);
+  std::vector<double> thin((F + step - 1) / step, 0), all((F + step - 1) / step, 0);
+  tbb::parallel_for(size_t(0), thin.size(), [&](size_t k) {
+    const size_t f = k * step;
+    const float *a = &mesh.pos[size_t(mesh.idx[f * 3]) * 3], *b = &mesh.pos[size_t(mesh.idx[f * 3 + 1]) * 3], *c = &mesh.pos[size_t(mesh.idx[f * 3 + 2]) * 3];
+    const Vec3 e1{double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, e2{double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]};
+    Vec3 n{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+    const double L = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(L > 1e-12)) return;
+    for (double& x : n) x /= L;
+    const Vec3 m{(double(a[0]) + b[0] + c[0]) / 3, (double(a[1]) + b[1] + c[1]) / 3, (double(a[2]) + b[2] + c[2]) / 3};
+    const double eps = 1e-4;
+    const double d1 = rc.first({m[0] + n[0] * eps, m[1] + n[1] * eps, m[2] + n[2] * eps}, n);
+    const double d2 = rc.first({m[0] - n[0] * eps, m[1] - n[1] * eps, m[2] - n[2] * eps}, {-n[0], -n[1], -n[2]});
+    all[k] = L / 2;
+    if (std::min(d1, d2) < limit) thin[k] = L / 2;
+  });
+  double t = 0, a = 0;
+  for (size_t k = 0; k < thin.size(); ++k) t += thin[k], a += all[k];
+  return a > 0 ? t / a : 0;
+}
+}  // namespace
+
 StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
+  double thinShareSeen = 0;
+  // A model that is already a thin open shell is built the Scan Hollow's way: Wrap's
+  // outside-finding would take both faces of every sheet as the outside and barely
+  // hollow it. Automatic unless asked ("wrap" or "scan").
+  {
+    const std::string how = params.value("thinShell", std::string("auto"));
+    const double share = how == "scan" ? 1.0 : thinSheetShare(mesh, 0.6 * std::max(0.2, params.value("wall", 1.0)));
+    if (how == "scan" || (how == "auto" && share > params.value("thinShellShare", 0.4))) {
+      nlohmann::json p2 = params;
+      p2["method"] = "scan";
+      // (Wrap's Fine is a sixteenth of the wall, its Normal an eighth: the Scan way's own Fine and Normal)
+      {
+        const double T = std::max(0.2, params.value("wall", 1.0));
+        p2["detail"] = params.contains("detail") ? T / 10 : T / 6;
+      }
+      StepOut o = applyScanHollow(mesh, p2);
+      o.info["method"] = "field";
+      o.info["builtAs"] = "scan";
+      o.info["thinShare"] = share;
+      return o;
+    }
+    thinShareSeen = share;
+  }
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
   const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
@@ -906,7 +960,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   lap("done");
   size_t notSkin = 0;
   for (int8_t x : out) notSkin += x == 0;
-  o.info = {{"method", "field"}, {"wall", T}, {"thinParts", thicken ? "thicken" : "model"}, {"thickenedFrom", hiddenFaces}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"times", times}};
+  o.info = {{"method", "field"}, {"wall", T}, {"thinParts", thicken ? "thicken" : "model"}, {"thickenedFrom", hiddenFaces}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"thinShare", thinShareSeen}, {"times", times}};
   return o;
 }
 

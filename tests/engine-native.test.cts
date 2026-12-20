@@ -1024,6 +1024,20 @@ test('Measure along the surface (Anvil 2.0): over the edge of a box, longer than
   assert.ok(Math.abs((same.value as { length: number }).length - 20) < 1e-6, 'along one edge: ' + JSON.stringify(same.value));
 });
 
+test('Wrap Hollow: a model that is already a thin shell is built the Scan way; a solid one is wrapped', { skip: !built && 'engine not built' }, async () => {
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19.7, -9.7, 0.3], [19.7, 9.7, 9.7]);
+  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const thin = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
+  const a = await client.step('hollow', { method: 'field', wall: 1 }, [], thin);
+  assert.equal((a.info as { builtAs?: string }).builtAs, 'scan');
+  assert.ok((a.info as { thinShare: number }).thinShare > 0.9);
+  const solid = { positions: Float32Array.from(outer.positions), indices: outer.triangles };
+  const b = await client.step('hollow', { method: 'field', wall: 1 }, [], solid);
+  assert.equal((b.info as { builtAs?: string }).builtAs, undefined);
+  const c = await client.step('hollow', { method: 'field', wall: 1, thinShell: 'wrap' }, [], thin);
+  assert.equal((c.info as { builtAs?: string }).builtAs, undefined);
+});
+
 test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the wall, its outside kept, its underside opened', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A box 40 x 20 x 10 with walls 0.3 thick: a paper-thin shell.
