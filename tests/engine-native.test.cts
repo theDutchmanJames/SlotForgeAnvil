@@ -1045,6 +1045,10 @@ test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the 
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < P.length; i++) (lo[i % 3] = Math.min(lo[i % 3]!, P[i]!)), (hi[i % 3] = Math.max(hi[i % 3]!, P[i]!));
   for (const [k, a, b] of [[0, -20, 20], [1, -10, 10], [2, 0, 10]] as const) assert.ok(Math.abs(lo[k]! - a) < 0.2 && Math.abs(hi[k]! - b) < 0.2, 'the outside kept: ' + JSON.stringify([lo, hi]));
+  // Close thin seams: still one closed piece, the outside the same.
+  const c = await client.step('hollow', { method: 'scan', wall: 1, closeThin: 0.6 }, [], thin);
+  assert.equal(meshStats(c).openEdges, 0);
+  assert.equal(meshStats(c).parts, 1);
 });
 
 test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip kept', { skip: !built && 'engine not built' }, async () => {

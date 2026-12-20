@@ -20,6 +20,7 @@
 #include <cmath>
 #include <mutex>
 #include <openvdb/openvdb.h>
+#include <openvdb/tools/LevelSetFilter.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
 #include <openvdb/tree/LeafManager.h>
@@ -253,6 +254,42 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     });
   }
   grid->setGridClass(openvdb::GRID_LEVEL_SET);
+  // ---- thin spots: notches and gaps in the wall narrower than the least wall
+  // (along a seam between panels, where each panel's wall stops at its edge; a
+  // thin lip) are closed from the inside: the wall shrink-wrapped by half the
+  // least wall (grown, then taken back), and of what that adds only what lies
+  // behind the outer skin is kept, so nothing changes outside.
+  int closedVoxels = 0;
+  const double least = params.value("closeThin", 0.0);  // (off unless asked: it takes three times as long)
+  if (least > 0) {
+    auto closed = grid->deepCopy();
+    {
+      openvdb::tools::LevelSetFilter<openvdb::FloatGrid> filter(*closed);
+      filter.offset(float(-least / 2));
+      filter.offset(float(least / 2));
+    }
+    auto acc = grid->getAccessor();
+    const auto cacc = closed->getConstAccessor();
+    std::vector<openvdb::Coord> cand;
+    for (auto it = closed->cbeginValueOn(); it; ++it)
+      if (*it < 0 && *it < acc.getValue(it.getCoord()) - 1e-4f) cand.push_back(it.getCoord());
+    std::vector<uint8_t> keep(cand.size(), 0);
+    tbb::parallel_for(size_t(0), cand.size(), [&](size_t i) {
+      const openvdb::Vec3d w = xform->indexToWorld(cand[i]);
+      const V3 p{w.x(), w.y(), w.z()};
+      if (p[2] < zlo) return;
+      const auto hit = bvh.closestPointToPoint(p, T + least + 3 * h);
+      if (!hit) return;
+      const auto cn = bvh.corners(hit->face);
+      const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
+      const V3 n = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+      const V3 off{p[0] - hit->point[0], p[1] - hit->point[1], p[2] - hit->point[2]};
+      // behind the outer skin (not in front of it), and not in a tyre's room
+      if (dot3(off, n) < -0.25 * h && !inRoom(p)) keep[i] = 1;
+    });
+    for (size_t i = 0; i < cand.size(); ++i)
+      if (keep[i]) acc.setValue(cand[i], cacc.getValue(cand[i])), ++closedVoxels;
+  }
   lap("wall field");
   // ---- 3. one surface
   std::vector<openvdb::Vec3s> op;
@@ -384,7 +421,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   }
   StepOut o;
   o.mesh = std::move(m);
-  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"loose", loose}, {"wheels", wheels}, {"times", times}};
+  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"loose", loose}, {"thinClosed", closedVoxels}, {"wheels", wheels}, {"times", times}};
   return o;
 }
 

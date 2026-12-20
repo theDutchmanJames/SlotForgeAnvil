@@ -476,7 +476,7 @@ type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'scan' | 'classic';
 type ShellUi = { for: string | null; wall: number };
 type WrapUi = { for: string | null; wall: number; detail: 'normal' | 'fine'; thin: 'model' | 'thicken' };
 /** The Scan Hollow's panel. */
-type ScanHollowUi = { for: string | null; wall: number; detail: 'normal' | 'fine' };
+type ScanHollowUi = { for: string | null; wall: number; detail: 'normal' | 'fine'; closeThin?: boolean };
 /** What the Scan Hollow (in the engine) reports. */
 interface ScanInfo {
   method: 'scan';
@@ -2969,7 +2969,7 @@ function scanHollowEditing() {
 function scanHollowOptions(): ScanHollowUi {
   const editing = scanHollowEditing();
   const d = PRINT_WALLS[printOf().process];
-  if (editing && ui.scanHollow?.for !== editing.id) ui.scanHollow = { for: editing.id, wall: editing.params.wall, detail: editing.params.detail != null && editing.params.detail < editing.params.wall / 7 ? 'fine' : 'normal' };
+  if (editing && ui.scanHollow?.for !== editing.id) ui.scanHollow = { for: editing.id, wall: editing.params.wall, closeThin: !!(editing.params as { closeThin?: number }).closeThin, detail: editing.params.detail != null && editing.params.detail < editing.params.wall / 7 ? 'fine' : 'normal' };
   else if (!editing && (!ui.scanHollow || ui.scanHollow.for)) ui.scanHollow = { for: null, wall: snapWall(d.wall), detail: 'normal' };
   return ui.scanHollow!;
 }
@@ -3005,6 +3005,8 @@ function panelScanHollow(editing?: Step) {
     ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('scanh-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
       <div class="f">Detail<span class="seg"><button data-act="scanh-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid a sixth of the wall: fast">Normal</button><button data-act="scanh-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid a tenth of the wall: a smoother inside, slower">Fine</button></span></div>
+      <label class="chk"><input type="checkbox" data-field="scanh-closethin" ${o.closeThin ? 'checked' : ''}>Close thin seams from the inside (slower)</label>
+      <div class="hint">Notches in the wall along seams between panels, and thin lips, are filled from the inside to at least 60% of the wall. The outside does not change; the step takes about three times as long.</div>
       <div class="hint">The wall goes inwards from the faces you see, as thick as set. Of a paper-thin sheet only its outside face counts (the one that sees more sky), so the sheet thickens towards the inside. The model's own sheet is kept wherever it shows, and the openings stay as the model has them. A closed underside, facing only the ground, is opened for the chassis.</div>`, { open: true })}
     ${S('arches', 'Wheel wells', ch ? (stale ? 'chassis changed' : 'emptied for the chassis') : 'no chassis', wellText, { open: !ch || stale })}
     ${S('windows', 'Windows', '', '<div class="hint">A scan\'s glass is closed over, as one with the body. To open the windows, trace them afterwards with Windows › Find windows: they are cut exactly into the hollow body.</div>', { open: false })}
@@ -8871,7 +8873,7 @@ const actions: Record<string, Action> = {
   'scanh-apply'() {
     const o = scanHollowOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
-    addOrUpdateStep('hollow', { method: 'scan', wall: o.wall, chassis: shellChassis(), detail: o.detail === 'fine' ? o.wall / 10 : o.wall / 6, strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    addOrUpdateStep('hollow', { method: 'scan', wall: o.wall, chassis: shellChassis(), ...(o.closeThin ? { closeThin: round(o.wall * 0.6, 3) } : {}), detail: o.detail === 'fine' ? o.wall / 10 : o.wall / 6, strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
     if (!ui.look.thickness) actions.look('thickness');
   },
@@ -10518,6 +10520,9 @@ document.addEventListener('change', (e) => {
   } else if (f === 'chop-keeprake' && ui.chop) {
     ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     return;
+  } else if (f === 'scanh-closethin') {
+    scanHollowOptions().closeThin = (e.target as HTMLInputElement).checked;
+    return renderPanel();
   } else if (f === 'floor-rake') {
     ui.floor!.rake = (e.target as HTMLInputElement).checked;
     if (ui.floor!.rake && ui.floor!.atRear == null) ui.floor!.atRear = ui.floor!.at;
