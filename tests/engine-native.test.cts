@@ -1084,6 +1084,18 @@ test('Clay Hollow in the engine: a closed box carved to a 1 mm wall all round, i
   assert.ok(Math.abs(v - 2528) < 60, 'the wall: ' + v);
 });
 
+test('Classic Hollow joined in the engine: a loose bit nobody sees is left out, the body kept', { skip: !built && 'engine not built' }, async () => {
+  // A hollow box (walls 1) with a small block loose in its hollow.
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, 1], [19, 9, 9]), bit = box([-1, -1, 4], [1, 1, 5]);
+  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const mesh = { positions: Float32Array.from([...outer.positions, ...inner.positions, ...bit.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8), ...Array.from(bit.triangles, (v) => v + 16)]) };
+  const r = await client.step('hollow', { method: 'classicjoin' }, [], mesh);
+  const info = r.info as { joined: boolean; loose: number[] };
+  assert.equal(info.joined, true);
+  assert.equal(info.loose.length, 1);
+  assert.ok(Math.abs(info.loose[0]! - 4) < 1e-6);
+});
+
 test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the wall, its outside kept, its underside opened', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A box 40 x 20 x 10 with walls 0.3 thick: a paper-thin shell.

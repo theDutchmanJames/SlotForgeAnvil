@@ -198,6 +198,13 @@ export async function replayNative(
           });
           out = await engine.step(c.type, { lights }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+        } else if (c.type === 'hollow' && !['stepped', 'clay', 'shell', 'field', 'scan'].includes((c.params as { method?: string }).method ?? 'classic')) {
+          // The Classic Hollow, as the page builds it; then made one solid in the engine,
+          // the pieces not joined to the body (bits of wall in a wheel well) left out.
+          const built = runStep(c);
+          const joined = await engine.step('hollow', { method: 'classicjoin' }, [], built);
+          const ji = joined.info as { joined?: boolean; loose?: number[]; looseAt?: number[][] };
+          out = ji.joined ? { ...joined, info: { ...(built.info as object), loose: ji.loose, looseAt: ji.looseAt } } : built;
         } else if (c.type === 'hollow' && (c.params as { method?: string }).method === 'clay') {
           // The Clay Hollow in the engine: the wheel arches (as the stepped Hollow finds
           // them, to the centre line) and an old inner skin found here, the rest there.

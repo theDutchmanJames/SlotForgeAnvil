@@ -1037,3 +1037,68 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
 }
 
 }  // namespace anvil
+
+namespace anvil {
+// The Classic Hollow's result (built by the page) made one solid: the pieces not
+// joined to the body (bits of wall left in a wheel well, under the car) left out and
+// listed. A result the solid library cannot take is handed back as it is.
+StepOut applyClassicJoin(const Mesh& mesh) {
+  StepOut out;
+  Manifold m = solidOfMesh(mesh);
+  if (m.IsEmpty()) {
+    out.mesh = mesh;
+    out.info = {{"joined", false}};
+    return out;
+  }
+  std::vector<Manifold> parts = m.Decompose();
+  nlohmann::json loose = nlohmann::json::array(), looseAt = nlohmann::json::array();
+  if (parts.size() > 1) {
+    // (A piece goes only if it is small, a 500th of the body or less, and seen from
+    // nowhere above it, at its sides or ends: a fender or a bumper of its own is seen.)
+    double most = 0;
+    for (const auto& p : parts) most = std::max(most, p.Volume());
+    const Mesh all = meshOfSolid(m);
+    const RayCaster ra(all.pos, all.idx);
+    const V3 dirs[5] = {{0, 0, 1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+    std::vector<Manifold> keep;
+    for (const auto& p : parts) {
+      bool stays = p.Volume() > most * 2e-3;
+      if (!stays) {
+        const Mesh pm = meshOfSolid(p);
+        const size_t FF = pm.faceCount();
+        for (size_t f = 0; f < FF && !stays; f += std::max<size_t>(1, FF / 200)) {
+          const float *a = &pm.pos[size_t(pm.idx[f * 3]) * 3], *b = &pm.pos[size_t(pm.idx[f * 3 + 1]) * 3], *c = &pm.pos[size_t(pm.idx[f * 3 + 2]) * 3];
+          const V3 nn = cross({double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]});
+          const double l = std::sqrt(dot(nn, nn));
+          if (!(l > 0)) continue;
+          const V3 at{(double(a[0]) + b[0] + c[0]) / 3 + nn[0] / l * 0.02, (double(a[1]) + b[1] + c[1]) / 3 + nn[1] / l * 0.02, (double(a[2]) + b[2] + c[2]) / 3 + nn[2] / l * 0.02};
+          for (const V3& d : dirs)
+            if (dot(d, nn) / l > 0 && std::isinf(ra.first(at, d))) {
+              stays = true;
+              break;
+            }
+        }
+      }
+      if (stays) {
+        keep.push_back(p);
+        continue;
+      }
+      const manifold::Box bb = p.BoundingBox();
+      loose.push_back(p.Volume());
+      looseAt.push_back({(bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2});
+    }
+    m = Manifold::BatchBoolean(keep, manifold::OpType::Add);
+  }
+  out.mesh = meshOfSolid(m);
+  // (A model the solid library splits up further than it came, overlapping thin sheets
+  // taken apart, is handed back as it is.)
+  const auto piecesOf = [](const Mesh& x) { return partsOf(x.faceCount(), pairEdges(x.idx, x.vertexCount(), &x.pos).twins).sizes.size(); };
+  if (piecesOf(out.mesh) > piecesOf(mesh)) {
+    out.mesh = mesh;
+    out.info = {{"joined", false}};
+    return out;
+  }
+  out.info = {{"joined", true}, {"loose", loose}, {"looseAt", looseAt}};
+  return out;
+}
+}  // namespace anvil
