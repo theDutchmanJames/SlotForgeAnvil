@@ -1023,3 +1023,26 @@ test('Measure along the surface (Anvil 2.0): over the edge of a box, longer than
   const same = await client.query('along', mesh, { from: [-10, -10, 10], to: [10, -10, 10] });
   assert.ok(Math.abs((same.value as { length: number }).length - 20) < 1e-6, 'along one edge: ' + JSON.stringify(same.value));
 });
+
+test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the wall, its outside kept, its underside opened', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A box 40 x 20 x 10 with walls 0.3 thick: a paper-thin shell.
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19.7, -9.7, 0.3], [19.7, 9.7, 9.7]);
+  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const thin = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
+  const r = await client.step('hollow', { method: 'scan', wall: 1 }, [], thin);
+  assert.equal(meshStats(r).openEdges, 0);
+  let vol = 0;
+  const P = r.positions, I = r.indices;
+  for (let f = 0; f < I.length; f += 3) {
+    const a = I[f]! * 3, b = I[f + 1]! * 3, c = I[f + 2]! * 3;
+    vol += (P[a]! * (P[b + 1]! * P[c + 2]! - P[b + 2]! * P[c + 1]!) - P[a + 1]! * (P[b]! * P[c + 2]! - P[b + 2]! * P[c]!) + P[a + 2]! * (P[b]! * P[c + 1]! - P[b + 1]! * P[c]!)) / 6;
+  }
+  // Top and sides 1 thick, the underside (it faces only the ground) open for the
+  // chassis: 8000 - 38 x 18 x 9 = 1844 (the thin box was 815).
+  assert.ok(vol > 1750 && vol < 1950, 'the wall is 1 thick, open underneath: volume ' + vol);
+  assert.ok(meshStats(r).parts === 1);
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < P.length; i++) (lo[i % 3] = Math.min(lo[i % 3]!, P[i]!)), (hi[i % 3] = Math.max(hi[i % 3]!, P[i]!));
+  for (const [k, a, b] of [[0, -20, 20], [1, -10, 10], [2, 0, 10]] as const) assert.ok(Math.abs(lo[k]! - a) < 0.2 && Math.abs(hi[k]! - b) < 0.2, 'the outside kept: ' + JSON.stringify([lo, hi]));
+});

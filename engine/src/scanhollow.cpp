@@ -176,6 +176,17 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
     }
   }
+  // Nothing below the model's lowest point: the body keeps its height over the track
+  // (a floor flange's wall would otherwise grow down under it).
+  {
+    openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
+    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+      for (auto it = leaf.beginValueOn(); it; ++it) {
+        const double z = xform->indexToWorld(it.getCoord()).z();
+        if (z < zlo) it.setValue(std::max(*it, float(zlo - z)));
+      }
+    });
+  }
   grid->setGridClass(openvdb::GRID_LEVEL_SET);
   lap("wall field");
   // ---- 3. one surface
@@ -201,6 +212,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     if (sv < 0)
       for (size_t f = 0; f < m.faceCount(); ++f) std::swap(m.idx[f * 3 + 1], m.idx[f * 3 + 2]);
   }
+  for (size_t v = 0; v < m.vertexCount(); ++v) m.pos[v * 3 + 2] = std::max(m.pos[v * 3 + 2], float(zlo));  // (flat at the lowest point, not a grid step under it)
   lap("surface");
   // the outer corners (within a grid cell of the outer faces) back on the original,
   // unless a triangle would turn over
@@ -283,7 +295,6 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     const Compacted cm = compact(m.pos, m.idx);
     m = cm.mesh;
   }
-  (void)zlo;
   StepOut o;
   o.mesh = std::move(m);
   o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"times", times}};
