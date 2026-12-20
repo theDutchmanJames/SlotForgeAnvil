@@ -23,6 +23,8 @@ class RayCaster {
     int face = -1;
   };
   Hit firstHit(const Vec3& origin, const Vec3& dir) const;
+  /** Whether the ray meets any surface at all (stops at the first one found): firstHit(...).face >= 0, faster. */
+  bool anyHit(const Vec3& origin, const Vec3& dir) const;
 
  private:
   struct Node {

@@ -141,6 +141,45 @@ RayCaster::Hit RayCaster::firstHit(const Vec3& o, const Vec3& d) const {
   return best;
 }
 
+bool RayCaster::anyHit(const Vec3& o, const Vec3& d) const {
+  if (nodes_.empty()) return false;
+  // the same boxes and test as firstHit, so a ray it would see a hit for is seen here too
+  double inv[3];
+  for (int k = 0; k < 3; ++k) inv[k] = 1.0 / d[k];
+  const double inf = std::numeric_limits<double>::infinity();
+  uint32_t stack[128];
+  int top = 0;
+  stack[top++] = 0;
+  while (top) {
+    const Node& n = nodes_[stack[--top]];
+    double t0 = 0, t1 = inf;
+    bool miss = false;
+    for (int k = 0; k < 3 && !miss; ++k) {
+      const double pad = 1e-6 * (std::fabs(n.lo[k]) + std::fabs(n.hi[k]) + 1);
+      const double lo = n.lo[k] - pad, hi = n.hi[k] + pad;
+      if (d[k] == 0) {
+        if (o[k] < lo || o[k] > hi) miss = true;
+        continue;
+      }
+      double a = (lo - o[k]) * inv[k], b = (hi - o[k]) * inv[k];
+      if (a > b) std::swap(a, b);
+      t0 = std::max(t0, a);
+      t1 = std::min(t1, b * (1 + 1e-9) + 1e-12);
+      if (t0 > t1) miss = true;
+    }
+    if (miss) continue;
+    if (n.count) {
+      for (uint32_t i = n.start; i < n.start + n.count; ++i)
+        if (triangle(order_[i], o, d) < inf) return true;
+    } else {
+      if (top + 2 > 128) throw std::runtime_error("ray tree too deep");
+      stack[top++] = n.right;
+      stack[top++] = n.left;
+    }
+  }
+  return false;
+}
+
 double RayCaster::first(const Vec3& o, const Vec3& d) const { return firstHit(o, d).t; }
 
 FaceFrame faceFrame(const std::vector<float>& p, const std::vector<uint32_t>& idx, uint32_t f) {

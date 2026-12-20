@@ -440,6 +440,10 @@ ShellOutside shellOutside(const Mesh& mesh, int dirs, double ratio, double pairM
       int seen = 0;
       for (const V3& p : pts) {
         const V3 o{p[0] + n[0] * eps * s, p[1] + n[1] * eps * s, p[2] + n[2] * eps * s};
+        if (!outward) {
+          if (!cast.anyHit(o, d)) seen++;
+          continue;
+        }
         const auto h = cast.firstHit(o, d);
         if (h.face < 0) {
           seen++;
