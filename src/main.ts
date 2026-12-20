@@ -59,7 +59,7 @@ import {
   savePart,
   savePostType,
 } from './library-db.ts';
-import { POST_TYPES, checkPostType, fitTestPiece, loosePost } from './geometry/posts.ts';
+import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
 import { GLASS_DEFAULTS, glassOf, pillarWarnings, windowOutlines, windowState } from './geometry/windows.ts';
 import { mirrorPoint, sampleClosedCurve } from './geometry/curve.ts';
@@ -4656,15 +4656,15 @@ function panelPostEditor() {
   const wall = (d.outer - d.hole) / 2;
   const f = (k: 'outer' | 'hole' | 'depth' | 'fillet', label: string) => `<span class="fx">${label}${numField(`pe-${k}`, round(toUnits(d[k]!, u), 2), u)}</span>`;
   return `${head('Post editor', 'Make your own post type and keep it in your library: sized for your screws, brass tube or inserts.')}
-    ${S('type', 'Post type', `${esc(d.name)} · ${d.kind === 'socket' ? 'socket' : 'screw hole'}`, `<div class="f">Start from<select data-field="pe-from"><option value="">…</option>${postTypes()
+    ${S('type', 'Post type', `${esc(d.name)} · ${d.kind === 'socket' ? 'socket' : 'screw hole'}`, `<div class="f">Start from<select data-field="pe-from"><option value="">…</option><optgroup label="Common screws and tubes">${FASTENERS.map((x) => `<option value="fastener:${x.id}">${esc(x.name)}</option>`).join('')}</optgroup><optgroup label="Post types">${postTypes()
       .map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`)
-      .join('')}</select></div>
+      .join('')}</optgroup></select></div>
     <div class="f">Name<span class="num" style="width:100%"><input data-field="pe-name" type="text" value="${esc(d.name)}" style="font-family:var(--font-ui)"></span></div>
     <span class="seg"><button data-act="pe-kind" data-v="screw" class="${d.kind === 'screw' ? 'on' : ''}">Screw hole</button><button data-act="pe-kind" data-v="socket" class="${d.kind === 'socket' ? 'on' : ''}">Socket (tube, insert)</button></span>`)}
     ${S('size', 'Size', `${fmtLen(d.outer, u, 1)} round · ${d.kind === 'socket' ? 'socket' : 'hole'} ${fmtLen(d.hole, u, 1)}`, `<div class="g2">${f('outer', 'Post diameter')}${f('hole', d.kind === 'socket' ? 'Socket diameter' : 'Hole diameter')}${d.kind === 'screw' ? f('depth', 'Hole depth') : ''}${f('fillet', 'Flare at the top')}</div>`, { open: true })}
-    ${S('test', 'Print a test first', '', `<div class="hint">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube.</div>
+    ${S('test', 'Print a test first', '', `<div class="hint">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube. A <b>fit range</b> is five posts on one strip, their holes from 0.2 mm smaller to 0.2 mm larger (one notch to five beside them; three is as set): keep the size that fits best.</div>
       <div class="g2"><span class="fx">Wall${numField('pt-wall', round(toUnits(ui.postTest!.wall, u), 2), u)}</span><span class="fx">Post length${numField('pt-length', round(toUnits(ui.postTest!.length, u), 2), u)}</span></div>
-      <div class="row"><button class="btn sm" data-act="pe-fit">${icon('export')}Fit test piece</button><button class="btn sm ghost" data-act="pe-loose">${icon('export')}Loose post</button></div>`)}
+      <div class="row"><button class="btn sm" data-act="pe-fit">${icon('export')}Fit test piece</button><button class="btn sm" data-act="pe-range">${icon('export')}Fit range</button><button class="btn sm ghost" data-act="pe-loose">${icon('export')}Loose post</button></div>`)}
     <div class="note${wall < 0.8 ? ' warn' : ''}">Post wall round the hole: ${fmtLen(wall, u)}${wall < 0.8 ? '. Thin: it may split when the screw goes in.' : ''}</div>
     <div class="row"><button class="btn sm primary" data-act="pe-save">${icon('save')}${d.id ? 'Update in library' : 'Save to library'}</button>${d.id ? '<button class="btn sm ghost" data-act="pe-save-new">Save as new</button><button class="btn sm ghost danger" data-act="pe-delete">Delete</button>' : ''}</div>
     ${about('<div class="hint">Each test piece is exported on its own, never with the body.</div>')}`;
@@ -4846,8 +4846,11 @@ async function exportVariants() {
       toast(`Building ${v.name || `variant ${i + 1}`}…`);
       const m = await call('variant', { steps: variantSteps(project!.steps, v), fresh: i === 0 });
       if (m.failed.length) toast(`${v.name}: ${m.failed.length} step${m.failed.length === 1 ? '' : 's'} could not be done: ${m.failed[0]}`, 'bad');
-      const name = `${fileName('stl').replace(/\.stl$/, '')} - ${(v.name || `variant ${i + 1}`).replace(/[\\/:*?"<>|]+/g, '-')}.stl`;
-      download(name, encodeSTL(m, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/stl');
+      // As Export does: the same file kind, placed the same way for printing.
+      const pr = printOf(), placed = placeForPrint({ positions: m.positions, indices: m.indices }, pr.place ?? 'model');
+      const base = `${fileName('stl').replace(/\.stl$/, '')} - ${(v.name || `variant ${i + 1}`).replace(/[\\/:*?"<>|]+/g, '-')}`;
+      if (pr.format === '3mf') download(`${base}.3mf`, encode3MF(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/3mf');
+      else download(`${base}.stl`, encodeSTL(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/stl');
     }
     toast(`${vs.length} variant${vs.length === 1 ? '' : 's'} exported.`);
   } catch (e) {
@@ -9695,6 +9698,16 @@ const actions: Record<string, Action> = {
       toast((e as Error).message, 'bad');
     }
   },
+  'pe-range'() {
+    const d = postDraft();
+    try {
+      const m = fitRangePiece(d, ui.postTest!.wall, ui.postTest!.length);
+      download(`${d.name.replace(/[\\/:*?"<>|]+/g, '-')} fit range.stl`, encodeSTL(m, `SlotForge Anvil · fit range · ${d.name}`), 'model/stl');
+      toast(`Five posts, holes ${FIT_STEPS.map((s) => fmtLen(Math.max(0.3, d.hole + s), project!.units, 2)).join(', ')}: one notch for the smallest.`);
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+  },
   'pe-loose'() {
     const d = postDraft();
     try {
@@ -10248,7 +10261,13 @@ document.addEventListener('change', (e) => {
     return refreshPosts();
   }
   if (f === 'pe-from') {
-    const t = postTypeById((e.target as HTMLInputElement).value);
+    const val = (e.target as HTMLInputElement).value;
+    const fast = val.startsWith('fastener:') ? FASTENERS.find((x) => x.id === val.slice(9)) : null;
+    if (fast) {
+      ui.postDraft = { id: null, name: `My ${fast.type.name}`, kind: fast.type.kind, outer: fast.type.outer, hole: fast.type.hole, depth: fast.type.depth, fillet: fast.type.fillet };
+      return renderPanel();
+    }
+    const t = postTypeById(val);
     ui.postDraft = { ...typeSizes(t), id: t.builtin ? null : t.id, name: t.builtin ? `My ${t.name}` : t.name };
     return renderPanel();
   }

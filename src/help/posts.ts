@@ -78,6 +78,8 @@ export default [
       <li><b>Screw hole</b> or <b>Socket (tube, insert)</b>: a hole for a screw to cut into, or a socket for brass tube or an insert.</li>
       <li><b>Post diameter</b>, <b>Hole diameter</b> (or <b>Socket diameter</b>), <b>Hole depth</b> (screw holes) and <b>Flare at the top</b>.</li>
       <li><b>Fit test piece</b> exports one post under a small square of wall. Print it upside down and try your screw or tube. Set its <b>Wall</b> and <b>Post length</b> first.</li>
+      <li><b>Fit range</b> exports five posts on one strip, their holes from 0.2 mm smaller to 0.2 mm larger than set; one notch to five beside each tells them apart (three is as set). Try your screw or tube in each and keep the size that fits best.</li>
+      <li><b>Start from</b> also offers common screws and tubes (M1.4, M1.6 and M2 self-tapping screws, 2 and 3 mm brass tube) with starting sizes to try.</li>
       <li><b>Loose post</b> exports a post on its own.</li>
       <li><b>Save to library</b> keeps it. For one of your own: <b>Update in library</b>, <b>Save as new</b> or <b>Delete</b>.</li>
     </ul>

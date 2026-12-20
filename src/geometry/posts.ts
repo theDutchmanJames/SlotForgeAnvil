@@ -197,6 +197,48 @@ export function loosePost(type: unknown, length: number): Mesh {
   return { positions: Float32Array.from(m.positions), indices: Uint32Array.from(m.indices) };
 }
 
+// Common screws and tubes (Anvil 2.0): starting sizes for a post type. A
+// self-tapping screw wants a hole a little under its thread; a brass tube a
+// socket a little over its outside. Print the fit range to settle it.
+export const FASTENERS: { id: string; name: string; type: PostType }[] = [
+  { id: 'm14', name: 'M1.4 self-tapping screw', type: { name: 'M1.4 screw', kind: 'screw', outer: 3.0, hole: 1.1, depth: 6, fillet: 0.6 } },
+  { id: 'm16', name: 'M1.6 self-tapping screw', type: { name: 'M1.6 screw', kind: 'screw', outer: 3.2, hole: 1.3, depth: 6, fillet: 0.6 } },
+  { id: 'm2', name: 'M2 self-tapping screw', type: { name: 'M2 screw', kind: 'screw', outer: 3.8, hole: 1.7, depth: 7, fillet: 0.7 } },
+  { id: 'tube2', name: '2 mm brass tube', type: { name: '2 mm tube socket', kind: 'socket', outer: 4.0, hole: 2.1, depth: 0, fillet: 0.7 } },
+  { id: 'tube3', name: '3 mm brass tube', type: { name: '3 mm tube socket', kind: 'socket', outer: 5.0, hole: 3.1, depth: 0, fillet: 0.8 } },
+];
+
+// A fit range (Anvil 2.0): five posts in a row under one strip of wall, their
+// holes from 0.2 smaller to 0.2 larger than set, each told by a row of notches
+// beside it (1 to 5, the middle one as set). Try the screw or tube in each and
+// keep the hole that fits best. Printed upside down it needs no supports.
+export const FIT_STEPS = [-0.2, -0.1, 0, 0.1, 0.2];
+export function fitRangePiece(type: unknown, wall = 1, length = 8): Mesh {
+  const t = checkPostType(type);
+  const gap = Math.max(t.outer * 2, 6), n = FIT_STEPS.length;
+  const sx = (gap * n) / 2, sy = Math.max(t.outer * 1.5, 6);
+  const pos: number[] = [], idx: number[] = [];
+  const add = (m: { positions: ArrayLike<number>; indices: ArrayLike<number> }, dx = 0, dy = 0) => {
+    const o = pos.length / 3;
+    for (let i = 0; i < m.positions.length; i += 3) pos.push(m.positions[i]! + dx, m.positions[i + 1]! + dy, m.positions[i + 2]!);
+    for (let i = 0; i < m.indices.length; i++) idx.push(m.indices[i]! + o);
+  };
+  const cube = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => ({
+    positions: [x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1],
+    indices: [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7],
+  });
+  add(cube(-sx, -sy, 0, sx, sy, wall));
+  FIT_STEPS.forEach((d, k) => {
+    const x = -sx + gap * (k + 0.5);
+    const hole = Math.max(0.3, t.hole + d);
+    if (hole >= t.outer - 0.4) throw Error('The post is too thin for the fit range: make it wider, or the hole smaller.');
+    add(revolve(postProfile({ ...t, hole }, -length, wall * 0.5), 0, 0, 48), x, 0);
+    // k + 1 notches standing on the wall beside the post, to tell them apart
+    for (let j = 0; j <= k; j++) add(cube(x - gap * 0.4 + j * 0.9, sy - 1.6, wall, x - gap * 0.4 + j * 0.9 + 0.6, sy - 0.6, wall + 0.6));
+  });
+  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+}
+
 // A fit test piece: one post hanging under a small square of wall. Printed
 // upside down it needs no supports.
 export function fitTestPiece(type: unknown, wall = 1, length = 8): Mesh {

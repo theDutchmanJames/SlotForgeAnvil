@@ -118,6 +118,31 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
 
   // A corner's move, clamped to its limit from where it was.
   std::vector<double> allow(V, tolerance);
+  // The brush Smooth (Shape): only what was brushed (soft towards the brush's
+  // edge) or selected moves; the rest is held.
+  if (params.contains("strokes") || params.contains("faces")) {
+    std::vector<double> w(V, 0.0);
+    if (params.contains("strokes") && params["strokes"].is_array())
+      for (const auto& st : params["strokes"]) {
+        const double r = st.value("radius", 0.0);
+        if (!(r > 0) || !st.contains("at")) continue;
+        const double ax = st["at"][0].get<double>(), ay = st["at"][1].get<double>(), az = st["at"][2].get<double>();
+        for (size_t v = 0; v < V; ++v) {
+          const double d2 = (P0[v][0] - ax) * (P0[v][0] - ax) + (P0[v][1] - ay) * (P0[v][1] - ay) + (P0[v][2] - az) * (P0[v][2] - az);
+          if (d2 < r * r) w[v] = std::max(w[v], (1 - d2 / (r * r)) * (1 - d2 / (r * r)));
+        }
+      }
+    if (params.contains("faces") && params["faces"].is_array()) {
+      const auto& fr = params["faces"];
+      for (size_t i = 0; i + 1 < fr.size(); i += 2) {
+        const size_t a = fr[i].get<size_t>(), n = fr[i + 1].get<size_t>();
+        if (a + n > F) throw StepError("This step no longer matches the model, because an earlier step changed it.");
+        for (size_t f2 = a; f2 < a + n; ++f2)
+          for (int k = 0; k < 3; ++k) w[T[f2 * 3 + k]] = 1;
+      }
+    }
+    for (size_t v = 0; v < V; ++v) allow[v] = tolerance * w[v];
+  }
   const auto clamp = [&](size_t v, V3 x) {
     V3 d = {x[0] - P0[v][0], x[1] - P0[v][1], x[2] - P0[v][2]};
     const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);

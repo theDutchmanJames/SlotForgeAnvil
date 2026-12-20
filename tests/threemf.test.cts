@@ -56,3 +56,11 @@ test('Trapped hollows: a shell shut inside a closed body is found', () => {
   assert.ok(Math.abs(t[0].volume - 216) < 1e-3);
   assert.deepEqual(t[0].at, [5, 5, 5]);
 });
+
+test('Post editor: a fit range of five posts, holes 0.2 smaller to 0.2 larger', () => {
+  const { fitRangePiece, FIT_STEPS, FASTENERS } = require('../src/geometry/posts.ts');
+  assert.equal(FIT_STEPS.length, 5);
+  const m = fitRangePiece(FASTENERS[1].type, 1, 8);
+  assert.ok(m.indices.length / 3 > 5 * 40, 'five posts and their notches');
+  assert.throws(() => fitRangePiece({ name: 'x', kind: 'screw', outer: 1.4, hole: 1.1, depth: 4 }, 1, 8), /too thin/);
+});

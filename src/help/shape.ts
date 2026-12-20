@@ -333,6 +333,7 @@ export default [
 <li><b>Pick up the brush</b> then brush over the body; <b>Put the brush down</b> when you are done.</li>
 <li><b>Smooth the selection</b> smooths what you selected with the Select tools.</li>
 </ul>
+<p>With the engine running, the smoothing is Smooth scan's: each triangle's facing is evened out with its neighbours that face alike, so bumps go while creases and panel lines keep their two sides apart, and the body does not shrink. Each point moves at most a twentieth of a millimetre for each step of strength, softer towards the brush's edge.</p>
 <p>Each stroke rebuilds the body. Smoothing is added as a step at the end of the list, so it works on the body as you see it. To smooth differently later, switch the step off or remove it and smooth again.</p>
 <p class="help-tip"><b>Tip:</b> with <b>Protect outside</b> on, a hollowed body is smoothed only on the inside of its wall. Taped parts are left as they are.</p>`,
   },

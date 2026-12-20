@@ -173,6 +173,19 @@ bool insideOut(const std::vector<float>& pos, const std::vector<uint32_t>& idx, 
   return wrong > right;
 }
 
+// The brush Smooth (Shape), with Smooth scan's smoother: facings filtered, creases
+// kept apart, no shrinking; only the brushed or selected part moves, at most
+// a quarter of a millimetre for each point of strength.
+StepOut applyBrushSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  nlohmann::json p = params;
+  const double strength = std::clamp(params.value("strength", 3.0), 1.0, 10.0);
+  p["strength"] = strength;
+  p["tolerance"] = params.value("tolerance", 0.05 * strength);
+  p["edges"] = false;
+  p["protect"] = params.value("protect", false);
+  return applyScanSmoothNew(mesh, p, tape);
+}
+
 const std::map<std::string, StepFn>& engineSteps() {
   static const std::map<std::string, StepFn> steps = {
       {"delete", applyDelete},
@@ -194,7 +207,8 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"slice", applySliceExact},  // Anvil 2.0 (cuts.cpp)
       {"floor", applyFloorExact},  // Anvil 2.0 (cuts.cpp)
       {"interior", applyInteriorExact},  // Anvil 2.0 (adds.cpp)
-      {"printable", applyRebuild},  // Anvil 2.0: Make printable (Rebuild, on a fine grid, the outside put back)
+      {"printable", applyRebuild},
+      {"smooth", applyBrushSmooth},  // Anvil 2.0: the brush Smooth, with Smooth scan's smoother  // Anvil 2.0: Make printable (Rebuild, on a fine grid, the outside put back)
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
