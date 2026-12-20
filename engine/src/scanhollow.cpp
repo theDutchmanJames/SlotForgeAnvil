@@ -151,9 +151,20 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   // The model's own sheet (every face any sky reaches, both its sides) is wall
   // too: whatever the faces decided, nothing of the outside is lost or holed.
   {
+    // (and every face near the outside, whatever sky it sees: a floor flange looking
+    // only down at the ground is still the body; what lies deep inside is not)
     std::vector<openvdb::Vec3I> seen;
-    for (size_t f = 0; f < F; ++f)
-      if (std::max(sky[0][f], sky[1][f]) > 0) seen.push_back(openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]));
+    {
+      auto uacc = grid->getConstAccessor();
+      for (size_t f = 0; f < F; ++f) {
+        bool keep = std::max(sky[0][f], sky[1][f]) > 0;
+        if (!keep) {
+          const openvdb::Coord c = xform->worldToIndexCellCentered(openvdb::Vec3d(fc[f][0], fc[f][1], fc[f][2]));
+          keep = uacc.isValueOn(c);  // within the wall's band of an outer face
+        }
+        if (keep) seen.push_back(openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]));
+      }
+    }
     if (!seen.empty()) {
       auto film = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, seen, {}, 3.0f);
       auto acc = grid->getAccessor();
