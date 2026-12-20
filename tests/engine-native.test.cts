@@ -1081,6 +1081,19 @@ test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip
   let sideLow = Infinity;
   for (let i = 0; i < lip.positions.length; i += 3) if (Math.abs(lip.positions[i + 1]!) > 9.5) sideLow = Math.min(sideLow, lip.positions[i + 2]!);
   assert.ok(Math.abs(sideLow - 0.2) < 1e-3, 'the sides reach down to the line: ' + sideLow);
+  // An inside box standing on the floor pan (a front compartment's wall): opening
+  // the floor sets it free, so it is left out and listed, and the body stays one piece.
+  const sO = await client.solid(Float64Array.from(outer.positions), outer.triangles);
+  const sI = await client.solid(Float64Array.from(inner.positions), inner.triangles);
+  const pil = box([-2, -2, 0.5], [2, 2, 6]);
+  const sP = await client.solid(Float64Array.from(pil.positions), pil.triangles);
+  const shellH = await client.subtract(sO, [sI]);
+  const withBox = await client.mesh(await client.union([shellH, sP]));
+  const freed = await client.step('floor', { mode: 'cut', at: 0.2, lip: 2, openTo: 3 }, [], { positions: Float32Array.from(withBox.positions), indices: withBox.triangles });
+  assert.equal(meshStats(freed).parts, 1);
+  const fi = freed.info as { loose: number[]; looseAt: number[][] };
+  assert.equal(fi.loose.length, 1, JSON.stringify(fi));
+  assert.ok(Math.abs(fi.looseAt[0]![0]!) < 0.5 && Math.abs(fi.looseAt[0]![1]!) < 0.5);
 });
 
 test('Interior (Anvil 2.0): a tray and tub joined to a hollow box, or clip-in with ledges', { skip: !built && 'engine not built' }, async () => {

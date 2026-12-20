@@ -2747,7 +2747,10 @@ function panelFloor(editing?: Step<FloorParams>) {
   const b = result!.stats.bounds,
     u = project!.units;
   ui.floor ??= { mode: 'cut', at: null, blend: 6, editingId: null };
-  if (editing && ui.floor.editingId !== editing.id) Object.assign(ui.floor, editing.params, { editingId: editing.id });
+  if (editing && ui.floor.editingId !== editing.id) {
+    const ep = editing.params as unknown as { atRear?: number; lip?: number };
+    Object.assign(ui.floor, editing.params, { editingId: editing.id, rake: ep.atRear != null, keepLip: !!ep.lip });
+  }
   if (!editing) ui.floor.editingId = null;
   const lo = b.min[2],
     hi = b.min[2] + b.size[2] * 0.4;
@@ -2770,7 +2773,25 @@ function panelFloor(editing?: Step<FloorParams>) {
     ${f.mode === 'squish' ? S('squish', 'Squish', `${fmtLen(f.blend, u)} · ${pressed}% shorter`, `<div class="f">Squish reaches up<div class="row">${numField('floor-blend', round(toUnits(f.blend, u)), u)}</div>
       <div class="hint">The zone above the line that is pressed together: ${pressed}% shorter.${pressed > 40 ? ' That is a lot: details there will look squashed.' : ''}</div></div>`, { open: true }) : ''}
     <div class="row"><button class="btn primary sm" data-act="floor-apply">${editing ? 'Update step' : f.mode === 'cut' ? 'Cut' : 'Squish'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${floorLooseNote(editing)}
     ${about('<div class="hint">Below the line is opened up, so the body can sit over a chassis.</div>')}`;
+}
+
+const floorLooseCount = (info: unknown): number => {
+  const l = (info as { loose?: unknown } | undefined)?.loose;
+  return Array.isArray(l) ? l.length : 0;
+};
+
+// What the cut set free (an inside box hung from the floor pan), left out and listed.
+function floorLooseNote(editing?: Step<FloorParams>): string {
+  if (!editing || !result) return '';
+  const rep = result.results.find((r) => r.id === editing.id);
+  const info = rep?.state === 'ok' ? (rep.info as { loose?: number[]; looseAt?: number[][] } | undefined) : undefined;
+  if (!info?.loose?.length) return '';
+  const u = project!.units;
+  const vol = (mm3: number) => (u === 'in' ? `${round(mm3 / 16387.064, 4)} in³` : `${round(mm3, 1)} mm³`);
+  const where = (p?: number[]) => (p ? ` at ${fmtLen(p[0]!, u)}, ${fmtLen(p[1]!, u)}, ${fmtLen(p[2]!, u)}` : '');
+  return `<div class="hint">The cut set ${info.loose.length === 1 ? 'a piece' : info.loose.length + ' pieces'} free inside the body, so ${info.loose.length === 1 ? 'it was' : 'they were'} left out: ${info.loose.slice(0, 6).map((v, i) => vol(v) + where(info.looseAt?.[i])).join('; ')}${info.loose.length > 6 ? ` and ${info.loose.length - 6} more` : ''}. These are usually inside walls that stood on the floor pan.</div>`;
 }
 
 const hollowStep = () => [...project!.steps].reverse().find((s) => s.type === 'hollow' && s.enabled) as Step<HollowParams & { wall: number }> | undefined;
@@ -7278,7 +7299,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     ].filter(([n]) => n);
     return bits.length ? bits.map(([n, t]) => `${n!.toLocaleString()} ${t}`).join(', ') : 'nothing needed fixing';
   }
-  if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${(p as unknown as { atRear?: number }).atRear != null ? `, ${fmtLen((p as unknown as { atRear: number }).atRear, u)} at the back` : ''}${(p as unknown as { lip?: number }).lip ? ` · floor opened, ${fmtLen((p as unknown as { lip: number }).lip, u)} lip kept` : ''}${(info as { how?: string } | undefined)?.how === 'exact' ? ' · exact' : ''}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}`;
+  if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${(p as unknown as { atRear?: number }).atRear != null ? `, ${fmtLen((p as unknown as { atRear: number }).atRear, u)} at the back` : ''}${(p as unknown as { lip?: number }).lip ? ` · floor opened, ${fmtLen((p as unknown as { lip: number }).lip, u)} lip kept` : ''}${(info as { how?: string } | undefined)?.how === 'exact' ? ' · exact' : ''}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}${floorLooseCount(info) ? ` · ${floorLooseCount(info)} loose piece${floorLooseCount(info) === 1 ? '' : 's'} left out` : ''}`;
   if (step.type === 'hollow')
     return `wall ${fmtLen(p.wall, u)}${Number.isFinite(p.top) ? `, roof ${fmtLen(p.top, u)}` : ''}${p.strokes?.length ? `, ${p.strokes.length} painted` : ''}${p.clean ? ' · cleaned out' : ''}${tuneSummary(p, u)}${info?.oldWall ? ` · old wall was ${fmtLen(info.oldWall, u)}` : ''}${info?.solid ? ' · thin parts kept solid' : ''}`;
   if (step.type === 'hammer')

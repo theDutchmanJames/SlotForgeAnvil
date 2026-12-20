@@ -286,21 +286,42 @@ StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     }
   }
   const int crumbs = dropCrumbs(out, body);
-  // Bits the cut set loose (the end of a bumper's return, a stub of floor) go.
-  int loose = 0;
+  // Pieces the cut set free go, and are listed: of each piece the body had
+  // before, only its biggest remainder stays. An inside box hung from the floor
+  // pan (a front compartment, a fuel tank) comes loose when the floor opens;
+  // a body made of separate pieces keeps every one of them.
+  nlohmann::json loose = nlohmann::json::array(), looseAt = nlohmann::json::array();
   {
     const std::vector<Manifold> parts = out.Decompose();
     if (parts.size() > 1) {
-      double total = 0;
-      for (const Manifold& p : parts) total += std::max(0.0, p.Volume());
+      const std::vector<Manifold> before = body.Decompose();
+      std::vector<int> owner(parts.size(), -1);
+      for (size_t i = 0; i < parts.size(); ++i) {
+        if (before.size() == 1) { owner[i] = 0; continue; }
+        double best = 0;
+        for (size_t k = 0; k < before.size(); ++k) {
+          const double v = (parts[i] ^ before[k]).Volume();
+          if (v > best) { best = v; owner[i] = (int)k; }
+        }
+      }
+      std::vector<int> biggest(before.size(), -1);
+      for (size_t i = 0; i < parts.size(); ++i) {
+        const int o = owner[i];
+        if (o < 0) continue;
+        if (biggest[o] < 0 || parts[i].Volume() > parts[biggest[o]].Volume()) biggest[o] = (int)i;
+      }
       std::vector<Manifold> keep;
-      for (const Manifold& p : parts)
-        if (p.Volume() >= 0.01 * total) keep.push_back(p);
-        else ++loose;
-      if (loose) out = Manifold::BatchBoolean(keep, manifold::OpType::Add);
+      for (size_t i = 0; i < parts.size(); ++i) {
+        const int o = owner[i];
+        if (o >= 0 && biggest[o] == (int)i) { keep.push_back(parts[i]); continue; }
+        const manifold::Box pb = parts[i].BoundingBox();
+        loose.push_back(parts[i].Volume());
+        looseAt.push_back({(pb.min.x + pb.max.x) / 2, (pb.min.y + pb.max.y) / 2, (pb.min.z + pb.max.z) / 2});
+      }
+      if (!loose.empty()) out = Manifold::BatchBoolean(keep, manifold::OpType::Add);
     }
   }
-  return {meshOf(out, false, id), {{"how", "exact"}, {"pressed", 0}, {"walls", 1}, {"opened", opened}, {"crumbs", crumbs}, {"loose", loose}}};
+  return {meshOf(out, false, id), {{"how", "exact"}, {"pressed", 0}, {"walls", 1}, {"opened", opened}, {"crumbs", crumbs}, {"loose", loose}, {"looseAt", looseAt}}};
 }
 
 // ------------------------------------------------------------ Slice
