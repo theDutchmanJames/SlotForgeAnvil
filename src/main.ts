@@ -2901,7 +2901,8 @@ function tuneSummary(p: object, u: Units) {
   const bits = [
     q.method === 'clay' && 'clay',
     q.method === 'clay' && q.clay != null && q.clay !== CLAY_USUAL && `${fmtLen(q.clay, u, 1)} clay`,
-    q.detail && q.detail !== 'normal' && `${q.detail} detail`,
+    q.method !== 'scan' && q.detail && q.detail !== 'normal' && `${q.detail} detail`,
+    q.method === 'scan' && typeof q.detail === 'number' && q.detail < ((p as { wall?: number }).wall ?? 1) / 7 && 'fine detail',
     stepped && q.gap != null && q.gap !== GAP_USUAL && `gap ${fmtLen(q.gap, u, 1)}`,
     q.smooth && (stepped || q.method === 'clay' ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
     stepped && q.floor === false && 'floor kept',
@@ -2998,7 +2999,7 @@ function panelScanHollow(editing?: Step) {
       <div class="f">Detail<span class="seg"><button data-act="scanh-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid a sixth of the wall: fast">Normal</button><button data-act="scanh-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid a tenth of the wall: a smoother inside, slower">Fine</button></span></div>
       <div class="hint">The wall goes inwards from the faces you see, as thick as set. Of a paper-thin sheet only its outside face counts (the one that sees more sky), so the sheet thickens towards the inside. The model's own sheet is kept wherever it shows, and the openings stay as the model has them. A closed underside, facing only the ground, is opened for the chassis.</div>`, { open: true })}
     ${S('arches', 'Wheel wells', ch ? (stale ? 'chassis changed' : 'emptied for the chassis') : 'no chassis', wellText, { open: !ch || stale })}
-    ${S('notyet', 'Not yet', '', '<div class="hint">Windows are not opened from Find windows yet: use Wrap for a body that needs that.</div>', { open: false })}
+    ${S('windows', 'Windows', '', '<div class="hint">A scan\'s glass is closed over, as one with the body. To open the windows, trace them afterwards with Windows › Find windows: they are cut exactly into the hollow body.</div>', { open: false })}
     ${check}
     <div class="row"><button class="btn primary sm" data-act="scanh-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint"><b>How it works.</b> Each face looks at the sky from both its sides (the ground below the car does not count). A face that sees none is inside; of a thin sheet, the face seeing more sky is its outside. Every point behind those faces, nearer than the wall, is wall, stopping at an opening\'s edge; the model\'s own sheet is kept as well. The surface is made from that on a grid, its outside put back on the original, and loose crumbs are left out. Needs the engine.</div>')}`;
