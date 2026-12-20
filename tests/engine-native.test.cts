@@ -1038,6 +1038,33 @@ test('Wrap Hollow: a model that is already a thin shell is built the Scan way; a
   assert.equal((c.info as { builtAs?: string }).builtAs, undefined);
 });
 
+test('Stepped Hollow on the Wrap wall: an opening handed over is cut exactly through the side wall', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const b = box([-20, -10, 0], [20, 10, 10]);
+  const solid = { positions: Float32Array.from(b.positions), indices: b.triangles };
+  const vol = (m: { positions: Float32Array; indices: Uint32Array }) => {
+    let v = 0;
+    const P = m.positions, I = m.indices;
+    for (let f = 0; f < I.length; f += 3) {
+      const a = I[f]! * 3, c = I[f + 1]! * 3, d = I[f + 2]! * 3;
+      v += (P[a]! * (P[c + 1]! * P[d + 2]! - P[c + 2]! * P[d + 1]!) - P[a + 1]! * (P[c]! * P[d + 2]! - P[c + 2]! * P[d]!) + P[a + 2]! * (P[c]! * P[d + 1]! - P[c + 1]! * P[d]!)) / 6;
+    }
+    return v;
+  };
+  const wrap = await client.step('hollow', { method: 'field', wall: 1 }, [], solid);
+  // A side window 10 x 4 in the +y wall, seen from that side, cut just through the wall.
+  const blocks = [{ kind: 'side window', r: [1, 0, 0], u: [0, 0, 1], d: [0, -1, 0], origin: [-5, 12, 3], h: 0.2, from: 0, mouth: 3, guard: [], parts: [{ deep: 4, loops: [[[0, 0], [10, 0], [10, 4], [0, 4]]] }] }];
+  const r = await client.step('hollow', { method: 'stepped', wall: 1, blocks, leftOut: 0 }, [], solid);
+  const info = r.info as { builtOn: string; blockLeft: number; openings: Record<string, number> };
+  assert.equal(info.builtOn, 'wrap');
+  assert.equal(info.blockLeft, 0);
+  assert.equal(info.openings['side window'], 1);
+  assert.equal(meshStats(r).openEdges, 0);
+  assert.equal(meshStats(r).parts, 1);
+  const gone = vol(wrap) - vol(r);
+  assert.ok(gone > 35 && gone < 60, 'the window taken out of the 1 mm wall: ' + gone);
+});
+
 test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the wall, its outside kept, its underside opened', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A box 40 x 20 x 10 with walls 0.3 thick: a paper-thin shell.

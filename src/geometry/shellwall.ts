@@ -1386,7 +1386,20 @@ function cutOutlines(o: Placed): { deep: number; cs: CrossSection }[] {
 }
 // The smooth outline round the pixels of an opening's picture that pass a test.
 function smoothOutline(o: Placed, inside: (p: number) => boolean): CrossSection | null {
+  const loops = outlineLoops(o, inside);
+  if (!loops) return null;
   const w = solids();
+  const raw = new w.CrossSection(loops, 'EvenOdd');
+  const cs = raw.offset(o.map.h * 0.8, 'Round');
+  raw.delete();
+  if (cs.isEmpty()) {
+    cs.delete();
+    return null;
+  }
+  return cs;
+}
+// The smooth outline's loops (in millimetres, in the opening's picture), before it is grown.
+function outlineLoops(o: Placed, inside: (p: number) => boolean): [number, number][][] | null {
   const { map } = o,
     { W, H } = map;
   // (A picture with a pixel of room all round, so every outline closes.)
@@ -1439,15 +1452,7 @@ function smoothOutline(o: Placed, inside: (p: number) => boolean): CrossSection 
       for (let pass = 0; pass < 700; pass++) step(0.5);
       return pts.map(([x, y]) => [(x - 2 + 0.5) * map.h, (y - 2 + 0.5) * map.h] as [number, number]);
     });
-    if (!loops.length) return null;
-    const raw = new w.CrossSection(loops, 'EvenOdd');
-    const cs = raw.offset(map.h * 0.8, 'Round');
-    raw.delete();
-    if (cs.isEmpty()) {
-      cs.delete();
-      return null;
-    }
-    return cs;
+    return loops.length ? loops : null;
   }
 }
 // The underside's cut as one solid: the whole cut's smooth outline, pushed up
@@ -1778,6 +1783,51 @@ export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g
   const all = w.Manifold.union(slabs);
   for (const x of slabs) x.delete();
   return all;
+}
+
+/**
+ * The stepped Hollow built on the Wrap Hollow's wall (in the Anvil engine): its
+ * openings found and placed here, with the user's choices, each handed over as
+ * its smooth outlines (one per depth) in its own picture's frame, from where its
+ * block starts to how deep it goes; the views whose outside skin its block keeps
+ * clear of (beside a front arch, the bonnet seen from above), past its mouth.
+ * The underside is the Wrap Hollow's own (it opens the car underneath).
+ */
+export function steppedOpeningsForEngine(mesh: Mesh, params: SteppedHollowParams) {
+  const box = bounds(mesh.positions);
+  const out: {
+    key: string;
+    kind: OpeningKind;
+    r: Vec3;
+    u: Vec3;
+    d: Vec3;
+    origin: Vec3;
+    h: number;
+    from: number;
+    mouth: number;
+    guard: Vec3[];
+    parts: { deep: number; loops: [number, number][][] }[];
+  }[] = [];
+  let leftOut = 0;
+  for (const o of openingsOf(mesh)) {
+    if (o.dropped || o.kind === 'underside') continue;
+    const choice = params.openings?.[o.key] ?? null;
+    if (choice?.off) {
+      leftOut++;
+      continue;
+    }
+    const q = place(o, choice, params.wall, box, params.floor !== false);
+    const depths = [...new Set<number>([q.deep])];
+    const parts: { deep: number; loops: [number, number][][] }[] = [];
+    for (const deep of depths) {
+      const loops = outlineLoops(q, (p) => q.mask[p] === 1);
+      if (loops) parts.push({ deep, loops });
+    }
+    if (!parts.length) continue;
+    const guard = VIEWS.filter((_, i) => q.guardBy! & (1 << i)).map((v) => v.d);
+    out.push({ key: q.key, kind: q.kind, r: q.map.r, u: q.map.u, d: q.map.d, origin: q.map.origin, h: q.map.h, from: q.front - 0.5, mouth: q.rimNear + params.wall + 1, guard, parts });
+  }
+  return { openings: out, leftOut };
 }
 
 /** The wheel arches as the stepped Hollow finds them, each placed to the car's centre line. */

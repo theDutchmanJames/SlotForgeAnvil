@@ -22,6 +22,7 @@ import type { PanelLineOptions } from '../geometry/detail.ts';
 import type { StampParams } from '../geometry/stamps.ts';
 import { applyMounts } from '../geometry/mounts.ts';
 import { interiorPieces } from '../geometry/interior.ts';
+import { steppedOpeningsForEngine, type SteppedHollowParams } from '../geometry/shellwall.ts';
 import type { InteriorParams } from '../geometry/interior.ts';
 import type { MountsParams } from '../geometry/mounts.ts';
 import type { Light, LightsParams } from '../geometry/lights.ts';
@@ -194,6 +195,13 @@ export async function replayNative(
             return inside ? { ...l, outline: inside.points } : l;
           });
           out = await engine.step(c.type, { lights }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+        } else if (c.type === 'hollow' && (c.params as { method?: string }).method === 'stepped') {
+          // The stepped Hollow on the Wrap Hollow's wall: its openings found and placed
+          // here (with the user's choices), cut in the engine as exact square blocks.
+          const p = c.params as unknown as SteppedHollowParams;
+          const { openings, leftOut } = steppedOpeningsForEngine(c.mesh, p);
+          out = await engine.step(c.type, { ...p, blocks: openings, leftOut }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
         } else {
           out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
