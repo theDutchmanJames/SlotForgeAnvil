@@ -303,6 +303,18 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       const auto cn = bvh.corners(hit->face);
       const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
       const V3 fnn = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+      // (at the bottom edge, flattened onto the lowest point, a corner faces down: there
+      // it goes back too if it stands proud of the face, so the sill keeps its line)
+      const bool low = m.pos[v * 3 + 2] < zlo + 1.5 * h;
+      const V3 off{m.pos[v * 3] - hit->point[0], m.pos[v * 3 + 1] - hit->point[1], m.pos[v * 3 + 2] - hit->point[2]};
+      if (low) {
+        if (dot3(off, fnn) <= 0) return;
+        // back onto the face's plane, keeping its height
+        const double t = dot3(off, fnn);
+        for (int k = 0; k < 2; ++k) m.pos[v * 3 + k] = float(m.pos[v * 3 + k] - t * fnn[k]);
+        moved[v] = 1;
+        return;
+      }
       if (dot3(unit3(vn[v]), fnn) < 0.3) return;
       for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(hit->point[k]);
       moved[v] = 1;

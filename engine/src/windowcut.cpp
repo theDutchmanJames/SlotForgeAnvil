@@ -568,8 +568,18 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
       continue;
     }
     const Skin skin(mesh.pos, winIdx);
+    // The window's own skin: the corners near the surface through its rim (from the
+    // outside, no more than a little proud of it; inside, a pane set in its frame).
+    // Something standing out in front of the window (a door mirror by its corner, a
+    // wiper) is not the window's skin, so its cut does not take it away.
+    const auto rimS = rimCurve(fr, pts);
     std::vector<uint8_t> near(skin.pos.size() / 3, 0);
-    for (uint32_t v : skin.corners) near[v] = 1;
+    for (uint32_t v : skin.corners) {
+      const V3 p{skin.pos[size_t(v) * 3], skin.pos[size_t(v) * 3 + 1], skin.pos[size_t(v) * 3 + 2]};
+      const vec2 q = fr.flat(p);
+      const double d = fr.depth(p) - rimS(q.x, q.y);  // + : further in than the rim's surface
+      near[v] = d > -params.value("proudOf", 0.8) && d < reach + 4;
+    }
     // A cutter: points whose nearest outer-skin point lies in the patch (patch(v) < 0,
     // looked up between a triangle's corners; exact: also inside an outline seen in
     // the window's plane), from `above` over the skin to `below` under it.
