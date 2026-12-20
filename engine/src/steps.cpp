@@ -193,6 +193,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"rebuild", applyRebuild},
       {"slice", applySliceExact},  // Anvil 2.0 (cuts.cpp)
       {"floor", applyFloorExact},  // Anvil 2.0 (cuts.cpp)
+      {"interior", applyInteriorExact},  // Anvil 2.0 (adds.cpp)
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces

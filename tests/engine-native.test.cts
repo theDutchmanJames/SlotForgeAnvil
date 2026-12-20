@@ -1075,3 +1075,20 @@ test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip
   for (let i = 0; i < lip.positions.length; i += 3) if (Math.abs(lip.positions[i + 1]!) > 9.5) sideLow = Math.min(sideLow, lip.positions[i + 2]!);
   assert.ok(Math.abs(sideLow - 0.2) < 1e-3, 'the sides reach down to the line: ' + sideLow);
 });
+
+test('Interior (Anvil 2.0): a tray and tub joined to a hollow box, or clip-in with ledges', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A hollow box 40 x 20 x 10, walls 1, open underneath (a body over a chassis).
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, -1], [19, 9, 9]);
+  const s1 = await client.solid(outer.positions, outer.triangles), s2 = await client.solid(inner.positions, inner.triangles);
+  const m = await client.mesh(await client.subtract(s1, [s2]));
+  const shell = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  // The outline as the page finds it: the inside of the walls, along the tray.
+  const outline = (gap: number) => [[-10, -9 + gap], [10, -9 + gap], [10, 9 - gap], [-10, 9 - gap]];
+  const j = await client.step('interior', { x0: -10, x1: 10, z: 3, thick: 1, mount: 'joined', tub: 2, outline: outline(-0.5) }, [], shell);
+  assert.equal(meshStats(j).openEdges, 0);
+  assert.equal(meshStats(j).parts, 1);
+  const c = await client.step('interior', { x0: -10, x1: 10, z: 3, thick: 1, mount: 'ledges', gap: 0.3, outline: outline(0.3) }, [], shell);
+  assert.equal((c.info as { ledges: number }).ledges, 4);
+  assert.equal(meshStats(c).parts, 2);
+});

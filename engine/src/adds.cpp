@@ -384,4 +384,94 @@ StepOut applyRaiseExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   return {meshOf(out), {{"how", "exact"}, {"moved", (int)V}, {"blended", 0}, {"volume", out.Volume() - body.Volume()}, {"crumbs", crumbs}}};
 }
 
+
+// The interior (Anvil 2.0), in a closed hollow body: the tray is the inside of
+// the walls at its height (the body's section there, the hollow inside its
+// wall), from x0 to x1, less the gap (clip-in) or into the walls (joined); an
+// optional tub rises round it; the driver and wheel (made by the page) stand on
+// it. Joined, all of it becomes one solid with the body; clip-in, ledges are
+// joined to the walls under the tray's edge and the tray is set down beside
+// the car to print on its own.
+StepOut applyInteriorExact(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+  Manifold body = solidOf(mesh.pos, mesh.idx);
+  if (body.IsEmpty()) return {mesh, {{"fallback", true}, {"why", "the body is not one closed solid"}}};
+  const double x0 = params.value("x0", 0.0), x1 = params.value("x1", 0.0), z = params.value("z", 0.0);
+  const double thick = std::max(0.2, params.value("thick", 1.0)), gap = params.value("gap", 0.3), tub = params.value("tub", 0.0), tubWall = std::max(0.4, params.value("tubWall", 0.8));
+  const bool joined = params.value("mount", std::string("ledges")) == "joined";
+  if (!(x1 > x0)) throw StepError("The tray needs a start in front of its end.");
+  nlohmann::json warnings = nlohmann::json::array();
+  // The inside between the walls at the tray's height: the outline the page found
+  // (from the middle of the car out to each side wall, all along the tray, so a
+  // seam in the wall does not let it out), already the gap in from the walls.
+  const manifold::Box bb = body.BoundingBox();
+  if (!params.contains("outline")) return {mesh, {{"fallback", true}, {"why", "no outline"}}};
+  manifold::SimplePolygon ring;
+  for (const auto& q : params["outline"]) ring.push_back({q[0].get<double>(), q[1].get<double>()});
+  CrossSection inside = CrossSection::NonZero(ring);
+  if (inside.Area() <= 0) throw StepError("No inside between the walls at that height to fit a tray: move the tray up or down.");
+  const CrossSection trayShape = inside;  // (the outline has the gap in it, or reaches into the walls when joined)
+  if (trayShape.Area() <= 0) throw StepError("The tray comes out too narrow with that gap.");
+  Manifold tray = Manifold::Extrude(trayShape.ToPolygons(), thick).Translate({0, 0, z});
+  // The tub: walls round the tray, up from it, kept inside the body's walls.
+  if (tub > 0) {
+    const CrossSection ringShape = trayShape - trayShape.Offset(-tubWall, CrossSection::JoinType::Round);
+    Manifold walls = Manifold::Extrude(ringShape.ToPolygons(), tub).Translate({0, 0, z + thick});
+    if (!joined) {
+      const double v = walls.Volume();
+      walls = walls - body;
+      if (walls.Volume() < v - 1e-3) warnings.push_back("The tub's sides touch the body's walls: lower the tub or widen the gap");
+    }
+    tray = tray + walls;
+  }
+  if (params.contains("figure") && params["figure"].is_object()) {
+    std::vector<float> fp;
+    for (const auto& v : params["figure"]["p"]) fp.push_back(v.get<float>());
+    std::vector<uint32_t> fi;
+    for (const auto& v : params["figure"]["i"]) fi.push_back(v.get<uint32_t>());
+    // The pieces one by one (a figure is several closed parts).
+    MeshGL64 gl;
+    gl.numProp = 3;
+    gl.vertProperties.assign(fp.begin(), fp.end());
+    gl.triVerts.assign(fi.begin(), fi.end());
+    gl.Merge();
+    Manifold fig(gl);
+    if (fig.Status() == Manifold::Error::NoError && !fig.IsEmpty()) tray = tray + fig;
+    else warnings.push_back("The driver could not be joined to the tray exactly");
+  }
+  Manifold out = body;
+  int ledges = 0;
+  if (joined) out = out + tray;
+  else {
+    // Ledges: two a side, a fifth in from each end, just under the tray's edge.
+    const RayCaster rays(mesh.pos, mesh.idx);
+    for (double f : {0.2, 0.8}) {
+      const double x = x0 + (x1 - x0) * f;
+      for (int side : {1, -1}) {
+        const double w = rays.first({x, 0, z - 0.6}, {0, double(side), 0});
+        if (!std::isfinite(w)) {
+          warnings.push_back("No wall for a ledge there");
+          continue;
+        }
+        const double yIn = side * (w - gap - 1.5), yOut = side * (w + 0.5);
+        const double ylo = std::min(yIn, yOut), yhi = std::max(yIn, yOut);
+        out = out + Manifold::Cube({4, yhi - ylo, 1.2}).Translate({x - 2, ylo, z - 1.2});
+        ++ledges;
+      }
+    }
+    // The tray beside the car, past its right side, on the same ground.
+    const manifold::Box tb = tray.BoundingBox();
+    tray = tray.Translate({0, bb.max.y + 8 - tb.min.y, bb.min.z - tb.min.z});
+    out = out + tray;
+  }
+  const int crumbs = dropCrumbs(out, body);
+  // The helmet against the roof, measured.
+  if (params.contains("helmetTop")) {
+    const auto& ht = params["helmetTop"];
+    const RayCaster rays(mesh.pos, mesh.idx);
+    const double up = rays.first({ht[0].get<double>(), ht[1].get<double>(), ht[2].get<double>() - 0.01}, {0, 0, 1});
+    if (std::isfinite(up) && up < 0.3) warnings.push_back("The helmet touches the roof: make it smaller or lower the tray");
+  }
+  return {meshOf(out), {{"warnings", warnings}, {"ledges", ledges}, {"joined", joined}, {"tray", trayShape.Area()}, {"crumbs", crumbs}, {"how", "exact"}}};
+}
+
 }  // namespace anvil

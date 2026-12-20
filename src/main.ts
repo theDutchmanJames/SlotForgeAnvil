@@ -4964,7 +4964,7 @@ function panelInterior(editing?: Step<InteriorUi>) {
     u = project!.units;
   const pv = editing ? null : interiorNow();
   const nose = result!.stats.bounds.min[0];
-  const f = (key: 'x0' | 'x1' | 'z' | 'thick' | 'gap' | 'seat' | 'helmet', label: string, v: number = o[key]!, unit: string = u) => `<span class="fx">${label}${numField(`in-${key}`, unit === '%' ? Math.round(v * 100) : round(toUnits(v, u), 2), unit)}</span>`;
+  const f = (key: 'x0' | 'x1' | 'z' | 'thick' | 'gap' | 'seat' | 'helmet' | 'tub', label: string, v: number = o[key] ?? 0, unit: string = u) => `<span class="fx">${label}${numField(`in-${key}`, unit === '%' ? Math.round(v * 100) : round(toUnits(v, u), 2), unit)}</span>`;
   const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled) || lookup('check')?.kind === 'shell';
   const sideName = ({ left: 'left', centre: 'middle', right: 'right' } as Record<string, string>)[o.side!] ?? '';
 
@@ -4974,6 +4974,7 @@ function panelInterior(editing?: Step<InteriorUi>) {
     ${S('fit', 'Fitting', o.mount === 'ledges' ? 'clip-in' : 'joined', `<span class="seg"><button data-act="in-mount" data-v="ledges" class="${o.mount === 'ledges' ? 'on' : ''}">Clip-in, its own print</button><button data-act="in-mount" data-v="joined" class="${o.mount === 'joined' ? 'on' : ''}">Joined to the body</button></span>
       <div class="hint">${o.mount === 'ledges' ? 'Small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own.' : 'The tray reaches into the side walls and prints with the body.'}</div>
     ${o.mount === 'ledges' ? `<div class="g2">${f('gap', 'Gap to the walls')}</div>` : ''}`, { open: true })}
+    ${S('tub', 'Cockpit tub', o.tub ? `sides ${fmtLen(o.tub, u, 1)} high` : 'a flat tray', `<div class="g2">${f('tub', 'Sides, how high')}</div><div class="hint">0 makes a flat tray. Higher: a shallow tub whose sides rise round the tray, inside the body's walls. The tray takes the exact shape of the inside of the walls at its height.</div>`, { open: !!o.tub })}
     ${S('driver', 'Driver', o.driver ? `sits ${sideName}${o.wheel ? ' · wheel' : ''}` : 'none', `<label class="chk"><input type="checkbox" data-field="in-driver" ${o.driver ? 'checked' : ''}>A driver</label>
     ${o.driver ? `<div class="f">Sits<span class="seg">${[['left', 'Left'], ['centre', 'Middle'], ['right', 'Right']].map(([k, n]) => `<button data-act="in-side" data-v="${k}" class="${o.side === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>
       <div class="g2">${f('seat', 'Along the tray', o.seat, '%')}${f('helmet', 'Helmet size')}</div>
@@ -10383,7 +10384,7 @@ document.addEventListener('change', (e) => {
       else if (key === 'x0' || key === 'x1') o[key] = round(nose + fromUnits(raw, project!.units), 3);
       else {
         const v = fromUnits(raw, project!.units);
-        if (key !== 'z' && !(v > 0) && !(key === 'gap' && v === 0)) return;
+        if (key !== 'z' && !(v > 0) && !((key === 'gap' || key === 'tub') && v === 0)) return;
         (o as object as Record<string, unknown>)[key] = v;
       }
     }

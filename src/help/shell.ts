@@ -127,7 +127,9 @@ export default [
 <ul class="help-list">
   <li><b>Starts behind the nose</b> and <b>Ends behind the nose</b> where the tray begins and ends. It starts between the wheel arches.</li>
   <li><b>Height of the tray</b> and <b>Thickness</b> where it sits and how thick it is.</li>
+  <li><b>Cockpit tub</b> sides that rise round the tray, as high as set, inside the body's walls (0: a flat tray).</li>
 </ul>
+<p>On a body that is one closed hollow shell, the tray, tub, ledges and driver are made as exact solids in the engine: joined, they become part of the body; clip-in, the ledges are joined to the walls and the tray is its own piece beside the car.</p>
 <h4>Fitting</h4>
 <ul class="help-list">
   <li><b>Clip-in, its own print</b> small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own.</li>

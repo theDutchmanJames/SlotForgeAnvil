@@ -21,6 +21,8 @@ import { checkStamp, stampItems } from '../geometry/stamps.ts';
 import type { PanelLineOptions } from '../geometry/detail.ts';
 import type { StampParams } from '../geometry/stamps.ts';
 import { applyMounts } from '../geometry/mounts.ts';
+import { interiorPieces } from '../geometry/interior.ts';
+import type { InteriorParams } from '../geometry/interior.ts';
 import type { MountsParams } from '../geometry/mounts.ts';
 import type { Light, LightsParams } from '../geometry/lights.ts';
 import type { WindowsParams } from '../geometry/windows.ts';
@@ -119,6 +121,25 @@ export async function replayNative(
           const first = runStep(c);
           out = await engine.step(c.type, c.params, c.ctx.tape, first);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = first;
+        } else if (c.type === 'interior') {
+          // The tray is made in the engine from the body's own inside; the driver and
+          // wheel (made here, as before) stand on it and are joined exactly.
+          const p = c.params as InteriorParams;
+          let figure: { p: number[]; i: number[] } | undefined, warnings: string[] = [], outline: number[][] | undefined;
+          try {
+            const pieces = interiorPieces(c.mesh, p);
+            outline = pieces.outline.map((q) => [q[0], q[1]]);
+            warnings = pieces.warnings.filter((w) => !/No side wall/.test(w));
+            if (pieces.tray.length > 1) {
+              const j = joinMeshes(pieces.tray.slice(1));
+              figure = { p: Array.from(j.positions), i: Array.from(j.indices) };
+            }
+          } catch {
+            // (the engine says what is wrong with the tray)
+          }
+          out = await engine.step(c.type, { ...p, ...(figure ? { figure } : {}), ...(outline ? { outline } : {}) }, c.ctx.tape, c.mesh);
+          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
+          else out = { ...out, info: { ...(out.info as object), warnings: [...warnings, ...(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
         } else if (c.type === 'slice') {
           // The plane as a normal and an offset (n·p = c); the engine splits exactly.
           const p = c.params as SliceParams & { joint?: string };

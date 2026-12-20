@@ -22,6 +22,8 @@ export interface InteriorOptions {
   seat: number;
   helmet: number;
   wheel: boolean;
+  /** Anvil 2.0, in the engine: the cockpit tub's sides, how high (0: a flat tray). */
+  tub?: number;
 }
 /** What the interior takes: the tray from x0 to x1 at height z, plus the settings. */
 export interface InteriorParams extends Partial<InteriorOptions> {
