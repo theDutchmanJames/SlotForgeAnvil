@@ -683,6 +683,9 @@ const OPS: Record<string, StepOp> = {
   guidecut: applyGuideCut,
   mounts: (mesh: Mesh, p: MountsParams) => applyMounts(mesh, p),
   rebuild: applyRebuild,
+  printable: () => {
+    throw new Error('Make printable needs the Anvil engine, and it is not running. Restart Anvil.');
+  },
   symmetrize: applySymmetrize,
   panellines: applyPanelLines,
   text: applyText,

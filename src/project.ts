@@ -40,6 +40,12 @@ export interface PrintSettings {
   process: string;
   material: string;
   nozzle: number;
+  /** Anvil 2.0: the printer's bed, width × depth × height in mm (to check the body fits). */
+  bed?: [number, number, number] | null;
+  /** How the export sits: as modelled, roof down (resin), open side down on the bed (FDM). */
+  place?: 'model' | 'roofdown' | 'opendown';
+  /** The file: STL, or 3MF (millimetres, each piece its own object). */
+  format?: 'stl' | '3mf';
 }
 
 // The chassis the body fits: its type lives with the chassis geometry.
@@ -239,6 +245,7 @@ export const STEP_NAMES: Record<string, string> = {
   fill: 'Close openings',
   solid: 'Make solid',
   rebuild: 'Rebuild',
+  printable: 'Make printable',
   symmetrize: 'Symmetrize',
   panellines: 'Panel lines',
   text: 'Text',

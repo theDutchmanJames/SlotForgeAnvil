@@ -21,6 +21,7 @@ import collectionDark from './assets/slotforge-dark.svg?inline';
 import collectionLight from './assets/slotforge-light.svg?inline';
 import { Viewport } from './viewport.ts';
 import { encodeSTL } from './geometry/stl-mesh.ts';
+import { encode3MF, placeForPrint, trappedHollows } from './geometry/threemf.ts';
 import { AXES, bounds, encodeRuns, runCount, sliceTabs } from './geometry/engine.ts';
 import { partPieces } from './geometry/finish.ts';
 import { rayCaster, rayCasterFacing } from './geometry/rays.ts';
@@ -7054,6 +7055,31 @@ function finalRows(): FinalRow[] {
     row('wait', 'Wall', 'Measuring the wall…');
   } else if (w.thin < min) row('warn', 'Wall', `The thinnest 2% is ${fmtLen(w.thin, u)}, under the ${fmtLen(min, u)} that ${pr.process === 'fdm' ? 'FDM' : 'resin'} prints well. Thickness shows where.`, 'paint', 'Show me');
   else row('ok', 'Wall', `${fmtLen(w.median, u)}, thinnest ${fmtLen(w.thin, u)}.`);
+  // Anvil 2.0: skins crossing each other (the engine's check), hollows shut inside the
+  // wall (they trap resin), and whether the body fits the printer.
+  const chk = lookup('check') as { crossing?: number } | null;
+  if (!chk) row('wait', 'Skins crossing', 'Checking where the surfaces cross each other…');
+  else if (chk.crossing && project!.steps.some((x) => x.type === 'printable' && x.enabled)) row(chk.crossing > 100 ? 'warn' : 'ok', 'Skins crossing', `${chk.crossing.toLocaleString()} triangles still pass through each other after Make printable${chk.crossing > 100 ? '' : ': a few, where surfaces meet at a sharp edge'}.`);
+  else if (chk.crossing) row('warn', 'Skins crossing', `${chk.crossing.toLocaleString()} triangles where the body's surfaces pass through each other: some slicers print those wrong. Make printable joins them into one clean surface, the outside kept.`, 'printable', 'Make printable');
+  else row('ok', 'Skins crossing', 'No surfaces pass through each other.');
+  if (hollow) {
+    if (trapped.token !== buildToken) (trapped.token = buildToken), (trapped.list = trappedHollows(result!));
+    const tl = trapped.list;
+    if (tl.length && pr.process !== 'fdm') {
+      const at = (p: [number, number, number]) => `${fmtLen(p[0] - result!.stats.bounds.min[0], u, 1)} behind the nose, ${fmtLen(p[2] - result!.stats.bounds.min[2], u, 1)} up`;
+      row('warn', 'Trapped hollows', `${tl.length} hollow${tl.length === 1 ? '' : 's'} shut inside the wall: resin stays in ${tl.length === 1 ? 'it' : 'them'}. The biggest is ${round(tl[0]!.volume, 1)} mm³, ${at(tl[0]!.at)}: drill or cut a small drain hole into it (Shape › Add or cut a shape, a round of 1 mm).`, 'addshape', 'Cut a hole');
+    } else if (tl.length) row('ok', 'Trapped hollows', `${tl.length} hollow${tl.length === 1 ? '' : 's'} shut inside the wall: fine for FDM.`);
+    else row('ok', 'Trapped hollows', 'No hollows shut inside the wall.');
+  }
+  if (pr.bed) {
+    const sz = result!.stats.bounds.size, [bx, by, bz] = pr.bed;
+    const fits = (a: number, b: number) => (a <= bx && b <= by) || (a <= by && b <= bx);
+    if (fits(sz[0], sz[1]) && sz[2] <= bz) row('ok', 'Fits the printer', `${fmtLen(sz[0], u, 1)} × ${fmtLen(sz[1], u, 1)} × ${fmtLen(sz[2], u, 1)} on a ${bx} × ${by} × ${bz} mm bed.`);
+    else {
+      const over = Math.max(Math.min(sz[0] - bx, sz[0] - by), sz[2] - bz, 0);
+      row('warn', 'Fits the printer', `The body is ${fmtLen(sz[0], u, 1)} × ${fmtLen(sz[1], u, 1)} × ${fmtLen(sz[2], u, 1)}: ${fmtLen(over, u, 1)} too big for the ${bx} × ${by} × ${bz} mm bed. Slice it in two (Best place to slice).`, 'slice', 'Slice');
+    }
+  }
   grp = 'Fit';
   const c = project!.chassis;
   if (!c) row('warn', 'Chassis fit', 'No chassis set, so the fit is not checked.', 'chassis', 'Set up');
@@ -7123,6 +7149,27 @@ function finalVerdict() {
   return { bad: rows.filter((r) => r.state === 'bad').length, warn: rows.filter((r) => r.state === 'warn').length };
 }
 
+const trapped: { token: number; list: ReturnType<typeof trappedHollows> } = { token: -1, list: [] };
+// Printers, their beds (width × depth × height, mm).
+const BEDS: [string, [number, number, number]][] = [
+  ['Elegoo Mars 3', [143, 89, 175]],
+  ['Elegoo Saturn 3', [218, 123, 250]],
+  ['Anycubic Photon Mono X', [192, 120, 245]],
+  ['Bambu Lab A1 mini', [180, 180, 180]],
+  ['Bambu Lab X1 / P1', [256, 256, 256]],
+  ['Prusa MK4', [250, 210, 220]],
+];
+function printerSection() {
+  const pr = printOf(), b = pr.bed;
+  const preset = b ? BEDS.find(([, s]) => s.join() === b.join())?.[0] ?? 'own' : '';
+  const place = pr.place ?? 'model', fmt = pr.format ?? 'stl';
+  return S('printer', 'Printer and file', `${b ? `${b.join(' × ')} mm bed` : 'no bed set'} · ${fmt.toUpperCase()} · ${place === 'model' ? 'as modelled' : place === 'roofdown' ? 'roof down' : 'open side down'}`, `<div class="f">Printer<select data-field="bed-preset"><option value=""${b ? '' : ' selected'}>Not set</option>${BEDS.map(([n]) => `<option${preset === n ? ' selected' : ''}>${n}</option>`).join('')}<option value="own"${preset === 'own' ? ' selected' : ''}>Other: type its bed</option></select></div>
+    ${b ? `<div class="g2"><span class="fx">Width${numField('bed-x', b[0], 'mm')}</span><span class="fx">Depth${numField('bed-y', b[1], 'mm')}</span><span class="fx">Height${numField('bed-z', b[2], 'mm')}</span></div>` : ''}
+    <div class="f">The file<span class="seg"><button data-act="print-format" data-v="stl" class="${fmt === 'stl' ? 'on' : ''}">STL</button><button data-act="print-format" data-v="3mf" class="${fmt === '3mf' ? 'on' : ''}">3MF</button></span></div>
+    <div class="hint">${fmt === '3mf' ? '3MF keeps millimetres, and each piece (the body, a clip-in tray, a split-off part) is its own object.' : 'STL: the shape only, all pieces in one file.'}</div>
+    <div class="f">Placed<span class="seg"><button data-act="print-place" data-v="model" class="${place === 'model' ? 'on' : ''}">As modelled</button><button data-act="print-place" data-v="roofdown" class="${place === 'roofdown' ? 'on' : ''}">Roof down</button><button data-act="print-place" data-v="opendown" class="${place === 'opendown' ? 'on' : ''}">Open side down</button></span></div>
+    <div class="hint">Roof down suits resin (the open side up, so it drains); open side down suits FDM. Either way it sits on the bed, in the middle.</div>`, { open: false });
+}
 function panelFinal() {
   const rows = finalRows();
   const bad = rows.filter((r) => r.state === 'bad').length, warn = rows.filter((r) => r.state === 'warn').length;
@@ -7138,7 +7185,8 @@ function panelFinal() {
     .join('');
   return `${head('Final check', bad ? `${bad} thing${bad === 1 ? '' : 's'} to fix before printing${warn ? `, ${warn} to look at` : ''}.` : warn ? `Printable. ${warn} thing${warn === 1 ? '' : 's'} worth a look.` : 'Everything checks out. Ready to export.')}
     ${groups}
-    <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export STL</button>${buck.result?.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export buck</button>` : ''}${buck.result?.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
+    ${printerSection()}
+    <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export ${(printOf().format ?? 'stl').toUpperCase()}</button>${buck.result?.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export buck</button>` : ''}${buck.result?.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
 }
 
 const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
@@ -7246,6 +7294,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const q = step.params as { keep: string; at?: number; turn?: number; tilt?: number };
     return `${q.keep === 'average' ? 'both sides averaged and mirrored' : `${q.keep} side kept and mirrored`}${Math.abs(q.at ?? 0) > 0.001 ? ` · line at ${fmtLen(q.at!, u, 2)}` : ''}${q.turn || q.tilt ? ` · turned ${round(q.turn ?? 0, 2)}°, tilted ${round(q.tilt ?? 0, 2)}°` : ''}`;
   }
+  if (step.type === 'printable') return `skins joined on a ${fmtLen(p.cell, u, 2)} grid, the outside kept${info ? ` · ${(info as { triangles?: number }).triangles?.toLocaleString() ?? ''} triangles` : ''}`;
   if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${(p as unknown as { gap?: number }).gap ? ` · gaps up to ${fmtLen((p as unknown as { gap: number }).gap, u, 2)} closed` : ''}${info ? ` · ${info.triangles!.toLocaleString()} triangles` : ''}`;
   if (step.type === 'solid')
     return `${info ? `${info.removed!.toLocaleString()} triangles of inner skin removed` : 'inner skin removed'}${p.bottom != null ? ` · flat bottom at ${fmtLen(p.bottom, u)}` : ''}`;
@@ -8183,8 +8232,12 @@ const actions: Record<string, Action> = {
   async export() {
     if (!result) return;
     const name = fileName('stl');
-    const mesh = await call('solidMesh').catch((e: Error) => (toast(`Exported without joining: ${e.message}`, 'bad'), result!));
-    download(name, encodeSTL(mesh, `SlotForge Anvil · ${project!.name}`), 'model/stl');
+    const pr = printOf();
+    const joinedMesh = await call('solidMesh').catch((e: Error) => (toast(`Exported without joining: ${e.message}`, 'bad'), result!));
+    // Placed for printing as asked: as modelled, roof down (resin), or open side down on the bed (FDM).
+    const mesh = placeForPrint({ positions: joinedMesh.positions, indices: joinedMesh.indices }, pr.place ?? 'model');
+    if (pr.format === '3mf') download(name.replace(/\.stl$/i, '.3mf'), encode3MF(mesh, `SlotForge Anvil · ${project!.name}`), 'model/3mf');
+    else download(name, encodeSTL(mesh, `SlotForge Anvil · ${project!.name}`), 'model/stl');
   },
   undo() {
     const snap = history.undo(snapshot(project!));
@@ -8777,6 +8830,14 @@ const actions: Record<string, Action> = {
     const { mode, at, blend, rake, atRear, keepLip, lip, openTo } = ui.floor!;
     addOrUpdateStep('floor', { mode, at: round(at!, 4), blend, ...(mode === 'cut' && rake && atRear != null ? { atRear: round(atRear, 4) } : {}), ...(mode === 'cut' && keepLip ? { lip: lip ?? 2, openTo: round(openTo ?? at! + 3, 4) } : {}) });
   },
+  'print-format'(v: string) {
+    commit(() => (project!.print = { ...project!.print, format: v === '3mf' ? '3mf' : 'stl' }), false);
+    renderPanel();
+  },
+  'print-place'(v: string) {
+    commit(() => (project!.print = { ...project!.print, place: v === 'roofdown' || v === 'opendown' ? v : 'model' }), false);
+    renderPanel();
+  },
   'print-process'(v: string) {
     const material = v === 'resin' ? 'resin' : 'pla';
     commit(() => (project!.print = { ...project!.print, process: v, material }), false);
@@ -9287,6 +9348,16 @@ const actions: Record<string, Action> = {
     renderEngineSettings();
   },
   'final-go'(v: string) {
+    if (v === 'printable') {
+      // Make printable: the crossing skins joined into one clean surface (Rebuild's
+      // field), the outside put back on the original, as a step at the end.
+      const wall = hollowStep()?.params.wall ?? 1;
+      const cell = round(Math.min(0.12, wall / 8), 3);
+      ui.editStep = null;
+      addOrUpdateStep('printable', { cell, snap: true, thin: cell, triangles: 'normal' } as unknown as ParamsOf);
+      ui.editStep = null;
+      return toast('Make printable added at the end of the steps: the crossing skins are joined, the outside kept.');
+    }
     if (TOOL_MENU[v]) ui.menu = TOOL_MENU[v];
     actions.tool(v);
   },
@@ -10225,6 +10296,12 @@ document.addEventListener('change', (e) => {
   } else if (f === 'floor-at') {
     ui.floor!.at = fromUnits(v, u);
     return renderPanel();
+  } else if (f === 'bed-x' || f === 'bed-y' || f === 'bed-z') {
+    if (!(v > 0)) return;
+    const b = [...(project!.print.bed ?? [200, 200, 200])] as [number, number, number];
+    b['xyz'.indexOf(f.slice(4))] = round(v, 1);
+    commit(() => (project!.print = { ...project!.print, bed: b }), false);
+    return renderPanel();
   } else if (f === 'floor-rear') {
     ui.floor!.atRear = fromUnits(v, u);
     return renderPanel();
@@ -10521,6 +10598,11 @@ document.addEventListener('change', (e) => {
   } else if (f === 'chop-keeprake' && ui.chop) {
     ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     return;
+  } else if (f === 'bed-preset') {
+    const v2 = (e.target as HTMLSelectElement).value;
+    const pick = BEDS.find(([n]) => n === v2)?.[1];
+    commit(() => (project!.print = { ...project!.print, bed: v2 === '' ? null : pick ? [...pick] as [number, number, number] : project!.print.bed ?? [200, 200, 200] }), false);
+    return renderPanel();
   } else if (f === 'scanh-closethin') {
     scanHollowOptions().closeThin = (e.target as HTMLInputElement).checked;
     return renderPanel();

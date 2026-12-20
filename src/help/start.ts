@@ -132,6 +132,9 @@ export default [
       <li>Open it with <b>Final check</b> in the top bar.</li>
       <li>The checks are grouped in <b>Printable</b>, <b>Fit</b>, <b>Glazing</b> and <b>Weight</b>. A group with something to fix or look at opens by itself.</li>
       <li>It covers a closed solid, loose pieces, wall thickness, chassis fit, ground clearance, posts, windows, weight and the centre of weight.</li>
+      <li><b>Skins crossing</b>: where the body's surfaces pass through each other (some slicers print those wrong). <b>Make printable</b> adds a step at the end that joins them into one clean surface, the outside kept.</li>
+      <li><b>Trapped hollows</b>: hollows shut inside the wall, which keep resin in. Each gets its size and place, for a small drain hole.</li>
+      <li><b>Fits the printer</b>: with your printer set under <b>Printer and file</b>, whether the body fits its bed, and by how much it does not.</li>
       <li>Each row that needs work has a button to the tool that fixes it.</li>
       <li><b>Build sheet</b> makes a page to keep with the print: sizes, material, estimated weight, chassis, and every step with its settings, notes and warnings.</li>
       <li><b>Variants…</b> exports other versions of the body in one go, such as at another scale or without the wing.</li>
@@ -145,6 +148,7 @@ export default [
     related: ['final', 'buck', 'lenses'],
     body: `<ul class="help-list">
       <li><b>Export STL</b> in the top bar saves the body, with every step that is switched on.</li>
+      <li>Under <b>Final check › Printer and file</b>: <b>STL</b> or <b>3MF</b> (millimetres, and each piece, such as a clip-in tray, its own object), and how it is <b>placed</b>: as modelled, roof down (resin, so it drains) or open side down (FDM), sitting on the bed in the middle.</li>
       <li>Parts that print on their own, such as a split-off wing, an interior tray or a glazing buck, export as their own files from their tools or from <b>Final check</b>.</li>
       <li>Have a look at <b>Final check</b> first, so nothing is missed.</li>
     </ul>

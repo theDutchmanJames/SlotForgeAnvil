@@ -194,6 +194,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"slice", applySliceExact},  // Anvil 2.0 (cuts.cpp)
       {"floor", applyFloorExact},  // Anvil 2.0 (cuts.cpp)
       {"interior", applyInteriorExact},  // Anvil 2.0 (adds.cpp)
+      {"printable", applyRebuild},  // Anvil 2.0: Make printable (Rebuild, on a fine grid, the outside put back)
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
