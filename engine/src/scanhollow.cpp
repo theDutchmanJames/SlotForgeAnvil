@@ -19,6 +19,8 @@
 #include <chrono>
 #include <cmath>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/LevelSetFilter.h>
 #include <openvdb/tools/MeshToVolume.h>
@@ -34,6 +36,33 @@
 
 namespace anvil {
 namespace {
+
+// The edges of a set of faces used by one face of it only (an opening's rim), and
+// whether a point on one of the faces lies on such an edge.
+struct RimTest {
+  std::vector<uint32_t> weld;
+  std::unordered_map<uint64_t, int> use;
+  static uint64_t key(uint32_t a, uint32_t b) { return a < b ? (uint64_t(a) << 32) | b : (uint64_t(b) << 32) | a; }
+  RimTest(const Mesh& mesh, const std::vector<uint32_t>& faces) : weld(mesh.vertexCount()) {
+    std::unordered_map<std::string, uint32_t> vid;
+    for (size_t v = 0; v < weld.size(); ++v) weld[v] = vid.emplace(std::string(reinterpret_cast<const char*>(&mesh.pos[v * 3]), 12), uint32_t(vid.size())).first->second;
+    for (size_t t = 0; t < faces.size(); t += 3)
+      for (int k = 0; k < 3; ++k) ++use[key(weld[faces[t + k]], weld[faces[t + (k + 1) % 3]])];
+  }
+  bool on(const Mesh& mesh, const std::array<uint32_t, 3>& cn, const std::array<double, 3>& q) const {
+    for (int k = 0; k < 3; ++k) {
+      const auto it = use.find(key(weld[cn[k]], weld[cn[(k + 1) % 3]]));
+      if (it == use.end() || it->second != 1) continue;
+      const float *A = &mesh.pos[size_t(cn[k]) * 3], *B = &mesh.pos[size_t(cn[(k + 1) % 3]) * 3];
+      const double ab[3] = {double(B[0]) - A[0], double(B[1]) - A[1], double(B[2]) - A[2]}, aq[3] = {q[0] - A[0], q[1] - A[1], q[2] - A[2]};
+      const double L2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+      const double t = L2 > 0 ? std::clamp((aq[0] * ab[0] + aq[1] * ab[1] + aq[2] * ab[2]) / L2, 0.0, 1.0) : 0.0;
+      const double c[3] = {A[0] + t * ab[0] - q[0], A[1] + t * ab[1] - q[1], A[2] + t * ab[2] - q[2]};
+      if (c[0] * c[0] + c[1] * c[1] + c[2] * c[2] < 1e-10 * (1 + L2)) return true;
+    }
+    return false;
+  }
+};
 using V3 = std::array<double, 3>;
 inline double dot3(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 inline V3 cross3(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
@@ -228,6 +257,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
   const MeshBVH bvh(mesh.pos, oidx);
   const float outsideV = float(band * h);
+  // the rims: edges of the outer faces used by one of them only (an opening's edge)
+  const RimTest rimOuter(mesh, oidx);
+  const auto onRim = [&](const std::array<uint32_t, 3>& cn, const V3& q) { return rimOuter.on(mesh, cn, q); };
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
     leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
@@ -244,8 +276,17 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         const V3 n = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
         const V3 off{p[0] - hit->point[0], p[1] - hit->point[1], p[2] - hit->point[2]};
         const double dist = hit->distance, along = dot3(off, n);
-        // behind the face, square to it (not past a rim): wall, as deep as the wall
-        if (along < 0 && -along >= 0.7 * dist - 1e-9 && !inRoom(p)) it.setValue(float(dist - (wmap.varies() ? wmap.at(hit->point.data()) : T)));
+        const double wallHere = wmap.varies() ? wmap.at(hit->point.data()) : T;
+        // nearest to an opening's rim: the wall ends square to the face along it, the
+        // field changing smoothly there (a sudden step would leave a stepped edge)
+        if (onRim(cn, hit->point)) {
+          const double lat = std::sqrt(std::max(0.0, dist * dist - along * along));
+          if (along < 0 && !inRoom(p)) it.setValue(float(std::max(-along - wallHere, lat)));
+          else it.setValue(float(dist));
+          continue;
+        }
+        // behind the face, square to it: wall, as deep as the wall
+        if (along < 0 && -along >= 0.7 * dist - 1e-9 && !inRoom(p)) it.setValue(float(dist - wallHere));
         else it.setValue(float(dist));
       }
     });
@@ -396,6 +437,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   // unless a triangle would turn over
   int snapped = 0;
   const MeshBVH skin(mesh.pos, filmIdx.empty() ? oidx : filmIdx);
+  const RimTest rimFilm(mesh, filmIdx.empty() ? oidx : filmIdx);
   {
     std::vector<V3> n0(m.faceCount());
     const auto normalOf = [&](size_t f) {
@@ -414,6 +456,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
       const auto hit = skin.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, 1.6 * h);
       if (!hit || hit->distance > 1.6 * h) return;
+      // (nearest an opening's edge: left on the smooth surface, else neighbours going
+      // some onto the face, some onto its edge, would leave teeth along every rim)
+      if (rimFilm.on(mesh, skin.corners(hit->face), hit->point)) return;
       const auto cn = skin.corners(hit->face);
       const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
       const V3 fnn = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
@@ -449,9 +494,51 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
       if (!back) break;
     }
+    // Teeth taken out: where neighbouring corners went different ways (some onto a
+    // face, some left on the smooth surface, as along an opening's rim), each corner's
+    // move becomes the average of its neighbours' a few rounds; such corners are no
+    // longer counted as on the original, so no edge is split onto it there.
+    {
+      const size_t NV = m.vertexCount();
+      std::vector<std::vector<uint32_t>> nb(NV);
+      for (size_t f = 0; f < m.faceCount(); ++f)
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t a2 = m.idx[f * 3 + k], b2 = m.idx[f * 3 + (k + 1) % 3];
+          nb[a2].push_back(b2), nb[b2].push_back(a2);
+        }
+      std::vector<float> d(NV * 3);
+      for (size_t i = 0; i < NV * 3; ++i) d[i] = m.pos[i] - before[i];
+      const double tol = params.value("toothTolerance", 0.35) * h;
+      std::vector<uint8_t> evened(NV, 0);
+      for (int round = 0; round < int(params.value("toothRounds", 4)); ++round) {
+        std::vector<float> nd = d;
+        size_t changed = 0;
+        for (size_t v = 0; v < NV; ++v) {
+          if (nb[v].empty()) continue;
+          double avg[3] = {0, 0, 0};
+          for (uint32_t u : nb[v])
+            for (int c = 0; c < 3; ++c) avg[c] += d[size_t(u) * 3 + c];
+          for (double& x : avg) x /= double(nb[v].size());
+          const double e = std::sqrt((d[v * 3] - avg[0]) * (d[v * 3] - avg[0]) + (d[v * 3 + 1] - avg[1]) * (d[v * 3 + 1] - avg[1]) + (d[v * 3 + 2] - avg[2]) * (d[v * 3 + 2] - avg[2]));
+          if (e <= tol) continue;
+          for (int c = 0; c < 3; ++c) nd[v * 3 + c] = float(avg[c]);
+          evened[v] = 1, ++changed;
+        }
+        d.swap(nd);
+        if (!changed) break;
+      }
+      for (size_t v = 0; v < NV; ++v)
+        if (evened[v]) {
+          for (int c = 0; c < 3; ++c) m.pos[v * 3 + c] = before[v * 3 + c] + d[v * 3 + c];
+          moved[v] = 0;
+        }
+      size_t ev = 0;
+      for (uint8_t x : evened) ev += x;
+      times["evened"] = ev;
+    }
     for (uint8_t x : moved) snapped += x;
     // edges on the outside whose middles lie off the original split onto it
-    const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { return skin.closestPointToPoint({p[0], p[1], p[2]}, r); }, 1.6 * h, params.value("refineTolerance", 0.01), int(params.value("refineRounds", 3)));
+    const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { auto hit = skin.closestPointToPoint({p[0], p[1], p[2]}, r); if (hit && rimFilm.on(mesh, skin.corners(hit->face), hit->point)) hit.reset(); return hit; }, 1.6 * h, params.value("refineTolerance", 0.01), int(params.value("refineRounds", 3)));
     for (size_t r = 0; r < per.size(); ++r) times["refined" + std::to_string(r)] = per[r];
   }
   lap("on the original");
