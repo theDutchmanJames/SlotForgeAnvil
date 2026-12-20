@@ -483,6 +483,8 @@ interface ScanInfo {
   outerFaces: number;
   innerFaces: number;
   crumbs: number;
+  loose?: number[];
+  wheels?: { wheel: string; cleared: number; touches: number }[];
   times: Record<string, number>;
 }
 /** What the Wrap Hollow (all in the engine) reports. */
@@ -2970,20 +2972,33 @@ function panelScanHollow(editing?: Step) {
   const step = scanHollowEditing();
   const rep = step && result!.results.find((r) => r.id === step.id);
   const info = rep?.state === 'ok' ? (rep.info as unknown as ScanInfo | undefined) : undefined;
+  const vol = (mm3: number) => (u === 'in' ? `${round(mm3 / 16387.064, 4)} in³` : `${round(mm3, 2)} mm³`);
+  const ch = shellChassis();
+  const stale = !!step && !sameChassis((step.params as { chassis?: ShellChassis | null }).chassis, ch);
+  const touching = (info?.wheels ?? []).filter((w) => w.touches > 0);
+  const wellText = ch
+    ? `<div class="hint">Each arch stays as the body has it. Behind it, what the model has in the wheel well (its own wheels, tubs, liners, a well roof lower than the tyre) is taken out round the chassis's tyres, and the wall does not grow into the tyres' room. The bodywork is never cut.</div>
+      ${touching.length ? `<div class="note warn" style="font-weight:400">The tyres touch the bodywork at ${touching.map((w) => w.wheel).join(', ')}: the body is not cut there. Check the chassis (Chassis › Fit), or raise the body.</div>` : ''}
+      ${stale ? '<div class="note warn" style="font-weight:400">The chassis has changed since this step was made. Update the step to empty the wells for it.</div>' : ''}`
+    : `<div class="note warn" style="font-weight:400">Set a chassis first: the wheel wells are emptied round its tyres. Without one, the wells stay as the model has them, and may block the wheels.</div>
+      <div class="row"><button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button></div>
+      <div class="hint">No chassis yet? Make one that matches this body in SlotForge Frame, then load it here: Chassis › Load chassis from Frame.</div>`;
   const check = !step
     ? ''
     : rep?.state === 'error'
       ? `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`
       : !info
         ? '<div class="hint">Building…</div>'
-        : `<div class="kv"><div><span>Outside faces</span><b>${info.outerFaces.toLocaleString()}</b></div><div><span>Inside faces of thin sheets</span><b>${info.innerFaces.toLocaleString()}</b></div><div><span>Crumbs left out</span><b>${info.crumbs.toLocaleString()}</b></div><div><span>Took</span><b>${round(Object.values(info.times).reduce((a, b) => Math.max(a, b), 0), 1)} s</b></div></div>`;
+        : `<div class="kv"><div><span>Outside faces</span><b>${info.outerFaces.toLocaleString()}</b></div><div><span>Inside faces of thin sheets</span><b>${info.innerFaces.toLocaleString()}</b></div><div><span>Crumbs left out</span><b>${info.crumbs.toLocaleString()}</b></div><div><span>Took</span><b>${round(Object.values(info.times).reduce((a, b) => Math.max(a, b), 0), 1)} s</b></div></div>
+          ${info.loose?.length ? `<div class="hint">Not joined to the body, so left out: ${info.loose.slice(0, 8).map(vol).join(', ')}${info.loose.length > 8 ? ` and ${info.loose.length - 8} more` : ''}.</div>` : ''}`;
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'For scans and game rips that are already a shell: the shell is thickened inwards to the wall, its outside kept.')}${hollowKind(editing, 'scan')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
     ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('scanh-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
       ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>
       <div class="f">Detail<span class="seg"><button data-act="scanh-detail" data-v="normal" class="${o.detail === 'normal' ? 'on' : ''}" title="A grid a sixth of the wall: fast">Normal</button><button data-act="scanh-detail" data-v="fine" class="${o.detail === 'fine' ? 'on' : ''}" title="A grid a tenth of the wall: a smoother inside, slower">Fine</button></span></div>
       <div class="hint">The wall goes inwards from the faces you see, as thick as set. Of a paper-thin sheet only its outside face counts (the one that sees more sky), so the sheet thickens towards the inside. The model's own sheet is kept wherever it shows, and the openings stay as the model has them. A closed underside, facing only the ground, is opened for the chassis.</div>`, { open: true })}
-    ${S('notyet', 'Not yet', '', '<div class="hint">The wheel wells are not emptied for a chassis yet, and windows are not opened from Find windows: use Wrap for a CAD body that needs those.</div>', { open: false })}
+    ${S('arches', 'Wheel wells', ch ? (stale ? 'chassis changed' : 'emptied for the chassis') : 'no chassis', wellText, { open: !ch || stale })}
+    ${S('notyet', 'Not yet', '', '<div class="hint">Windows are not opened from Find windows yet: use Wrap for a body that needs that.</div>', { open: false })}
     ${check}
     <div class="row"><button class="btn primary sm" data-act="scanh-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint"><b>How it works.</b> Each face looks at the sky from both its sides (the ground below the car does not count). A face that sees none is inside; of a thin sheet, the face seeing more sky is its outside. Every point behind those faces, nearer than the wall, is wall, stopping at an opening\'s edge; the model\'s own sheet is kept as well. The surface is made from that on a grid, its outside put back on the original, and loose crumbs are left out. Needs the engine.</div>')}`;
@@ -8839,7 +8854,7 @@ const actions: Record<string, Action> = {
   'scanh-apply'() {
     const o = scanHollowOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
-    addOrUpdateStep('hollow', { method: 'scan', wall: o.wall, detail: o.detail === 'fine' ? o.wall / 10 : o.wall / 6, strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
+    addOrUpdateStep('hollow', { method: 'scan', wall: o.wall, chassis: shellChassis(), detail: o.detail === 'fine' ? o.wall / 10 : o.wall / 6, strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
     if (!ui.look.thickness) actions.look('thickness');
   },

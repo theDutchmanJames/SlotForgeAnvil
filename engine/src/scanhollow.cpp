@@ -106,6 +106,70 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     for (size_t f = 0; f < F; ++f)
       if (drop[f]) out[f] = 0, ++inner;
   }
+  // ---- the wheel wells, with a chassis (as Wrap): behind each arch, what the model has
+  // in the well (its own tyres, tubs, liners, a well roof lower than the tyre) is not the
+  // body, so the well is emptied round the chassis's tyres. The arch as the body has it
+  // and the bodywork round it are never cut: where a tyre would touch them, the step
+  // only says so.
+  struct TyreRoom { double x, zc, r, y, hw; };
+  std::vector<TyreRoom> rooms;
+  std::vector<uint8_t> cleared(F, 0);
+  nlohmann::json wheels = nlohmann::json::array();
+  if (params.contains("chassis") && params["chassis"].is_object()) {
+    const auto& ch = params["chassis"];
+    const double clr = params.value("tyreRoom", 0.5), margin = params.value("wellMargin", 3.0), bodyDepth = params.value("bodyworkDepth", 2.5);
+    double xlo = INFINITY, xhi = -INFINITY, zhi = -INFINITY;
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) xlo = std::min(xlo, double(mesh.pos[v * 3])), xhi = std::max(xhi, double(mesh.pos[v * 3])), zhi = std::max(zhi, double(mesh.pos[v * 3 + 2]));
+    const double H = zhi - zlo, bin = 1.0;
+    const int NB = int(std::ceil((xhi - xlo) / bin)) + 1;
+    const auto envelope = [&](double z0, double z1) {
+      std::array<std::vector<double>, 2> e{std::vector<double>(NB, 0.0), std::vector<double>(NB, 0.0)};
+      for (size_t f = 0; f < F; ++f) {
+        if (!out[f]) continue;
+        for (int k = 0; k < 3; ++k) {
+          const V3 p = P(mesh.idx[f * 3 + k]);
+          if (p[2] < z0 || p[2] > z1) continue;
+          const int b2 = std::clamp(int((p[0] - xlo) / bin), 0, NB - 1), sd = p[1] > 0 ? 0 : 1;
+          e[sd][b2] = std::max(e[sd][b2], std::fabs(p[1]));
+        }
+      }
+      return e;
+    };
+    const double fx = ch.value("frontX", 0.0), wb = ch.value("wheelbase", 0.0);
+    for (int a2 = 0; a2 < 2; ++a2) {
+      const auto& t = ch[a2 ? "rear" : "front"];
+      if (!t.is_object()) continue;
+      const double x = a2 ? fx + wb : fx, r = t.value("diameter", 0.0) / 2, w = t.value("width", 0.0), y = t.value("inOut", 0.0);
+      if (!(r > 0) || !(w > 0)) continue;
+      rooms.push_back({x, zlo + r, r + clr, y, w / 2 + clr});
+      const double top = zlo + 2 * r + clr;
+      const auto env = envelope(top, std::max(top + 1, zlo + 0.75 * H));
+      for (int sd = 0; sd < 2; ++sd) {
+        const double sy = sd ? -1 : 1;
+        size_t clearedN = 0, touch = 0;
+        for (size_t f = 0; f < F; ++f) {
+          if (!out[f] && std::max(sky[0][f], sky[1][f]) <= 0) continue;
+          const V3& o = fc[f];
+          if (o[1] * sy <= 0 || std::fabs(o[0] - x) > r + clr + margin || o[2] > top) continue;
+          const int b2 = std::clamp(int((o[0] - xlo) / bin), 0, NB - 1);
+          const bool bodywork = env[sd][b2] == 0 || std::fabs(o[1]) >= env[sd][b2] - bodyDepth;
+          const double rr = std::hypot(o[0] - x, o[2] - (zlo + r));
+          const bool inTyre = rr < r + clr && std::fabs(std::fabs(o[1]) - y) < w / 2 + clr;
+          const bool inWell = rr < r + clr + margin;
+          const int sgn = out[f] ? out[f] : (sky[0][f] >= sky[1][f] ? 1 : -1);
+          const bool up = fn[f][2] * sgn > 0.3;
+          if (!bodywork && inWell && !up) cleared[f] = 1, out[f] = 0, ++clearedN;
+          else if (inTyre) ++touch;
+        }
+        wheels.push_back({{"wheel", std::string(a2 ? "rear" : "front") + (sd ? " right" : " left")}, {"cleared", clearedN}, {"touches", touch}});
+      }
+    }
+  }
+  const auto inRoom = [&](const V3& p) {
+    for (const TyreRoom& t : rooms)
+      if (std::hypot(p[0] - t.x, p[2] - t.zc) < t.r && std::fabs(std::fabs(p[1]) - t.y) < t.hw) return true;
+    return false;
+  };
   // the outer faces, each wound to face its sky
   std::vector<uint32_t> oidx;
   for (size_t f = 0; f < F; ++f) {
@@ -143,7 +207,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         const V3 off{p[0] - hit->point[0], p[1] - hit->point[1], p[2] - hit->point[2]};
         const double dist = hit->distance, along = dot3(off, n);
         // behind the face, square to it (not past a rim): wall, as deep as the wall
-        if (along < 0 && -along >= 0.7 * dist - 1e-9) it.setValue(float(dist - T));
+        if (along < 0 && -along >= 0.7 * dist - 1e-9 && !inRoom(p)) it.setValue(float(dist - T));
         else it.setValue(float(dist));
       }
     });
@@ -157,6 +221,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     {
       auto uacc = grid->getConstAccessor();
       for (size_t f = 0; f < F; ++f) {
+        if (cleared[f]) continue;
         bool keep = std::max(sky[0][f], sky[1][f]) > 0;
         if (!keep) {
           const openvdb::Coord c = xform->worldToIndexCellCentered(openvdb::Vec3d(fc[f][0], fc[f][1], fc[f][2]));
@@ -261,6 +326,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   lap("on the original");
   // crumbs: loose pieces of less than half a percent of the volume, dropped and counted
   int crumbs = 0;
+  nlohmann::json loose = nlohmann::json::array();
   {
     const size_t NF = m.faceCount();
     const EdgePairs ep = pairEdges(m.idx, m.vertexCount(), &m.pos);
@@ -285,9 +351,18 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     }
     double total = 0;
     for (double v : vol) total += std::max(0.0, v);
+    // The body is the biggest piece; anything not joined to it is left out (crumbs
+    // counted, bigger loose pieces listed), as Wrap does.
     std::vector<uint8_t> keepP(vol.size(), 0);
-    for (size_t i = 0; i < vol.size(); ++i) keepP[i] = vol[i] >= 0.005 * total;
-    for (uint8_t k : keepP) crumbs += !k;
+    size_t big = 0;
+    for (size_t i = 1; i < vol.size(); ++i)
+      if (vol[i] > vol[big]) big = i;
+    if (!vol.empty()) keepP[big] = 1;
+    for (size_t i = 0; i < vol.size(); ++i) {
+      if (keepP[i]) continue;
+      if (vol[i] >= 0.005 * total) loose.push_back(std::round(vol[i] * 100) / 100);
+      else ++crumbs;
+    }
     std::vector<uint32_t> idx2;
     for (size_t f = 0; f < NF; ++f)
       if (keepP[part[f]]) idx2.insert(idx2.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
@@ -297,7 +372,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   }
   StepOut o;
   o.mesh = std::move(m);
-  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"times", times}};
+  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"loose", loose}, {"wheels", wheels}, {"times", times}};
   return o;
 }
 
