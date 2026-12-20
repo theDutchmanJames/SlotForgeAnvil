@@ -1793,7 +1793,7 @@ export function slitSlabs(mesh: Mesh, outward: (f: number) => number, inside: (g
  * clear of (beside a front arch, the bonnet seen from above), past its mouth.
  * The underside is the Wrap Hollow's own (it opens the car underneath).
  */
-export function steppedOpeningsForEngine(mesh: Mesh, params: SteppedHollowParams) {
+export function steppedOpeningsForEngine(mesh: Mesh, params: SteppedHollowParams, only?: OpeningKind) {
   const box = bounds(mesh.positions);
   const out: {
     key: string;
@@ -1810,7 +1810,7 @@ export function steppedOpeningsForEngine(mesh: Mesh, params: SteppedHollowParams
   }[] = [];
   let leftOut = 0;
   for (const o of openingsOf(mesh)) {
-    if (o.dropped || o.kind === 'underside') continue;
+    if (o.dropped || o.kind === 'underside' || (only && o.kind !== only)) continue;
     const choice = params.openings?.[o.key] ?? null;
     if (choice?.off) {
       leftOut++;

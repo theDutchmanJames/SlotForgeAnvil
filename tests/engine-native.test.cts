@@ -1065,6 +1065,25 @@ test('Stepped Hollow on the Wrap wall: an opening handed over is cut exactly thr
   assert.ok(gone > 35 && gone < 60, 'the window taken out of the 1 mm wall: ' + gone);
 });
 
+test('Clay Hollow in the engine: a closed box carved to a 1 mm wall all round, its outside unchanged', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const b = box([-20, -10, 0], [20, 10, 10]);
+  const solid = { positions: Float32Array.from(b.positions), indices: b.triangles };
+  const r = await client.step('hollow', { method: 'clay', wall: 1, blocks: [], inner: [], detailScale: 1 }, [], solid);
+  const info = r.info as { method: string; native: boolean; outer: number };
+  assert.equal(info.method, 'clay');
+  assert.equal(info.native, true);
+  assert.equal(meshStats(r).openEdges, 0);
+  let v = 0;
+  const P = r.positions, I = r.indices;
+  for (let f = 0; f < I.length; f += 3) {
+    const a = I[f]! * 3, c = I[f + 1]! * 3, d = I[f + 2]! * 3;
+    v += (P[a]! * (P[c + 1]! * P[d + 2]! - P[c + 2]! * P[d + 1]!) - P[a + 1]! * (P[c]! * P[d + 2]! - P[c + 2]! * P[d]!) + P[a + 2]! * (P[c]! * P[d + 1]! - P[c + 1]! * P[d]!)) / 6;
+  }
+  // Closed all round (nothing opens it): a 1 mm wall on all six sides, 8000 - 38*18*8 = 2528 mm3.
+  assert.ok(Math.abs(v - 2528) < 60, 'the wall: ' + v);
+});
+
 test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the wall, its outside kept, its underside opened', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A box 40 x 20 x 10 with walls 0.3 thick: a paper-thin shell.

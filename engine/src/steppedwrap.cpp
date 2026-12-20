@@ -12,7 +12,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <map>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include <tbb/parallel_for.h>
 
 #include "bvh.h"
+#include "fill.h"
 #include "mesh.h"
 #include "rays.h"
 #include "steps.h"
@@ -65,13 +68,27 @@ Manifold solidOfMesh(const Mesh& mesh) {
   }
   return m;
 }
+// (Corners the solid library keeps twice along a seam between pieces made apart, the
+// model and a grid surface, are merged: the result is one connected surface.)
 Mesh meshOfSolid(const Manifold& m) {
   const MeshGL64 out = m.GetMeshGL64();
+  std::vector<uint64_t> to(out.NumVert());
+  for (size_t v = 0; v < to.size(); ++v) to[v] = v;
+  for (size_t i = 0; i < out.mergeFromVert.size(); ++i) to[out.mergeFromVert[i]] = out.mergeToVert[i];
+  std::vector<uint32_t> id(out.NumVert(), UINT32_MAX);
   Mesh r;
-  r.pos.resize(out.NumVert() * 3);
-  for (size_t v = 0; v < out.NumVert(); ++v)
-    for (int k = 0; k < 3; ++k) r.pos[v * 3 + k] = float(out.vertProperties[v * out.numProp + k]);
-  r.idx.assign(out.triVerts.begin(), out.triVerts.end());
+  for (size_t v = 0; v < to.size(); ++v) {
+    uint64_t t = v;
+    while (to[t] != t) t = to[t];
+    to[v] = t;
+  }
+  for (size_t v = 0; v < to.size(); ++v) {
+    if (to[v] != v) continue;
+    id[v] = uint32_t(r.pos.size() / 3);
+    for (int k = 0; k < 3; ++k) r.pos.push_back(float(out.vertProperties[v * out.numProp + k]));
+  }
+  r.idx.reserve(out.triVerts.size());
+  for (uint64_t v : out.triVerts) r.idx.push_back(id[to[v]]);
   return r;
 }
 Manifold levelToSolid(openvdb::FloatGrid& grid, double iso) {
@@ -146,26 +163,240 @@ std::vector<uint8_t> seenFrom(const Mesh& mesh, const RayCaster& rc, const std::
   }
   return seen;
 }
-}  // namespace
 
-StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  const auto t0 = std::chrono::steady_clock::now();
-  const auto secs = [&] { return std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
-  const double T = std::max(0.2, params.value("wall", 1.0));
-  // 1. The wall: the Wrap Hollow's.
-  nlohmann::json p2 = params;
-  p2["method"] = "field";
-  p2.erase("openings");
-  p2.erase("blocks");
-  p2.erase("detail");
-  if (params.value("detail", std::string("normal")) == "fine") p2["detail"] = T / 16;
-  StepOut w = applyFieldHollow(mesh, p2);
-  const double tWall = secs();
-  Manifold R = solidOfMesh(w.mesh);
-  if (R.IsEmpty()) throw StepError("The wall did not come out as one closed solid, so the openings could not be cut.");
-  // 2. The openings, as the page placed them.
+// ---------------------------------------------------------------- the Clay Hollow's grid tools
+
+struct Grid3 {
+  int nx, ny, nz;
+  size_t N() const { return size_t(nx) * ny * nz; }
+  size_t at(int i, int j, int k) const { return (size_t(k) * ny + j) * nx + i; }
+};
+// The triangles (all, or those keep marks) sampled onto the grid, finely enough that nothing slips through.
+void rasterise(const Mesh& m, const std::vector<uint8_t>* keep, const V3& o, double h, const Grid3& g, std::vector<uint8_t>& out) {
+  const size_t F = m.faceCount();
+  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    if (keep && !(*keep)[f]) return;
+    const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+    const double l = std::max({std::hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), std::hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]), std::hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2])});
+    const int s = std::max(1, int(std::ceil(l / (h * 0.4))));
+    for (int u = 0; u <= s; ++u)
+      for (int v = 0; v <= s - u; ++v) {
+        const int w = s - u - v;
+        const int i = int(std::floor(((a[0] * double(w) + b[0] * double(u) + c[0] * double(v)) / s - o[0]) / h));
+        const int j = int(std::floor(((a[1] * double(w) + b[1] * double(u) + c[1] * double(v)) / s - o[1]) / h));
+        const int k = int(std::floor(((a[2] * double(w) + b[2] * double(u) + c[2] * double(v)) / s - o[2]) / h));
+        if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) continue;
+        out[g.at(i, j, k)] = 1;  // (several threads may set the same cell to 1: harmless)
+      }
+  });
+}
+// Euclidean distance (in cells) from each cell to the nearest seed cell (Felzenszwalb & Huttenlocher), lines in parallel.
+std::vector<float> distanceTo(const std::vector<uint8_t>& seed, const Grid3& g) {
+  const size_t N = g.N();
+  std::vector<float> d(N);
+  for (size_t p = 0; p < N; ++p) d[p] = seed[p] ? 0.f : INFINITY;
+  const auto pass = [&](int len, size_t stride, size_t lines, const std::function<size_t(size_t)>& start) {
+    tbb::parallel_for(size_t(0), lines, [&](size_t L) {
+      std::vector<double> f(len), dd(len), z(len + 1);
+      std::vector<int> v(len);
+      const size_t s0 = start(L);
+      for (int q = 0; q < len; ++q) f[q] = d[s0 + q * stride];
+      int k = 0;
+      v[0] = 0, z[0] = -INFINITY, z[1] = INFINITY;
+      for (int q = 1; q < len; ++q) {
+        if (std::isinf(f[q])) continue;
+        if (std::isinf(f[v[k]])) {
+          v[k] = q;
+          continue;
+        }
+        double sx = (f[q] + double(q) * q - (f[v[k]] + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
+        while (sx <= z[k]) {
+          --k;
+          sx = (f[q] + double(q) * q - (f[v[k]] + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
+        }
+        ++k;
+        v[k] = q, z[k] = sx, z[k + 1] = INFINITY;
+      }
+      if (std::isinf(f[v[0]])) {
+        for (int q = 0; q < len; ++q) d[s0 + q * stride] = INFINITY;
+        return;
+      }
+      k = 0;
+      for (int q = 0; q < len; ++q) {
+        while (z[k + 1] < q) ++k;
+        d[s0 + q * stride] = float((q - v[k]) * double(q - v[k]) + f[v[k]]);
+      }
+    });
+  };
+  const int nx = g.nx, ny = g.ny, nz = g.nz;
+  const size_t sxy = size_t(nx) * ny;
+  pass(nx, 1, size_t(ny) * nz, [&](size_t L) { return L * nx; });
+  pass(ny, nx, size_t(nx) * nz, [&](size_t L) { return (L / nx) * sxy + (L % nx); });
+  pass(nz, sxy, sxy, [&](size_t L) { return L; });
+  tbb::parallel_for(size_t(0), N, [&](size_t p) { d[p] = std::sqrt(d[p]); });
+  return d;
+}
+// A closed surface round the cells where val > 0 (values at cell centres), by
+// marching tetrahedra (each cube cut the same way into six): always closed, never
+// folded over itself. Cells on the grid's edge count as outside.
+Mesh isoSurface(const std::vector<float>& val, const Grid3& g, const V3& o, double h) {
+  const int nx = g.nx, ny = g.ny, nz = g.nz;
+  const size_t sxy = size_t(nx) * ny, N = g.N();
+  const auto vv = [&](size_t q) {
+    const int i = int(q % nx), j = int((q / nx) % ny), k = int(q / sxy);
+    return i == 0 || j == 0 || k == 0 || i == nx - 1 || j == ny - 1 || k == nz - 1 ? -1.f : val[q];
+  };
+  const auto at = [&](size_t q, int c) {
+    const int ijk[3] = {int(q % nx), int((q / nx) % ny), int(q / sxy)};
+    return o[c] + (ijk[c] + 0.5) * h;
+  };
+  const auto ekey = [&](size_t a, size_t b) { return a < b ? uint64_t(a) * N + b : uint64_t(b) * N + a; };
+  // Each layer of cubes on its own thread: its triangles as the grid edges their
+  // corners lie on; the corners are numbered once all are known.
+  std::vector<std::vector<uint64_t>> part(size_t(std::max(0, nz - 1)));
+  const size_t off[3] = {1, size_t(nx), sxy};
+  const int perms[6][2] = {{0, 1}, {0, 2}, {1, 0}, {1, 2}, {2, 0}, {2, 1}};
+  tbb::parallel_for(0, std::max(0, nz - 1), [&](int k) {
+    std::vector<uint64_t>& out = part[size_t(k)];
+    const auto mid = [&](const std::array<size_t, 2>& e, int c) { return (at(e[0], c) + at(e[1], c)) / 2; };
+    const auto tri = [&](const std::array<size_t, 2>& e1, const std::array<size_t, 2>& e2, const std::array<size_t, 2>& e3, const std::vector<size_t>& ins, const std::vector<size_t>& outs) {
+      V3 A, B, C;
+      for (int c = 0; c < 3; ++c) A[c] = mid(e1, c), B[c] = mid(e2, c), C[c] = mid(e3, c);
+      const V3 nrm = cross({B[0] - A[0], B[1] - A[1], B[2] - A[2]}, {C[0] - A[0], C[1] - A[1], C[2] - A[2]});
+      double sgn = 0;
+      for (int c = 0; c < 3; ++c) {
+        double po = 0, pi = 0;
+        for (size_t q : outs) po += at(q, c);
+        for (size_t q : ins) pi += at(q, c);
+        sgn += nrm[c] * (po / outs.size() - pi / ins.size());
+      }
+      const uint64_t a = ekey(e1[0], e1[1]), b = ekey(e2[0], e2[1]), c2 = ekey(e3[0], e3[1]);
+      if (sgn < 0) out.insert(out.end(), {a, c2, b});
+      else out.insert(out.end(), {a, b, c2});
+    };
+    for (int j = 0; j < ny - 1; ++j)
+      for (int i = 0; i < nx - 1; ++i) {
+        const size_t g0 = g.at(i, j, k), g7 = g0 + 1 + nx + sxy;
+        int inside = 0;
+        for (size_t q : {g0, g0 + 1, g0 + nx, g0 + 1 + nx, g0 + sxy, g0 + 1 + sxy, g0 + nx + sxy, g7})
+          if (vv(q) > 0) ++inside;
+        if (inside == 0 || inside == 8) continue;
+        for (const auto& pr : perms) {
+          const size_t t4[4] = {g0, g0 + off[pr[0]], g0 + off[pr[0]] + off[pr[1]], g7};
+          std::vector<size_t> ins, outs;
+          for (size_t q : t4) (vv(q) > 0 ? ins : outs).push_back(q);
+          if (ins.empty() || outs.empty()) continue;
+          if (ins.size() != 2) {
+            const size_t lone = ins.size() == 1 ? ins[0] : outs[0];
+            const std::vector<size_t>& rest = ins.size() == 1 ? outs : ins;
+            tri({lone, rest[0]}, {lone, rest[1]}, {lone, rest[2]}, ins, outs);
+          } else {
+            const size_t p = ins[0], q = ins[1], r = outs[0], s2 = outs[1];
+            tri({p, r}, {p, s2}, {q, s2}, ins, outs);
+            tri({p, r}, {q, s2}, {q, r}, ins, outs);
+          }
+        }
+      }
+  });
+  size_t total = 0;
+  for (const auto& p : part) total += p.size();
+  std::vector<uint64_t> keys;
+  keys.reserve(total);
+  for (const auto& p : part) keys.insert(keys.end(), p.begin(), p.end());
+  std::vector<uint64_t> corners = keys;
+  std::sort(corners.begin(), corners.end());
+  corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
+  Mesh m;
+  m.pos.resize(corners.size() * 3);
+  tbb::parallel_for(size_t(0), corners.size(), [&](size_t v) {
+    const size_t a = size_t(corners[v] / N), b = size_t(corners[v] % N);
+    // (Never right on a grid point: corners of different edges would meet there and pinch the surface.)
+    const double va = vv(a), t = std::min(0.999, std::max(0.001, va / (va - vv(b))));
+    for (int c = 0; c < 3; ++c) m.pos[v * 3 + c] = float(at(a, c) + (at(b, c) - at(a, c)) * t);
+  });
+  m.idx.resize(keys.size());
+  tbb::parallel_for(size_t(0), keys.size(), [&](size_t i) { m.idx[i] = uint32_t(std::lower_bound(corners.begin(), corners.end(), keys[i]) - corners.begin()); });
+  return m;
+}
+Manifold gridSolid(const Mesh& m) {
+  MeshGL64 gl;
+  gl.numProp = 3;
+  gl.vertProperties.assign(m.pos.begin(), m.pos.end());
+  gl.triVerts.assign(m.idx.begin(), m.idx.end());
+  Manifold s(gl);
+  if (s.Status() != Manifold::Error::NoError) return Manifold();
+  return s;
+}
+// Grown by a cube of r cells each way.
+std::vector<uint8_t> boxDilate(const std::vector<uint8_t>& src, const Grid3& g, int r) {
+  std::vector<uint8_t> cur = src;
+  const size_t sxy = size_t(g.nx) * g.ny;
+  const std::array<std::pair<size_t, int>, 3> axes{{{1, g.nx}, {size_t(g.nx), g.ny}, {sxy, g.nz}}};
+  for (const auto& [stride, len] : axes) {
+    std::vector<uint8_t> next(cur.size(), 0);
+    const size_t lines = cur.size() / len;
+    tbb::parallel_for(size_t(0), lines, [&](size_t L) {
+      const size_t base = stride == 1 ? L * len : stride == size_t(g.nx) ? (L / g.nx) * sxy + (L % g.nx) : L;
+      std::vector<int> pre(len + 1, 0);
+      for (int t = 0; t < len; ++t) pre[t + 1] = pre[t] + (cur[base + t * stride] ? 1 : 0);
+      for (int t = 0; t < len; ++t)
+        if (pre[std::min(len, t + r + 1)] - pre[std::max(0, t - r)] > 0) next[base + t * stride] = 1;
+    });
+    cur.swap(next);
+  }
+  return cur;
+}
+// The cells closed in all round by the surface (thickened a cell): from none of them
+// does a straight line up, to either side or to either end leave the grid unmet.
+std::vector<uint8_t> closedIn(const std::vector<uint8_t>& surf, const Grid3& g) {
+  const std::vector<uint8_t> thick = boxDilate(surf, g, 1);
+  std::vector<uint8_t> open(g.N(), 0);
+  for (int k = 0; k < g.nz; ++k)
+    for (int i = 0; i < g.nx; ++i) {
+      for (int j = g.ny - 1; j >= 0 && !thick[g.at(i, j, k)]; --j) open[g.at(i, j, k)] = 1;
+      for (int j = 0; j < g.ny && !thick[g.at(i, j, k)]; ++j) open[g.at(i, j, k)] = 1;
+    }
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      for (int i = 0; i < g.nx && !thick[g.at(i, j, k)]; ++i) open[g.at(i, j, k)] = 1;
+      for (int i = g.nx - 1; i >= 0 && !thick[g.at(i, j, k)]; --i) open[g.at(i, j, k)] = 1;
+    }
+  for (int j = 0; j < g.ny; ++j)
+    for (int i = 0; i < g.nx; ++i)
+      for (int k = g.nz - 1; k >= 0 && !thick[g.at(i, j, k)]; --k) open[g.at(i, j, k)] = 1;
+  for (auto& x : open) x = x ? 0 : 1;
+  return open;
+}
+// Closed (every edge once each way) and its faces turned outwards.
+bool closedOutwards(const Mesh& m) {
+  std::unordered_map<uint64_t, int> e;
+  const size_t V = m.vertexCount();
+  for (size_t t = 0; t < m.idx.size(); t += 3)
+    for (int k = 0; k < 3; ++k) {
+      const uint64_t key = uint64_t(m.idx[t + k]) * V + m.idx[t + (k + 1) % 3];
+      if (!e.emplace(key, 1).second) return false;
+    }
+  for (const auto& [key, x] : e)
+    if (!e.count((key % V) * V + key / V)) return false;
+  double vol = 0;
+  for (size_t t = 0; t < m.idx.size(); t += 3) {
+    const float *a = &m.pos[size_t(m.idx[t]) * 3], *b = &m.pos[size_t(m.idx[t + 1]) * 3], *c = &m.pos[size_t(m.idx[t + 2]) * 3];
+    vol += double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0]);
+  }
+  return vol > 0;
+}
+
+// The openings the page placed (its list of blocks), each made a solid: its outline
+// pushed along its view from in front of the car to its depth, keeping a wall (and a
+// bit) of the skin seen across it past its mouth, and nothing under masking tape.
+struct BlockSet {
   std::vector<Opening> ops;
-  for (const auto& j : params["blocks"]) {
+  std::vector<Manifold> blocks;
+  int guarded = 0;
+};
+BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const Tape& tape, const RayCaster& rc) {
+  std::vector<Opening> ops;
+  for (const auto& j : list) {
     Opening o;
     o.kind = j.value("kind", std::string("front"));
     o.r = v3(j["r"]), o.u = v3(j["u"]), o.d = v3(j["d"]), o.origin = v3(j["origin"]);
@@ -201,7 +432,6 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
     blocks[i] = ps.empty() ? Manifold() : Manifold::BatchBoolean(ps, manifold::OpType::Add);
   });
   // The skin seen across an opening stays, a wall (and a bit) deep, past its mouth.
-  const RayCaster rc(mesh.pos, mesh.idx);
   int guardedBlocks = 0;
   {
     std::map<std::string, std::vector<size_t>> groups;
@@ -248,6 +478,31 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
     for (auto& b : blocks)
       if (!b.IsEmpty()) b = b - spot;
   }
+  return {std::move(ops), std::move(blocks), guardedBlocks};
+}
+}  // namespace
+
+StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto secs = [&] { return std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const double T = std::max(0.2, params.value("wall", 1.0));
+  // 1. The wall: the Wrap Hollow's.
+  nlohmann::json p2 = params;
+  p2["method"] = "field";
+  p2.erase("openings");
+  p2.erase("blocks");
+  p2.erase("detail");
+  if (params.value("detail", std::string("normal")) == "fine") p2["detail"] = T / 16;
+  StepOut w = applyFieldHollow(mesh, p2);
+  const double tWall = secs();
+  Manifold R = solidOfMesh(w.mesh);
+  if (R.IsEmpty()) throw StepError("The wall did not come out as one closed solid, so the openings could not be cut.");
+  // 2. The openings, as the page placed them.
+  const RayCaster rc(mesh.pos, mesh.idx);
+  BlockSet bs = blocksOf(mesh, params["blocks"], T, tape, rc);
+  std::vector<Opening>& ops = bs.ops;
+  std::vector<Manifold>& blocks = bs.blocks;
+  const int guardedBlocks = bs.guarded;
   // 3. One cut.
   std::vector<Manifold> live;
   for (const auto& b : blocks)
@@ -330,6 +585,455 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
             {"wrap", w.info},
             {"times", {{"wall", tWall}, {"done", secs()}}}};
   return o;
+}
+
+}  // namespace anvil
+
+namespace anvil {
+
+namespace {
+// The painted wall at a point (the Hollow's base wall, Lighten the top, painted strokes), as thicknessAt.
+double wallAtPoint(const nlohmann::json& params, double T, double zmin, double zmax, const V3& p) {
+  double t = T;
+  if (params.contains("top") && params["top"].is_number()) {
+    const double top = params["top"].get<double>();
+    t = T + (top - T) * std::clamp((p[2] - zmin) / std::max(zmax - zmin, 1e-6), 0.0, 1.0);
+  }
+  if (params.contains("strokes") && params["strokes"].is_array())
+    for (const auto& s : params["strokes"]) {
+      if (!s.contains("at") || !s["at"].is_array() || s["at"].size() != 3) continue;
+      const double r = s.value("radius", 0.0);
+      if (!(r > 0)) continue;
+      const double d = std::sqrt(std::pow(p[0] - s["at"][0].get<double>(), 2) + std::pow(p[1] - s["at"][1].get<double>(), 2) + std::pow(p[2] - s["at"][2].get<double>(), 2));
+      if (d >= r) continue;
+      const double x = d / r, w = 1 - x * x * (3 - 2 * x);
+      t = t + (s.value("wall", T) - t) * w;
+    }
+  return t;
+}
+}  // namespace
+
+// The Clay Hollow in the engine (Anvil 2.0), its own steps as the page's: the car on
+// a table that fills the space under it; a big slab of clay rolled round it says
+// which side of the skin is the outside, a small ball of the set size presses into
+// every gap wider than itself; every face the clay touches is outer skin; the wall
+// carved behind it; the wheel arches cut right across to the centre line (the
+// stepped Hollow's arch blocks); nothing under masking tape changes.
+StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const auto t0 = std::chrono::steady_clock::now();
+  nlohmann::json times = nlohmann::json::object();
+  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const double wall = params.value("wall", 1.0);
+  if (!(wall > 0)) throw StepError("Enter a wall thickness above 0.");
+  const double R = std::max(0.5, params.value("clay", 6.0) / 2);
+  const size_t F = mesh.faceCount();
+  const auto P = [&](uint32_t v) { return V3{mesh.pos[size_t(v) * 3], mesh.pos[size_t(v) * 3 + 1], mesh.pos[size_t(v) * 3 + 2]}; };
+  V3 bmin{1e300, 1e300, 1e300}, bmax{-1e300, -1e300, -1e300};
+  for (size_t v = 0; v < mesh.vertexCount(); ++v)
+    for (int k = 0; k < 3; ++k) bmin[k] = std::min(bmin[k], double(mesh.pos[v * 3 + k])), bmax[k] = std::max(bmax[k], double(mesh.pos[v * 3 + k]));
+  const V3 size{bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]};
+  const double big = std::max({size[0], size[1], size[2]});
+  // The grid: a 500th of the car (Fast and Fine: coarser and finer), never more than
+  // about 8 million cells (Fine 12), as on the page: a finer grid opens slits in a
+  // skin thinner than its cells.
+  double h = big / 500 * params.value("detailScale", 1.0);
+  const double mostCells = params.value("maxCells", 8e6) * (params.value("detailScale", 1.0) < 1 ? 1.5 : 1.0);
+  const auto cellsFor = [&](double hh) {
+    double c = 1;
+    for (int k = 0; k < 3; ++k) c *= std::ceil(size[k] / hh) + 2 * (std::ceil(R / hh) + 4);
+    return c;
+  };
+  while (cellsFor(h) > mostCells) h *= 1.05;
+  const int pd = int(std::ceil(R / h)) + 4;
+  const V3 o{bmin[0] - pd * h, bmin[1] - pd * h, bmin[2] - pd * h};
+  const Grid3 g{int(std::ceil(size[0] / h)) + 2 * pd, int(std::ceil(size[1] / h)) + 2 * pd, int(std::ceil(size[2] / h)) + 2 * pd};
+  const int nx = g.nx, ny = g.ny, nz = g.nz;
+  const size_t sxy = size_t(nx) * ny, N = g.N();
+  const auto centre = [&](size_t q) { return V3{o[0] + (int(q % nx) + 0.5) * h, o[1] + (int((q / nx) % ny) + 0.5) * h, o[2] + (int(q / sxy) + 0.5) * h}; };
+  const auto cellOf = [&](const V3& p) -> long long {
+    const int i = int(std::floor((p[0] - o[0]) / h)), j = int(std::floor((p[1] - o[1]) / h)), k = int(std::floor((p[2] - o[2]) / h));
+    return i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz ? (long long)g.at(i, j, k) : -1;
+  };
+  // 1. The surface, and the table.
+  std::vector<uint8_t> surf(N, 0);
+  rasterise(mesh, nullptr, o, h, g, surf);
+  std::vector<uint8_t> blocked = surf, underCar(N, 0);
+  {
+    const int lowK = int(std::floor((bmin[2] + size[2] * 0.25 - o[2]) / h));
+    std::vector<uint8_t> edge(sxy, 0);
+    std::vector<int> lowest(sxy, -1);
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i)
+        for (int k = 0; k < nz; ++k)
+          if (surf[g.at(i, j, k)]) {
+            lowest[size_t(j) * nx + i] = k;
+            if (k <= lowK) edge[size_t(j) * nx + i] = 1;
+            break;
+          }
+    // the outline at the floor: its lower edge with gaps up to 12% of the car bridged
+    const double rc = big * 0.12 / h;
+    const int P2 = int(std::ceil(rc)) + 3, W2 = nx + 2 * P2, H2 = ny + 2 * P2;
+    const Grid3 g2{W2, H2, 1};
+    std::vector<uint8_t> edge2(size_t(W2) * H2, 0);
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i)
+        if (edge[size_t(j) * nx + i]) edge2[size_t(j + P2) * W2 + i + P2] = 1;
+    const std::vector<float> dE = distanceTo(edge2, g2);
+    std::vector<uint8_t> away(size_t(W2) * H2, 0);
+    std::vector<size_t> q;
+    for (size_t p = 0; p < away.size(); ++p) {
+      const int i = int(p % W2), j = int(p / W2);
+      if ((i == 0 || j == 0 || i == W2 - 1 || j == H2 - 1) && dE[p] > rc) away[p] = 1, q.push_back(p);
+    }
+    for (size_t s2 = 0; s2 < q.size(); ++s2) {
+      const size_t p = q[s2];
+      const int i = int(p % W2);
+      for (long long r : {i > 0 ? (long long)p - 1 : -1LL, i < W2 - 1 ? (long long)p + 1 : -1LL, (long long)p - W2, (long long)p + W2})
+        if (r >= 0 && r < (long long)away.size() && !away[size_t(r)] && dE[size_t(r)] > rc) away[size_t(r)] = 1, q.push_back(size_t(r));
+    }
+    const std::vector<float> dO = distanceTo(away, g2);
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const size_t c = size_t(j) * nx + i;
+        const float dd = dO[size_t(j + P2) * W2 + i + P2];
+        if (lowest[c] < 0 || dd <= rc) continue;
+        for (int k = 0; k < lowest[c]; ++k) underCar[size_t(k) * sxy + c] = 1;
+        if (dd <= rc + (R + 1) / h) continue;
+        for (int k = 0; k < lowest[c] - 1; ++k) blocked[size_t(k) * sxy + c] = 1;
+      }
+  }
+  lap("table");
+  // 2. The clay: where a ball's middle can be (further than its radius from anything),
+  // reached from outside; and what it covers.
+  std::vector<float> dB = distanceTo(blocked, g);
+  const auto ballReach = [&](double rc) {
+    std::vector<uint8_t> reached(N, 0);
+    std::vector<size_t> q;
+    for (int k = 0; k < nz; ++k)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          if (!(i == 0 || j == 0 || k == 0 || i == nx - 1 || j == ny - 1 || k == nz - 1)) continue;
+          const size_t c = g.at(i, j, k);
+          if (dB[c] > rc) reached[c] = 1, q.push_back(c);
+        }
+    for (size_t s2 = 0; s2 < q.size(); ++s2) {
+      const size_t c = q[s2];
+      const int i = int(c % nx), j = int((c / nx) % ny), k = int(c / sxy);
+      const long long nb[6] = {i > 0 ? (long long)c - 1 : -1, i < nx - 1 ? (long long)c + 1 : -1, j > 0 ? (long long)(c - nx) : -1, j < ny - 1 ? (long long)(c + nx) : -1, k > 0 ? (long long)(c - sxy) : -1, k < nz - 1 ? (long long)(c + sxy) : -1};
+      for (long long r : nb)
+        if (r >= 0 && !reached[size_t(r)] && dB[size_t(r)] > rc) reached[size_t(r)] = 1, q.push_back(size_t(r));
+    }
+    return distanceTo(reached, g);
+  };
+  const double RbC = big * 0.08 / h, Rc = R / h;
+  std::vector<float> dBig = ballReach(RbC);
+  const std::vector<float> dC = ballReach(Rc);
+  dB.clear(), dB.shrink_to_fit();
+  lap("clay");
+  const auto edgeDist = [&](size_t c) {
+    const int i = int(c % nx), j = int((c / nx) % ny), k = int(c / sxy);
+    return std::min({i, j, k, nx - 1 - i, ny - 1 - j, nz - 1 - k});
+  };
+  std::vector<uint8_t> open(N, 0);
+  for (size_t c = 0; c < N; ++c)
+    if (dBig[c] <= RbC + 0.5 || edgeDist(c) < pd - 0.5) open[c] = 1;
+  const auto touched = [&](const std::vector<float>& d, double rc, const V3& p) {
+    const long long c = cellOf(p);
+    return c >= 0 && d[size_t(c)] <= rc + 1.5;
+  };
+  const auto slabGap = [&](const V3& p) {
+    const long long c = cellOf(p);
+    return c >= 0 ? double(dBig[size_t(c)]) : INFINITY;
+  };
+  // The outer skin: the triangles the clay touches, and its outside (+1 as wound, -1 the other way, 2 both: a fin).
+  std::vector<int8_t> side(F, 0);
+  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    const V3 a = P(mesh.idx[f * 3]), c1 = P(mesh.idx[f * 3 + 1]), c2 = P(mesh.idx[f * 3 + 2]);
+    const V3 e1{c1[0] - a[0], c1[1] - a[1], c1[2] - a[2]}, e2{c2[0] - a[0], c2[1] - a[1], c2[2] - a[2]};
+    const V3 nn = cross(e1, e2);
+    const double l = std::sqrt(dot(nn, nn));
+    if (!(l > 0)) return;
+    const V3 nv{nn[0] / l * h, nn[1] / l * h, nn[2] / l * h};
+    const int s = std::max(1, std::min(6, int(std::ceil(std::max(std::sqrt(dot(e1, e1)), std::sqrt(dot(e2, e2))) / h))));
+    bool plus = false, minus = false, bigPlus = false, bigMinus = false;
+    double nearPlus = INFINITY, nearMinus = INFINITY;
+    for (int u = 0; u <= s; ++u)
+      for (int v = 0; v <= s - u; ++v) {
+        const int ww = s - u - v;
+        V3 p;
+        for (int c = 0; c < 3; ++c) p[c] = (a[c] * ww + c1[c] * u + c2[c] * v) / s;
+        for (double k : {1.0, 1.7}) {
+          const V3 fwd{p[0] + nv[0] * k, p[1] + nv[1] * k, p[2] + nv[2] * k}, back{p[0] - nv[0] * k, p[1] - nv[1] * k, p[2] - nv[2] * k};
+          if (!plus && touched(dC, Rc, fwd)) plus = true;
+          if (!minus && touched(dC, Rc, back)) minus = true;
+          if (!bigPlus && touched(dBig, RbC, fwd)) bigPlus = true;
+          if (!bigMinus && touched(dBig, RbC, back)) bigMinus = true;
+          nearPlus = std::min(nearPlus, slabGap(fwd)), nearMinus = std::min(nearMinus, slabGap(back));
+        }
+      }
+    side[f] = bigPlus && bigMinus ? 2 : bigPlus ? 1 : bigMinus ? -1 : plus && minus ? (nearPlus <= nearMinus ? 1 : -1) : plus ? 1 : minus ? -1 : 0;
+  });
+  dBig.clear(), dBig.shrink_to_fit();
+  if (closedOutwards(mesh))
+    for (auto& x : side)
+      if (x) x = 1;
+  std::vector<uint8_t> innerFace(F, 0);
+  bool shellModel = false;
+  if (params.contains("inner") && params["inner"].is_array())
+    for (const auto& x : params["inner"]) {
+      const size_t f = x.get<size_t>();
+      if (f < F) innerFace[f] = 1, side[f] = 0, shellModel = true;
+    }
+  size_t outerN = 0;
+  std::vector<uint32_t> keepT;
+  std::vector<int8_t> keepSide;
+  for (size_t f = 0; f < F; ++f)
+    if (side[f]) {
+      ++outerN;
+      keepT.insert(keepT.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
+      keepSide.push_back(side[f]);
+    }
+  if (keepT.empty()) throw StepError("The clay found no outside on this model.");
+  lap("outer skin");
+  // 3. The wall, carved.
+  const bool varies = (params.contains("top") && params["top"].is_number()) || (params.contains("strokes") && params["strokes"].is_array() && !params["strokes"].empty());
+  double thickest = wall;
+  if (params.contains("top") && params["top"].is_number()) thickest = std::max(thickest, params["top"].get<double>());
+  if (params.contains("strokes") && params["strokes"].is_array())
+    for (const auto& st : params["strokes"]) thickest = std::max(thickest, st.value("wall", wall));
+  std::vector<float> wallNear;
+  if (varies) wallNear.assign(N, NAN);
+  const auto wallAt = [&](size_t c) {
+    if (!varies) return wall;
+    if (!std::isnan(wallNear[c])) return double(wallNear[c]);
+    return wallAtPoint(params, wall, bmin[2], bmax[2], centre(c));
+  };
+  const auto outsideC = [&](size_t c) { return dC[c] <= Rc + 0.5 || underCar[c] == 1; };
+  std::vector<uint8_t> skinCells(N, 0);
+  {
+    std::vector<uint8_t> keepTri(F, 0);
+    for (size_t f = 0; f < F; ++f) keepTri[f] = side[f] ? 1 : 0;
+    rasterise(mesh, &keepTri, o, h, g, skinCells);
+  }
+  std::vector<float> dS = distanceTo(skinCells, g);
+  std::vector<uint8_t> behind(N, 0);
+  const double bandC = (thickest + 2 * h) / h;
+  {
+    const MeshBVH skinTree(mesh.pos, keepT);
+    // (the tree's faces are in its own order: their side found by their corners)
+    struct TriHash {
+      size_t operator()(const std::array<uint32_t, 3>& t) const { return (size_t(t[0]) * 73856093u) ^ (size_t(t[1]) * 19349663u) ^ (size_t(t[2]) * 83492791u); }
+    };
+    std::unordered_map<std::array<uint32_t, 3>, int8_t, TriHash> sideOf;
+    const auto key3 = [](uint32_t a, uint32_t b, uint32_t c) {
+      std::array<uint32_t, 3> x{a, b, c};
+      std::sort(x.begin(), x.end());
+      return x;
+    };
+    for (size_t t = 0; t < keepSide.size(); ++t) sideOf[key3(keepT[t * 3], keepT[t * 3 + 1], keepT[t * 3 + 2])] = keepSide[t];
+    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+      if (dS[c] > bandC) return;
+      const V3 p = centre(c);
+      const auto r = skinTree.closestPointToPoint(p, (bandC + 1) * h);
+      if (!r) return;
+      dS[c] = float(r->distance / h);
+      if (varies) wallNear[c] = float(wallAtPoint(params, wall, bmin[2], bmax[2], {r->point[0], r->point[1], r->point[2]}));
+      const auto cn = skinTree.corners(r->face);
+      const auto it = sideOf.find(key3(cn[0], cn[1], cn[2]));
+      const int sd = it == sideOf.end() ? 0 : it->second;
+      const V3 a = P(cn[0]), b = P(cn[1]), cc = P(cn[2]);
+      const V3 n = unit(cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]}));
+      const double dd = (p[0] - r->point[0]) * n[0] + (p[1] - r->point[1]) * n[1] + (p[2] - r->point[2]) * n[2];
+      if (sd == 1 ? dd < 0 : sd == -1 ? dd > 0 : false) behind[c] = 1;
+    });
+  }
+  std::vector<uint8_t> filled(N, 0);
+  if (shellModel) {
+    const std::vector<uint8_t> shut = closedIn(surf, g);
+    for (size_t c = 0; c < N; ++c)
+      if (behind[c] && dS[c] * h <= wallAt(c) + 0.3 && outsideC(c) && shut[c] && !open[c]) filled[c] = 1;
+  }
+  const auto isOut = [&](size_t c) { return outsideC(c) && !filled[c]; };
+  std::vector<float> field(N);
+  tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    field[c] = isOut(c) || open[c] || dS[c] > bandC ? -3.f
+               : behind[c] ? float(std::min(3.0, std::min(dS[c] * h - 0.05, wallAt(c) + h - dS[c] * h) / h))
+                           : float(-std::min(3.0, dS[c] + 0.2));
+  });
+  lap("measured");
+  Manifold inside = gridSolid(isoSurface(field, g, o, h));
+  if (inside.IsEmpty() && inside.Status() != Manifold::Error::NoError) throw StepError("The car's inside did not come out as one closed solid.");
+  // The body: the model as one closed solid; an open model (a skin) closed flat for it.
+  bool skin = false;
+  Manifold body = solidOfMesh(mesh);
+  if (body.IsEmpty()) {
+    skin = true;
+    std::vector<double> pd2(mesh.pos.begin(), mesh.pos.end());
+    std::vector<uint32_t> idx = mesh.idx;
+    const EdgePairs ep = pairEdges(mesh.idx, mesh.vertexCount(), &mesh.pos);
+    for (const auto& loop : boundaryLoops(mesh.idx, ep.twins))
+      for (const Face& t : fillLoop(pd2, loop, FillMode::Flat)) idx.insert(idx.end(), {t[0], t[1], t[2]});
+    Mesh closed;
+    closed.pos.assign(pd2.begin(), pd2.end());
+    closed.idx = std::move(idx);
+    body = solidOfMesh(closed);
+  }
+  Manifold solid = body.IsEmpty() ? inside : body + inside;
+  // Where the skin is thinner than the hair the inside keeps behind it (a bonnet
+  // modelled as a sheet), the slit between them is closed with thin slabs.
+  {
+    const RayCaster rcm(mesh.pos, mesh.idx);
+    std::vector<std::pair<size_t, V3>> picked;
+    for (size_t f = 0; f < F; ++f) {
+      if (!side[f]) continue;
+      const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
+      V3 nn = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+      const double l = std::sqrt(dot(nn, nn));
+      if (l < 1e-9) continue;
+      const double sgn = side[f] == -1 ? -1 : 1;
+      const V3 nv{nn[0] / l * sgn, nn[1] / l * sgn, nn[2] / l * sgn};
+      const V3 ctr{(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3};
+      const double back = rcm.first({ctr[0] - nv[0] * 1e-4, ctr[1] - nv[1] * 1e-4, ctr[2] - nv[2] * 1e-4}, {-nv[0], -nv[1], -nv[2]});
+      if (!(back < 0.45)) continue;
+      const double dd = 0.5 + 0.05 + h;
+      const long long cc = cellOf({ctr[0] - nv[0] * dd, ctr[1] - nv[1] * dd, ctr[2] - nv[2] * dd});
+      if (cc < 0 || isOut(size_t(cc)) || open[size_t(cc)] || !(field[size_t(cc)] > 0)) continue;
+      picked.push_back({f, nv});
+      if (picked.size() > 10000) break;
+    }
+    if (!picked.empty() && picked.size() <= 10000) {
+      std::vector<Manifold> slabs(picked.size());
+      tbb::parallel_for(size_t(0), picked.size(), [&](size_t i) {
+        const auto& [f, nv] = picked[i];
+        std::vector<vec3> pts;
+        for (int k = 0; k < 3; ++k) {
+          const V3 p = P(mesh.idx[f * 3 + k]);
+          pts.push_back(vec3(p[0], p[1], p[2]));
+          pts.push_back(vec3(p[0] - nv[0] * 0.5, p[1] - nv[1] * 0.5, p[2] - nv[2] * 0.5));
+        }
+        slabs[i] = Manifold::Hull(pts);
+      });
+      solid = solid + Manifold::BatchBoolean(slabs, manifold::OpType::Add);
+    }
+  }
+  lap("solid");
+  // The cavity: further than the wall from the outer skin, never into the clay's outside.
+  tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    field[c] = !skin && dC[c] <= Rc + 0.5 && !filled[c] && !(shellModel && behind[c]) ? -3.f : float(std::max(-3.0, std::min(3.0, (dS[c] * h - wallAt(c)) / h)));
+  });
+  const double smooth = params.value("smooth", 0.0);
+  if (smooth > 0) {
+    const int passes = std::max(1, int(std::round(smooth * wall / h)));
+    std::vector<float> a = field, b2(N);
+    for (int pass = 0; pass < passes; ++pass) {
+      tbb::parallel_for(size_t(0), N, [&](size_t c) {
+        const int i = int(c % nx), j = int((c / nx) % ny), k = int(c / sxy);
+        double s2 = a[c] * 2;
+        int m = 2;
+        if (i > 0) s2 += a[c - 1], ++m;
+        if (i < nx - 1) s2 += a[c + 1], ++m;
+        if (j > 0) s2 += a[c - nx], ++m;
+        if (j < ny - 1) s2 += a[c + nx], ++m;
+        if (k > 0) s2 += a[c - sxy], ++m;
+        if (k < nz - 1) s2 += a[c + sxy], ++m;
+        b2[c] = float(s2 / m);
+      });
+      a.swap(b2);
+    }
+    for (size_t c = 0; c < N; ++c) field[c] = std::min(field[c], a[c]);
+  }
+  const Mesh cavMesh = isoSurface(field, g, o, h);
+  lap("cavity surface");
+  Manifold cavity = gridSolid(cavMesh);
+  lap("cavity solid");
+  if (params.value("simplify", false)) cavity = cavity.Simplify(1e-3);
+  lap("cavity");
+  // The wheel arches, cut right across to the centre line.
+  const RayCaster rc(mesh.pos, mesh.idx);
+  BlockSet bs = blocksOf(mesh, params.contains("blocks") ? params["blocks"] : nlohmann::json::array(), wall, tape, rc);
+  std::vector<Manifold> away{cavity};
+  for (const auto& b : bs.blocks)
+    if (!b.IsEmpty()) away.push_back(b);
+  Manifold cut = solid - Manifold::BatchBoolean(away, manifold::OpType::Add);
+  // Under masking tape the body stays exactly as it was.
+  if (!tape.empty() && !body.IsEmpty()) {
+    std::vector<Manifold> spots;
+    for (const auto& s : tape) spots.push_back(Manifold::Sphere(s.r).Translate(vec3(s.at[0], s.at[1], s.at[2])));
+    const Manifold spot = Manifold::BatchBoolean(spots, manifold::OpType::Add);
+    cut = (cut - spot) + (body ^ spot);
+  }
+  lap("cut");
+  // Nothing under the car's lowest point, and no loose crumbs; a small loose bit
+  // seen from nowhere above it, at its sides or ends (what an arch's cut leaves of
+  // a wheel tub) goes too. A part of its own (a wing, a mirror) is seen, or bigger.
+  const Manifold trimmed = cut.TrimByPlane(vec3(0, 0, 1), bmin[2]);
+  std::vector<Manifold> parts = trimmed.Decompose();
+  double biggest = 0;
+  for (const auto& p : parts) biggest = std::max(biggest, p.Volume());
+  std::vector<Manifold> kept;
+  for (const auto& p : parts)
+    if (p.Volume() > std::max(0.05, biggest * 2e-4)) kept.push_back(p);
+  if (kept.size() > 1) {
+    const Mesh all = meshOfSolid(trimmed);
+    const RayCaster ra(all.pos, all.idx);
+    const V3 dirs[5] = {{0, 0, 1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+    std::vector<Manifold> seenParts;
+    for (const auto& part : kept) {
+      if (part.Volume() > biggest * 2e-3) {
+        seenParts.push_back(part);
+        continue;
+      }
+      const Mesh pm = meshOfSolid(part);
+      const size_t FF = pm.faceCount();
+      bool seen = false;
+      for (size_t f = 0; f < FF && !seen; f += std::max<size_t>(1, FF / 200)) {
+        const float *a = &pm.pos[size_t(pm.idx[f * 3]) * 3], *b = &pm.pos[size_t(pm.idx[f * 3 + 1]) * 3], *c = &pm.pos[size_t(pm.idx[f * 3 + 2]) * 3];
+        const V3 nn = cross({double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]});
+        const double l = std::sqrt(dot(nn, nn));
+        if (!(l > 0)) continue;
+        const V3 at{(double(a[0]) + b[0] + c[0]) / 3 + nn[0] / l * 0.02, (double(a[1]) + b[1] + c[1]) / 3 + nn[1] / l * 0.02, (double(a[2]) + b[2] + c[2]) / 3 + nn[2] / l * 0.02};
+        for (const V3& d : dirs)
+          if (dot(d, nn) / l > 0 && std::isinf(ra.first(at, d))) {
+            seen = true;
+            break;
+          }
+      }
+      if (seen) seenParts.push_back(part);
+    }
+    kept.swap(seenParts);
+  }
+  const int loose = int(parts.size() - kept.size());
+  const Manifold shell = Manifold::BatchBoolean(kept, manifold::OpType::Add);
+  lap("done");
+  StepOut out;
+  out.mesh = meshOfSolid(shell);
+  // Bubbles shut in the wall (surfaces turned inside out, joined to the rest only at a
+  // corner) are filled: they would only trap resin.
+  int bubbles = 0;
+  {
+    Mesh& m = out.mesh;
+    const EdgePairs ep = pairEdges(m.idx, m.vertexCount(), nullptr);
+    const Parts pp = partsOf(m.faceCount(), ep.twins);
+    std::vector<double> vol(pp.sizes.size(), 0);
+    for (size_t f = 0; f < m.faceCount(); ++f) {
+      const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+      vol[size_t(pp.part[f])] += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+    }
+    double total = 0;
+    for (double v : vol) total += std::max(0.0, v);
+    std::vector<uint8_t> drop(vol.size(), 0);
+    for (size_t p = 0; p < vol.size(); ++p)
+      if ((vol[p] < 0 && -vol[p] < 0.01 * total) || std::fabs(vol[p]) < 1e-3) drop[p] = 1, ++bubbles;  // (and slivers with no room inside)
+    if (bubbles) {
+      std::vector<uint32_t> idx;
+      idx.reserve(m.idx.size());
+      for (size_t f = 0; f < m.faceCount(); ++f)
+        if (!drop[size_t(pp.part[f])]) idx.insert(idx.end(), {m.idx[f * 3], m.idx[f * 3 + 1], m.idx[f * 3 + 2]});
+      m.idx.swap(idx);
+    }
+  }
+  out.info = {{"method", "clay"}, {"native", true}, {"bubbles", bubbles}, {"outer", outerN}, {"triangles", F}, {"shell", shellModel}, {"loose", loose}, {"cell", h}, {"arches", int(bs.ops.size())}, {"times", times}};
+  return out;
 }
 
 }  // namespace anvil
