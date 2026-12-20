@@ -1045,6 +1045,13 @@ test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the 
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < P.length; i++) (lo[i % 3] = Math.min(lo[i % 3]!, P[i]!)), (hi[i % 3] = Math.max(hi[i % 3]!, P[i]!));
   for (const [k, a, b] of [[0, -20, 20], [1, -10, 10], [2, 0, 10]] as const) assert.ok(Math.abs(lo[k]! - a) < 0.2 && Math.abs(hi[k]! - b) < 0.2, 'the outside kept: ' + JSON.stringify([lo, hi]));
+  // Painted: a stroke of 2 mm on the top's middle, the wall there 2 thick, elsewhere 1.
+  const painted = await client.step('hollow', { method: 'scan', wall: 1, strokes: [{ at: [0, 0, 10], radius: 6, wall: 2 }] }, [], thin);
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const cast = rayCaster(painted.positions, painted.indices);
+  const wallDown = (x: number) => { const t1 = cast([x, 0, 20], [0, 0, -1]); return cast([x, 0, 20 - t1 - 1e-3], [0, 0, -1]); };
+  assert.ok(Math.abs(wallDown(0) - 2) < 0.15, 'painted 2: ' + wallDown(0));
+  assert.ok(Math.abs(wallDown(-15) - 1) < 0.15, 'elsewhere 1: ' + wallDown(-15));
   // Close thin seams: still one closed piece, the outside the same.
   const c = await client.step('hollow', { method: 'scan', wall: 1, closeThin: 0.6 }, [], thin);
   assert.equal(meshStats(c).openEdges, 0);
@@ -1091,4 +1098,22 @@ test('Interior (Anvil 2.0): a tray and tub joined to a hollow box, or clip-in wi
   const c = await client.step('interior', { x0: -10, x1: 10, z: 3, thick: 1, mount: 'ledges', gap: 0.3, outline: outline(0.3) }, [], shell);
   assert.equal((c.info as { ledges: number }).ledges, 4);
   assert.equal(meshStats(c).parts, 2);
+});
+
+test('Smooth (Anvil 2.0): the brush smooths only where it went, a little, keeping the rest', { skip: !built && 'engine not built' }, async () => {
+  // A finely divided plate with a ripple on top, closed: the brush at its middle.
+  const N = 30, pos: number[] = [], idx: number[] = [];
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) pos.push(i, j, 2 + 0.2 * Math.sin(i * 2) * Math.sin(j * 2));
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const a = j * (N + 1) + i; idx.push(a, a + 1, a + N + 2, a, a + N + 2, a + N + 1); }
+  const plate = { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+  const r = await client.step('smooth', { strokes: [{ at: [15, 15, 2], radius: 6 }], strength: 5 }, [], plate);
+  let moved = 0, farMoved = 0, most = 0;
+  for (let v = 0; v < pos.length / 3; v++) {
+    const d = Math.hypot(r.positions[v * 3]! - pos[v * 3]!, r.positions[v * 3 + 1]! - pos[v * 3 + 1]!, r.positions[v * 3 + 2]! - pos[v * 3 + 2]!);
+    const far = Math.hypot(pos[v * 3]! - 15, pos[v * 3 + 1]! - 15) > 6;
+    if (d > 1e-6) (far ? farMoved++ : moved++), (most = Math.max(most, d));
+  }
+  assert.ok(moved > 20, 'the brushed part moved: ' + moved);
+  assert.equal(farMoved, 0);
+  assert.ok(most <= 0.25 + 1e-6, 'never more than the limit: ' + most);
 });

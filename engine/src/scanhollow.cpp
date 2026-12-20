@@ -42,6 +42,39 @@ inline V3 unit3(const V3& a) {
 }
 }  // namespace
 
+
+// The wall at a point (Anvil 2.0): the set wall, towards `top` at the roof when
+// Lighten the top is on, then the painted strokes on top (soft-edged, the last
+// one wins), as Classic's thicknessAt does.
+struct WallMap {
+  double base, top = NAN, zmin = 0, zmax = 1;
+  struct Stroke { double at[3], r, wall; };
+  std::vector<Stroke> strokes;
+  double most;
+  WallMap(const nlohmann::json& params, double T, double z0, double z1) : base(T), zmin(z0), zmax(z1), most(T) {
+    if (params.contains("top") && params["top"].is_number()) top = params["top"].get<double>(), most = std::max(most, top);
+    if (params.contains("strokes") && params["strokes"].is_array())
+      for (const auto& s : params["strokes"]) {
+        if (!s.contains("at") || !s["at"].is_array() || s["at"].size() != 3) continue;
+        Stroke k{{s["at"][0].get<double>(), s["at"][1].get<double>(), s["at"][2].get<double>()}, s.value("radius", 0.0), s.value("wall", T)};
+        if (!(k.r > 0) || !(k.wall > 0)) continue;
+        strokes.push_back(k), most = std::max(most, k.wall);
+      }
+  }
+  bool varies() const { return std::isfinite(top) || !strokes.empty(); }
+  double at(const double* p) const {
+    double t = base;
+    if (std::isfinite(top)) t = base + (top - base) * std::clamp((p[2] - zmin) / std::max(zmax - zmin, 1e-6), 0.0, 1.0);
+    for (const Stroke& s : strokes) {
+      const double d = std::sqrt((p[0] - s.at[0]) * (p[0] - s.at[0]) + (p[1] - s.at[1]) * (p[1] - s.at[1]) + (p[2] - s.at[2]) * (p[2] - s.at[2]));
+      if (d >= s.r) continue;
+      const double x = d / s.r, w = 1 - x * x * (3 - 2 * x);
+      t = t + (s.wall - t) * w;
+    }
+    return t;
+  }
+};
+
 StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
@@ -187,7 +220,10 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   for (size_t v = 0; v < pts.size(); ++v) pts[v] = openvdb::Vec3s(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]);
   std::vector<openvdb::Vec3I> tris(oidx.size() / 3);
   for (size_t f = 0; f < tris.size(); ++f) tris[f] = openvdb::Vec3I(oidx[f * 3], oidx[f * 3 + 1], oidx[f * 3 + 2]);
-  const float band = float((T + 3 * h) / h + 1);
+  double zhi = -INFINITY;
+  for (size_t v = 0; v < mesh.vertexCount(); ++v) zhi = std::max(zhi, double(mesh.pos[v * 3 + 2]));
+  const WallMap wmap(params, T, zlo, zhi);
+  const float band = float((wmap.most + 3 * h) / h + 1);
   openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
   const MeshBVH bvh(mesh.pos, oidx);
   const float outsideV = float(band * h);
@@ -197,7 +233,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         const V3 p{w.x(), w.y(), w.z()};
-        const auto hit = bvh.closestPointToPoint(p, (T + 3 * h) * 1.5);
+        const auto hit = bvh.closestPointToPoint(p, (wmap.most + 3 * h) * 1.5);
         if (!hit) {
           it.setValue(outsideV);
           continue;
@@ -208,7 +244,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         const V3 off{p[0] - hit->point[0], p[1] - hit->point[1], p[2] - hit->point[2]};
         const double dist = hit->distance, along = dot3(off, n);
         // behind the face, square to it (not past a rim): wall, as deep as the wall
-        if (along < 0 && -along >= 0.7 * dist - 1e-9 && !inRoom(p)) it.setValue(float(dist - T));
+        if (along < 0 && -along >= 0.7 * dist - 1e-9 && !inRoom(p)) it.setValue(float(dist - (wmap.varies() ? wmap.at(hit->point.data()) : T)));
         else it.setValue(float(dist));
       }
     });

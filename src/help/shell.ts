@@ -112,6 +112,7 @@ export default [
   <li><b>Start painting</b> then paint on the car with the left mouse button.</li>
   <li><b>Clear painting</b> takes every painted spot away.</li>
 </ul>
+<p>Painting works with the Classic, Clay, Wrap and Scan Hollows. With Wrap and Scan the painted wall is built in the engine as part of the wall itself: a spot painted to 2 mm is 2 mm all through, blending into the rest at its edge.</p>
 <p>The painted spots are kept in the <b>Hollow</b> step, and each stroke rebuilds the wall. With <b>Mirror</b> on, the other side gets the same. Switch on <b>Thickness</b> to see the result.</p>
 <p class="help-tip"><b>Tip:</b> where the chassis touches the body, <b>Chassis › Clearance</b> can thin the wall for you, by just the right amount.</p>`,
   },

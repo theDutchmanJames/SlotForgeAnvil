@@ -125,6 +125,39 @@ std::vector<uint8_t> fromBorder(const Dims& g, Ok ok) {
 StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyReduceNewHolding(const Mesh& mesh, const nlohmann::json& params, const std::vector<uint8_t>& keep);
 
+
+// The wall at a point (Anvil 2.0): the set wall, towards `top` at the roof when
+// Lighten the top is on, then the painted strokes on top (soft-edged, the last
+// one wins), as Classic's thicknessAt does.
+struct WallMap {
+  double base, top = NAN, zmin = 0, zmax = 1;
+  struct Stroke { double at[3], r, wall; };
+  std::vector<Stroke> strokes;
+  double most;
+  WallMap(const nlohmann::json& params, double T, double z0, double z1) : base(T), zmin(z0), zmax(z1), most(T) {
+    if (params.contains("top") && params["top"].is_number()) top = params["top"].get<double>(), most = std::max(most, top);
+    if (params.contains("strokes") && params["strokes"].is_array())
+      for (const auto& s : params["strokes"]) {
+        if (!s.contains("at") || !s["at"].is_array() || s["at"].size() != 3) continue;
+        Stroke k{{s["at"][0].get<double>(), s["at"][1].get<double>(), s["at"][2].get<double>()}, s.value("radius", 0.0), s.value("wall", T)};
+        if (!(k.r > 0) || !(k.wall > 0)) continue;
+        strokes.push_back(k), most = std::max(most, k.wall);
+      }
+  }
+  bool varies() const { return std::isfinite(top) || !strokes.empty(); }
+  double at(const double* p) const {
+    double t = base;
+    if (std::isfinite(top)) t = base + (top - base) * std::clamp((p[2] - zmin) / std::max(zmax - zmin, 1e-6), 0.0, 1.0);
+    for (const Stroke& s : strokes) {
+      const double d = std::sqrt((p[0] - s.at[0]) * (p[0] - s.at[0]) + (p[1] - s.at[1]) * (p[1] - s.at[1]) + (p[2] - s.at[2]) * (p[2] - s.at[2]));
+      if (d >= s.r) continue;
+      const double x = d / s.r, w = 1 - x * x * (3 - 2 * x);
+      t = t + (s.wall - t) * w;
+    }
+    return t;
+  }
+};
+
 StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
@@ -549,7 +582,8 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   for (size_t v = 0; v < pts.size(); ++v) pts[v] = openvdb::Vec3s(float(pos[v * 3]), float(pos[v * 3 + 1]), float(pos[v * 3 + 2]));
   std::vector<openvdb::Vec3I> tris(SF);
   for (size_t f = 0; f < SF; ++f) tris[f] = openvdb::Vec3I(idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]);
-  const float band = float((T + 3 * vox) / vox + 2);
+  const WallMap wmap(params, T, lo[2], hi[2]);
+  const float band = float((wmap.most + 3 * vox) / vox + 2);
   openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
   std::vector<float> spos(pos.begin(), pos.end());
   const double reach = band * vox;
@@ -580,7 +614,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
         }
       }
     }
-    double at(const V3& p, const std::vector<double>& P, double T, double reach) const {
+    double at(const V3& p, const std::vector<double>& P, double T, double reach, const WallMap* wm = nullptr) const {
       const auto hit = tree.closestPointToPoint(p, reach);
       if (!hit) return reach;
       const auto cn = tree.corners(hit->face);
@@ -610,7 +644,9 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
       const double d = hit->distance;
       // behind the skin, less than the wall from it; in front: outside
-      double g = vdot(vsub(p, hit->point), side) > 0 ? d : d - T;
+      // (a wall that varies is read at the skin, so a painted spot is as thick all through)
+      const double Tl = wm && wm->varies() ? wm->at(hit->point.data()) : T;
+      double g = vdot(vsub(p, hit->point), side) > 0 ? d : d - Tl;
       // past an opening's rim: the plane square to the skin there
       for (int k = 0; k < 3; ++k) {
         const auto u = use.find(ekey(cn[k], cn[(k + 1) % 3]));
@@ -643,10 +679,10 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         const V3 p{w.x(), w.y(), w.z()};
-        double g = whole.at(p, pos, T, reach);
+        double g = whole.at(p, pos, T, reach, &wmap);
         if (seen) {
           // a thin part grows behind its seen side, never into a tyre's room
-          double g2 = seen->at(p, pos, T, reach);
+          double g2 = seen->at(p, pos, T, reach, &wmap);
           for (const TyreRoom& t : tyreRooms)
             if (std::hypot(p[0] - t.x, p[2] - t.zc) < t.r && std::fabs(std::fabs(p[1]) - t.y) < t.hw) g2 = std::max(g2, vox);
           g = std::min(g, g2);
