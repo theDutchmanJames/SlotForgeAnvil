@@ -14,9 +14,12 @@ export default [
   <li><b>Squish</b> presses the lower body up onto the line, so sills and valances keep their shape. Only heights change; length and width stay exact.</li>
   <li><b>Floor line at</b> drag the slider or type the height. The panel shows how far that is above the lowest point of the car.</li>
   <li><b>Squish reaches up</b> with Squish, how tall a zone above the line is pressed together. The panel says how much shorter that zone gets.</li>
+  <li><b>From the chassis</b> (with a chassis set) puts the line at the chassis's deck plus the gap it keeps, so the underside is opened just above the chassis.</li>
+  <li><b>Rake</b> sets the line at the back on its own, higher or lower than at the front, for a raked stance.</li>
+  <li><b>Open the floor, keep a lip</b> for a body with a floor pan: inside the bottom of the sides, less the lip, everything is opened up to <b>Open up to</b>, so the floor goes and the sides keep their full depth. Bits the cut sets loose are left out.</li>
   <li><b>Cut</b> or <b>Squish</b> (the button) makes it a <b>Floor line</b> step. Click it in the Steps list to change it.</li>
 </ul>
-<p>On a body that is already a hollow shell, the wall is closed along the cut, so it prints solid between its skins.</p>
+<p>On a body that is already one closed hollow shell (after Shell, Wrap or Scan), the cut is exact, in the engine: the wall ends square along the cut. Rake and the lip need that; on an open model the line is cut level, the old way.</p>
 <p class="help-tip"><b>Tip:</b> keep the squish gentle. When the zone is pressed more than 40% shorter Anvil warns you: details there will look squashed. Let the zone reach further up instead.</p>`,
   },
   {

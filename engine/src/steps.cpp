@@ -192,6 +192,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"mounts", applyMountsExact},  // Anvil 2.0 (windowcut.cpp); the page shapes the tabs  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
       {"rebuild", applyRebuild},
       {"slice", applySliceExact},  // Anvil 2.0 (cuts.cpp)
+      {"floor", applyFloorExact},  // Anvil 2.0 (cuts.cpp)
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces

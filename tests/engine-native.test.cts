@@ -1046,3 +1046,28 @@ test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the 
   for (let i = 0; i < P.length; i++) (lo[i % 3] = Math.min(lo[i % 3]!, P[i]!)), (hi[i % 3] = Math.max(hi[i % 3]!, P[i]!));
   for (const [k, a, b] of [[0, -20, 20], [1, -10, 10], [2, 0, 10]] as const) assert.ok(Math.abs(lo[k]! - a) < 0.2 && Math.abs(hi[k]! - b) < 0.2, 'the outside kept: ' + JSON.stringify([lo, hi]));
 });
+
+test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip kept', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  // A hollow box 40 x 20 x 10, walls 1, closed all round (a body with a floor pan).
+  const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, 1], [19, 9, 9]);
+  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const hollow = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
+  const lowest = (m: { positions: Float32Array }) => { let z = Infinity, at = 0; for (let i = 2; i < m.positions.length; i += 3) if (m.positions[i]! < z) (z = m.positions[i]!), (at = m.positions[i - 2]!); return [z, at]; };
+  // Level, at 0.5: the floor pan's lower half goes, the rest stays closed.
+  const lev = await client.step('floor', { mode: 'cut', at: 0.5 }, [], hollow);
+  assert.equal(meshStats(lev).openEdges, 0);
+  assert.ok(Math.abs(lowest(lev)[0]! - 0.5) < 1e-4);
+  // Raked: 0.5 at the front, 2 at the back.
+  const rake = await client.step('floor', { mode: 'cut', at: 0.5, atRear: 2 }, [], hollow);
+  let zBack = Infinity;
+  for (let i = 0; i < rake.positions.length; i += 3) if (rake.positions[i]! > 19.9) zBack = Math.min(zBack, rake.positions[i + 2]!);
+  assert.ok(Math.abs(zBack - 2) < 0.05, 'raked to 2 at the back: ' + zBack);
+  // A lip of 2: the floor pan opened inside it, up to 3; the sides keep their depth.
+  const lip = await client.step('floor', { mode: 'cut', at: 0.2, lip: 2, openTo: 3 }, [], hollow);
+  assert.equal(meshStats(lip).openEdges, 0);
+  assert.ok((lip.info as { opened: number }).opened > 300, 'the floor opened: ' + JSON.stringify(lip.info));
+  let sideLow = Infinity;
+  for (let i = 0; i < lip.positions.length; i += 3) if (Math.abs(lip.positions[i + 1]!) > 9.5) sideLow = Math.min(sideLow, lip.positions[i + 2]!);
+  assert.ok(Math.abs(sideLow - 0.2) < 1e-3, 'the sides reach down to the line: ' + sideLow);
+});

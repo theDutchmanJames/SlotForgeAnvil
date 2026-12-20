@@ -18,6 +18,10 @@ import type { Mesh, Vec3 } from './types.ts';
 export interface FloorParams {
   mode?: string;
   at: number;
+  /** Anvil 2.0, in the engine: the line at the back (a rake), a lip kept and how high the floor is opened. */
+  atRear?: number;
+  lip?: number;
+  openTo?: number;
   blend?: number;
   closeWalls?: boolean;
 }

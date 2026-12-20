@@ -518,7 +518,7 @@ type SteppedUi = {
   /** Which Hollow a new step uses: the stepped one (unless set), the clay one, the shell one or the classic one. */
   kind?: HollowKind;
 };
-type FloorUi = { mode: string; at: number | null; blend: number; editingId: string | null };
+type FloorUi = { mode: string; at: number | null; blend: number; editingId: string | null; rake?: boolean; atRear?: number | null; lip?: number; keepLip?: boolean; openTo?: number | null };
 type PaintUi = { dir: string; wall: number | null; radius: number | null };
 /** Reduce's settings: keep a share (keep, %) or a triangle count (count); sharp edges kept from an angle. */
 type ReduceUi = { keep: number; tolerance: number | null; count?: number | null; sharp?: boolean; angle?: number };
@@ -2755,6 +2755,14 @@ function panelFloor(editing?: Step<FloorParams>) {
     ${S('line', 'Floor line', `${fmtLen(f.at - lo, u)} up`, `<div class="hint">${f.mode === 'cut' ? 'Removes everything below the line.' : 'Presses the lower body up onto the line, so sills and valances keep their shape. Only heights change; length and width stay exact.'}</div>
     <div class="f">Floor line at<input type="range" data-field="floor-range" min="${lo}" max="${hi}" step="${(hi - lo) / 400}" value="${f.at}">
       <div class="row">${numField('floor-at', round(toUnits(f.at, u)), u)}<span class="muted">above the lowest point: ${fmtLen(f.at - lo, u)}</span></div></div>`)}
+    ${f.mode === 'cut' ? S('more', 'Line and lip', [f.rake && 'raked', f.keepLip && 'lip kept'].filter(Boolean).join(' · ') || 'level, all cut', `
+      ${project!.chassis ? `<div class="row"><button class="btn sm" data-act="floor-chassis">${icon('ghost')}From the chassis</button></div><div class="hint">Sets the line at your chassis's deck, plus the gap it keeps: the underside is opened just above the chassis.</div>` : '<div class="hint">With a chassis set, <b>From the chassis</b> sets the line just above its deck.</div>'}
+      <label class="chk"><input type="checkbox" data-field="floor-rake" ${f.rake ? 'checked' : ''}>Rake: the line higher at one end</label>
+      ${f.rake ? `<div class="f">At the back<div class="row">${numField('floor-rear', round(toUnits(f.atRear ?? f.at, u)), u)}<span class="muted">above the lowest point: ${fmtLen((f.atRear ?? f.at) - lo, u)}</span></div></div>` : ''}
+      <label class="chk"><input type="checkbox" data-field="floor-keeplip" ${f.keepLip ? 'checked' : ''}>Open the floor, keep a lip</label>
+      ${f.keepLip ? `<div class="f">Lip<div class="row">${numField('floor-lip', round(toUnits(f.lip ?? 2, u)), u)}</div></div>
+        <div class="f">Open up to<div class="row">${numField('floor-opento', round(toUnits(f.openTo ?? f.at + 3, u)), u)}<span class="muted">above the lowest point: ${fmtLen((f.openTo ?? f.at + 3) - lo, u)}</span></div></div>
+        <div class="hint">For a body with a floor pan: inside the bottom of the sides, less the lip, everything is opened up to this height, so the floor goes and the sides keep their full depth.</div>` : ''}`, { open: !!(f.rake || f.keepLip) }) : ''}
     ${f.mode === 'squish' ? S('squish', 'Squish', `${fmtLen(f.blend, u)} · ${pressed}% shorter`, `<div class="f">Squish reaches up<div class="row">${numField('floor-blend', round(toUnits(f.blend, u)), u)}</div>
       <div class="hint">The zone above the line that is pressed together: ${pressed}% shorter.${pressed > 40 ? ' That is a lot: details there will look squashed.' : ''}</div></div>`, { open: true }) : ''}
     <div class="row"><button class="btn primary sm" data-act="floor-apply">${editing ? 'Update step' : f.mode === 'cut' ? 'Cut' : 'Squish'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -8750,13 +8758,21 @@ const actions: Record<string, Action> = {
     const r = ui.reduce!;
     addOrUpdateStep('reduce', { target: r.keep / 100, ...(r.count ? { count: r.count } : {}), tolerance: reduceTolerance(), sharp: r.sharp !== false, angle: r.angle ?? 35 });
   },
+  'floor-chassis'() {
+    const ch = project!.chassis;
+    if (!ch) return;
+    const lo = result!.stats.bounds.min[2];
+    ui.floor!.at = round(lo - ch.clearance + ch.deck + (ch.gap ?? 0.5), 2);
+    ui.floor!.atRear = ui.floor!.at;
+    renderPanel();
+  },
   'floor-mode'(v: string) {
     ui.floor!.mode = v;
     renderPanel();
   },
   'floor-apply'() {
-    const { mode, at, blend } = ui.floor!;
-    addOrUpdateStep('floor', { mode, at: round(at, 4), blend });
+    const { mode, at, blend, rake, atRear, keepLip, lip, openTo } = ui.floor!;
+    addOrUpdateStep('floor', { mode, at: round(at!, 4), blend, ...(mode === 'cut' && rake && atRear != null ? { atRear: round(atRear, 4) } : {}), ...(mode === 'cut' && keepLip ? { lip: lip ?? 2, openTo: round(openTo ?? at! + 3, 4) } : {}) });
   },
   'print-process'(v: string) {
     const material = v === 'resin' ? 'resin' : 'pla';
@@ -10206,6 +10222,15 @@ document.addEventListener('change', (e) => {
   } else if (f === 'floor-at') {
     ui.floor!.at = fromUnits(v, u);
     return renderPanel();
+  } else if (f === 'floor-rear') {
+    ui.floor!.atRear = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'floor-lip') {
+    if (v > 0) ui.floor!.lip = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'floor-opento') {
+    ui.floor!.openTo = fromUnits(v, u);
+    return renderPanel();
   } else if (f === 'floor-blend') {
     if (v > 0) ui.floor!.blend = fromUnits(v, u);
     return renderPanel();
@@ -10493,6 +10518,13 @@ document.addEventListener('change', (e) => {
   } else if (f === 'chop-keeprake' && ui.chop) {
     ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     return;
+  } else if (f === 'floor-rake') {
+    ui.floor!.rake = (e.target as HTMLInputElement).checked;
+    if (ui.floor!.rake && ui.floor!.atRear == null) ui.floor!.atRear = ui.floor!.at;
+    return renderPanel();
+  } else if (f === 'floor-keeplip') {
+    ui.floor!.keepLip = (e.target as HTMLInputElement).checked;
+    return renderPanel();
   } else if (f === 'shut-lines') {
     ui.shutLines = (e.target as HTMLInputElement).checked;
     if (ui.shutLines) shutLineFaces();

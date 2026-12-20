@@ -245,6 +245,64 @@ StepOut handBack(const Mesh& mesh, const char* why) { return {mesh, {{"fallback"
 
 }  // namespace
 
+// ------------------------------------------------------------ Floor line
+
+// The underside opened (Anvil 2.0): everything below the floor line cut away
+// exactly, the wall left square along the cut. The line may rake: at at the
+// front, atRear at the back. With a lip, a body with a floor pan keeps the full
+// depth of its sides: only what lies inside the bottom outline, less the lip, is
+// opened, up to openTo (the floor pan), as well as everything below the line.
+// Squish is the step's own code.
+StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  if (params.value("mode", std::string("cut")) != "cut") return handBack(mesh, "squish");
+  if (!tape.empty()) return handBack(mesh, "masking tape");
+  if (!params.contains("at")) return handBack(mesh, "no line");
+  Manifold body = solidOf(mesh);
+  if (body.IsEmpty()) return handBack(mesh, "the body is not one closed solid");
+  const uint32_t id = body.OriginalID();
+  const manifold::Box bb = body.BoundingBox();
+  const double zF = params["at"].get<double>(), zR = params.value("atRear", zF);
+  const double xF = bb.min.x, xR = bb.max.x, slope = (zR - zF) / std::max(1e-9, xR - xF);
+  // Kept: above the line (the plane's normal points up into what stays).
+  const V3 n = unit({-slope, 0, 1});
+  const double off = dot(n, {xF, 0, zF});
+  auto [above, below] = body.SplitByPlane({n[0], n[1], n[2]}, off);
+  if (above.IsEmpty()) throw StepError("The floor line is above the whole car: lower it.");
+  if (below.IsEmpty()) throw StepError("The floor line is below the car: raise it to open the underside.");
+  Manifold out = above;
+  double opened = 0;
+  const double lip = params.value("lip", 0.0);
+  if (lip > 0) {
+    // The bottom outline: the body just above the line, seen from above, less the lip.
+    const double zMid = (zF + zR) / 2, openTo = params.value("openTo", zMid + 3.0);
+    const CrossSection bottom = CrossSection(out.Slice(std::max(zF, zR) + 0.05)).Hull();
+    const CrossSection inner = bottom.Offset(-lip, CrossSection::JoinType::Round);
+    if (inner.Area() > 0) {
+      const double z0 = bb.min.z - 1;
+      const Manifold prism = Manifold::Extrude(inner.ToPolygons(), openTo - z0).Translate({0, 0, z0});
+      const double v0 = out.Volume();
+      out = out - prism;
+      opened = v0 - out.Volume();
+    }
+  }
+  const int crumbs = dropCrumbs(out, body);
+  // Bits the cut set loose (the end of a bumper's return, a stub of floor) go.
+  int loose = 0;
+  {
+    const std::vector<Manifold> parts = out.Decompose();
+    if (parts.size() > 1) {
+      double total = 0;
+      for (const Manifold& p : parts) total += std::max(0.0, p.Volume());
+      std::vector<Manifold> keep;
+      for (const Manifold& p : parts)
+        if (p.Volume() >= 0.01 * total) keep.push_back(p);
+        else ++loose;
+      if (loose) out = Manifold::BatchBoolean(keep, manifold::OpType::Add);
+    }
+  }
+  return {meshOf(out, false, id), {{"how", "exact"}, {"pressed", 0}, {"walls", 1}, {"opened", opened}, {"crumbs", crumbs}, {"loose", loose}}};
+}
+
 // ------------------------------------------------------------ Slice
 
 StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
