@@ -69,6 +69,7 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
 StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyClassicJoin(const Mesh& mesh);
 StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params);
+StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape);
 
 // The Classic Hollow in the engine (Anvil 2.0): the Wrap Hollow's wall, with the outside
 // taken from the model's own skin as Classic always took it (every face, as wound; a
@@ -95,9 +96,9 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   if (params.value("method", std::string()) == "stepped") return applySteppedWrap(mesh, params, tape);
   if (params.value("method", std::string()) == "clay") return applyClayNative(mesh, params, tape);
   if (params.value("method", std::string()) == "classicjoin") return applyClassicJoin(mesh);
-  if (params.value("method", std::string()) == "field") return applyFieldHollow(mesh, params);
-  if (params.value("method", std::string()) == "scan") return applyScanHollow(mesh, params);
-  if (params.value("method", std::string("classic")) == "classic") return applyClassicNative(mesh, params);
+  if (params.value("method", std::string()) == "field") return keepUnderTape(mesh, applyFieldHollow(mesh, params), tape);
+  if (params.value("method", std::string()) == "scan") return keepUnderTape(mesh, applyScanHollow(mesh, params), tape);
+  if (params.value("method", std::string("classic")) == "classic") return keepUnderTape(mesh, applyClassicNative(mesh, params), tape);
   if (params.value("method", std::string()) != "shell") {
     StepOut o;
     o.mesh = mesh;
@@ -269,7 +270,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   size_t outer = 0;
   for (size_t f = 0; f < F; ++f) outer += keep3[f] ? 1 : 0;
   o.info = {{"method", "shell"}, {"outer", outer}, {"triangles", F}, {"arches", arches}, {"chassis", hasChassis}, {"loose", loose}, {"sections", 1}, {"cell", opt.h}, {"native", true}, {"outsideLaid", opt.wrapOutside}};
-  return o;
+  return keepUnderTape(mesh, std::move(o), tape);
 }
 
 }  // namespace anvil

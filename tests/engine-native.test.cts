@@ -1129,6 +1129,32 @@ test('Stepped Hollow on the Wrap wall: an opening handed over is cut exactly thr
   assert.ok(gone > 35 && gone < 60, 'the window taken out of the 1 mm wall: ' + gone);
 });
 
+test('Masking tape in the Wrap and Classic Hollows: under the tape the model stays solid, as it was', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const b = box([-20, -10, 0], [20, 10, 10]);
+  const solid = { positions: Float32Array.from(b.positions), indices: b.triangles };
+  const tape = [{ at: [0, 0, 10] as [number, number, number], r: 4 }];
+  const vol = (m: { positions: Float32Array; indices: Uint32Array }) => {
+    let v = 0;
+    const P = m.positions, I = m.indices;
+    for (let f = 0; f < I.length; f += 3) {
+      const a = I[f]! * 3, c = I[f + 1]! * 3, d = I[f + 2]! * 3;
+      v += (P[a]! * (P[c + 1]! * P[d + 2]! - P[c + 2]! * P[d + 1]!) - P[a + 1]! * (P[c]! * P[d + 2]! - P[c + 2]! * P[d]!) + P[a + 2]! * (P[c]! * P[d + 1]! - P[c + 1]! * P[d]!)) / 6;
+    }
+    return v;
+  };
+  for (const method of ['field', 'classic']) {
+    const plain = await client.step('hollow', { method, wall: 1 }, [], solid);
+    const taped = await client.step('hollow', { method, wall: 1 }, tape, solid);
+    // the half ball under the tape (134 mm³) stays solid, less the 1 mm wall already there
+    const kept = vol(taped) - vol(plain);
+    assert.ok(kept > 60 && kept < 134, method + ': the body kept solid under the tape: ' + kept);
+    assert.equal((taped.info as { taped?: number }).taped, 1);
+    assert.equal(meshStats(taped).parts, 1);
+    assert.equal(meshStats(taped).openEdges, 0);
+  }
+});
+
 test('Clay Hollow in the engine: a closed box carved to a 1 mm wall all round, its outside unchanged', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const b = box([-20, -10, 0], [20, 10, 10]);

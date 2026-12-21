@@ -1425,4 +1425,46 @@ QueryOut steppedPreview(const Mesh& mesh, const nlohmann::json& params) {
   return out;
 }
 
+// Masking tape for a Hollow built on the wall field (Wrap, Scan, Classic, Shell): under the
+// tape the body stays exactly as it was. The result is cut back to outside the taped
+// spots and the model itself is put back inside them, as Clay and Stepped do. A model that
+// is not one closed solid cannot be put back: the result stays, and says so.
+StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape) {
+  if (tape.empty() || out.mesh.pos.empty() || (out.info.is_object() && out.info.value("fallback", false))) return out;
+  const Manifold body = solidOfMesh(original);
+  const Manifold result = solidOfMesh(out.mesh);
+  if (body.IsEmpty() || result.IsEmpty()) {
+    if (!out.info.is_object()) out.info = nlohmann::json::object();
+    out.info["tapeSkipped"] = body.IsEmpty() ? "the model is not one closed solid" : "the result is not one closed solid";
+    return out;
+  }
+  std::vector<Manifold> spots;
+  for (const auto& t : tape) spots.push_back(Manifold::Sphere(t.r, manifold::CircularQuality{48}).Translate(vec3(t.at[0], t.at[1], t.at[2])));
+  const Manifold spot = Manifold::BatchBoolean(spots, manifold::OpType::Add);
+  Manifold kept = (result - spot) + (body ^ spot);
+  // crumbs the spot's edge cuts off (under half a cubic millimetre) go
+  {
+    std::vector<Manifold> parts = kept.Decompose(), big;
+    for (auto& p : parts)
+      if (p.Volume() >= 0.5) big.push_back(p);
+    if (!big.empty() && big.size() < parts.size()) kept = Manifold::BatchBoolean(big, manifold::OpType::Add);
+  }
+  out.mesh = meshOfSolid(kept);
+  {  // (a crumb joined to the body only at a corner is a surface of its own: it goes too)
+    const Parts ps = partsOf(out.mesh.faceCount(), pairEdges(out.mesh.idx, out.mesh.vertexCount(), &out.mesh.pos).twins);
+    std::vector<double> vol(ps.sizes.size(), 0.0);
+    for (size_t t = 0; t < out.mesh.faceCount(); ++t) {
+      const float *a = &out.mesh.pos[size_t(out.mesh.idx[t * 3]) * 3], *b = &out.mesh.pos[size_t(out.mesh.idx[t * 3 + 1]) * 3], *c = &out.mesh.pos[size_t(out.mesh.idx[t * 3 + 2]) * 3];
+      vol[size_t(ps.part[t])] += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+    }
+    std::vector<uint32_t> keepIdx;
+    for (size_t t = 0; t < out.mesh.faceCount(); ++t)
+      if (std::fabs(vol[size_t(ps.part[t])]) >= 0.5) keepIdx.insert(keepIdx.end(), {out.mesh.idx[t * 3], out.mesh.idx[t * 3 + 1], out.mesh.idx[t * 3 + 2]});
+    if (!keepIdx.empty() && keepIdx.size() < out.mesh.idx.size()) out.mesh.idx.swap(keepIdx);
+  }
+  if (!out.info.is_object()) out.info = nlohmann::json::object();
+  out.info["taped"] = tape.size();
+  return out;
+}
+
 }  // namespace anvil
