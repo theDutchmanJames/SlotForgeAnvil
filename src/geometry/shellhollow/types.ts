@@ -54,4 +54,6 @@ export interface ShellHollowInfo {
   sections: number;
   /** The grid cell used, mm. */
   cell: number;
+  /** A dense model: its outside laid on the original from the wall's surface, not a layer under every face. */
+  outsideLaid?: boolean;
 }

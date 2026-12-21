@@ -26,6 +26,10 @@ struct ShellWallOptions {
   double thinT = 0;      // solid parts of the stock thinner than this stay solid (0: off)
   std::vector<uint8_t> allowed;  // per stock face: its part may stay solid
   ShellWallDebug* debug = nullptr;  // filled in when given
+  bool wrapOutside = false;      // the outside from the field, laid on the original (no exact layer)
+  double refineFine = 0.01;      // with wrapOutside: edges whose middles lie further off are split
+  int refineRounds = 3;
+  double missTol = 0.03;         // with wrapOutside: skin faces further than this from it get their wedge
 };
 
 /** keep: the outer skin's faces; side: which side of each is out (+1 / -1, 0: neither). */

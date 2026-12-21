@@ -33,6 +33,7 @@
 #include "bvh.h"
 #include "rays.h"
 #include "shellgrid.h"
+#include "skinrefine.h"
 
 namespace anvil {
 
@@ -128,7 +129,9 @@ struct FaceData {
 
 Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std::vector<int8_t>& side, const ShellWallOptions& opt, const std::vector<Manifold>& cutBlocks,
                    nlohmann::json* info) {
-  const double wall = opt.wall, h = opt.h, layer = opt.layer, tol = opt.tol, eps = opt.eps, seatStep = opt.seatStep;
+  const double wall = opt.wall, h = opt.h, layer = opt.layer, tol = opt.tol, seatStep = opt.seatStep;
+  // laid on the original, the field reaches the skin itself
+  const double eps = opt.wrapOutside ? 0.0 : opt.eps;
   const std::vector<float>& SP = mesh.pos;
   const std::vector<uint32_t>& SI = mesh.idx;
   const size_t SF = SI.size() / 3;
@@ -857,8 +860,85 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   coreGL.numProp = 3;
   coreGL.vertProperties = ipos;
   coreGL.triVerts = iidx;
-  Manifold core = Manifold(coreGL).Simplify(tol);
+  Manifold core = Manifold(coreGL);
+  if (tol > 0) core = core.Simplify(tol);
   say("core simplified");
+  size_t snappedN = 0, refinedN = 0, missedN = 0;
+  if (opt.wrapOutside) {
+    // the outside is the field's own surface: its corners within a cell of the skin go
+    // onto it (none where a triangle would turn over), then edges whose middles lie off
+    // the skin are split onto it, so creases and panel lines come back true
+    const MeshGL sg = core.GetMeshGL();
+    Mesh m;
+    m.pos.resize(size_t(sg.NumVert()) * 3);
+    for (size_t v = 0; v < size_t(sg.NumVert()); ++v)
+      for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = sg.vertProperties[v * sg.numProp + k];
+    m.idx.assign(sg.triVerts.begin(), sg.triVerts.end());
+    const auto normalOf = [&](size_t f) {
+      const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
+      return cross({double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]});
+    };
+    std::vector<V3> n0(m.faceCount());
+    for (size_t f = 0; f < n0.size(); ++f) n0[f] = normalOf(f);
+    const std::vector<float> before = m.pos;
+    std::vector<uint8_t> moved(m.vertexCount(), 0);
+    tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
+      const auto r = nearT.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, h);
+      if (!r || r->distance > h) return;
+      for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(r->point[k]);
+      moved[v] = 1;
+    });
+    for (int round = 0; round < 8; ++round) {
+      size_t back = 0;
+      for (size_t f = 0; f < n0.size(); ++f) {
+        const V3 n = normalOf(f);
+        const double l0 = norm(n0[f]), l1 = norm(n);
+        if (dot(n, n0[f]) > 0 && l1 > l0 * 0.02) continue;
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t v = m.idx[f * 3 + k];
+          if (!moved[v]) continue;
+          moved[v] = 0;
+          for (int c = 0; c < 3; ++c) m.pos[size_t(v) * 3 + c] = before[size_t(v) * 3 + c];
+          back++;
+        }
+      }
+      if (!back) break;
+    }
+    for (uint8_t x : moved) snappedN += x;
+    const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { return nearT.closestPointToPoint(p, r); }, h, opt.refineFine, opt.refineRounds);
+    for (size_t x : per) refinedN += x;
+    MeshGL og;
+    og.numProp = 3;
+    og.vertProperties = m.pos;
+    og.triVerts = m.idx;
+    core = Manifold(og);
+    // a skin face the field's surface misses (a trim or badge finer than a cell) gets
+    // its exact wedge back; every other wedge goes
+    {
+      const MeshBVH onOut(m.pos, m.idx);
+      std::vector<uint8_t> miss(faces.size(), 0);
+      tbb::parallel_for(size_t(0), faces.size(), [&](size_t g) {
+        const V3 &A = VP[faces[g].c[0]], &B = VP[faces[g].c[1]], &C = VP[faces[g].c[2]];
+        const V3 pts[4] = {{(A[0] + B[0] + C[0]) / 3, (A[1] + B[1] + C[1]) / 3, (A[2] + B[2] + C[2]) / 3},
+                           {(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2},
+                           {(B[0] + C[0]) / 2, (B[1] + C[1]) / 2, (B[2] + C[2]) / 2},
+                           {(C[0] + A[0]) / 2, (C[1] + A[1]) / 2, (C[2] + A[2]) / 2}};
+        for (const V3& p : pts) {
+          const auto r = onOut.closestPointToPoint(p, opt.missTol);
+          if (!r || r->distance > opt.missTol) {
+            miss[g] = 1;
+            return;
+          }
+        }
+      });
+      std::vector<std::vector<V3>> keepH;
+      for (size_t g = 0; g < faces.size(); ++g)
+        if (miss[g]) keepH.push_back(std::move(hulls[g])), ++missedN;
+      hulls.swap(keepH);
+    }
+    std::fprintf(stderr, "[wall] snapped %zu, refined %zu, wedges back %zu\n", snappedN, refinedN, missedN);
+    say("outside on the original");
+  }
   // the layer's blocks, made and joined batch by batch on every core (all at once would
   // hold every block at the same time: tens of GB on a big model), then the batches
   // joined in a tree, and the core last
@@ -921,6 +1001,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     (*info)["seated"] = seated.size();
     (*info)["blocks"] = nBlocks;
     (*info)["grid"] = {G.nx, G.ny, G.nz};
+    if (opt.wrapOutside) (*info)["snapped"] = snappedN, (*info)["refined"] = refinedN, (*info)["missed"] = missedN;
   }
   return solid;
 }

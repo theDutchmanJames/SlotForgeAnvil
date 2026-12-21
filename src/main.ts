@@ -3158,6 +3158,7 @@ function panelShell(editing?: Step) {
       : !info
         ? '<div class="hint">Building…</div>'
         : `<div class="kv"><div><span>Outer skin (seen from outside)</span><b>${Math.round((info.outer / info.triangles) * 100)}%</b></div><div><span>Wheel arches cut</span><b>${info.arches.filter((a) => !a.open).length}${info.arches.some((a) => a.open) ? ` (${info.arches.filter((a) => a.open).length} open wheels)` : ''}</b></div><div><span>Loose pieces dropped</span><b>${info.loose.length}</b></div></div>
+          ${info.outsideLaid ? `<div class="hint">A dense model (${info.triangles.toLocaleString('en')} triangles): its outside was laid on the original from the wall's own surface, within 0.03 mm of it, rather than built under every triangle, which takes minutes. Trims and badges finer than that keep their own triangles.</div>` : ''}
           ${info.loose.length ? `<div class="hint">Not joined to the body, so left out: ${info.loose.map((l) => `${vol(l.volume)} ${where(l)}`).join(', ')}.</div>` : ''}`;
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'The outer skin kept exactly; the wall inwards from it, as thick as set; the wheel arches cut out for your chassis.')}${hollowKind(editing, 'shell')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}

@@ -164,6 +164,14 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   opt.h = shellCell(mesh, wall);
   opt.layer = std::max(0.2, opt.h + 0.05);
   opt.thinT = 2.2 * wall;
+  // a dense model (100,000 triangles or more) has its outside laid on the original from the
+  // wall's own surface: joining an exact layer under every one of its faces takes minutes
+  const std::string outsideHow = params.value("outside", std::string("auto"));
+  opt.wrapOutside = outsideHow == "wrap" || (outsideHow == "auto" && F >= 100000);
+  opt.missTol = params.value("missTol", opt.missTol);
+  opt.tol = params.value("coreTol", opt.tol);
+  opt.refineRounds = params.value("refineRounds", opt.refineRounds);
+  opt.refineFine = params.value("refineFine", opt.refineFine);
   opt.allowed.resize(F);
   for (size_t f = 0; f < F; ++f) opt.allowed[f] = keep3[f] || (!s1.side[f] && hiddenOk[f]) ? 1 : 0;
   say("arch blocks");
@@ -237,7 +245,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   }
   size_t outer = 0;
   for (size_t f = 0; f < F; ++f) outer += keep3[f] ? 1 : 0;
-  o.info = {{"method", "shell"}, {"outer", outer}, {"triangles", F}, {"arches", arches}, {"chassis", hasChassis}, {"loose", loose}, {"sections", 1}, {"cell", opt.h}, {"native", true}};
+  o.info = {{"method", "shell"}, {"outer", outer}, {"triangles", F}, {"arches", arches}, {"chassis", hasChassis}, {"loose", loose}, {"sections", 1}, {"cell", opt.h}, {"native", true}, {"outsideLaid", opt.wrapOutside}};
   return o;
 }
 
