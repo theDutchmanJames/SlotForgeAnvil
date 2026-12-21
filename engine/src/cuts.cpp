@@ -1,3 +1,4 @@
+#define _USE_MATH_DEFINES
 // The Cuts, Anvil 2.0: Slice, Cut off and Cut along a line as exact solids.
 //
 // Anvil 1 clipped the triangles away and stitched each cut closed with a ring
@@ -376,6 +377,62 @@ StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     }
   }
   return {meshOf(out, false, id), {{"how", "exact"}, {"pressed", 0}, {"walls", 1}, {"opened", opened}, {"crumbs", crumbs}, {"loose", loose}, {"looseAt", looseAt}}};
+}
+
+// ------------------------------------------------------------ Wheel arches and Guide cut
+
+// Shape › Wheel arches and the guide's room (Anvil 2.0): each cut taken out exactly, a
+// cylinder across the car (an arch) or upright round the guide post up to its top. The
+// wall along the cut is closed by the cut itself on a closed body; nothing under masking
+// tape is cut. A model that is not one closed solid: the step's own code.
+namespace {
+int roundSegments(double r) { return std::clamp(int(std::ceil(2 * M_PI * r / 0.1)), 48, 720); }
+StepOut cutAway(const Mesh& mesh, const std::vector<Manifold>& cuts, const Tape& tape, bool closeWalls, const char* what) {
+  Manifold body = solidOf(mesh);
+  if (body.IsEmpty()) return handBack(mesh, "the body is not one closed solid");
+  if (cuts.empty()) return {mesh, {{"removed", 0}, {"walls", 0}, {"how", "exact"}}};
+  const uint32_t id = body.OriginalID();
+  Manifold away = Manifold::BatchBoolean(cuts, manifold::OpType::Add);
+  if (!tape.empty()) {
+    std::vector<Manifold> spots;
+    for (const auto& t : tape) spots.push_back(Manifold::Sphere(t.r, manifold::CircularQuality{48}).Translate(vec3(t.at[0], t.at[1], t.at[2])));
+    away = away - Manifold::BatchBoolean(spots, manifold::OpType::Add);
+  }
+  const double v0 = body.Volume();
+  const Manifold out = body - away;
+  const double removed = v0 - out.Volume();
+  if (removed <= 1e-9) return {mesh, {{"removed", 0}, {"walls", 0}, {"how", "exact"}}};
+  (void)what;
+  return {meshOf(out, !closeWalls, id), {{"removed", 1}, {"walls", closeWalls ? int(cuts.size()) : 0}, {"volume", removed}, {"how", "exact"}}};
+}
+}  // namespace
+
+StepOut applyArchCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const manifold::Box bb = [&] {
+    manifold::Box b;
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) b.Union(vec3(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]));
+    return b;
+  }();
+  std::vector<Manifold> cuts;
+  if (params.contains("cuts") && params["cuts"].is_array())
+    for (const auto& c : params["cuts"]) {
+      const double x = c.value("x", NAN), z = c.value("z", NAN), r = c.value("r", 0.0);
+      if (!(r > 0) || !std::isfinite(x) || !std::isfinite(z)) throw StepError("An arch cut is damaged. Remove the step and cut again.");
+      const double len = (bb.max.y - bb.min.y) + 10;
+      // (a cylinder along y, right across the car)
+      cuts.push_back(Manifold::Cylinder(len, r, r, manifold::CircularQuality{roundSegments(r)}).Rotate(-90, 0, 0).Translate(vec3(x, bb.min.y - 5, z)));
+    }
+  return cutAway(mesh, cuts, tape, params.value("closeWalls", true), "arch");
+}
+
+StepOut applyGuideCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const double x = params.value("x", NAN), y = params.value("y", 0.0), r = params.value("r", 0.0), top = params.value("top", NAN);
+  if (!(r > 0) || !std::isfinite(x) || !std::isfinite(top)) throw StepError("The guide cut is damaged. Remove the step and cut again.");
+  double zlo = INFINITY;
+  for (size_t v = 0; v < mesh.vertexCount(); ++v) zlo = std::min(zlo, double(mesh.pos[v * 3 + 2]));
+  if (!(top > zlo)) return {mesh, {{"removed", 0}, {"walls", 0}, {"how", "exact"}}};
+  const Manifold cup = Manifold::Cylinder(top - (zlo - 1), r, r, manifold::CircularQuality{roundSegments(r)}).Translate(vec3(x, y, zlo - 1));
+  return cutAway(mesh, {cup}, tape, params.value("closeWalls", true), "guide");
 }
 
 // ------------------------------------------------------------ Slice
