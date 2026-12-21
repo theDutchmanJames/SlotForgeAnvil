@@ -403,7 +403,11 @@ StepOut cutAway(const Mesh& mesh, const std::vector<Manifold>& cuts, const Tape&
   const double removed = v0 - out.Volume();
   if (removed <= 1e-9) return {mesh, {{"removed", 0}, {"walls", 0}, {"how", "exact"}}};
   (void)what;
-  return {meshOf(out, !closeWalls, id), {{"removed", 1}, {"walls", closeWalls ? int(cuts.size()) : 0}, {"volume", removed}, {"how", "exact"}}};
+  // (a wall closed for each cut that met the body; one beside it closes nothing)
+  int met = 0;
+  for (const auto& c : cuts)
+    if ((body ^ c).Volume() > 1e-9) ++met;
+  return {meshOf(out, !closeWalls, id), {{"removed", 1}, {"walls", closeWalls ? met : 0}, {"cutsMet", met}, {"volume", removed}, {"how", "exact"}}};
 }
 }  // namespace
 

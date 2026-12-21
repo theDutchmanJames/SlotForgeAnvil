@@ -82,10 +82,55 @@ export function meshPieces({ positions, indices }: Mesh, minTriangles = 20): Mes
   return out.sort((a, b) => b.indices.length - a.indices.length);
 }
 
-/** The files of a 3MF of the mesh: each piece its own object, in millimetres. */
+// A shell shut inside another piece (a sealed hollow: its volume is negative) is no
+// object of its own: on its own a slicer would take it for an inside-out part. It goes
+// into the object of the smallest piece around it, as that piece's cavity.
+export function withVoids(pieces: Mesh[]): Mesh[] {
+  const info = pieces.map((p) => {
+    const P = p.positions, I = p.indices;
+    let v = 0;
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t]! * 3, b = I[t + 1]! * 3, c = I[t + 2]! * 3;
+      v += (P[a]! * (P[b + 1]! * P[c + 2]! - P[b + 2]! * P[c + 1]!) - P[a + 1]! * (P[b]! * P[c + 2]! - P[b + 2]! * P[c]!) + P[a + 2]! * (P[b]! * P[c + 1]! - P[b + 1]! * P[c]!)) / 6;
+    }
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < P.length; i++) (lo[i % 3] = Math.min(lo[i % 3]!, P[i]!)), (hi[i % 3] = Math.max(hi[i % 3]!, P[i]!));
+    return { v, lo, hi };
+  });
+  const into = pieces.map(() => -1);
+  info.forEach((q, i) => {
+    if (!(q.v < 0)) return;
+    let best = -1, size = Infinity;
+    info.forEach((o, j) => {
+      if (j === i || !(o.v > 0) || ![0, 1, 2].every((k) => o.lo[k]! <= q.lo[k]! && o.hi[k]! >= q.hi[k]!)) return;
+      const sz = (o.hi[0]! - o.lo[0]!) * (o.hi[1]! - o.lo[1]!) * (o.hi[2]! - o.lo[2]!);
+      if (sz < size) (best = j), (size = sz);
+    });
+    into[i] = best;
+  });
+  const out: Mesh[] = [];
+  pieces.forEach((p, i) => {
+    if (into[i] >= 0) return;
+    const parts = [p, ...pieces.filter((_, k) => into[k] === i)];
+    if (parts.length === 1) return void out.push(p);
+    let nv = 0, nt = 0;
+    for (const q of parts) (nv += q.positions.length), (nt += q.indices.length);
+    const pos = new Float32Array(nv), idx = new Uint32Array(nt);
+    let pv = 0, pt = 0;
+    for (const q of parts) {
+      pos.set(q.positions, pv);
+      for (let k = 0; k < q.indices.length; k++) idx[pt + k] = q.indices[k]! + pv / 3;
+      (pv += q.positions.length), (pt += q.indices.length);
+    }
+    out.push({ positions: pos, indices: idx });
+  });
+  return out;
+}
+
+/** The files of a 3MF of the mesh: each piece its own object (a sealed hollow kept with the piece around it), in millimetres. */
 function files3MF(mesh: Mesh, title: string): { name: string; data: Uint8Array }[] {
   const enc = new TextEncoder();
-  const pieces = meshPieces(mesh);
+  const pieces = withVoids(meshPieces(mesh));
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const objects: string[] = [], items: string[] = [];
   pieces.forEach((p, i) => {

@@ -186,10 +186,14 @@ const methods = {
     let c = checked;
     if (!c) {
       const engine = await engineFor('check');
-      if (engine) {
+      try {
+        if (!engine) throw Error('no engine');
         const r = await engine.query('check', mesh);
         c = { ...(r.value as Omit<ModelCheck, 'partOf'>), partOf: new Int32Array(r.buffers[0]), crossingFaces: r.buffers[1] ? new Uint8Array(r.buffers[1]) : undefined };
-      } else c = checkModel(mesh);
+      } catch {
+        // (no engine, or it could not answer: the page's own check)
+        c = checkModel(mesh);
+      }
       if (current === mesh) checked = c;
     }
     return { value: { ...c, partOf: copy(c.partOf), crossingFaces: c.crossingFaces ? copy(c.crossingFaces) : undefined }, transfer: (v: ModelCheck) => [v.partOf.buffer, ...(v.crossingFaces ? [v.crossingFaces.buffer] : [])] };
@@ -220,6 +224,7 @@ const methods = {
   },
   // A question for the engine about the body as built; none without it.
   async engineQuery({ name, params }: WorkerArgs['engineQuery']) {
+    if (!current) throw Error('No model is built yet.');
     if (!current) throw Error('No model is built yet.');
     const engine = nativeEngine();
     if (!engine) return null;
@@ -341,11 +346,14 @@ const methods = {
     // bucks (and every part when the body is not one closed solid) as before.
     let out: LensesResult;
     let made: LensesResult | null = null;
+    let pageError: unknown = null;
     try {
       made = makeLenses(uncut, outlines, opts);
     } catch (e) {
       if (!nativeEngine()) throw e;
+      pageError = e;
     }
+    let engineMade = false;
     out = made ?? { car: { lenses: EMPTY_MESH(), plugs: EMPTY_MESH() }, print: { lenses: EMPTY_MESH(), plugs: EMPTY_MESH() }, info: { lights: [], warnings: [], notes: [], offset: 0 } };
     const engine = nativeEngine();
     if (engine && lights.length) {
@@ -392,11 +400,14 @@ const methods = {
               offset: out.info.offset,
             },
           };
+          engineMade = true;
         }
       } catch (e) {
         if (!made) throw e;
       }
     }
+    // (neither made the parts: the page's own reason)
+    if (!made && !engineMade && pageError) throw pageError;
     const meshes = [out.car.lenses, out.car.plugs, out.print.lenses, out.print.plugs];
     return { value: out, transfer: () => meshes.flatMap((m) => [m.positions.buffer, m.indices.buffer]) };
   },

@@ -1,7 +1,7 @@
 // 3MF export, placement for printing and trapped hollows (Anvil 2.0).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { encode3MF, placeForPrint, trappedHollows, meshPieces } = require('../src/geometry/threemf.ts');
+const { encode3MF, placeForPrint, trappedHollows, meshPieces, withVoids } = require('../src/geometry/threemf.ts');
 
 function box(lo: number[], hi: number[], flip = false) {
   const p: number[] = [];
@@ -37,6 +37,17 @@ test('3MF: a zip with the model, each piece its own object, in millimetres', () 
   const text = new TextDecoder().decode(z);
   assert.ok(text.includes('3D/3dmodel.model') && text.includes('[Content_Types].xml'));
   assert.ok(text.includes('unit="millimeter"'));
+});
+
+test('3MF: a sealed hollow stays in the object around it, not an inside-out object of its own', () => {
+  const m = join([box([0, 0, 0], [10, 10, 10]), box([2, 2, 2], [8, 8, 8], true), box([20, 0, 0], [25, 5, 5])]);
+  const pieces = meshPieces(m, 1);
+  assert.equal(pieces.length, 3);
+  const objects = withVoids(pieces);
+  assert.equal(objects.length, 2);
+  // the big box with its cavity: 1000 less 216
+  assert.ok(objects.some((o: { positions: Float32Array; indices: Uint32Array }) => Math.abs(volume(o) - 784) < 1e-3));
+  assert.ok(objects.every((o: { positions: Float32Array; indices: Uint32Array }) => volume(o) > 0));
 });
 
 test('Placed for printing: roof down is a half turn, sitting on the bed in the middle', () => {

@@ -493,6 +493,8 @@ interface WrapInfo {
   method: 'field';
   /** Separate parts that sat within half a millimetre of the body, joined to it. */
   joinedParts?: number;
+  /** Masking tape could not be kept (the model or the result is not one closed solid): why. */
+  tapeSkipped?: string;
   /** 'scan': the model was already a thin open shell, built the Scan Hollow's way. */
   builtAs?: 'scan';
   /** How much of the model (by area) is sheet thinner than 0.6 of the wall. */
@@ -3093,6 +3095,7 @@ function panelWrap(editing?: Step) {
           : `<div class="kv"><div><span>Outer skin</span><b>${Math.round((info.outerFaces / (info.outerFaces + info.leftOut)) * 100)}% of the model</b></div><div><span>Openings</span><b>${info.openings.length}</b></div><div><span>Loose bits left out</span><b>${info.dropped.length}</b></div><div><span>Took</span><b>${round(info.times.done ?? 0, 1)} s</b></div></div>
           ${info.openings.length ? `<div class="hint">Openings, as the body has them: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}${n === 1 ? '' : k.endsWith('h') ? 'es' : 's'}`).join(', ')}.</div>` : ''}
           ${info.dropped.length ? `<div class="hint">Not joined to the body, so left out: ${info.dropped.slice(0, 8).map((l) => vol(l.volume)).join(', ')}${info.dropped.length > 8 ? ` and ${info.dropped.length - 8} more` : ''}.</div>` : ''}
+          ${info.tapeSkipped ? `<div class="hint">Masking tape could not be kept here: ${esc(info.tapeSkipped)}. Under the tape the body is hollowed like the rest.</div>` : ''}
           ${info.joinedParts ? `<div class="hint">${info.joinedParts} separate part${info.joinedParts === 1 ? '' : 's'} of the model (a bumper, a headlamp) sat within half a millimetre of the body: the gap where each comes closest was filled, so they print joined.</div>` : ''}`;
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'The car is wrapped to find its outside; the wall goes inwards from its outer skin. The openings are the body\'s own.')}${hollowKind(editing, 'field')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
@@ -7320,7 +7323,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   }
   if (step.type === 'floor') return `${p.mode} at ${fmtLen(p.at, u)}${(p as unknown as { atRear?: number }).atRear != null ? `, ${fmtLen((p as unknown as { atRear: number }).atRear, u)} at the back` : ''}${(p as unknown as { lip?: number }).lip ? ` · floor opened, ${fmtLen((p as unknown as { lip: number }).lip, u)} lip kept` : ''}${(info as { how?: string } | undefined)?.how === 'exact' ? ' · exact' : ''}${p.mode === 'squish' ? `, ${fmtLen(p.blend, u)} zone` : ''}${info?.pressed ? ` · ${info.pressed}% pressed` : ''}${info?.walls ? ' · wall closed' : ''}${floorLooseCount(info) ? ` · ${floorLooseCount(info)} loose piece${floorLooseCount(info) === 1 ? '' : 's'} left out` : ''}`;
   if (step.type === 'hollow')
-    return `wall ${fmtLen(p.wall, u)}${Number.isFinite(p.top) ? `, roof ${fmtLen(p.top, u)}` : ''}${p.strokes?.length ? `, ${p.strokes.length} painted` : ''}${p.clean ? ' · cleaned out' : ''}${tuneSummary(p, u)}${info?.oldWall ? ` · old wall was ${fmtLen(info.oldWall, u)}` : ''}${info?.solid ? ' · thin parts kept solid' : ''}`;
+    return `wall ${fmtLen(p.wall, u)}${Number.isFinite(p.top) ? `, roof ${fmtLen(p.top, u)}` : ''}${p.strokes?.length ? `, ${p.strokes.length} painted` : ''}${p.clean ? ' · cleaned out' : ''}${tuneSummary(p, u)}${info?.oldWall ? ` · old wall was ${fmtLen(info.oldWall, u)}` : ''}${info?.solid ? ' · thin parts kept solid' : ''}${(info as { tapeSkipped?: string } | undefined)?.tapeSkipped ? ` · masking tape not kept: ${(info as { tapeSkipped: string }).tapeSkipped}` : ''}`;
   if (step.type === 'hammer')
     return `${p.blows.length} blow${p.blows.length === 1 ? '' : 's'}${p.dollies?.length ? `, ${p.dollies.length} dolly spots` : ''}${info?.added ? ` · ${info.added.toLocaleString()} edges split` : ''}`;
   if (step.type === 'stretch')

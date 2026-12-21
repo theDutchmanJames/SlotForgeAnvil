@@ -115,6 +115,8 @@ export class EngineClient {
   private nextId = 1;
   private waiting = new Map<number, { resolve: (r: Reply) => void; reject: (e: Error) => void }>();
   private reader = new FrameReader();
+  // Why the engine stopped, once it has: every later request fails at once with it.
+  private gone: string | null = null;
 
   private pipe: Pipe;
 
@@ -136,11 +138,13 @@ export class EngineClient {
 
   /** The engine stopped: every request still waiting fails. */
   closed(why: string) {
+    this.gone = why;
     for (const w of this.waiting.values()) w.reject(new EngineError(why));
     this.waiting.clear();
   }
 
   request(op: string, args: Header = {}, buffers: ArrayBufferView[] = []): Promise<Reply> {
+    if (this.gone !== null) return Promise.reject(new EngineError(this.gone));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });
