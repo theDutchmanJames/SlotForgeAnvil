@@ -25,6 +25,7 @@
 // (setSolidLibrary), as it loads asynchronously.
 // Car frame: X along (front at low X), Y across, Z up, standing on Z = 0.
 import { bounds } from './bounds.ts';
+import { findArches, type Arch } from './chassis.ts';
 import { nearestPoint, rayCaster, rayCasterFacing, rayCounter } from './rays.ts';
 import { closeOpenings } from './solid.ts';
 import { classifySkins, DETAIL_SCALE, thicknessAt, wallEstimate, type HollowDetail, type WallSpec } from './shell.ts';
@@ -484,8 +485,66 @@ const VIEWS: { name: string; d: Vec3; up: Vec3; floor: boolean }[] = [
 ];
 const SNAP = 10; // openings this close to straight on are cut straight along the view
 
+// Whether a pit's mask holds the point (seen in its view), give or take 3 pixels.
+function pitCovers(p: Pit, c: Vec3) {
+  const q = project(p.map, c),
+    i = Math.round(q.i),
+    j = Math.round(q.j);
+  for (let dj = -3; dj <= 3; dj++)
+    for (let di = -3; di <= 3; di++) {
+      const x = i + di,
+        y = j + dj;
+      if (x >= 0 && y >= 0 && x < p.map.W && y < p.map.H && p.mask[y * p.map.W + x]) return true;
+    }
+  return false;
+}
+// An arch from the body's lower edge, looked for in its window of a side view:
+// what lies deeper than the wing above it (by the same jump as any opening),
+// from the floor up to its top. Null when little of the window is that deep.
+function archPit(m: DepthMap, view: string, a: Arch, box: Box): Pit | null {
+  const { W, H, D } = m;
+  const x0 = a.x - a.width / 2 - 1,
+    x1 = a.x + a.width / 2 + 1,
+    zTop = a.top + 1;
+  const inWin = (p: Vec3) => p[0] >= x0 && p[0] <= x1 && p[2] <= zTop;
+  const rimD: number[] = [];
+  for (let j = 0; j < H; j++)
+    for (let i = 0; i < W; i++) {
+      const p = pixelPoint(m, i, j, 0);
+      if (p[0] >= x0 && p[0] <= x1 && p[2] > a.top + 0.5 && p[2] < a.top + 2.5 && Number.isFinite(D[j * W + i])) rimD.push(D[j * W + i]);
+    }
+  if (rimD.length < 8) return null;
+  rimD.sort((u, v) => u - v);
+  const rim = rimD[Math.floor(rimD.length * 0.75)],
+    rimNear = rimD[Math.floor(rimD.length * 0.25)];
+  const deep = new Uint8Array(W * H);
+  let win = 0;
+  for (let j = 0; j < H; j++)
+    for (let i = 0; i < W; i++) {
+      const p = pixelPoint(m, i, j, 0);
+      if (!inWin(p) || p[2] < box.min[2]) continue;
+      win++;
+      const q = j * W + i;
+      if (!Number.isFinite(D[q]) || D[q] > rim + 2.5) deep[q] = 1;
+    }
+  let best: number[] = [];
+  for (const list of components(deep, W, H)) if (list.length > best.length) best = list;
+  if (!win || best.length < win * 0.3) return null;
+  const mask = new Uint8Array(W * H);
+  for (const q of best) mask[q] = 1;
+  return { view, map: m, mask, rim, rimNear, px: best, touchesFloor: true, touchesEnd: false };
+}
+let archMemo: { mesh: Mesh; arches: Arch[] } | null = null;
+let archMesh: Mesh | null = null;
+const bodyArches = () => {
+  if (!archMesh) return [];
+  if (archMemo?.mesh !== archMesh) archMemo = { mesh: archMesh, arches: findArches(archMesh).arches };
+  return archMemo.arches;
+};
+
 // Every opening of the body, before any wall is chosen.
 function findOpenings(mesh: Mesh): Opening[] {
+  archMesh = mesh;
   const box = bounds(mesh.positions);
   const cast = rayCasterFacing(mesh.positions, mesh.indices);
   const h = Math.max(...box.size) / 700;
@@ -496,6 +555,15 @@ function findOpenings(mesh: Mesh): Opening[] {
   for (const [vi, v] of VIEWS.entries()) {
     const m = depthMap(cast, box, v.d, v.up, h);
     const found = pits(m, v.name, box, v.floor);
+    // An arch the pits miss (its well wall runs on smoothly into the body round
+    // it, so it is taken for the body): found from the body's lower edge, as the
+    // chassis finds its arches, and looked for again in its own window.
+    if (v.floor)
+      for (const a of bodyArches()) {
+        if (a.open || found.some((p) => pitCovers(p, [a.x, 0, box.min[2] + (a.top - box.min[2]) * 0.4]))) continue;
+        const p = archPit(m, v.name, a, box);
+        if (p) found.push(p);
+      }
     const through = new Uint8Array(m.W * m.H);
     for (const f of found) for (const p of f.px) through[p] = 1;
     // (Pixels next to an opening count as through it: its own rim.)
