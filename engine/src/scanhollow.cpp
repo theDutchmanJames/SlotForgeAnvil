@@ -319,7 +319,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     if (!seen.empty()) {
       auto film = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, seen, {}, 3.0f);
       auto acc = grid->getAccessor();
-      const float r = float(1.0 * h);  // (a full grid cell: a thinner film can fall between the grid points)
+      // (six tenths of a grid cell: enough that no thin film falls between the grid points,
+      // little enough that a panel gap stays open and a trim edge is not thickened outwards)
+      const float r = float(params.value("filmR", 0.6) * h);
       for (auto it = film->cbeginValueOn(); it; ++it) {
         const float v = *it - r;
         const openvdb::Coord c = it.getCoord();
@@ -463,10 +465,10 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       if (!hit || hit->distance > 1.6 * h) return;
       // (nearest an opening's edge: left on the smooth surface, else neighbours going
       // some onto the face, some onto its edge, would leave teeth along every rim)
-      if (rimFilm.on(mesh, skin.corners(hit->face), hit->point)) return;
       const auto cn = skin.corners(hit->face);
       const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
       const V3 fnn = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+      if (rimFilm.on(mesh, cn, hit->point)) return;
       // (at the bottom edge, flattened onto the lowest point, a corner faces down: there
       // it goes back too if it stands proud of the face, so the sill keeps its line)
       const bool low = m.pos[v * 3 + 2] < zlo + 1.5 * h;
