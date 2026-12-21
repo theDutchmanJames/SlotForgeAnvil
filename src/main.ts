@@ -7335,7 +7335,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const n = (k: string) => p.tabs.filter((t) => t.kind === k).length;
     return [[n('screw'), 'screw tab'], [n('clip'), 'clip'], [n('afx'), 'AFX mount']].filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(', ') + (info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '');
   }
-  if (step.type === 'guidecut') return `${fmtLen(p.r, u, 1)} round, ${fmtLen(p.top - groundZ(), u, 1)} high${info && !info.removed ? ' · nothing in the way' : ''}${info?.walls ? ' · wall closed' : ''}`;
+  if (step.type === 'guidecut') return `${fmtLen(p.r, u, 1)} round${project!.chassis ? `, ${fmtLen(p.top - groundZ(), u, 1)} high` : ''}${info && !info.removed ? ' · nothing in the way' : ''}${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'smooth')
     return `${p.faces ? `${runCount(p.faces).toLocaleString()} selected triangles` : `${p.strokes.length} brush spot${p.strokes.length === 1 ? '' : 's'}`} · strength ${p.strength}${p.protect ? ' · inside only' : ''}`;
   if (step.type === 'addpart') return `${esc(p.name)} · ${p.join ? 'joined' : 'its own print'}${p.place?.pair ? ' · a pair' : ''}`;

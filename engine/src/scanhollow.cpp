@@ -319,12 +319,34 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     if (!seen.empty()) {
       auto film = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, seen, {}, 3.0f);
       auto acc = grid->getAccessor();
-      // (six tenths of a grid cell: enough that no thin film falls between the grid points,
-      // little enough that a panel gap stays open and a trim edge is not thickened outwards)
-      const float r = float(params.value("filmR", 0.6) * h);
-      for (auto it = film->cbeginValueOn(); it; ++it) {
-        const float v = *it - r;
-        const openvdb::Coord c = it.getCoord();
+      // (a full grid cell behind the sheet, so no thin film falls between the grid points
+      // and the wall keeps its body; six tenths of one in front of it, so a panel gap
+      // stays open and a trim edge is not thickened outwards)
+      const float rIn = float(params.value("filmIn", 1.0) * h), rOut = float(params.value("filmR", 0.6) * h);
+      std::vector<std::pair<openvdb::Coord, float>> band;
+      for (auto it = film->cbeginValueOn(); it; ++it)
+        if (*it < rIn) band.push_back({it.getCoord(), *it});
+      std::vector<float> val(band.size());
+      const MeshBVH filmBvh(mesh.pos, filmIdx.empty() ? oidx : filmIdx);
+      tbb::parallel_for(size_t(0), band.size(), [&](size_t i) {
+        const float d = band[i].second;
+        if (d < rOut || rIn <= rOut) { val[i] = d - (rIn > rOut ? rIn : rOut); return; }
+        // between the two: behind the sheet (inside its facing) keeps the full cell
+        const openvdb::Vec3d w = xform->indexToWorld(band[i].first);
+        const V3 p{w.x(), w.y(), w.z()};
+        const auto hit = filmBvh.closestPointToPoint(p, 2 * rIn);
+        bool behind = false;
+        if (hit) {
+          const auto cn = filmBvh.corners(hit->face);
+          const V3 a = P(cn[0]), b = P(cn[1]), c = P(cn[2]);
+          const V3 n = cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+          behind = dot3({p[0] - hit->point[0], p[1] - hit->point[1], p[2] - hit->point[2]}, n) < 0;
+        }
+        val[i] = d - (behind ? rIn : rOut);
+      });
+      for (size_t i = 0; i < band.size(); ++i) {
+        const float v = val[i];
+        const openvdb::Coord c = band[i].first;
         if (!acc.isValueOn(c) || v < acc.getValue(c)) acc.setValue(c, v);
       }
     }
