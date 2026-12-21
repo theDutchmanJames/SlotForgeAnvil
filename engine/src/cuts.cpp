@@ -435,6 +435,52 @@ StepOut applyGuideCutExact(const Mesh& mesh, const nlohmann::json& params, const
   return cutAway(mesh, {cup}, tape, params.value("closeWalls", true), "guide");
 }
 
+// ------------------------------------------------------------ Chop top
+
+// Shape › Chop top and rake (as src/geometry/chop.ts, to the same numbers): the window band
+// squeezed so the roof comes down by front .. rear mm, the roof keeping its shape, the
+// windscreen its angle when asked (lean); then the body turned about the rear axle so the
+// nose comes down by rake mm. The corners move, the triangles stay: no remeshing, a flat
+// panel stays flat (the squeeze is straight within the band).
+StepOut applyChopExact(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+  for (const char* k : {"belt", "top", "front", "rear", "rake", "pivot"})
+    if (!params.contains(k) || !params[k].is_number()) throw StepError("Enter a number in every Chop top field.");
+  const double belt = params["belt"], top = params["top"], front = params["front"], rear = params["rear"], rake = params["rake"], pivot = params["pivot"];
+  const double lean = params.contains("lean") && params["lean"].is_number() ? params["lean"].get<double>() : 0.0;
+  if (top - belt < 1) throw StepError("The roof edge must be at least 1 mm above the window line.");
+  const double room = top - belt - 0.5;
+  for (const double v : {front, rear})
+    if (v < -20 || v > room) throw StepError("The roof can come down by at most " + std::to_string(std::max(0.0, std::floor(room * 10) / 10)).substr(0, 5) + " mm here (0.5 mm less than the window band), or go up by 20 mm.");
+  if (std::fabs(rake) > 20) throw StepError("Rake the nose by no more than 20 mm up or down.");
+  if (std::fabs(lean) > 5) throw StepError("The windscreen lean is damaged: find the lines again.");
+  double noseX = INFINITY, tailX = -INFINITY;
+  for (size_t v = 0; v < mesh.vertexCount(); ++v) noseX = std::min(noseX, double(mesh.pos[v * 3])), tailX = std::max(tailX, double(mesh.pos[v * 3]));
+  const double band = top - belt, len = std::max(1e-6, tailX - noseX), arm = std::max(1.0, pivot - noseX);
+  const double angle = std::asin(std::clamp(rake / arm, -1.0, 1.0)), c = std::cos(angle), sn = std::sin(angle);
+  StepOut out;
+  out.mesh = mesh;
+  size_t moved = 0;
+  for (size_t v = 0; v < mesh.vertexCount(); ++v) {
+    float* q = &out.mesh.pos[v * 3];
+    const double x = q[0];
+    double z = q[2];
+    const double t = std::clamp((x - noseX) / len, 0.0, 1.0), drop = front + (rear - front) * t;
+    const double z0 = z;
+    if (drop != 0 && z > belt) z = z >= top ? z - drop : belt + ((z - belt) * (band - drop)) / band;
+    double x1 = lean != 0 ? x - (z0 - z) * lean : x;
+    if (angle != 0) {
+      const double dx = x1 - pivot;
+      x1 = pivot + dx * c - z * sn;
+      z = dx * sn + z * c;
+    }
+    const float nx = float(x1), nz = float(z);
+    if (nx != q[0] || nz != q[2]) ++moved;
+    q[0] = nx, q[2] = nz;
+  }
+  out.info = {{"moved", moved}};
+  return out;
+}
+
 // ------------------------------------------------------------ Slice
 
 StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
