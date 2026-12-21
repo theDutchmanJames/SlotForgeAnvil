@@ -1073,6 +1073,71 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     closed.idx = std::move(idx);
     body = solidOfMesh(closed);
   }
+  // The grid's fill never stands in front of a face seen from outside: a thin wedge in
+  // front of each such face (0.8 mm, more than a grid cell's error) is cut from the fill
+  // exactly, before it joins the model, so the model's own face shows in a narrow gap.
+  int wedges = 0;
+  Manifold wedgeAll;
+  if (seenFaces && params.value("frontWedges", true)) {
+    std::vector<Manifold> pieces;
+    std::vector<uint8_t> fromSkin;
+    const double depth = params.value("wedgeDepth", 0.8);
+    for (size_t f = 0; f < F; ++f) {
+      // (the clay's own outer skin too, turned the way the clay found it)
+      const int sd = skySide[f] ? skySide[f] : params.value("wedgeSkin", true) && (side[f] == 1 || side[f] == -1) ? side[f] : 0;
+      if (!sd) continue;
+      const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
+      V3 nn = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+      const double l = std::sqrt(dot(nn, nn));
+      if (l < 1e-6) continue;  // (a needle of a face: no wedge)
+      const double sg = sd > 0 ? 1 : -1;
+      {
+        // (where the clay reaches right up to the face, nothing is ever filled in front of it)
+        const V3 ctr{(a[0] + b[0] + c[0]) / 3 + nn[0] / l * sg * 0.4, (a[1] + b[1] + c[1]) / 3 + nn[1] / l * sg * 0.4, (a[2] + b[2] + c[2]) / 3 + nn[2] / l * sg * 0.4};
+        const long long cc = cellOf(ctr);
+        if (params.value("wedgeSkipReached", false) && cc >= 0 && outsideC(size_t(cc))) continue;
+      }
+      if (params.value("wedgeOnlyFilled", true)) {
+        // (only where the fill comes there: some point in front of the face, at its corners
+        // or its middle, within 0.8 mm, lies in a grid cell the fill takes)
+        bool fills = false;
+        for (int k = 0; k < 4 && !fills; ++k) {
+          const V3 q = k < 3 ? (k == 0 ? a : k == 1 ? b : c) : V3{(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3};
+          for (double t : {0.15, 0.4, 0.75}) {
+            const long long cq = cellOf({q[0] + nn[0] / l * sg * t, q[1] + nn[1] / l * sg * t, q[2] + nn[2] / l * sg * t});
+            if (cq >= 0 && field[size_t(cq)] > -1.0f) { fills = true; break; }
+          }
+        }
+        if (!fills) continue;
+      }
+      std::vector<vec3> pts;
+      for (const V3& p : {a, b, c}) {
+        pts.push_back(vec3(p[0] - nn[0] / l * sg * 0.01, p[1] - nn[1] / l * sg * 0.01, p[2] - nn[2] / l * sg * 0.01));
+        pts.push_back(vec3(p[0] + nn[0] / l * sg * depth, p[1] + nn[1] / l * sg * depth, p[2] + nn[2] / l * sg * depth));
+      }
+      pieces.push_back(Manifold::Hull(pts));
+      fromSkin.push_back(skySide[f] ? 0 : 1);
+    }
+    // (a very dense model: the clay's own skin gives too many to join; the faces seen
+    // through a gap the clay could not enter are the ones that matter most)
+    if (pieces.size() > size_t(params.value("maxWedges", 30000))) {
+      std::vector<Manifold> keepP;
+      for (size_t i = 0; i < pieces.size(); ++i)
+        if (!fromSkin[i]) keepP.push_back(std::move(pieces[i]));
+      pieces.swap(keepP);
+    }
+    wedges = int(pieces.size());
+    if (!pieces.empty()) {
+      // (joined a few thousand at a time, then those few: one join of tens of thousands
+      // of small overlapping solids is slow and can run the library out of stack)
+      std::vector<Manifold> groups;
+      const size_t per = 3000;
+      for (size_t i = 0; i < pieces.size(); i += per)
+        groups.push_back(Manifold::BatchBoolean(std::vector<Manifold>(pieces.begin() + i, pieces.begin() + std::min(pieces.size(), i + per)), manifold::OpType::Add));
+      wedgeAll = groups.size() == 1 ? groups[0] : Manifold::BatchBoolean(groups, manifold::OpType::Add);
+      inside = inside - wedgeAll;
+    }
+  }
   Manifold solid = body.IsEmpty() ? inside : body + inside;
   // Parts of the model that sit a hair off the body (a headlamp, a bumper): joined where
   // each comes closest, as in Wrap (nothing is filled in front of a seen face any more,
@@ -1116,7 +1181,12 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
         }
         slabs[i] = Manifold::Hull(pts);
       });
-      solid = solid + Manifold::BatchBoolean(slabs, manifold::OpType::Add);
+      {
+        Manifold slabAll = Manifold::BatchBoolean(slabs, manifold::OpType::Add);
+        // (a slab under a thin lip pokes out of its underside: trimmed like the fill)
+        if (!wedgeAll.IsEmpty()) slabAll = slabAll - wedgeAll;
+        solid = solid + slabAll;
+      }
     }
   }
   lap("solid");
@@ -1243,7 +1313,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       m.idx.swap(idx);
     }
   }
-  out.info = {{"method", "clay"}, {"native", true}, {"bubbles", bubbles}, {"outer", outerN}, {"triangles", F}, {"shell", shellModel}, {"loose", loose}, {"cell", h}, {"arches", int(bs.ops.size())}, {"seenKept", seenFaces}, {"joinedParts", joinedParts}, {"times", times}};
+  out.info = {{"method", "clay"}, {"native", true}, {"bubbles", bubbles}, {"outer", outerN}, {"triangles", F}, {"shell", shellModel}, {"loose", loose}, {"cell", h}, {"arches", int(bs.ops.size())}, {"seenKept", seenFaces}, {"frontWedges", wedges}, {"joinedParts", joinedParts}, {"times", times}};
   return out;
 }
 
