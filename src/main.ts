@@ -779,8 +779,6 @@ const editor = createEditorTools({
   download: (html) => download(fileName('stl').replace(/\.stl$/, ' build sheet.html'), html, 'text/html'),
   error: (message) => toast(message, 'bad'),
 });
-// For checks in the browser while developing; not in the built app.
-if (import.meta.env.DEV) (globalThis as { __anvil?: unknown }).__anvil = { get ui() { return ui; }, get project() { return project; }, viewport, get result() { return result; }, applyGuide: () => applyGuide(), renderPanel: () => renderPanel() };
 
 // ------------------------------------------------------------ geometry worker
 
@@ -11067,12 +11065,13 @@ updatesHolder.className = 'st-updates';
 
 // ------------------------------------------------------------ start
 
-renderAll();
-const devOpen = import.meta.env.DEV && new URLSearchParams(location.search).get('open');
-if (devOpen) {
-  // Development only: open a test model by URL (see vite.config.js).
-  fetch(devOpen)
-    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(Error(`Could not fetch ${devOpen}`))))
-    .then((b) => openFile(new File([b], decodeURIComponent(devOpen.split('/').pop()!))))
-    .catch((e: Error) => toast(e.message, 'bad'));
-} else showHome();
+// Anvil 2.0 runs as a desktop app only (Windows, macOS, Linux): its geometry is a
+// native program the app starts. Opened anywhere else, the page says so and stops.
+if (!(globalThis as { slotforgeDesktop?: DesktopBridge }).slotforgeDesktop) {
+  document.body.innerHTML = `<div style="max-width:520px;margin:18vh auto;padding:0 24px;font:15px/1.5 system-ui,sans-serif;color:#d6dae0">
+    <h1 style="font-size:22px;margin:0 0 12px">SlotForge Anvil runs as a desktop app</h1>
+    <p>Anvil's geometry engine is a program on your computer, so Anvil no longer runs in a web browser. Download Anvil for Windows, macOS or Linux and open it from there.</p></div>`;
+} else {
+  renderAll();
+  showHome();
+}

@@ -9,8 +9,7 @@ npm install
 ```
 
 - `npm run engine` builds Anvil's native geometry engine (`engine/`, see below) and puts it in `engine/bin/<platform>-<arch>/`. Run it once, and again after changing `engine/`.
-- `npm start` builds the page and opens the Anvil window.
-- `npm run dev` serves the page in a browser while you work on the code (http://127.0.0.1:5180 with the project's launch settings, or the address Vite prints).
+- `npm start` builds the page and opens the Anvil window. Anvil runs as a desktop app only: opened in a web browser, the page just says so (its geometry engine is a native program the app starts). Anvil runs as a desktop app only: opened in a web browser, the page just says so (its geometry engine is a native program the app starts).
 - `npm test` runs the unit tests, including the update check's.
 - `npm run typecheck` checks every TypeScript file (see `docs/typescript-plan.md`); it reports 0 errors.
 - `npm run test:desktop` starts the built desktop app twice on a throwaway data folder and checks that it opens on Home with its top bar, menus, 3D view, update check and library, and that nothing outside the app (a browser, folder, file or dialog) was opened.

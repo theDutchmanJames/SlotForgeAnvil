@@ -15,7 +15,6 @@
   "main": "desktop/main.cts",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
-    "dev": "vite --host 127.0.0.1",
     "build": "node desktop/build-preload.cts && vite build",
     "test": "node --test tests/*.test.cts desktop/*.test.cts",
     "start": "npm run build && electron .",
