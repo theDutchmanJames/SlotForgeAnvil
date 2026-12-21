@@ -702,6 +702,22 @@ test('Shell with its outside laid on the original (as on a dense model): the sam
   }
 });
 
+test('The Wrap Hollow: a part set 0.35 mm off the body (a bumper) is joined to it, not left out', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const b = box([-30, -15, 0], [30, 15, 20]), p = box([-34, -8, 2], [-30.35, 8, 5]);
+  const body = { positions: Float32Array.from([...b.positions, ...p.positions]), indices: Uint32Array.from([...b.triangles, ...Array.from(p.triangles, (v) => v + 8)]) };
+  const r = await client.step('hollow', { method: 'field', wall: 1 }, [], body);
+  assert.equal((r.info as { joinedParts?: number }).joinedParts, 1);
+  assert.equal(meshStats(r).parts, 1);
+  let xlo = Infinity;
+  for (let i = 0; i < r.positions.length; i += 3) xlo = Math.min(xlo, r.positions[i]!);
+  assert.ok(xlo < -33.9, 'the part is kept: ' + xlo);
+  const apart = await client.step('hollow', { method: 'field', wall: 1, joinGap: 0 }, [], body);
+  let xlo2 = Infinity;
+  for (let i = 0; i < apart.positions.length; i += 3) xlo2 = Math.min(xlo2, apart.positions[i]!);
+  assert.ok(xlo2 > -30.2, 'without joining it is left out: ' + xlo2);
+});
+
 test('The Wrap Hollow: a solid box becomes 1 mm walls, open underneath, its outside where it was', { skip: !built && 'engine not built' }, async () => {
   const solid = await client.mesh(await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles));
   const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };

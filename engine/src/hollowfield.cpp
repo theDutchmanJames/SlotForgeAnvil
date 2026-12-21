@@ -27,6 +27,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <manifold/manifold.h>
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
@@ -190,7 +191,150 @@ double thinSheetShare(const Mesh& mesh, double limit) {
 }
 }  // namespace
 
+namespace {
+// Parts of the model that float just off the body (a bumper, a headlamp set a
+// hair away from it): the gap between their facing surfaces is filled, so they
+// print joined rather than coming out as loose pieces. Each face of a part
+// within gap of the body gives a solid: the face and its corners' nearest
+// points on the body, hulled. Returns the model with the fills added (as
+// closed shells of their own) and how many parts were joined.
+Mesh bridgeParts(const Mesh& mesh, double gap, int& joined) {
+  joined = 0;
+  const size_t NV = mesh.vertexCount(), F = mesh.faceCount();
+  if (!F || gap <= 0) return mesh;
+  // the parts: faces joined by corners at the same place
+  std::vector<uint32_t> par(NV);
+  for (uint32_t v = 0; v < NV; ++v) par[v] = v;
+  const auto find = [&](uint32_t a) {
+    while (par[a] != a) a = par[a] = par[par[a]];
+    return a;
+  };
+  {
+    std::unordered_map<std::string, uint32_t> at;
+    for (uint32_t v = 0; v < NV; ++v) {
+      const std::string k(reinterpret_cast<const char*>(&mesh.pos[size_t(v) * 3]), sizeof(float) * 3);
+      const auto it = at.emplace(k, v).first;
+      if (it->second != v) par[find(v)] = find(it->second);
+    }
+    for (size_t f = 0; f < F; ++f) {
+      const uint32_t a = find(mesh.idx[f * 3]);
+      par[find(mesh.idx[f * 3 + 1])] = a, par[find(mesh.idx[f * 3 + 2])] = a;
+    }
+  }
+  // each part's extent: the body is the biggest; a part under half its size may be joined
+  std::unordered_map<uint32_t, std::array<double, 6>> box;
+  for (size_t f = 0; f < F; ++f)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t v = mesh.idx[f * 3 + k];
+      auto it = box.find(find(v));
+      if (it == box.end()) it = box.emplace(find(v), std::array<double, 6>{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}).first;
+      for (int c = 0; c < 3; ++c) it->second[c] = std::min(it->second[c], double(mesh.pos[size_t(v) * 3 + c])), it->second[c + 3] = std::max(it->second[c + 3], double(mesh.pos[size_t(v) * 3 + c]));
+    }
+  if (box.size() < 2) return mesh;
+  const auto diag = [](const std::array<double, 6>& b) { return std::hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]); };
+  uint32_t body = 0;
+  double most = -1;
+  for (const auto& [r, b] : box)
+    if (diag(b) > most) most = diag(b), body = r;
+  std::vector<uint32_t> bodyIdx;
+  for (size_t f = 0; f < F; ++f)
+    if (find(mesh.idx[f * 3]) == body) bodyIdx.insert(bodyIdx.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
+  const MeshBVH bodyTree(mesh.pos, bodyIdx);
+  std::vector<size_t> cand;
+  for (size_t f = 0; f < F; ++f) {
+    const uint32_t r = find(mesh.idx[f * 3]);
+    if (r != body && diag(box.at(r)) < 0.5 * most) cand.push_back(f);
+  }
+  // each part's closest approach to the body: only the faces near it are filled (a
+  // small joint where the part comes closest, not the whole gap round it)
+  std::vector<double> cornerD(NV, INFINITY);
+  tbb::parallel_for(size_t(0), cand.size(), [&](size_t i) {
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t v = mesh.idx[cand[i] * 3 + k];
+      const float* p = &mesh.pos[size_t(v) * 3];
+      const auto r = bodyTree.closestPointToPoint({p[0], p[1], p[2]}, gap);
+      if (r) cornerD[v] = r->distance;  // (a corner shared by faces: the same answer each time)
+    }
+  });
+  std::unordered_map<uint32_t, double> closest;
+  for (size_t f : cand)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t r = find(mesh.idx[f * 3]);
+      const double d = cornerD[mesh.idx[f * 3 + k]];
+      const auto it = closest.find(r);
+      if (it == closest.end() || d < it->second) closest[r] = d;
+    }
+  const double joint = 0.15;
+  std::vector<manifold::Manifold> fills(cand.size());
+  std::vector<uint32_t> partOf(cand.size(), UINT32_MAX);
+  tbb::parallel_for(size_t(0), cand.size(), [&](size_t i) {
+    const size_t f = cand[i];
+    const uint32_t part = find(mesh.idx[f * 3]);
+    const double reach = std::min(gap, closest.at(part) + joint);
+    double dNear = INFINITY;
+    for (int k = 0; k < 3; ++k) dNear = std::min(dNear, cornerD[mesh.idx[f * 3 + k]]);
+    if (!(dNear <= reach)) return;  // a face at the part's closest approach
+    // in pieces about 0.3 mm across (a long bracket's face reaches far past the
+    // gap): each piece that lies close to the body all over is filled
+    const float *A = &mesh.pos[size_t(mesh.idx[f * 3]) * 3], *B = &mesh.pos[size_t(mesh.idx[f * 3 + 1]) * 3], *C = &mesh.pos[size_t(mesh.idx[f * 3 + 2]) * 3];
+    const double len = std::max({std::hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), std::hypot(C[0] - B[0], C[1] - B[1], C[2] - B[2]), std::hypot(A[0] - C[0], A[1] - C[1], A[2] - C[2])});
+    const int n = std::max(1, std::min(12, int(std::ceil(len / 0.3))));
+    // each point of the split looked up once: where it lies on the body, if near
+    std::vector<manifold::vec3> grid, onBody;
+    std::vector<uint8_t> ok;
+    const auto gi = [&](int u, int v) { return size_t(u) * (n + 1) + v; };
+    grid.resize(size_t(n + 1) * (n + 1)), onBody.resize(grid.size()), ok.assign(grid.size(), 0);
+    for (int u = 0; u <= n; ++u)
+      for (int v = 0; u + v <= n; ++v) {
+        const double w = double(n - u - v) / n, uu = double(u) / n, vv = double(v) / n;
+        const manifold::vec3 p(A[0] * w + B[0] * uu + C[0] * vv, A[1] * w + B[1] * uu + C[1] * vv, A[2] * w + B[2] * uu + C[2] * vv);
+        grid[gi(u, v)] = p;
+        const auto r = bodyTree.closestPointToPoint({p.x, p.y, p.z}, gap);
+        if (r) ok[gi(u, v)] = 1, onBody[gi(u, v)] = {r->point[0], r->point[1], r->point[2]};
+      }
+    std::vector<manifold::Manifold> mine;
+    const auto piece = [&](size_t i0, size_t i1, size_t i2) {
+      if (!ok[i0] || !ok[i1] || !ok[i2]) return;
+      std::vector<manifold::vec3> pts{grid[i0], grid[i1], grid[i2], onBody[i0], onBody[i1], onBody[i2]};
+      manifold::Manifold h = manifold::Manifold::Hull(pts);
+      if (!h.IsEmpty() && h.Volume() > 1e-9) mine.push_back(std::move(h));
+    };
+    for (int u = 0; u < n; ++u)
+      for (int v = 0; u + v < n; ++v) {
+        piece(gi(u, v), gi(u + 1, v), gi(u, v + 1));
+        if (u + v + 2 <= n) piece(gi(u + 1, v), gi(u + 1, v + 1), gi(u, v + 1));
+      }
+    if (mine.empty()) return;
+    fills[i] = manifold::Manifold::BatchBoolean(mine, manifold::OpType::Add);
+    partOf[i] = part;
+  });
+  std::vector<manifold::Manifold> keep;
+  std::unordered_map<uint32_t, int> parts;
+  for (size_t i = 0; i < fills.size(); ++i)
+    if (partOf[i] != UINT32_MAX) keep.push_back(std::move(fills[i])), parts[partOf[i]] = 1;
+  if (keep.empty()) return mesh;
+  joined = int(parts.size());
+  const manifold::MeshGL gl = manifold::Manifold::BatchBoolean(keep, manifold::OpType::Add).GetMeshGL();
+  Mesh out = mesh;
+  const uint32_t base = uint32_t(out.vertexCount());
+  for (size_t v = 0; v < gl.NumVert(); ++v)
+    for (int k = 0; k < 3; ++k) out.pos.push_back(gl.vertProperties[v * gl.numProp + k]);
+  for (uint32_t t : gl.triVerts) out.idx.push_back(base + t);
+  return out;
+}
+StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params);
+}  // namespace
+
 StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
+  int joined = 0;
+  const Mesh bridged = bridgeParts(mesh, params.value("joinGap", 0.5), joined);
+  StepOut o = applyFieldHollowOn(bridged, params);
+  o.info["joinedParts"] = joined;
+  return o;
+}
+
+namespace {
+StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
   double thinShareSeen = 0;
   // A model that is already a thin open shell is built the Scan Hollow's way: Wrap's
   // outside-finding would take both faces of every sheet as the outside and barely
@@ -963,5 +1107,7 @@ StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   o.info = {{"method", "field"}, {"wall", T}, {"thinParts", thicken ? "thicken" : "model"}, {"thickenedFrom", hiddenFaces}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"thinShare", thinShareSeen}, {"times", times}};
   return o;
 }
+
+}  // namespace
 
 }  // namespace anvil

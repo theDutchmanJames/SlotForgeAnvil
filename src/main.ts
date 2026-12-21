@@ -491,6 +491,8 @@ interface ScanInfo {
 /** What the Wrap Hollow (all in the engine) reports. */
 interface WrapInfo {
   method: 'field';
+  /** Separate parts that sat within half a millimetre of the body, joined to it. */
+  joinedParts?: number;
   /** 'scan': the model was already a thin open shell, built the Scan Hollow's way. */
   builtAs?: 'scan';
   /** How much of the model (by area) is sheet thinner than 0.6 of the wall. */
@@ -3090,7 +3092,8 @@ function panelWrap(editing?: Step) {
           <div class="hint">Most of this model is already a thin sheet, so the wall was built inwards from its outside the way the Scan Hollow does it: wrapping it would count both faces of each sheet as the outside and barely hollow it.</div>`
           : `<div class="kv"><div><span>Outer skin</span><b>${Math.round((info.outerFaces / (info.outerFaces + info.leftOut)) * 100)}% of the model</b></div><div><span>Openings</span><b>${info.openings.length}</b></div><div><span>Loose bits left out</span><b>${info.dropped.length}</b></div><div><span>Took</span><b>${round(info.times.done ?? 0, 1)} s</b></div></div>
           ${info.openings.length ? `<div class="hint">Openings, as the body has them: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}${n === 1 ? '' : k.endsWith('h') ? 'es' : 's'}`).join(', ')}.</div>` : ''}
-          ${info.dropped.length ? `<div class="hint">Not joined to the body, so left out: ${info.dropped.slice(0, 8).map((l) => vol(l.volume)).join(', ')}${info.dropped.length > 8 ? ` and ${info.dropped.length - 8} more` : ''}.</div>` : ''}`;
+          ${info.dropped.length ? `<div class="hint">Not joined to the body, so left out: ${info.dropped.slice(0, 8).map((l) => vol(l.volume)).join(', ')}${info.dropped.length > 8 ? ` and ${info.dropped.length - 8} more` : ''}.</div>` : ''}
+          ${info.joinedParts ? `<div class="hint">${info.joinedParts} separate part${info.joinedParts === 1 ? '' : 's'} of the model (a bumper, a headlamp) sat within half a millimetre of the body: the gap where each comes closest was filled, so they print joined.</div>` : ''}`;
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'The car is wrapped to find its outside; the wall goes inwards from its outer skin. The openings are the body\'s own.')}${hollowKind(editing, 'field')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
     ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('wrap-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
@@ -3282,6 +3285,7 @@ function panelStepped(editing?: Step) {
         <div class="kv"><div><span>Outer skin as it was</span><b>${Math.round(info.skinKept * 100)}%</b></div><div><span>Old inside removed</span><b>${info.removed.toLocaleString()}</b></div><div><span>Loose bits dropped</span><b>${info.loose}</b></div></div>
         ${info.leaked ? `<div class="note warn">The air got into the car through a seam wider than the narrowest gap (${fmtLen(step.params.gap ?? GAP_USUAL, u, 1)}), so much of the old inside was taken for the outside and the wall is thin there. Set Fine-tune › Narrowest gap back to ${fmtLen(GAP_USUAL, u, 1)}.</div>` : ''}
         <div class="hint">Cut: ${cut || 'nothing'}${info.leftOut ? `; ${info.leftOut} left out` : ''}. The outer skin that changed is at the edges of the openings, where the straight cut replaces the old faces.</div>
+        ${(info as { wrap?: { joinedParts?: number } }).wrap?.joinedParts ? `<div class="hint">${(info as { wrap?: { joinedParts?: number } }).wrap?.joinedParts} separate part${(info as { wrap?: { joinedParts?: number } }).wrap?.joinedParts === 1 ? '' : 's'} of the model (a bumper, a headlamp) sat within half a millimetre of the body: the gap where each comes closest was filled, so they print joined.</div>` : ''}
         <div class="row"><button class="btn sm" data-act="look" data-v="thickness">Show the wall thickness</button><button class="btn ghost sm" data-act="sh-stage" data-v="openings">Change the openings</button></div>`;
     }
   }
