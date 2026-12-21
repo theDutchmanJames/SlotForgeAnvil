@@ -38,6 +38,7 @@
 #include "rays.h"
 #include "mesh.h"
 #include "skinrefine.h"
+#include "skins.h"
 #include "steps.h"
 #include "tape.h"
 
@@ -198,10 +199,29 @@ namespace {
 // within gap of the body gives a solid: the face and its corners' nearest
 // points on the body, hulled. Returns the model with the fills added (as
 // closed shells of their own) and how many parts were joined.
-Mesh bridgeParts(const Mesh& mesh, double gap, int& joined) {
+Mesh bridgeParts(const Mesh& mesh, double gap, int& joined, manifold::Manifold* fillsOut = nullptr, bool byEdges = false) {
   joined = 0;
   const size_t NV = mesh.vertexCount(), F = mesh.faceCount();
   if (!F || gap <= 0) return mesh;
+  if (byEdges) {
+    // parts as surfaces joined by edges: a part that only touches the body along a line
+    // or at a corner (a wing set flush on it) is a part of its own; each gets its own corners
+    const Parts ps = partsOf(F, pairEdges(mesh.idx, NV, &mesh.pos).twins);
+    Mesh split;
+    std::unordered_map<uint64_t, uint32_t> id;
+    for (size_t f = 0; f < F; ++f)
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t v = mesh.idx[f * 3 + k];
+        const uint64_t key = (uint64_t(ps.part[f]) << 32) | v;
+        auto it = id.find(key);
+        if (it == id.end()) {
+          it = id.emplace(key, uint32_t(split.pos.size() / 3)).first;
+          split.pos.insert(split.pos.end(), {mesh.pos[size_t(v) * 3], mesh.pos[size_t(v) * 3 + 1], mesh.pos[size_t(v) * 3 + 2]});
+        }
+        split.idx.push_back(it->second);
+      }
+    return bridgeParts(split, gap, joined, fillsOut, false), mesh;
+  }
   // the parts: faces joined by corners at the same place
   std::vector<uint32_t> par(NV);
   for (uint32_t v = 0; v < NV; ++v) par[v] = v;
@@ -211,7 +231,7 @@ Mesh bridgeParts(const Mesh& mesh, double gap, int& joined) {
   };
   {
     std::unordered_map<std::string, uint32_t> at;
-    for (uint32_t v = 0; v < NV; ++v) {
+    for (uint32_t v = 0; v < NV && !fillsOut; ++v) {  // (the offset way's parts are by edges: never welded by place)
       const std::string k(reinterpret_cast<const char*>(&mesh.pos[size_t(v) * 3]), sizeof(float) * 3);
       const auto it = at.emplace(k, v).first;
       if (it->second != v) par[find(v)] = find(it->second);
@@ -296,6 +316,19 @@ Mesh bridgeParts(const Mesh& mesh, double gap, int& joined) {
     const auto piece = [&](size_t i0, size_t i1, size_t i2) {
       if (!ok[i0] || !ok[i1] || !ok[i2]) return;
       std::vector<manifold::vec3> pts{grid[i0], grid[i1], grid[i2], onBody[i0], onBody[i1], onBody[i2]};
+      if (fillsOut) {  // (to be joined to the part and the body as solids: a hair into each,
+        // across the gap, or for a part that touches the body, along the face's facing)
+        manifold::vec3 fnrm = manifold::la::cross(grid[i1] - grid[i0], grid[i2] - grid[i0]);
+        const double fl = std::sqrt(fnrm.x * fnrm.x + fnrm.y * fnrm.y + fnrm.z * fnrm.z);
+        if (fl > 0) fnrm = fnrm / fl;
+        for (int k = 0; k < 3; ++k) {
+          manifold::vec3 d = pts[3 + k] - pts[k];
+          const double l = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+          d = l > 0.01 ? d / l : fnrm;
+          d = d * 0.05;
+          pts[k] = pts[k] - d, pts[3 + k] = pts[3 + k] + d;
+        }
+      }
       manifold::Manifold h = manifold::Manifold::Hull(pts);
       if (!h.IsEmpty() && h.Volume() > 1e-9) mine.push_back(std::move(h));
     };
@@ -314,6 +347,10 @@ Mesh bridgeParts(const Mesh& mesh, double gap, int& joined) {
     if (partOf[i] != UINT32_MAX) keep.push_back(std::move(fills[i])), parts[partOf[i]] = 1;
   if (keep.empty()) return mesh;
   joined = int(parts.size());
+  if (fillsOut) {
+    *fillsOut = manifold::Manifold::BatchBoolean(keep, manifold::OpType::Add);
+    return mesh;
+  }
   const manifold::MeshGL gl = manifold::Manifold::BatchBoolean(keep, manifold::OpType::Add).GetMeshGL();
   Mesh out = mesh;
   const uint32_t base = uint32_t(out.vertexCount());
@@ -324,6 +361,13 @@ Mesh bridgeParts(const Mesh& mesh, double gap, int& joined) {
 }
 StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params);
 }  // namespace
+
+// The fills that join parts floating a hair off the body (see bridgeParts), as one solid.
+manifold::Manifold partJoins(const Mesh& mesh, double gap, int& joined) {
+  manifold::Manifold fills;
+  bridgeParts(mesh, gap, joined, &fills, true);
+  return fills;
+}
 
 StepOut applyFieldHollow(const Mesh& mesh, const nlohmann::json& params) {
   int joined = 0;
@@ -638,6 +682,47 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
       double z = 0;
       for (int k = 0; k < 3; ++k) z += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + 2] / 3;
       if (z < lo[2] + 0.3 * T) out[f] = 0;
+    }
+  }
+  // The Classic Hollow's outside (Anvil 2.0): the model's own skin, as wound, every face of
+  // it; a model that is already hollow keeps only its outer skin. Nothing is wrapped.
+  size_t oldSkinLeft = 0;
+  double oldWall = -1;
+  if (params.value("outsideFrom", std::string("wrap")) == "skin") {
+    for (size_t f = 0; f < F; ++f) {
+      // which side is out: as the wrap saw it where it saw one (a face wound inside out
+      // is turned), else as wound
+      out[f] = vdot(fn[f], fn[f]) > 0 ? (front[f] == 1 ? 1 : back[f] == 1 ? -1 : 1) : 0;
+      // (the underside, as Wrap's: a face looking down just above the floor line is the opening)
+      if (out[f] && fn[f][2] * out[f] < -0.9) {
+        double z = 0;
+        for (int k = 0; k < 3; ++k) z += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + 2] / 3;
+        if (z < lo[2] + 0.3 * T) out[f] = 0;
+      }
+    }
+    // already hollow? from outward-looking faces the next surface inwards is close by (shell.ts wallEstimate)
+    const double eps = std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-5;
+    std::vector<uint32_t> all(F);
+    for (uint32_t f = 0; f < F; ++f) all[f] = f;
+    std::vector<double> walls;
+    for (uint32_t f : sampleFaces(all, 500)) {
+      if (vdot(fn[f], fn[f]) == 0) continue;
+      V3 o{0, 0, 0};
+      for (int k = 0; k < 3; ++k)
+        for (int cc = 0; cc < 3; ++cc) o[cc] += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + cc] / 3.0;
+      const V3& n = fn[f];
+      if (std::isfinite(rays.first({o[0] + n[0] * eps, o[1] + n[1] * eps, o[2] + n[2] * eps}, n))) continue;
+      const double d = rays.first({o[0] - n[0] * eps, o[1] - n[1] * eps, o[2] - n[2] * eps}, {-n[0], -n[1], -n[2]});
+      if (std::isfinite(d)) walls.push_back(d + eps);
+    }
+    if (!walls.empty()) {
+      std::sort(walls.begin(), walls.end());
+      if (walls[walls.size() / 2] < (hi[2] - lo[2]) * 0.2) {
+        oldWall = walls[walls.size() / 2];
+        const std::vector<int8_t> label = classifySkins(fpos, mesh.idx, rays, false);
+        for (size_t f = 0; f < F; ++f)
+          if (label[f] != 1 && out[f] && front[f] != 1 && back[f] != 1) out[f] = 0, ++oldSkinLeft;  // (never one the wrap saw from outside)
+      }
     }
   }
   // The wheel wells, with a chassis: behind each arch, what the model has inside the well
@@ -1105,6 +1190,7 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
   size_t notSkin = 0;
   for (int8_t x : out) notSkin += x == 0;
   o.info = {{"method", "field"}, {"wall", T}, {"thinParts", thicken ? "thicken" : "model"}, {"thickenedFrom", hiddenFaces}, {"cell", vox}, {"outerFaces", SF}, {"wrapCell", c}, {"insideAir", double(insideAir) * c * c * c}, {"cavityRadii", cavityRadii}, {"sides", sides}, {"seenThrough", seenThrough}, {"hanging", hanging}, {"wheels", wheels}, {"dropped", dropped}, {"leftOut", notSkin}, {"openings", openings}, {"snapped", snapped}, {"beforeReduce", before}, {"thinShare", thinShareSeen}, {"times", times}};
+  if (oldWall >= 0) o.info["oldWall"] = oldWall, o.info["oldSkinLeft"] = oldSkinLeft;
   return o;
 }
 

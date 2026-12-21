@@ -68,6 +68,28 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params);
 StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyClassicJoin(const Mesh& mesh);
+StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params);
+
+// The Classic Hollow in the engine (Anvil 2.0): the Wrap Hollow's wall, with the outside
+// taken from the model's own skin as Classic always took it (every face, as wound; a
+// model already hollow keeps its outer skin) instead of found by wrapping. Every hole in
+// the mesh is an opening, and so is the underside (as Wrap opens it). Clean out first: the outside is
+// found by wrapping, and what is not it goes (the Wrap Hollow's own way).
+StepOut applyClassicNative(const Mesh& mesh, const nlohmann::json& params) {
+  const bool clean = params.value("clean", false);
+  // a closed model: kept as it is, the hollow an exact offset inside it
+  if (!clean && params.value("classicWay", std::string("offset")) == "offset") {
+    StepOut o = applyClassicOffset(mesh, params);
+    if (!o.mesh.pos.empty()) return o;
+  }
+  nlohmann::json p2 = params;
+  p2["method"] = "field";
+  p2["outsideFrom"] = clean ? "wrap" : "skin";
+  StepOut o = applyFieldHollow(mesh, p2);
+  o.info["method"] = "classic";
+  o.info["builtOn"] = "wrap";
+  return o;
+}
 
 StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   if (params.value("method", std::string()) == "stepped") return applySteppedWrap(mesh, params, tape);
@@ -75,6 +97,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   if (params.value("method", std::string()) == "classicjoin") return applyClassicJoin(mesh);
   if (params.value("method", std::string()) == "field") return applyFieldHollow(mesh, params);
   if (params.value("method", std::string()) == "scan") return applyScanHollow(mesh, params);
+  if (params.value("method", std::string("classic")) == "classic") return applyClassicNative(mesh, params);
   if (params.value("method", std::string()) != "shell") {
     StepOut o;
     o.mesh = mesh;

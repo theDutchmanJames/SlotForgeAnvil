@@ -23,6 +23,7 @@
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
+#include <openvdb/tree/LeafManager.h>
 #include <tbb/parallel_for.h>
 
 #include "bvh.h"
@@ -1180,4 +1181,180 @@ StepOut applyClassicJoin(const Mesh& mesh) {
   out.info = {{"joined", true}, {"loose", loose}, {"looseAt", looseAt}};
   return out;
 }
+
+// The Classic Hollow in the engine (Anvil 2.0): the model kept as it is, one exact
+// solid, its own triangles its outside; the hollow an exact offset, a wall (as painted)
+// inside it, from its distance field: smooth, never folded, and no hollow where a part
+// is thinner than two walls; the underside opened straight up from the floor into the
+// hollow, only where the car's own bottom is at the floor (a splitter or a valance
+// above it is never cut). Null mesh when the model is no closed solid.
+Manifold partJoins(const Mesh& mesh, double gap, int& joined);
+StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
+  StepOut out;
+  const auto t0 = std::chrono::steady_clock::now();
+  nlohmann::json times = nlohmann::json::object();
+  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  Manifold body = solidOfMesh(mesh);
+  if (body.IsEmpty()) return out;
+  const double T = std::max(0.2, params.value("wall", 1.0));
+  // parts set a hair off the body (a bumper, a headlamp) joined to it where they come closest
+  int joined = 0;
+  {
+    const Manifold fills = partJoins(mesh, params.value("joinGap", 0.5), joined);
+    if (!fills.IsEmpty()) body = body + fills;
+  }
+  double thickest = T;
+  if (params.contains("top") && params["top"].is_number()) thickest = std::max(thickest, params["top"].get<double>());
+  if (params.contains("strokes") && params["strokes"].is_array())
+    for (const auto& st : params["strokes"]) thickest = std::max(thickest, st.value("wall", T));
+  const std::string detail = params.value("detail", std::string("normal"));
+  const double vox = std::clamp(T / 6 * (detail == "fine" ? 0.7 : detail == "fast" ? 1.5 : 1.0), 0.04, 0.3);
+  const manifold::Box bb = body.BoundingBox();
+  const double zlo = bb.min.z, zhi = bb.max.z;
+  {
+    static bool once = (openvdb::initialize(), true);
+    (void)once;
+  }
+  // the hollow: further in than the wall
+  const auto xf = openvdb::math::Transform::createLinearTransform(vox);
+  std::vector<openvdb::Vec3s> pts(mesh.vertexCount());
+  for (size_t v = 0; v < pts.size(); ++v) pts[v] = {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]};
+  std::vector<openvdb::Vec3I> tris(mesh.faceCount());
+  for (size_t f = 0; f < tris.size(); ++f) tris[f] = openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]);
+  auto grid = openvdb::tools::meshToLevelSet<openvdb::FloatGrid>(*xf, pts, tris, float(thickest / vox + 3));
+  {
+    openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
+    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+      for (auto it = leaf.beginValueOn(); it; ++it) {
+        const openvdb::Vec3d w = xf->indexToWorld(it.getCoord());
+        it.setValue(float(*it + wallAtPoint(params, T, zlo, zhi, {w.x(), w.y(), w.z()})));
+      }
+    });
+  }
+  lap("field");
+  std::vector<openvdb::Vec3s> cp;
+  std::vector<openvdb::Vec3I> ct;
+  std::vector<openvdb::Vec4I> cq;
+  openvdb::tools::volumeToMesh(*grid, cp, ct, cq, 0.0, params.value("adaptivity", 0.2));
+  MeshGL64 gl;
+  gl.numProp = 3;
+  for (const auto& p : cp) gl.vertProperties.insert(gl.vertProperties.end(), {p.x(), p.y(), p.z()});
+  for (const auto& t : ct) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(t[0]), uint64_t(t[1]), uint64_t(t[2])});
+  for (const auto& q : cq) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(q[0]), uint64_t(q[1]), uint64_t(q[2]), uint64_t(q[0]), uint64_t(q[2]), uint64_t(q[3])});
+  gl.Merge();
+  Manifold cavity(gl);
+  if (!cavity.IsEmpty() && cavity.Volume() < 0) {
+    for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
+    cavity = Manifold(gl);
+  }
+  lap("hollow");
+  // an old shell (the model already hollow): no room for a hollow in its thin material,
+  // and its wall goes the other way (the Wrap wall, its outside the model's skin)
+  if (cavity.IsEmpty() || cavity.Status() != Manifold::Error::NoError || cavity.Volume() < params.value("solidShare", 0.25) * body.Volume()) return StepOut{};
+  std::vector<Manifold> away;
+  if (!cavity.IsEmpty() && cavity.Status() == Manifold::Error::NoError) {
+    away.push_back(cavity);
+    // the floor: the car's own bottom at the floor line, seen from below
+    std::vector<CrossSection> feet;
+    const double floorBand = params.value("floorBand", 0.3 * T);
+    for (size_t f = 0; f < mesh.faceCount(); ++f) {
+      const float *a = &mesh.pos[size_t(mesh.idx[f * 3]) * 3], *b = &mesh.pos[size_t(mesh.idx[f * 3 + 1]) * 3], *c = &mesh.pos[size_t(mesh.idx[f * 3 + 2]) * 3];
+      if (std::max({a[2], b[2], c[2]}) > zlo + floorBand) continue;
+      SimplePolygon tri{{a[0], a[1]}, {b[0], b[1]}, {c[0], c[1]}};
+      const double area = (double(b[0]) - a[0]) * (double(c[1]) - a[1]) - (double(b[1]) - a[1]) * (double(c[0]) - a[0]);
+      if (std::fabs(area) < 1e-9) continue;
+      if (area < 0) std::reverse(tri.begin(), tri.end());
+      feet.push_back(CrossSection(tri));
+    }
+    const CrossSection foot = CrossSection::BatchBoolean(feet, manifold::OpType::Add).Offset(vox, CrossSection::JoinType::Round);
+    // from the floor straight up into the hollow: at each height, below every part of the
+    // hollow above it (a band at a time, from the top down)
+    const manifold::Box cb = cavity.BoundingBox();
+    const double band = std::max(0.25, vox);
+    CrossSection above, run;
+    double runTop = 0, runBottom = 0;
+    std::vector<Manifold> slabs;
+    // (a stretch of bands with the same outline is one slab: many stacked alike make the
+    // solid library crawl)
+    const auto flush = [&]() {
+      // (pulled in a hair: never right on the hollow's own sides, alike faces make the solid library crawl)
+      if (run.Area() > 0) slabs.push_back(Manifold::Extrude(run.Offset(-0.01, CrossSection::JoinType::Miter).ToPolygons(), runTop + 0.01 - runBottom).Translate({0, 0, runBottom}));
+      run = CrossSection();
+    };
+    for (double z = cb.max.z; z > zlo - 1; z -= band) {
+      if (z <= cb.max.z && z >= cb.min.z) above = above + CrossSection(cavity.Slice(z));
+      const CrossSection here = above ^ foot;
+      const double z0 = std::max(zlo - 1, z - band - 0.01);
+      if (here.Area() <= 0) {
+        flush();
+        continue;
+      }
+      if (run.Area() > 0 && (here - run).Area() < 0.01 * run.Area()) {  // (grown by a sliver: the same slab, its outline as at its top)
+        runBottom = z0;
+        continue;
+      }
+      flush();
+      run = here, runTop = z, runBottom = z0;
+    }
+    flush();
+    // only the hollows the underside opens are carved: one shut in a thick part (a wing
+    // modelled solid) would be a sealed bubble that traps resin, so it stays solid
+    away.clear();
+    if (!slabs.empty()) {
+      const Manifold under = Manifold::BatchBoolean(slabs, manifold::OpType::Add);
+      away.push_back(under);
+      size_t sealed = 0;
+      // (opened: at its lowest the hollow lies over the cut from below)
+      for (const Manifold& part : cavity.Decompose()) {
+        const manifold::Box pb = part.BoundingBox();
+        const double z = pb.min.z + std::min(band, 0.5 * (pb.max.z - pb.min.z));
+        if ((CrossSection(part.Slice(z)) ^ CrossSection(under.Slice(z))).Area() > 1e-6) away.push_back(part);
+        else ++sealed;
+      }
+      out.info["sealedLeft"] = sealed;
+    }
+  }
+  lap("underside");
+  Manifold m = away.empty() ? body : body - Manifold::BatchBoolean(away, manifold::OpType::Add);
+  lap("cut");
+  // one piece: the biggest; small pieces seen from nowhere go, listed (as Classic's join)
+  // specks the cut leaves (a paper-thin bit cut free) are no part of a print: they go
+  {
+    std::vector<Manifold> parts = m.Decompose();
+    if (parts.size() > 1) {
+      std::vector<Manifold> keepP;
+      for (auto& p : parts)
+        if (p.Volume() >= params.value("speck", 0.5)) keepP.push_back(std::move(p));
+      if (!keepP.empty()) m = Manifold::BatchBoolean(keepP, manifold::OpType::Add);
+    }
+  }
+  const nlohmann::json sealedInfo = out.info.value("sealedLeft", nlohmann::json());
+  out = applyClassicJoin(meshOfSolid(m));
+  if (!sealedInfo.is_null()) out.info["sealedLeft"] = sealedInfo;
+  {  // (specks joined to the body only at a corner: surfaces of their own, as tiny, go too)
+    const Parts ps = partsOf(out.mesh.faceCount(), pairEdges(out.mesh.idx, out.mesh.vertexCount(), &out.mesh.pos).twins);
+    std::vector<double> vol(ps.sizes.size(), 0.0);
+    for (size_t t = 0; t < out.mesh.faceCount(); ++t) {
+      const float *a = &out.mesh.pos[size_t(out.mesh.idx[t * 3]) * 3], *b = &out.mesh.pos[size_t(out.mesh.idx[t * 3 + 1]) * 3], *c = &out.mesh.pos[size_t(out.mesh.idx[t * 3 + 2]) * 3];
+      vol[size_t(ps.part[t])] += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+    }
+    std::vector<uint32_t> kept;
+    size_t specks = 0;
+    for (size_t t = 0; t < out.mesh.faceCount(); ++t) {
+      if (std::fabs(vol[size_t(ps.part[t])]) < params.value("speck", 0.5)) {
+        ++specks;
+        continue;
+      }
+      kept.insert(kept.end(), {out.mesh.idx[t * 3], out.mesh.idx[t * 3 + 1], out.mesh.idx[t * 3 + 2]});
+    }
+    if (specks && !kept.empty()) out.mesh.idx.swap(kept);
+  }
+  out.info["method"] = "classic";
+  out.info["builtAs"] = "offset";
+  out.info["joinedParts"] = joined;
+  out.info["cell"] = vox;
+  out.info["times"] = times;
+  return out;
+}
+
 }  // namespace anvil

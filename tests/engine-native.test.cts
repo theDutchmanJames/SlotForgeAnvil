@@ -660,7 +660,7 @@ test('Glazing buck heights: the inside of the wall, and the glass laid across an
   assert.equal(new Uint8Array(r.buffers[2])[Math.round((-5 - grid.x0) / grid.cell) * grid.ny + Math.round((0 - grid.y0) / grid.cell)], 1);
 });
 
-test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); Stepped finds its own openings, Classic falls back', { skip: !built && 'engine not built' }, async () => {
+test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); Stepped finds its own openings', { skip: !built && 'engine not built' }, async () => {
   const solid = await client.mesh(await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles));
   const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };
   const r = await client.step('hollow', { method: 'shell', wall: 1, chassis: null }, [], body);
@@ -676,11 +676,9 @@ test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shel
   }
   const want = 60 * 30 * 20 - 58 * 28 * 19;
   assert.ok(Math.abs(v - want) < want * 0.1, `1 mm walls: ${v} against ${want}`);
-  // Stepped finds its own openings in the engine; Classic falls back to the page.
+  // Stepped finds its own openings in the engine.
   const stepped = await client.step('hollow', { method: 'stepped', wall: 1 }, [], body);
   assert.equal((stepped.info as { method?: string }).method, 'stepped');
-  const other = await client.step('hollow', { method: 'classic', wall: 1 }, [], body);
-  assert.equal((other.info as { fallback?: boolean }).fallback, true);
 });
 
 test('Shell with its outside laid on the original (as on a dense model): the same 1 mm walls, the outside where it was', { skip: !built && 'engine not built' }, async () => {
@@ -719,6 +717,31 @@ test('The Wrap Hollow: a part set 0.35 mm off the body (a bumper) is joined to i
   let xlo2 = Infinity;
   for (let i = 0; i < apart.positions.length; i += 3) xlo2 = Math.min(xlo2, apart.positions[i]!);
   assert.ok(xlo2 > -30.2, 'without joining it is left out: ' + xlo2);
+});
+
+test('Classic in the engine: a solid box keeps its own outside, hollowed a wall in and opened underneath', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const solid = await client.mesh(await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles));
+  const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };
+  const r = await client.step('hollow', { method: 'classic', wall: 1 }, [], body);
+  const info = r.info as { method: string; builtAs?: string };
+  assert.equal(info.method, 'classic');
+  assert.equal(info.builtAs, 'offset');
+  assert.equal(meshStats(r).parts, 1);
+  let v = 0;
+  const P = r.positions, T = r.indices;
+  for (let k = 0; k < T.length; k += 3) {
+    const a = T[k] * 3, b = T[k + 1] * 3, c = T[k + 2] * 3;
+    v += (P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c])) / 6;
+  }
+  const want = 60 * 30 * 20 - 58 * 28 * 19;
+  assert.ok(Math.abs(v - want) < want * 0.1, `1 mm walls, open underneath: ${v} against ${want}`);
+  // its outside the box's own: every corner of the box is still there
+  for (const x of [-30, 30]) for (const y of [-15, 15]) {
+    let found = false;
+    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i]! - x) < 1e-4 && Math.abs(P[i + 1]! - y) < 1e-4 && Math.abs(P[i + 2]! - 20) < 1e-4) found = true;
+    assert.ok(found, `the corner ${x}, ${y}, 20 kept`);
+  }
 });
 
 test('The Wrap Hollow: a solid box becomes 1 mm walls, open underneath, its outside where it was', { skip: !built && 'engine not built' }, async () => {
