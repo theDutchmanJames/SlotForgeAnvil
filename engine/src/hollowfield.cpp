@@ -483,6 +483,9 @@ std::vector<int8_t> wrapOuter(const Mesh& mesh, const nlohmann::json& params) {
   return out;
 }
 
+// How much of the model (by area) is a sheet thinner than limit (see thinSheetShare).
+double thinShellShare(const Mesh& mesh, double limit) { return thinSheetShare(mesh, limit); }
+
 // The fills that join parts floating a hair off the body (see bridgeParts), as one solid.
 manifold::Manifold partJoins(const Mesh& mesh, double gap, int& joined) {
   manifold::Manifold fills;

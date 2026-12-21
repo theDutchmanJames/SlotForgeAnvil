@@ -667,12 +667,31 @@ double wallAtPoint(const nlohmann::json& params, double T, double zmin, double z
 // every gap wider than itself; every face the clay touches is outer skin; the wall
 // carved behind it; the wheel arches cut right across to the centre line (the
 // stepped Hollow's arch blocks); nothing under masking tape changes.
+double thinShellShare(const Mesh& mesh, double limit);
+StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params);
 StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
   const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
   const double wall = params.value("wall", 1.0);
   if (!(wall > 0)) throw StepError("Enter a wall thickness above 0.");
+  // A model that is already a thin open shell (a scan, a game rip) is built the Scan
+  // Hollow's way, as Wrap and Classic build it: the clay would find both faces of every
+  // sheet outside and barely hollow it.
+  {
+    const std::string how = params.value("thinShell", std::string("auto"));
+    const double share = how == "scan" ? 1.0 : how == "clay" ? 0.0 : thinShellShare(mesh, 0.6 * std::max(0.2, wall));
+    if (share > params.value("thinShellShare", 0.4)) {
+      nlohmann::json p2 = params;
+      p2["method"] = "scan";
+      p2["detail"] = std::max(0.2, wall) / 6;
+      StepOut o = applyScanHollow(mesh, p2);
+      o.info["method"] = "clay";
+      o.info["builtAs"] = "scan";
+      o.info["thinShare"] = share;
+      return o;
+    }
+  }
   const double R = std::max(0.5, params.value("clay", 6.0) / 2);
   const size_t F = mesh.faceCount();
   const auto P = [&](uint32_t v) { return V3{mesh.pos[size_t(v) * 3], mesh.pos[size_t(v) * 3 + 1], mesh.pos[size_t(v) * 3 + 2]}; };

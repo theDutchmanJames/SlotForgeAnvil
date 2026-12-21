@@ -50,6 +50,10 @@ export interface ClayHollowParams extends Partial<WallSpec> {
 /** What the Clay Hollow says about its result. */
 export interface ClayHollowInfo {
   method: 'clay';
+  /** 'scan': the model was already a thin open shell, built the Scan Hollow's way. */
+  builtAs?: 'scan';
+  /** How much of the model (by area) is sheet thinner than 0.6 of the wall. */
+  thinShare?: number;
   /** Triangles the clay touched (the outer skin), of all. */
   outer: number;
   triangles: number;

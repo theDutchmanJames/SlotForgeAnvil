@@ -3202,7 +3202,10 @@ function panelClay(editing?: Step) {
       ? `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`
       : !info
         ? '<div class="hint">Building…</div>'
-        : `<div class="kv"><div><span>Outer skin (the clay touched)</span><b>${Math.round((info.outer / info.triangles) * 100)}%</b></div><div><span>Loose bits dropped</span><b>${info.loose}</b></div></div>
+        : info.builtAs === 'scan'
+          ? `<div class="kv"><div><span>Built as</span><b>a thin shell</b></div><div><span>Thin sheet</span><b>${Math.round((info.thinShare ?? 1) * 100)}% of the model</b></div></div>
+          <div class="hint">Most of this model is already a thin sheet, so the wall was built inwards from its outside the way the Scan Hollow does it: the clay would find both faces of every sheet outside and barely hollow it.</div>`
+          : `<div class="kv"><div><span>Outer skin (the clay touched)</span><b>${Math.round((info.outer / info.triangles) * 100)}%</b></div><div><span>Loose bits dropped</span><b>${info.loose}</b></div></div>
           ${info.shell ? '<div class="hint">The model was already a thin shell: its old inner skin is the inside, and the new wall is built inwards from the outside.</div>' : ''}`;
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'Clay pressed on the outside finds it; the wall is carved behind it. The outside does not move.')}${hollowKind(editing, 'clay')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
