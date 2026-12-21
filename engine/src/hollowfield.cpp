@@ -362,6 +362,17 @@ Mesh bridgeParts(const Mesh& mesh, double gap, int& joined, manifold::Manifold* 
 StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params);
 }  // namespace
 
+// Which faces the Wrap Hollow takes as the outer skin (+1 / -1 their outside side, 0 not).
+std::vector<int8_t> wrapOuter(const Mesh& mesh, const nlohmann::json& params) {
+  nlohmann::json p2 = params;
+  p2["outsideOnly"] = true;
+  p2["thinShell"] = "wrap";
+  const StepOut o = applyFieldHollowOn(mesh, p2);
+  std::vector<int8_t> out;
+  for (const auto& x : o.info["outer"]) out.push_back(int8_t(x.get<int>()));
+  return out;
+}
+
 // The fills that join parts floating a hair off the body (see bridgeParts), as one solid.
 manifold::Manifold partJoins(const Mesh& mesh, double gap, int& joined) {
   manifold::Manifold fills;
@@ -724,6 +735,13 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
           if (label[f] != 1 && out[f] && front[f] != 1 && back[f] != 1) out[f] = 0, ++oldSkinLeft;  // (never one the wrap saw from outside)
       }
     }
+  }
+  if (params.value("outsideOnly", false)) {  // (the stepped Hollow's preview: what is the outer skin)
+    StepOut o;
+    nlohmann::json outer = nlohmann::json::array();
+    for (size_t f = 0; f < F; ++f) outer.push_back(int(out[f]));
+    o.info = {{"outer", outer}};
+    return o;
   }
   // The wheel wells, with a chassis: behind each arch, what the model has inside the well
   // (tubs, liners, a well roof lower than the tyre) is not the skin, so the well is empty up

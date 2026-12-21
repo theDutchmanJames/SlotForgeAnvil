@@ -794,8 +794,19 @@ nlohmann::json steppedOpenings(const Mesh& mesh, double wall, const nlohmann::js
       jl.push_back(l);
     }
     const auto& m = *o.map;
+    int i0 = m.W, i1 = -1, j0 = m.H, j1 = -1;
+    for (int p = 0; p < m.W * m.H; ++p)
+      if (o.mask[p]) {
+        const int i = p % m.W, j = p / m.W;
+        i0 = std::min(i0, i), i1 = std::max(i1, i), j0 = std::min(j0, j), j1 = std::max(j1, j);
+      }
     out.push_back({{"key", o.key},
                    {"kind", o.kind},
+                   {"view", o.view},
+                   {"angle", o.angle},
+                   {"widthMM", (i1 - i0 + 1) * m.h},
+                   {"heightMM", (j1 - j0 + 1) * m.h},
+                   {"depth", depth},
                    {"r", {m.r[0], m.r[1], m.r[2]}},
                    {"u", {m.u[0], m.u[1], m.u[2]}},
                    {"d", {m.d[0], m.d[1], m.d[2]}},

@@ -13,4 +13,8 @@ namespace anvil {
  *  leftOut: how many the user left out. */
 nlohmann::json steppedOpenings(const Mesh& mesh, double wall, const nlohmann::json& choices, const std::string& only, int* leftOut);
 
+struct QueryOut;
+/** The stepped Hollow's preview: each opening's block at each depth, and what goes (steppedwrap.cpp). */
+QueryOut steppedPreview(const Mesh& mesh, const nlohmann::json& params);
+
 }  // namespace anvil

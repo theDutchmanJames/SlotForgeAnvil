@@ -31,6 +31,7 @@
 #include "mesh.h"
 #include "rays.h"
 #include "openings.h"
+#include "queries.h"
 #include "skins.h"
 #include "steps.h"
 #include "tape.h"
@@ -438,7 +439,7 @@ struct BlockSet {
   std::vector<Manifold> blocks;
   int guarded = 0;
 };
-BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const Tape& tape, const RayCaster& rc) {
+BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const Tape& tape, const RayCaster& rc, bool guard = true) {
   std::vector<Opening> ops;
   for (const auto& j : list) {
     Opening o;
@@ -480,7 +481,7 @@ BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const 
   {
     std::map<std::string, std::vector<size_t>> groups;
     for (size_t i = 0; i < ops.size(); ++i) {
-      if (ops[i].guard.empty() || blocks[i].IsEmpty()) continue;
+      if (!guard || ops[i].guard.empty() || blocks[i].IsEmpty()) continue;
       std::string key;
       for (const V3& g : ops[i].guard) key += std::to_string(int(std::round(g[0]))) + std::to_string(int(std::round(g[1]))) + std::to_string(int(std::round(g[2]))) + ";";
       groups[key].push_back(i);
@@ -1354,6 +1355,54 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   out.info["joinedParts"] = joined;
   out.info["cell"] = vox;
   out.info["times"] = times;
+  return out;
+}
+
+
+std::vector<int8_t> wrapOuter(const Mesh& mesh, const nlohmann::json& params);
+// The stepped Hollow's preview (Anvil 2.0): what it will do, as the engine does it: each
+// opening's block at each depth (drawn from the opening's mouth), and what of the body goes
+// (what the Wrap Hollow's wall does not take as the outer skin).
+QueryOut steppedPreview(const Mesh& mesh, const nlohmann::json& params) {
+  QueryOut out;
+  const double T = std::max(0.2, params.value("wall", 1.0));
+  const RayCaster rc(mesh.pos, mesh.idx);
+  const Tape noTape;
+  const nlohmann::json found = steppedOpenings(mesh, T, nlohmann::json::object(), "", nullptr);
+  nlohmann::json list = nlohmann::json::array();
+  for (const auto& op : found)
+    list.push_back({{"key", op["key"]}, {"kind", op["kind"]}, {"view", op["view"]}, {"angle", op["angle"]}, {"widthMM", op["widthMM"]}, {"heightMM", op["heightMM"]}, {"depth", op["depth"]}, {"blocks", nlohmann::json::object()}});
+  // each depth: every opening at it, its blocks made together (the skin seen across them
+  // found once)
+  for (const char* depth : {"centre", "across", "wall"}) {
+    nlohmann::json choice = nlohmann::json::object();
+    for (const auto& op : found) choice[op["key"].get<std::string>()] = {{"depth", depth}};
+    nlohmann::json at = steppedOpenings(mesh, T, choice, "", nullptr);
+    for (auto& q : at) q["from"] = std::min(q["mouth"].get<double>(), q["parts"][0]["deep"].get<double>() - 0.5);  // (drawn from its mouth)
+    const BlockSet bs = blocksOf(mesh, at, T, noTape, rc, false);  // (drawn as outlines pushed in: the skin seen across them is kept when cut)
+    for (size_t i = 0; i < at.size() && i < bs.blocks.size(); ++i) {
+      if (bs.blocks[i].IsEmpty()) continue;
+      const manifold::MeshGL gl = bs.blocks[i].GetMeshGL();
+      std::vector<float> pos(gl.NumVert() * 3);
+      for (size_t v = 0; v < gl.NumVert(); ++v)
+        for (int k = 0; k < 3; ++k) pos[v * 3 + k] = gl.vertProperties[v * gl.numProp + k];
+      for (auto& e : list)
+        if (e["key"] == at[i]["key"]) e["blocks"][depth] = out.buffers.size();
+      out.buffers.push_back(bufferOf(pos));
+      out.buffers.push_back(bufferOf(gl.triVerts));
+    }
+  }
+  nlohmann::json wp = {{"wall", T}};
+  if (params.contains("chassis")) wp["chassis"] = params["chassis"];
+  const std::vector<int8_t> outer = wrapOuter(mesh, wp);
+  std::vector<uint32_t> goes;
+  size_t kept = 0;
+  for (size_t f = 0; f < mesh.faceCount(); ++f) {
+    if (f < outer.size() && outer[f]) ++kept;
+    else goes.insert(goes.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
+  }
+  out.value = {{"openings", list}, {"kept", kept}, {"removed", mesh.faceCount() - kept}, {"goes", out.buffers.size()}};
+  out.buffers.push_back(bufferOf(goes));
   return out;
 }
 

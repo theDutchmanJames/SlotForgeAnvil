@@ -3233,7 +3233,7 @@ function panelStepped(editing?: Step) {
   const next = (to: SteppedUi['stage'], label: string) => `<div class="row"><button class="btn primary sm" data-act="sh-stage" data-v="${to}">${label}</button></div>`;
   let body = '';
   if (o.stage === 'outside') {
-    body = `<div class="hint">Anvil fills the space round the car with air, with every opening closed so the air cannot get in. All the air touches is the outside: it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor.</div>
+    body = `<div class="hint">Anvil wraps the car, as a ball rolling round it would: all it reaches from outside is the outer skin, and it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor. The underside is opened inside the wall.</div>
       ${err}${!pv || stale ? findBtn(pv ? 'Look again' : 'Find the outside') : `<div class="kv"><div><span>Stays</span><b>${pv.kept.toLocaleString()}</b></div><div><span>Goes</span><b>${pv.removed.toLocaleString()}</b></div></div>
       <div class="hint">Grey stays: the outer skin. Orange goes (triangles).</div>
       <label class="chk"><input type="checkbox" data-act="sh-goes" ${o.showGoes ? 'checked' : ''}>Show what goes</label>

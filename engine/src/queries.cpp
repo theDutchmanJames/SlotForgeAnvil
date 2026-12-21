@@ -176,6 +176,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
   static const std::map<std::string, QueryFn> q = {
       {"check", checkModel},
       {"steppedopenings", steppedOpeningsQuery},  // Anvil 2.0 (openings.cpp)
+      {"steppedpreview", steppedPreview},  // Anvil 2.0 (steppedwrap.cpp)
       {"openings", listOpenings},
       {"square", squareCar},  // Anvil 2.0 (square.cpp)
       {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)

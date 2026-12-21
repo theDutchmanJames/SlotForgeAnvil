@@ -18,7 +18,7 @@ import type { LensesResult } from './lenses.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
-import { setSolidLibrary, steppedHollowPreview } from './shellwall.ts';
+import { setSolidLibrary, steppedHollowPreview, type OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import type { TapeSpot } from './tape.ts';
 import { onProgress } from './progress.ts';
@@ -477,12 +477,29 @@ const methods = {
   },
   // The stepped Hollow's preview: its openings and what of the body goes, for
   // the body as it is before the Hollow step (steps: the ones before it).
-  hollowPreview({ steps, wall, openings: choices, detail, gap, floor }) {
+  async hollowPreview({ steps, wall, openings: choices, detail, gap, floor }) {
     if (!source) throw Error('No model is loaded.');
-    const { mesh } = replay(source, steps, cache, ctx);
     // The masking tape of the Tape steps before it: what lies under it does not go.
     const tape = steps.filter((s) => s.enabled && s.type === 'tape').flatMap((s) => ((s.params as { spots?: TapeSpot[] }).spots ?? []));
-    const pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor }, tape);
+    const engine = nativeEngine();
+    let pv: SteppedHollowPreview;
+    if (engine) {
+      // With the engine, what it will do: the body as the engine builds it, each opening's
+      // block at each depth, and what the Wrap Hollow's wall does not take as the outer skin.
+      const { mesh } = await replayNative(source, steps, cache, ctx, engine, await nativeSteps());
+      const r = await engine.query('steppedpreview', mesh, { wall });
+      const v = r.value as { openings: (Omit<OpeningPreview, 'blocks'> & { blocks: Record<string, number> })[]; kept: number; removed: number; goes: number };
+      const b = r.buffers as ArrayBuffer[];
+      pv = {
+        openings: v.openings.map((o) => ({ ...o, blocks: Object.fromEntries(Object.entries(o.blocks).map(([d, i]) => [d, { positions: new Float32Array(b[i]), indices: new Uint32Array(b[i + 1]) }])) })),
+        goes: { positions: mesh.positions.slice(), indices: new Uint32Array(b[v.goes]) },
+        kept: v.kept,
+        removed: v.removed,
+      };
+    } else {
+      const { mesh } = replay(source, steps, cache, ctx);
+      pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor }, tape);
+    }
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
   },
