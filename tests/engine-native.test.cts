@@ -1306,3 +1306,21 @@ test('Smooth (Anvil 2.0): the brush smooths only where it went, a little, keepin
   assert.equal(farMoved, 0);
   assert.ok(most <= 0.25 + 1e-6, 'never more than the limit: ' + most);
 });
+
+test('Make solid in the engine: a hollow shell becomes one closed solid, flat bottom cut exactly', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const s = shell();
+  const m = { positions: Float32Array.from(s.positions), indices: Uint32Array.from(s.indices) };
+  const out = await client.step('solid', {}, [], m);
+  const st = meshStats(out);
+  assert.equal(st.openEdges, 0);
+  assert.equal(st.faultyEdges, 0);
+  assert.equal(st.parts, 1);
+  const v = volume(out);
+  assert.ok(Math.abs(v - 100 * 40 * 29.5) < 300, `volume ${v}`);
+  const flat = await client.step('solid', { bottom: 10 }, [], m);
+  assert.ok(Math.abs(meshStats(flat).bounds.min[2] - 10) < 1e-4);
+  assert.ok(Math.abs(volume(flat) - 100 * 40 * 20) < 200, `volume ${volume(flat)}`);
+  await assert.rejects(client.step('solid', { bottom: 40 }, [], m), /above the car/);
+});

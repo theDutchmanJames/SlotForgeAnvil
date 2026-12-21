@@ -2656,7 +2656,7 @@ function panelSolid(editing?: Step<SolidParams>) {
     const info = result!.results.find((r) => r.id === editing.id)?.info;
     return `${intro}
       ${open}
-      ${info ? `<div class="note">${info.removed!.toLocaleString()} triangles of inner skin removed${info.inside ? `, ${info.inside} loose piece${info.inside === 1 ? '' : 's'} inside` : ''}${info.closed ? `, ${info.closed} opening${info.closed === 1 ? '' : 's'} closed` : ''}${((info as { loose?: number[] }).loose ?? []).length ? `, ${(info as { loose: number[] }).loose.length} loose bit${(info as { loose: number[] }).loose.length === 1 ? '' : 's'} nobody sees left out (in a wheel well, under the car)` : ''}.</div>` : ''}
+      ${info ? `<div class="note">${info.removed!.toLocaleString()} triangles of inner skin removed${info.inside ? `, ${info.inside} loose piece${info.inside === 1 ? '' : 's'} inside` : ''}${info.closed ? `, ${info.closed} opening${info.closed === 1 ? '' : 's'} closed` : ''}${(info as { pocketsFilled?: number }).pocketsFilled ? `, ${(info as { pocketsFilled: number }).pocketsFilled} pocket${(info as { pocketsFilled: number }).pocketsFilled === 1 ? '' : 's'} of air shut inside filled` : ''}${((info as { loose?: number[] }).loose ?? []).length ? `, ${(info as { loose: number[] }).loose.length} loose bit${(info as { loose: number[] }).loose.length === 1 ? '' : 's'} nobody sees left out (in a wheel well, under the car)` : ''}.</div>` : ''}
       <div class="row"><button class="btn primary sm" data-act="solid-apply">Update step</button><button class="btn ghost sm" data-act="stop-edit">Done</button></div>
       ${how}`;
   }

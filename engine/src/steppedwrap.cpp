@@ -14,12 +14,14 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <string>
 #include <vector>
 
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
+#include <manifold/polygon.h>
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
@@ -394,6 +396,36 @@ bool closedOutwards(const Mesh& m) {
 // right way out: which of its triangles are its inner skin (1). Empty for
 // anything else (a solid, a single skin, a model with open edges). (Ported from
 // shellwall.ts innerSkinOf, with shell.ts wallEstimate.)
+// The wall of an already hollow model: from outward-looking faces, how far the next surface
+// inwards is (the middle of 500 samples), as shell.ts wallEstimate. None: not a shell.
+std::optional<double> shellWall(const Mesh& mesh, const RayCaster& cast) {
+  const size_t F = mesh.faceCount();
+  double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (size_t v = 0; v < mesh.vertexCount(); ++v)
+    for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], double(mesh.pos[v * 3 + k])), hi[k] = std::max(hi[k], double(mesh.pos[v * 3 + k]));
+  // already hollow? from outward-looking faces the next surface inwards is close by
+  const double eps = std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-5;
+  std::vector<uint32_t> all(F);
+  for (uint32_t f = 0; f < F; ++f) all[f] = f;
+  std::vector<double> walls;
+  for (uint32_t f : sampleFaces(all, 500)) {
+    const float *a = &mesh.pos[size_t(mesh.idx[f * 3]) * 3], *b = &mesh.pos[size_t(mesh.idx[f * 3 + 1]) * 3], *c = &mesh.pos[size_t(mesh.idx[f * 3 + 2]) * 3];
+    const Vec3 u{double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, w{double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]};
+    Vec3 n{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+    const double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(l > 0)) continue;
+    for (auto& x : n) x /= l;
+    const Vec3 ctr{(double(a[0]) + b[0] + c[0]) / 3, (double(a[1]) + b[1] + c[1]) / 3, (double(a[2]) + b[2] + c[2]) / 3};
+    if (std::isfinite(cast.first({ctr[0] + n[0] * eps, ctr[1] + n[1] * eps, ctr[2] + n[2] * eps}, n))) continue;
+    const double d = cast.first({ctr[0] - n[0] * eps, ctr[1] - n[1] * eps, ctr[2] - n[2] * eps}, {-n[0], -n[1], -n[2]});
+    if (std::isfinite(d)) walls.push_back(d + eps);
+  }
+  if (walls.empty()) return {};
+  if (walls.empty()) return std::nullopt;
+  std::sort(walls.begin(), walls.end());
+  return walls[walls.size() / 2];
+}
+
 std::vector<uint8_t> innerSkinOf(const Mesh& mesh) {
   if (!closedOutwards(mesh)) return {};
   const RayCaster cast(mesh.pos, mesh.idx);
@@ -1465,6 +1497,144 @@ StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape) {
   if (!out.info.is_object()) out.info = nlohmann::json::object();
   out.info["taped"] = tape.size();
   return out;
+}
+
+// ------------------------------------------------------------ Make solid
+
+// Repair › Make solid (Anvil 2.0): a hollow shell made one solid. The inner skin goes (as
+// the page finds it); each opening that leaves is closed: the underside with walls
+// straight down to a flat bottom (a plinth, never rising into the car round the arches),
+// a window with a patch bending with its rim. The solid library then makes it one exact
+// solid: seats and dashboards closed in by the body are taken up into it, crumbs are
+// dropped, and a flat bottom is cut exactly. A model it cannot close: the page's code.
+StepOut applySolidNative(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+  const bool hasBottom = params.contains("bottom") && params["bottom"].is_number();
+  const double bottom = hasBottom ? params["bottom"].get<double>() : 0.0;
+  const RayCaster cast(mesh.pos, mesh.idx);
+  double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (size_t v = 0; v < mesh.vertexCount(); ++v)
+    for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], double(mesh.pos[v * 3 + k])), hi[k] = std::max(hi[k], double(mesh.pos[v * 3 + k]));
+  const auto wall = shellWall(mesh, cast);
+  if (!wall || *wall >= (hi[2] - lo[2]) * 0.2) throw StepError("No inner skin found: this model is already solid, or a single surface.");
+  const std::vector<int8_t> label = classifySkins(mesh.pos, mesh.idx, cast);
+  std::vector<uint32_t> keep;
+  size_t gone = 0;
+  for (size_t f = 0; f < label.size(); ++f) {
+    if (label[f] == 0) { ++gone; continue; }
+    keep.insert(keep.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
+  }
+  if (!gone) throw StepError("No inner skin found: this model is already solid, or a single surface.");
+  std::vector<double> pd(mesh.pos.begin(), mesh.pos.end());
+  const double diag = std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  size_t closed = 0;
+  {
+    const EdgePairs ep = pairEdges(keep, mesh.vertexCount(), &mesh.pos);
+    std::vector<uint32_t> add;
+    for (const auto& loop : boundaryLoops(keep, ep.twins)) {
+      double n[3] = {0, 0, 0}, len = 0, z0 = INFINITY;
+      for (size_t i = 0; i < loop.size(); ++i) {
+        const uint32_t u = loop[i], w = loop[(i + 1) % loop.size()];
+        n[0] += (pd[u * 3 + 1] - pd[w * 3 + 1]) * (pd[u * 3 + 2] + pd[w * 3 + 2]);
+        n[1] += (pd[u * 3 + 2] - pd[w * 3 + 2]) * (pd[u * 3] + pd[w * 3]);
+        n[2] += (pd[u * 3] - pd[w * 3]) * (pd[u * 3 + 1] + pd[w * 3 + 1]);
+        len += std::hypot(pd[w * 3] - pd[u * 3], pd[w * 3 + 1] - pd[u * 3 + 1], pd[w * 3 + 2] - pd[u * 3 + 2]);
+        z0 = std::min(z0, pd[u * 3 + 2]);
+      }
+      const double nl = std::hypot(n[0], n[1], n[2]);
+      if (!(nl > diag * diag * 2e-9)) continue;
+      ++closed;
+      const bool under = n[2] / nl < -0.5 && len > diag * 0.04 && z0 - lo[2] < diag * 1e-4;
+      if (!under) {
+        for (const Face& t : fillLoop(pd, loop, FillMode::Smooth)) add.insert(add.end(), {t[0], t[1], t[2]});
+        continue;
+      }
+      // the plinth: walls straight down to the lowest point of the edge, a flat bottom there
+      std::vector<uint32_t> low(loop.size());
+      for (size_t i = 0; i < loop.size(); ++i) {
+        const uint32_t v = loop[i];
+        if (pd[v * 3 + 2] - z0 < 1e-4) { low[i] = v; continue; }
+        low[i] = uint32_t(pd.size() / 3);
+        pd.insert(pd.end(), {pd[v * 3], pd[v * 3 + 1], z0});
+      }
+      auto tri = [&](uint32_t a, uint32_t b, uint32_t c) { if (a != b && b != c && a != c) add.insert(add.end(), {a, b, c}); };
+      for (size_t i = 0; i < loop.size(); ++i) {
+        const size_t j = (i + 1) % loop.size();
+        tri(loop[i], loop[j], low[j]);
+        tri(loop[i], low[j], low[i]);
+      }
+      manifold::SimplePolygon poly;
+      double area = 0;
+      for (size_t i = 0; i < low.size(); ++i) {
+        poly.push_back(manifold::vec2(pd[low[i] * 3], pd[low[i] * 3 + 1]));
+        const size_t j = (i + 1) % low.size();
+        area += pd[low[i] * 3] * pd[low[j] * 3 + 1] - pd[low[j] * 3] * pd[low[i] * 3 + 1];
+      }
+      // (the bottom faces down: wound clockwise seen from above)
+      if (area > 0) std::reverse(poly.begin(), poly.end());
+      std::vector<manifold::ivec3> tris;
+      try { tris = manifold::Triangulate({poly}, 1e-6); } catch (...) { tris.clear(); }
+      for (const auto& t : tris) {
+        const auto at = [&](int i) { return area > 0 ? low[low.size() - 1 - size_t(i)] : low[size_t(i)]; };
+        tri(at(t[0]), at(t[1]), at(t[2]));
+      }
+    }
+    keep.insert(keep.end(), add.begin(), add.end());
+  }
+  Mesh closedM;
+  closedM.pos.assign(pd.begin(), pd.end());
+  closedM.idx = std::move(keep);
+  Manifold m = solidOfMesh(closedM);
+  std::string how = "exact";
+  if (m.IsEmpty()) {
+    // (closed, but not cleanly enough for an exact solid: edges shared by more than two
+    // faces where patches meet the skin, a fold turned over. The closed skin then has a
+    // clear inside, so it is rebuilt from its winding, the outside laid back on it.)
+    nlohmann::json rp = {{"snap", true}, {"thin", 0.0}, {"cell", std::clamp(diag / params.value("rebuildFine", 800.0), 0.04, 0.3)}};
+    m = solidOfMesh(applyRebuild(closedM, rp, Tape{}).mesh);
+    how = "rebuilt";
+  }
+  if (m.IsEmpty()) return {mesh, {{"fallback", true}, {"why", "the shell could not be closed into one solid"}}};
+  // pieces closed in by the body taken up into it; crumbs dropped
+  size_t inside = 0;
+  {
+    std::vector<Manifold> parts = m.Decompose(), kept;
+    for (auto& p : parts) {
+      if (std::fabs(p.Volume()) < 0.5) { ++inside; continue; }
+      kept.push_back(p);
+    }
+    if (kept.empty()) return {mesh, {{"fallback", true}, {"why", "nothing solid was left"}}};
+    m = Manifold::BatchBoolean(kept, manifold::OpType::Add);
+    inside += parts.size() - m.Decompose().size() - inside;
+  }
+  if (hasBottom) {
+    if (bottom >= hi[2]) throw StepError("The flat bottom is above the car: lower it.");
+    if (bottom > lo[2]) m = m.TrimByPlane(vec3(0, 0, 1), bottom);
+  }
+  StepOut r;
+  r.mesh = meshOfSolid(m);
+  // Air shut inside the solid (between a seat and the floor, behind a dashboard) and
+  // crumbs joined to it only at a corner: surfaces of their own. A pocket of air is
+  // filled (its surface goes), a crumb goes: a solid has neither.
+  size_t pockets = 0;
+  {
+    const Parts ps = partsOf(r.mesh.faceCount(), pairEdges(r.mesh.idx, r.mesh.vertexCount(), &r.mesh.pos).twins);
+    std::vector<double> vol(ps.sizes.size(), 0.0);
+    for (size_t t = 0; t < r.mesh.faceCount(); ++t) {
+      const float *a = &r.mesh.pos[size_t(r.mesh.idx[t * 3]) * 3], *b = &r.mesh.pos[size_t(r.mesh.idx[t * 3 + 1]) * 3], *c = &r.mesh.pos[size_t(r.mesh.idx[t * 3 + 2]) * 3];
+      vol[size_t(ps.part[t])] += (double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0])) / 6;
+    }
+    double big = 0;
+    for (double v : vol) big = std::max(big, v);
+    std::vector<uint8_t> drop(vol.size(), 0);
+    for (size_t k = 0; k < vol.size(); ++k)
+      if (vol[k] < 0 || vol[k] < std::max(0.5, big * 0.002)) drop[k] = 1, pockets += vol[k] < 0 ? 1 : 0, inside += vol[k] < 0 ? 0 : 1;
+    std::vector<uint32_t> keepIdx;
+    for (size_t t = 0; t < r.mesh.faceCount(); ++t)
+      if (!drop[size_t(ps.part[t])]) keepIdx.insert(keepIdx.end(), {r.mesh.idx[t * 3], r.mesh.idx[t * 3 + 1], r.mesh.idx[t * 3 + 2]});
+    if (!keepIdx.empty()) r.mesh.idx.swap(keepIdx);
+  }
+  r.info = {{"removed", gone}, {"wall", *wall}, {"closed", closed}, {"inside", inside}, {"pocketsFilled", pockets}, {"native", true}, {"how", how}};
+  return r;
 }
 
 }  // namespace anvil
