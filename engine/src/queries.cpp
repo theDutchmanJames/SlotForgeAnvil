@@ -11,6 +11,7 @@
 #include "rays.h"
 #include "skins.h"
 #include "rays.h"
+#include "openings.h"
 #include "repair.h"
 #include "steps.h"
 
@@ -160,11 +161,21 @@ QueryOut listOpenings(const Mesh& mesh, const nlohmann::json&) {
   return out;
 }
 
+// The stepped Hollow's openings and their blocks (openings.cpp), as the page's steppedOpeningsForEngine.
+QueryOut steppedOpeningsQuery(const Mesh& mesh, const nlohmann::json& params) {
+  int leftOut = 0;
+  QueryOut out;
+  out.value = {{"openings", steppedOpenings(mesh, params.value("wall", 1.0), params.contains("openings") ? params["openings"] : nlohmann::json::object(), params.value("only", std::string()), &leftOut)},
+               {"leftOut", leftOut}};
+  return out;
+}
+
 }  // namespace
 
 const std::map<std::string, QueryFn>& engineQueries() {
   static const std::map<std::string, QueryFn> q = {
       {"check", checkModel},
+      {"steppedopenings", steppedOpeningsQuery},  // Anvil 2.0 (openings.cpp)
       {"openings", listOpenings},
       {"square", squareCar},  // Anvil 2.0 (square.cpp)
       {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)

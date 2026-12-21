@@ -22,7 +22,7 @@ import type { PanelLineOptions } from '../geometry/detail.ts';
 import type { StampParams } from '../geometry/stamps.ts';
 import { applyMounts } from '../geometry/mounts.ts';
 import { interiorPieces } from '../geometry/interior.ts';
-import { steppedOpeningsForEngine, type SteppedHollowParams } from '../geometry/shellwall.ts';
+import type { SteppedHollowParams } from '../geometry/shellwall.ts';
 import { DETAIL_SCALE } from '../geometry/shell.ts';
 import type { ClayHollowParams } from '../geometry/clay.ts';
 import type { InteriorParams } from '../geometry/interior.ts';
@@ -206,18 +206,16 @@ export async function replayNative(
           const ji = joined.info as { joined?: boolean; loose?: number[]; looseAt?: number[][] };
           out = ji.joined ? { ...joined, info: { ...(built.info as object), loose: ji.loose, looseAt: ji.looseAt } } : built;
         } else if (c.type === 'hollow' && (c.params as { method?: string }).method === 'clay') {
-          // The Clay Hollow in the engine: the wheel arches (as the stepped Hollow finds
-          // them, to the centre line) found here, the rest (an old inner skin too) there.
+          // The Clay Hollow in the engine, all of it: its wheel arches (as the stepped
+          // Hollow finds them) and an old inner skin are found there too.
           const p = c.params as unknown as ClayHollowParams;
-          const arches = p.arches === false ? [] : steppedOpeningsForEngine(c.mesh, { method: 'stepped', wall: p.wall }, 'arch').openings;
-          out = await engine.step(c.type, { ...p, blocks: arches, detailScale: DETAIL_SCALE[p.detail ?? 'normal'] }, c.ctx.tape, c.mesh);
+          out = await engine.step(c.type, { ...p, detailScale: DETAIL_SCALE[p.detail ?? 'normal'] }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
         } else if (c.type === 'hollow' && (c.params as { method?: string }).method === 'stepped') {
-          // The stepped Hollow on the Wrap Hollow's wall: its openings found and placed
-          // here (with the user's choices), cut in the engine as exact square blocks.
+          // The stepped Hollow on the Wrap Hollow's wall, all in the engine: its openings
+          // found and placed there (with the user's choices), cut as exact square blocks.
           const p = c.params as unknown as SteppedHollowParams;
-          const { openings, leftOut } = steppedOpeningsForEngine(c.mesh, p);
-          out = await engine.step(c.type, { ...p, blocks: openings, leftOut }, c.ctx.tape, c.mesh);
+          out = await engine.step(c.type, p as unknown as Record<string, unknown>, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = runStep(c);
         } else {
           out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);

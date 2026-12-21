@@ -70,8 +70,8 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
 StepOut applyClassicJoin(const Mesh& mesh);
 
 StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  if (params.value("method", std::string()) == "stepped" && params.contains("blocks")) return applySteppedWrap(mesh, params, tape);
-  if (params.value("method", std::string()) == "clay" && params.contains("blocks")) return applyClayNative(mesh, params, tape);
+  if (params.value("method", std::string()) == "stepped") return applySteppedWrap(mesh, params, tape);
+  if (params.value("method", std::string()) == "clay") return applyClayNative(mesh, params, tape);
   if (params.value("method", std::string()) == "classicjoin") return applyClassicJoin(mesh);
   if (params.value("method", std::string()) == "field") return applyFieldHollow(mesh, params);
   if (params.value("method", std::string()) == "scan") return applyScanHollow(mesh, params);

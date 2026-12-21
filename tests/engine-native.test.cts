@@ -660,7 +660,7 @@ test('Glazing buck heights: the inside of the wall, and the glass laid across an
   assert.equal(new Uint8Array(r.buffers[2])[Math.round((-5 - grid.x0) / grid.cell) * grid.ny + Math.round((0 - grid.y0) / grid.cell)], 1);
 });
 
-test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); other Hollows fall back', { skip: !built && 'engine not built' }, async () => {
+test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); Stepped finds its own openings, Classic falls back', { skip: !built && 'engine not built' }, async () => {
   const solid = await client.mesh(await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles));
   const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };
   const r = await client.step('hollow', { method: 'shell', wall: 1, chassis: null }, [], body);
@@ -676,7 +676,10 @@ test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shel
   }
   const want = 60 * 30 * 20 - 58 * 28 * 19;
   assert.ok(Math.abs(v - want) < want * 0.1, `1 mm walls: ${v} against ${want}`);
-  const other = await client.step('hollow', { method: 'stepped', wall: 1 }, [], body);
+  // Stepped finds its own openings in the engine; Classic falls back to the page.
+  const stepped = await client.step('hollow', { method: 'stepped', wall: 1 }, [], body);
+  assert.equal((stepped.info as { method?: string }).method, 'stepped');
+  const other = await client.step('hollow', { method: 'classic', wall: 1 }, [], body);
   assert.equal((other.info as { fallback?: boolean }).fallback, true);
 });
 

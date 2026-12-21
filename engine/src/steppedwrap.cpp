@@ -29,6 +29,7 @@
 #include "fill.h"
 #include "mesh.h"
 #include "rays.h"
+#include "openings.h"
 #include "skins.h"
 #include "steps.h"
 #include "tape.h"
@@ -541,7 +542,10 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
   if (R.IsEmpty()) throw StepError("The wall did not come out as one closed solid, so the openings could not be cut.");
   // 2. The openings, as the page placed them.
   const RayCaster rc(mesh.pos, mesh.idx);
-  BlockSet bs = blocksOf(mesh, params["blocks"], T, tape, rc);
+  // the openings: the page's (when it sends them) or found here, with the user's choices
+  int leftOut = params.value("leftOut", 0);
+  const nlohmann::json blockList = params.contains("blocks") ? params["blocks"] : steppedOpenings(mesh, T, params.contains("openings") ? params["openings"] : nlohmann::json::object(), "", &leftOut);
+  BlockSet bs = blocksOf(mesh, blockList, T, tape, rc);
   std::vector<Opening>& ops = bs.ops;
   std::vector<Manifold>& blocks = bs.blocks;
   const int guardedBlocks = bs.guarded;
@@ -615,7 +619,7 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
   o.info = {{"method", "stepped"},
             {"builtOn", "wrap"},
             {"openings", kinds},
-            {"leftOut", params.value("leftOut", 0)},
+            {"leftOut", leftOut},
             {"removed", w.info.value("leftOut", 0)},
             {"blockPoints", int(ops.size())},
             {"blockLeft", blockLeft},
@@ -1023,7 +1027,9 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   lap("cavity");
   // The wheel arches, cut right across to the centre line.
   const RayCaster rc(mesh.pos, mesh.idx);
-  BlockSet bs = blocksOf(mesh, params.contains("blocks") ? params["blocks"] : nlohmann::json::array(), wall, tape, rc);
+  // the arches: the page's blocks (when it sends them) or found here
+  const nlohmann::json archBlocks = params.contains("blocks") ? params["blocks"] : params.value("arches", true) ? steppedOpenings(mesh, wall, nlohmann::json::object(), "arch", nullptr) : nlohmann::json::array();
+  BlockSet bs = blocksOf(mesh, archBlocks, wall, tape, rc);
   std::vector<Manifold> away{cavity};
   for (const auto& b : bs.blocks)
     if (!b.IsEmpty()) away.push_back(b);
