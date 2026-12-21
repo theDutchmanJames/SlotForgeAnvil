@@ -884,7 +884,7 @@ test('Stretch (Anvil 2.0): the length goes where the body is plainest, the ends 
   assert.ok(grew(plain) < grew(even) * 0.6, `creases grew ${grew(plain).toFixed(3)} against ${grew(even).toFixed(3)}`);
   assert.ok((plain.info as { mostTo: number }).mostTo > -5 || (plain.info as { mostFrom: number }).mostFrom > -5);
   // A step from Anvil 1 (no "where") is handed back to the page.
-  assert.equal((await client.step('stretch', { axis: 'x', amount: 10, from: -30, to: 30 }, [], panel)).info?.fallback, true);
+  assert.equal(((await client.step('stretch', { axis: 'x', amount: 10, from: -30, to: 30 }, [], panel)).info as { fallback?: boolean } | undefined)?.fallback, true);
   // Widen the wings: a box car with an arch at x -20; its roof and its middle stay.
   const b = box([-40, -10, 0], [40, 10, 20]);
   const car = { positions: Float32Array.from(b.positions), indices: b.triangles };
@@ -931,7 +931,7 @@ test('Text, stamps and panel lines (Anvil 2.0): exact, square-edged, the wall ke
   // A hollow box: walls 1 thick, the top at z 10 (outside) and 9 (inside).
   const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, 1], [19, 9, 9]);
   const positions = Float32Array.from([...outer.positions, ...inner.positions]);
-  const indices = Uint32Array.from([...outer.triangles, ...Array.from(inner.triangles, (v, i) => inner.triangles[i - (i % 3) + [0, 2, 1][i % 3]]! + 8)]);
+  const indices = Uint32Array.from([...outer.triangles, ...Array.from(inner.triangles, (_v, i) => inner.triangles[i - (i % 3) + [0, 2, 1][i % 3]]! + 8)]);
   const hollow = { positions, indices };
   const square = [[-2, -2], [2, -2], [2, 2], [-2, 2]];
   const text = (mode: string, depth: number, extra = {}) => client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], up: [1, 0, 0], polys: [square], mode, depth }], minWall: 0.5, ...extra }, [], hollow);
@@ -964,14 +964,14 @@ test('Text, stamps and panel lines (Anvil 2.0): exact, square-edged, the wall ke
   assert.ok(v < -2.2 && v > -2.8, 'groove volume ' + v);
   // A body that is not closed is handed back.
   const open = { positions: outer.positions.length ? Float32Array.from(outer.positions) : positions, indices: Uint32Array.from(outer.triangles.slice(3)) };
-  assert.equal((await client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], polys: [square], mode: 'raise', depth: 0.3 }] }, [], open)).info?.fallback, true);
+  assert.equal(((await client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], polys: [square], mode: 'raise', depth: 0.3 }] }, [], open)).info as { fallback?: boolean } | undefined)?.fallback, true);
 });
 
 test('Cuts (Anvil 2.0): exact slice with a lap joint and pins, a part found by its neck and cut off, a line cut', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A hollow box, walls 2 thick, open underneath? No: closed all round, 40 x 20 x 10.
   const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-18, -8, 2], [18, 8, 8]);
-  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const flip = (t: Uint32Array) => Array.from(t, (_v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
   const hollow = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
   const plane = { planeN: [1, 0, 0], planeC: 0, axisIndex: 0 };
   // Keep one side, closed: half the volume of the walls.
@@ -1069,7 +1069,7 @@ test('Change (Anvil 2.0): the outline warp lands its point and keeps its pins; a
   assert.ok(Math.abs((sunk.info as { volume: number }).volume + 800 * 0.5) < 15, 'the whole top down 0.5: ' + (sunk.info as { volume: number }).volume);
   void area;
   // A soft edge is the step's own code.
-  assert.equal((await client.step('raise', { area, by: 0.5, soft: 1 }, [], body)).info?.fallback, true);
+  assert.equal(((await client.step('raise', { area, by: 0.5, soft: 1 }, [], body)).info as { fallback?: boolean } | undefined)?.fallback, true);
 });
 
 test('Measure along the surface (Anvil 2.0): over the edge of a box, longer than the straight line', { skip: !built && 'engine not built' }, async () => {
