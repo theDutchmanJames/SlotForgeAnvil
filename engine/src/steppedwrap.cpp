@@ -779,11 +779,36 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       if (x) x = 1;
   std::vector<uint8_t> innerFace(F, 0);
   bool shellModel = false;
-  if (params.contains("inner") && params["inner"].is_array())
+  if (params.contains("inner") && params["inner"].is_array()) {
+    // The page's inner skin of a closed shell. A true inner face is shut in all
+    // round: it sees no sky. One that does (a big panel the page's sampling took
+    // for inside) is outer skin, and stays it: carved behind, it would be holed.
+    const RayCaster skyRays(mesh.pos, mesh.idx);
+    std::vector<V3> dirs;
+    for (int i = 0; i < 32; ++i) {
+      const double z = 1 - 2 * (i + 0.5) / 32, r = std::sqrt(std::max(0.0, 1 - z * z)), an = i * 2.399963229728653;
+      if (z > 0.05) dirs.push_back({r * std::cos(an), r * std::sin(an), z});
+    }
+    std::vector<size_t> listed;
     for (const auto& x : params["inner"]) {
       const size_t f = x.get<size_t>();
-      if (f < F) innerFace[f] = 1, side[f] = 0, shellModel = true;
+      if (f < F) listed.push_back(f);
     }
+    std::vector<uint8_t> seesSky(listed.size(), 0);
+    tbb::parallel_for(size_t(0), listed.size(), [&](size_t i) {
+      const size_t f = listed[i];
+      const V3 a = P(mesh.idx[f * 3]), c1 = P(mesh.idx[f * 3 + 1]), c2 = P(mesh.idx[f * 3 + 2]);
+      const V3 nn = unit(cross({c1[0] - a[0], c1[1] - a[1], c1[2] - a[2]}, {c2[0] - a[0], c2[1] - a[1], c2[2] - a[2]}));
+      const V3 fc{(a[0] + c1[0] + c2[0]) / 3, (a[1] + c1[1] + c2[1]) / 3, (a[2] + c1[2] + c2[2]) / 3};
+      for (const V3& d : dirs)
+        if (dot(d, nn) > 0.1 && !std::isfinite(skyRays.first({fc[0] + d[0] * 1e-4, fc[1] + d[1] * 1e-4, fc[2] + d[2] * 1e-4}, d))) {
+          seesSky[i] = 1;
+          return;
+        }
+    });
+    for (size_t i = 0; i < listed.size(); ++i)
+      if (!seesSky[i]) innerFace[listed[i]] = 1, side[listed[i]] = 0, shellModel = true;
+  }
   size_t outerN = 0;
   std::vector<uint32_t> keepT;
   std::vector<int8_t> keepSide;
