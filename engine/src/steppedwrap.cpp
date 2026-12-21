@@ -29,6 +29,7 @@
 #include "fill.h"
 #include "mesh.h"
 #include "rays.h"
+#include "skins.h"
 #include "steps.h"
 #include "tape.h"
 
@@ -384,6 +385,47 @@ bool closedOutwards(const Mesh& m) {
     vol += double(a[0]) * (double(b[1]) * c[2] - double(b[2]) * c[1]) - double(a[1]) * (double(b[0]) * c[2] - double(b[2]) * c[0]) + double(a[2]) * (double(b[0]) * c[1] - double(b[1]) * c[0]);
   }
   return vol > 0;
+}
+
+// A model that is already hollow, a thin shell closed all round and turned the
+// right way out: which of its triangles are its inner skin (1). Empty for
+// anything else (a solid, a single skin, a model with open edges). (Ported from
+// shellwall.ts innerSkinOf, with shell.ts wallEstimate.)
+std::vector<uint8_t> innerSkinOf(const Mesh& mesh) {
+  if (!closedOutwards(mesh)) return {};
+  const RayCaster cast(mesh.pos, mesh.idx);
+  const size_t F = mesh.faceCount();
+  double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (size_t v = 0; v < mesh.vertexCount(); ++v)
+    for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], double(mesh.pos[v * 3 + k])), hi[k] = std::max(hi[k], double(mesh.pos[v * 3 + k]));
+  // already hollow? from outward-looking faces the next surface inwards is close by
+  const double eps = std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-5;
+  std::vector<uint32_t> all(F);
+  for (uint32_t f = 0; f < F; ++f) all[f] = f;
+  std::vector<double> walls;
+  for (uint32_t f : sampleFaces(all, 500)) {
+    const float *a = &mesh.pos[size_t(mesh.idx[f * 3]) * 3], *b = &mesh.pos[size_t(mesh.idx[f * 3 + 1]) * 3], *c = &mesh.pos[size_t(mesh.idx[f * 3 + 2]) * 3];
+    const Vec3 u{double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]}, w{double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]};
+    Vec3 n{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+    const double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(l > 0)) continue;
+    for (auto& x : n) x /= l;
+    const Vec3 ctr{(double(a[0]) + b[0] + c[0]) / 3, (double(a[1]) + b[1] + c[1]) / 3, (double(a[2]) + b[2] + c[2]) / 3};
+    if (std::isfinite(cast.first({ctr[0] + n[0] * eps, ctr[1] + n[1] * eps, ctr[2] + n[2] * eps}, n))) continue;
+    const double d = cast.first({ctr[0] - n[0] * eps, ctr[1] - n[1] * eps, ctr[2] - n[2] * eps}, {-n[0], -n[1], -n[2]});
+    if (std::isfinite(d)) walls.push_back(d + eps);
+  }
+  if (walls.empty()) return {};
+  std::sort(walls.begin(), walls.end());
+  const double wall = walls[walls.size() / 2];
+  if (!(wall < (hi[2] - lo[2]) * 0.2)) return {};
+  const std::vector<int8_t> label = classifySkins(mesh.pos, mesh.idx, cast, true);
+  std::vector<uint8_t> inner(F, 0);
+  bool any = false;
+  for (size_t f = 0; f < F; ++f)
+    if (label[f] == 0) inner[f] = 1, any = true;
+  if (!any) return {};
+  return inner;
 }
 
 // The openings the page placed (its list of blocks), each made a solid: its outline
@@ -779,7 +821,15 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       if (x) x = 1;
   std::vector<uint8_t> innerFace(F, 0);
   bool shellModel = false;
-  if (params.contains("inner") && params["inner"].is_array()) {
+  std::vector<size_t> innerListed;
+  if (params.contains("inner") && params["inner"].is_array()) {  // (the page's, when it sends one)
+    for (const auto& x : params["inner"]) innerListed.push_back(x.get<size_t>());
+  } else {
+    const std::vector<uint8_t> in = innerSkinOf(mesh);
+    for (size_t f = 0; f < in.size(); ++f)
+      if (in[f]) innerListed.push_back(f);
+  }
+  if (!innerListed.empty()) {
     // The page's inner skin of a closed shell. A true inner face is shut in all
     // round: it sees no sky. One that does (a big panel the page's sampling took
     // for inside) is outer skin, and stays it: carved behind, it would be holed.
@@ -790,10 +840,8 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       if (z > 0.05) dirs.push_back({r * std::cos(an), r * std::sin(an), z});
     }
     std::vector<size_t> listed;
-    for (const auto& x : params["inner"]) {
-      const size_t f = x.get<size_t>();
+    for (const size_t f : innerListed)
       if (f < F) listed.push_back(f);
-    }
     std::vector<uint8_t> seesSky(listed.size(), 0);
     tbb::parallel_for(size_t(0), listed.size(), [&](size_t i) {
       const size_t f = listed[i];
