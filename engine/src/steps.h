@@ -42,6 +42,7 @@ StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Ta
 StepOut applyArchCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyGuideCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyChopExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyInteriorExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

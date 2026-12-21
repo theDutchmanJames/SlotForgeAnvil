@@ -209,6 +209,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"arches", applyArchCutExact},  // Anvil 2.0 (cuts.cpp)
       {"guidecut", applyGuideCutExact},  // Anvil 2.0 (cuts.cpp)
       {"chop", applyChopExact},  // Anvil 2.0 (cuts.cpp)
+      {"hammer", applyHammerNative},  // Anvil 2.0 (hammer.cpp)
       {"interior", applyInteriorExact},  // Anvil 2.0 (adds.cpp)
       {"printable", applyRebuild},
       {"smooth", applyBrushSmooth},  // Anvil 2.0: the brush Smooth, with Smooth scan's smoother  // Anvil 2.0: Make printable (Rebuild, on a fine grid, the outside put back)
