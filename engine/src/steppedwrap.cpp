@@ -701,6 +701,8 @@ double wallAtPoint(const nlohmann::json& params, double T, double zmin, double z
 // stepped Hollow's arch blocks); nothing under masking tape changes.
 double thinShellShare(const Mesh& mesh, double limit);
 StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params);
+Manifold partJoins(const Mesh& mesh, double gap, int& joined);
+
 StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
@@ -983,7 +985,70 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     for (size_t c = 0; c < N; ++c)
       if (behind[c] && dS[c] * h <= wallAt(c) + 0.3 && outsideC(c) && shut[c] && !open[c]) filled[c] = 1;
   }
-  const auto isOut = [&](size_t c) { return outsideC(c) && !filled[c]; };
+  std::vector<uint8_t> frontOfSeen(N, 0);
+  // Faces seen from outside, even ones the clay could not reach (the back of a gap
+  // narrower than the clay, under a bonnet's lip), each with the side the sky is on.
+  // In front of one, nothing is filled in (the gap stays the model's own, smooth, not the
+  // clay's rough edge); behind one, the hollow keeps a wall's distance. Both only follow
+  // the model's own faces: no hole opens, no piece comes loose.
+  int seenFaces = 0;
+  std::vector<float> dV;
+  std::vector<int8_t> skySide(F, 0);
+  if (params.value("keepSeen", true)) {
+    const RayCaster seeRays(mesh.pos, mesh.idx);
+    std::vector<V3> dirs;
+    for (int i = 0; i < 96; ++i) {
+      const double z = 1 - 2 * (i + 0.5) / 96, r = std::sqrt(std::max(0.0, 1 - z * z)), an = i * 2.399963229728653;
+      dirs.push_back({r * std::cos(an), r * std::sin(an), z});
+    }
+    tbb::parallel_for(size_t(0), F, [&](size_t f) {
+      if (side[f]) return;  // (the clay's own outer skin is measured already)
+      const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
+      V3 nn = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+      const double l = std::sqrt(dot(nn, nn));
+      if (l < 1e-12) return;
+      for (auto& x : nn) x /= l;
+      const V3 ctr{(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3};
+      for (const V3& d : dirs) {
+        const double dn = dot(d, nn);
+        if (std::fabs(dn) < 0.05) continue;
+        const int sg = dn > 0 ? 1 : -1;
+        // (not from under the car's floor line: the ground is not sky)
+        if (d[2] < -0.2 && ctr[2] < bmin[2] + 0.25 * (bmax[2] - bmin[2])) continue;
+        if (!std::isfinite(seeRays.first({ctr[0] + nn[0] * sg * 1e-4, ctr[1] + nn[1] * sg * 1e-4, ctr[2] + nn[2] * sg * 1e-4}, d))) {
+          skySide[f] = int8_t(sg);
+          return;
+        }
+      }
+    });
+    std::vector<uint8_t> seen(F, 0);
+    std::vector<uint32_t> seenT;
+    for (size_t f = 0; f < F; ++f)
+      if (skySide[f]) {
+        seen[f] = 1, ++seenFaces;
+        if (skySide[f] > 0) seenT.insert(seenT.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]});
+        else seenT.insert(seenT.end(), {mesh.idx[f * 3], mesh.idx[f * 3 + 2], mesh.idx[f * 3 + 1]});
+      }
+    if (seenFaces) {
+      std::vector<uint8_t> seenCells(N, 0);
+      rasterise(mesh, &seen, o, h, g, seenCells);
+      dV = distanceTo(seenCells, g);
+      // in front of a seen face (on its sky side), close to it: not inside
+      const MeshBVH seenTree(mesh.pos, seenT);
+      tbb::parallel_for(size_t(0), N, [&](size_t c) {
+        if (dV[c] > Rc / h + 2 || outsideC(c)) return;
+        const V3 p = centre(c);
+        const auto r = seenTree.closestPointToPoint(p, Rc + 2 * h);
+        if (!r) return;
+        const auto cn = seenTree.corners(r->face);
+        const V3 a = P(cn[0]), b = P(cn[1]), cc = P(cn[2]);
+        const V3 n = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]});
+        const double dd = (p[0] - r->point[0]) * n[0] + (p[1] - r->point[1]) * n[1] + (p[2] - r->point[2]) * n[2];
+        if (dd > 0) frontOfSeen[c] = 1;
+      });
+    }
+  }
+  const auto isOut = [&](size_t c) { return (outsideC(c) || frontOfSeen[c]) && !filled[c]; };
   std::vector<float> field(N);
   tbb::parallel_for(size_t(0), N, [&](size_t c) {
     field[c] = isOut(c) || open[c] || dS[c] > bandC ? -3.f
@@ -1009,6 +1074,14 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     body = solidOfMesh(closed);
   }
   Manifold solid = body.IsEmpty() ? inside : body + inside;
+  // Parts of the model that sit a hair off the body (a headlamp, a bumper): joined where
+  // each comes closest, as in Wrap (nothing is filled in front of a seen face any more,
+  // so the clay no longer joins them by chance).
+  int joinedParts = 0;
+  if (params.value("joinParts", true)) {
+    const Manifold fills = partJoins(mesh, params.value("joinGap", 2.0), joinedParts);
+    if (!fills.IsEmpty()) solid = solid + fills;
+  }
   // Where the skin is thinner than the hair the inside keeps behind it (a bonnet
   // modelled as a sheet), the slit between them is closed with thin slabs.
   {
@@ -1051,6 +1124,12 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   tbb::parallel_for(size_t(0), N, [&](size_t c) {
     field[c] = !skin && dC[c] <= Rc + 0.5 && !filled[c] && !(shellModel && behind[c]) ? -3.f : float(std::max(-3.0, std::min(3.0, (dS[c] * h - wallAt(c)) / h)));
   });
+  // ...and never within the wall of a face seen from outside (see seenSky above).
+  if (seenFaces) {
+    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+      if (dV[c] * h < wallAt(c) + h) field[c] = std::min(field[c], float(std::max(-3.0, (dV[c] * h - wallAt(c)) / h)));
+    });
+  }
   const double smooth = params.value("smooth", 0.0);
   if (smooth > 0) {
     const int passes = std::max(1, int(std::round(smooth * wall / h)));
@@ -1164,7 +1243,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       m.idx.swap(idx);
     }
   }
-  out.info = {{"method", "clay"}, {"native", true}, {"bubbles", bubbles}, {"outer", outerN}, {"triangles", F}, {"shell", shellModel}, {"loose", loose}, {"cell", h}, {"arches", int(bs.ops.size())}, {"times", times}};
+  out.info = {{"method", "clay"}, {"native", true}, {"bubbles", bubbles}, {"outer", outerN}, {"triangles", F}, {"shell", shellModel}, {"loose", loose}, {"cell", h}, {"arches", int(bs.ops.size())}, {"seenKept", seenFaces}, {"joinedParts", joinedParts}, {"times", times}};
   return out;
 }
 
