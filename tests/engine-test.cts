@@ -1,0 +1,47 @@
+'use strict';
+// For tests that build a body the way the app does: with Anvil's engine (Anvil 2.0),
+// which does Hollow, Chop top, Smooth and the other steps Anvil 1's code no longer does.
+// `built` is false when the engine has not been built on this computer (npm run engine):
+// tests that need it are skipped then. Call stopEngine() in an after() hook.
+import type { Mesh } from '../src/geometry/types.ts';
+import type { Step } from '../src/project.ts';
+import type { StepContext, ReplayResult } from '../src/geometry/engine.ts';
+const { EngineProcess, enginePath }: import('../desktop/engine-process.cts').EngineProcessModule = require('../desktop/engine-process.cts');
+const { EngineClient }: typeof import('../src/engine-native/client.ts') = require('../src/engine-native/client.ts');
+const { replayNative }: typeof import('../src/engine-native/replay.ts') = require('../src/engine-native/replay.ts');
+
+let built = true;
+try {
+  enginePath();
+} catch {
+  built = false;
+}
+let proc: InstanceType<typeof EngineProcess> | null = null;
+let client: InstanceType<typeof EngineClient> | null = null;
+let steps: Promise<Set<string>> | null = null;
+
+function engine() {
+  if (!client) {
+    const c = new EngineClient({ send: (b) => p.send(b) });
+    const p = new EngineProcess({ onData: (chunk) => c.receive(chunk), onExit: (why) => c.closed(why) });
+    proc = p;
+    client = c;
+    steps = c.hello().then((h) => new Set(h.steps));
+  }
+  return client;
+}
+
+/** The steps replayed as the app replays them: with the engine. */
+async function replayEngine(source: Mesh, list: readonly Step[], ctx: StepContext = {}): Promise<ReplayResult> {
+  const c = engine();
+  return replayNative(source, list, null, ctx, c, await steps!);
+}
+
+function stopEngine() {
+  proc?.stop();
+  proc = null;
+  client = null;
+}
+
+export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; stopEngine: typeof stopEngine };
+module.exports = { built, replayEngine, stopEngine };

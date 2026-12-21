@@ -5,7 +5,7 @@
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import type { HitPointInfo } from 'three-mesh-bvh';
-import { applySlice, bounds } from './engine.ts';
+import { bounds } from './engine.ts';
 import type { Mesh } from './types.ts';
 
 export type SymmetrySide = 'left' | 'right' | 'average';
@@ -32,57 +32,6 @@ export interface SymmetryReport {
   /** From the engine: the best plane's turn and tilt (degrees). */
   turn?: number;
   tilt?: number;
-}
-
-// keep: 'left' (Y below the line) or 'right'. at: the centre line.
-export function applySymmetrize(mesh: Mesh, { keep, at = 0 }: SymmetrizeParams): SymmetrizeResult {
-  // (Anvil 1's own code: left or right about a straight line; the engine does the rest.)
-  if (keep !== 'left' && keep !== 'right') throw Error('Choose which side to keep.');
-  if (!Number.isFinite(at)) throw Error('Set the centre line.');
-  // engine.ts is not typed yet and reads lean and pivot as required: they are not.
-  const half: Mesh = applySlice(mesh, { axis: 'y', at, keep: keep === 'left' ? 'below' : 'above' });
-  const P = half.positions, T = half.indices;
-  const V = P.length / 3;
-  // On the line: the cut, where the two halves join. Those corners are shared.
-  const tol = 1e-5 * Math.max(1, Math.abs(at)) + 1e-6;
-  const onLine = (v: number) => Math.abs(P[v * 3 + 1] - at) <= tol;
-  // Corners on the line in the same place are one corner (a file may have
-  // two there, which would leave a crack along the join).
-  const same = new Int32Array(V);
-  const seen = new Map<string, number>();
-  for (let v = 0; v < V; v++) {
-    same[v] = v;
-    if (!onLine(v)) continue;
-    const key = `${P[v * 3].toFixed(5)},${P[v * 3 + 2].toFixed(5)}`;
-    const first = seen.get(key);
-    if (first === undefined) seen.set(key, v);
-    else same[v] = first;
-  }
-  const map = new Int32Array(V);
-  const pos = Array.from(P);
-  for (let v = 0; v < V; v++) {
-    if (onLine(v)) {
-      map[v] = same[v];
-      pos[v * 3 + 1] = at;
-      continue;
-    }
-    map[v] = pos.length / 3;
-    pos.push(P[v * 3], 2 * at - P[v * 3 + 1], P[v * 3 + 2]);
-  }
-  const idx: number[] = [];
-  const tri = (a: number, b: number, c: number) => {
-    // A triangle that collapsed to a line goes.
-    if (a !== b && b !== c && a !== c) idx.push(a, b, c);
-  };
-  for (let f = 0; f < T.length; f += 3) tri(same[T[f]], same[T[f + 1]], same[T[f + 2]]);
-  for (let f = 0; f < T.length; f += 3) {
-    const a = T[f], b = T[f + 1], c = T[f + 2];
-    // A triangle lying on the line itself is there once already.
-    if (onLine(a) && onLine(b) && onLine(c)) continue;
-    // Mirrored: turned round, so it still faces out.
-    tri(map[a], map[c], map[b]);
-  }
-  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx), info: { kept: keep, at } };
 }
 
 // How well the two sides match about the line Y = at: corners of one side,

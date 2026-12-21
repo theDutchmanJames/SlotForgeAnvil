@@ -2,7 +2,7 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { applyDelete, applyOrient, applyScale, applySlice, bounds, decodeRuns, encodeRuns, guessOrient, meshStats, orientMatrix, replay, runCount }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyOrient, applyScale, applySlice, bounds, decodeRuns, encodeRuns, guessOrient, meshStats, orientMatrix, replay, runCount }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { encodeSTL, LIMIT, readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 import type { Mesh } from '../src/geometry/types.ts';
@@ -123,12 +123,6 @@ test('selection runs round trip', () => {
   assert.equal(runCount(runs), 5);
 });
 
-test('delete removes chosen faces and refuses stale selections', () => {
-  const mesh = applyDelete(box(1, 1, 1), { faces: encodeRuns([2, 3]) });
-  assert.equal(mesh.indices.length / 3, 10);
-  assert.equal(meshStats(mesh).openEdges, 4);
-  assert.throws(() => applyDelete(box(1, 1, 1), { faces: [10, 5] }), /no longer matches/);
-});
 
 test('replay skips switched-off steps and reports broken ones', () => {
   const steps = [

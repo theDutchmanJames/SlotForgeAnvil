@@ -2,8 +2,8 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { applySolid, solidPreview }: typeof import('../src/geometry/solid.ts') = require('../src/geometry/solid.ts');
-const { applySlice, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyHollow, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
 test('make solid: a hollow shell loses its inner skin and is closed', () => {
@@ -33,25 +33,6 @@ test('make solid: with a flat bottom, solid all the way across at that height', 
   assert.throws(() => applySolid(shell(), { bottom: 40 }), /above the car/);
 });
 
-test('make solid: wheel arches cut into the sides are closed flat too', () => {
-  // Two half-round notches out of each side, like wheel arches, before hollowing.
-  const b = box(100, 40, 30, 20);
-  for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;
-  const notched = applySlice(b, { axis: 'z', at: 0.5, keep: 'above' });
-  const keep = [];
-  for (let f = 0; f < notched.indices.length / 3; f++) {
-    const c = [0, 1, 2].map((k) => (notched.positions[notched.indices[f * 3] * 3 + k] + notched.positions[notched.indices[f * 3 + 1] * 3 + k] + notched.positions[notched.indices[f * 3 + 2] * 3 + k]) / 3);
-    const arch = [20, 80].some((x) => Math.hypot(c[0] - x, c[2]) < 12);
-    if (!arch) keep.push(notched.indices[f * 3], notched.indices[f * 3 + 1], notched.indices[f * 3 + 2]);
-  }
-  const s = applyHollow({ positions: notched.positions, indices: Uint32Array.from(keep) }, { wall: 1 });
-  for (const bottom of [null, 5]) {
-    const out = applySolid(s, { bottom });
-    const st = meshStats(out);
-    assert.equal(st.openEdges, 0, `bottom ${bottom}: open edges`);
-    assert.equal(st.faultyEdges, 0, `bottom ${bottom}: faulty edges`);
-  }
-});
 
 test('make solid: a loose piece inside the body (a seat) is taken out', () => {
   const s = shell();

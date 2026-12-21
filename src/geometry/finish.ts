@@ -2,8 +2,6 @@
 // Car frame: X along (front low), Y across (centre line 0), Z up.
 import { ShapeUtils, Vector2 } from 'three';
 import { bounds } from './bounds.ts';
-import { rayCaster } from './rays.ts';
-import { classifySkins } from './shell.ts';
 import { boundaryLoops, pairEdges } from './topology.ts';
 import type { Mesh, Vec3 } from './types.ts';
 
@@ -63,79 +61,6 @@ export interface AddPartResult extends Mesh {
 }
 
 // ------------------------------------------------------------ smooth
-
-// params: { strokes: [{ at, radius }], faces: [run pairs] | null, strength
-//           (1-10), keepEdges, protect }
-// Laplacian smoothing, softened towards the edge of the brush. Open edges
-// never move. keepEdges holds sharp edges still;
-// protect holds the outer skin still (Protect the outside).
-export function applySmooth(mesh: Mesh, { strokes = [], faces = null, strength = 3, keepEdges = true, protect = false }: SmoothParams): SmoothResult {
-  const P = Float32Array.from(mesh.positions), T = mesh.indices;
-  const V = P.length / 3, F = T.length / 3;
-  const w = new Float32Array(V);
-  for (const s of strokes) {
-    const r2 = s.radius * s.radius;
-    for (let v = 0; v < V; v++) {
-      const d2 = (P[v * 3] - s.at[0]) ** 2 + (P[v * 3 + 1] - s.at[1]) ** 2 + (P[v * 3 + 2] - s.at[2]) ** 2;
-      if (d2 < r2) w[v] = Math.max(w[v], (1 - d2 / r2) ** 2);
-    }
-  }
-  if (faces)
-    for (let i = 0; i < faces.length; i += 2) {
-      if (faces[i] + faces[i + 1] > F) throw Error('This step no longer matches the model, because an earlier step changed it.');
-      for (let f = faces[i]; f < faces[i] + faces[i + 1]; f++) for (let k = 0; k < 3; k++) w[T[f * 3 + k]] = 1;
-    }
-  // What may not move.
-  const { twins } = pairEdges(T, V, P);
-  const fixed = new Uint8Array(V);
-  const normal = (f: number): number[] => {
-    const a = T[f * 3] * 3, b = T[f * 3 + 1] * 3, c = T[f * 3 + 2] * 3;
-    const u: Vec3 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], q: Vec3 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
-    const n: Vec3 = [u[1] * q[2] - u[2] * q[1], u[2] * q[0] - u[0] * q[2], u[0] * q[1] - u[1] * q[0]];
-    const l = Math.hypot(...n) || 1;
-    return n.map((x) => x / l);
-  };
-  const nrm = Array.from({ length: F }, (_, f) => normal(f));
-  for (let e = 0; e < T.length; e++) {
-    const a = T[e], b = T[e % 3 === 2 ? e - 2 : e + 1];
-    if (twins[e] < 0) fixed[a] = fixed[b] = 1;
-    else if (keepEdges) {
-      const n1 = nrm[Math.floor(e / 3)], n2 = nrm[Math.floor(twins[e] / 3)];
-      if (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < Math.cos((35 * Math.PI) / 180)) fixed[a] = fixed[b] = 1;
-    }
-  }
-  if (protect) {
-    const outer = classifySkins({ positions: P, indices: T }, rayCaster(P, T));
-    for (let f = 0; f < F; f++) if (outer[f] === 1) for (let k = 0; k < 3; k++) fixed[T[f * 3 + k]] = 1;
-  }
-  // Neighbours.
-  const nb = Array.from({ length: V }, () => new Set<number>());
-  for (let f = 0; f < F; f++)
-    for (let k = 0; k < 3; k++) {
-      const a = T[f * 3 + k], b = T[f * 3 + ((k + 1) % 3)];
-      if (w[a] > 0) nb[a].add(b);
-      if (w[b] > 0) nb[b].add(a);
-    }
-  const moving: number[] = [];
-  for (let v = 0; v < V; v++) if (w[v] > 0 && !fixed[v] && nb[v].size) moving.push(v);
-  const passes = Math.max(1, Math.round(strength * 2));
-  const step = (factor: number) => {
-    const next = new Float32Array(moving.length * 3);
-    moving.forEach((v, i) => {
-      const c: Vec3 = [0, 0, 0];
-      for (const u of nb[v]) for (let k = 0; k < 3; k++) c[k] += P[u * 3 + k];
-      for (let k = 0; k < 3; k++) next[i * 3 + k] = P[v * 3 + k] + factor * w[v] * (c[k] / nb[v].size - P[v * 3 + k]);
-    });
-    moving.forEach((v, i) => P.set(next.subarray(i * 3, i * 3 + 3), v * 3));
-  };
-  // Mostly plain smoothing (bumps go), with a small pass back out so a
-  // large area does not shrink much.
-  for (let i = 0; i < passes; i++) {
-    step(0.6);
-    step(-0.15);
-  }
-  return { positions: P, indices: T, info: { moved: moving.length } };
-}
 
 // ------------------------------------------------------------ caps
 

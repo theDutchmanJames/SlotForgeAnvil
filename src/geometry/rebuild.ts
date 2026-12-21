@@ -7,13 +7,7 @@
 // ends (six guesses). Each surface crossed counts by which way it faces, so
 // overlapping parts add up (they merge) and a hole only spoils the guesses
 // that pass through it. A grid point is inside when most guesses say so.
-import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
-import type { HitPointInfo } from 'three-mesh-bvh';
-import { bounds } from './bounds.ts';
 import type { Bounds } from './bounds.ts';
-import { applyReduce } from './reduce.ts';
-import { pairEdges, partsOf } from './topology.ts';
 import type { Mesh } from './types.ts';
 
 /** The grid: origin o, points per axis n, spacing h. */
@@ -48,33 +42,6 @@ export function rebuildGrid(b: Bounds, h: number): RebuildGrid {
 
 // Grid size for a detail level: a share of the model's diagonal.
 export const REBUILD_DETAIL: Record<RebuildDetail, number> = { coarse: 220, normal: 340, fine: 500 };
-export const rebuildCell = (b: Bounds, detail: string = 'normal') => Math.hypot(...b.size) / ((REBUILD_DETAIL as Partial<Record<string, number>>)[detail] ?? REBUILD_DETAIL.normal);
-
-// params: { cell } the grid size in mm (from the detail level, kept in the step).
-export function applyRebuild(mesh: Mesh, { cell }: RebuildParams): RebuildResult {
-  if (!(cell > 0)) throw Error('Choose a detail level.');
-  const b = bounds(mesh.positions);
-  const grid = rebuildGrid(b, cell);
-  const votes = insideVotes(mesh, grid);
-  // Inside: most of the six guesses agree.
-  const s = votes;
-  let inside = 0;
-  for (let i = 0; i < s.length; i++) {
-    s[i] = s[i] >= 4 ? 1 : 0;
-    inside += s[i];
-  }
-  if (!inside) throw Error('Nothing to rebuild: this model encloses no space. A single surface needs a wall first (Shell › Hollow).');
-  wellComposed(s, grid.n);
-  let out = surfaceNets(s, grid);
-  // Each new corner back onto the old surface, if that is near.
-  snapTo(out, mesh, cell);
-  const before = out.indices.length / 3;
-  // Thin out: the surface may move a fifth of a grid cell at most.
-  out = applyReduce(out, { target: 0.02, tolerance: cell * 0.2 });
-  // Specks: lone bits of grid the rays got wrong.
-  const kept = dropSpecks(out);
-  return { positions: kept.positions, indices: kept.indices, info: { cell, made: before, triangles: kept.indices.length / 3, specks: kept.specks } };
-}
 
 // A grid cell where the inside corners (or the outside ones) fall apart into
 // more than one group along the cell's edges holds two sheets of surface
@@ -184,41 +151,7 @@ export function surfaceNets(s: Uint8Array, { o, n: [nx, ny, nz], h }: RebuildGri
   return out;
 }
 
-// Each new corner moves to the nearest point of the old surface, when that is
-// within a grid cell: the detail comes back, the grid steps go.
-function snapTo(out: Mesh, mesh: Mesh, h: number): void {
-  const geo = new BufferGeometry();
-  geo.setAttribute('position', new BufferAttribute(mesh.positions, 3));
-  geo.setIndex(new BufferAttribute(Uint32Array.from(mesh.indices), 1));
-  const bvh = new MeshBVH(geo);
-  const p = new Vector3(), target = {} as HitPointInfo;
-  const P = out.positions;
-  for (let v = 0; v < P.length; v += 3) {
-    const hit = bvh.closestPointToPoint(p.set(P[v], P[v + 1], P[v + 2]), target, 0, h * 1.2);
-    if (!hit) continue;
-    P[v] = hit.point.x;
-    P[v + 1] = hit.point.y;
-    P[v + 2] = hit.point.z;
-  }
-}
 
-function dropSpecks(mesh: Mesh): Mesh & { specks: number } {
-  const { twins } = pairEdges(mesh.indices, mesh.positions.length / 3, mesh.positions);
-  const { part, sizes } = partsOf(mesh.indices.length / 3, twins);
-  const big = Math.max(...sizes);
-  const keepPart = sizes.map((n) => n >= Math.max(24, big * 0.002));
-  const specks = keepPart.filter((k) => !k).length;
-  if (!specks) return { ...mesh, specks };
-  const keep: number[] = [];
-  for (let f = 0; f < part.length; f++) if (keepPart[part[f]]) keep.push(mesh.indices[f * 3], mesh.indices[f * 3 + 1], mesh.indices[f * 3 + 2]);
-  // Corners no triangle uses any more go too.
-  const map = new Int32Array(mesh.positions.length / 3).fill(-1);
-  let m = 0;
-  for (const v of keep) if (map[v] < 0) map[v] = m++;
-  const positions = new Float32Array(m * 3);
-  for (let v = 0; v < map.length; v++) if (map[v] >= 0) positions.set(mesh.positions.subarray(v * 3, v * 3 + 3), map[v] * 3);
-  return { positions, indices: Uint32Array.from(keep, (v) => map[v]), specks };
-}
 
 // How many of the six guesses say inside, per grid point (0..6).
 export function insideVotes(mesh: Mesh, grid: RebuildGrid): Uint8Array {

@@ -5,6 +5,9 @@ const { applyLineCut, checkLineCut, lineField, smoothLine, cutLine }: typeof imp
 const { boundaryLoops, pairEdges }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
 const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after }: typeof import('node:test') = require('node:test');
+after(() => stopEngine());
 import type { Mesh } from '../src/geometry/types.ts';
 
 const loops = (m: Mesh) => boundaryLoops(m.indices, pairEdges(m.indices, m.positions.length / 3, m.positions).twins).length;
@@ -72,9 +75,11 @@ test('line cut, left open: the edge stays open when asked', () => {
   assert.ok(loops(r) > loops(s));
 });
 
-test('a closed outline from the top opens a cockpit through the roof, with a clean wall round it', () => {
+// (a closed body is cut by Anvil's engine, as in the app)
+test('a closed outline from the top opens a cockpit through the roof, with a clean wall round it', { skip: !built && 'engine not built' }, async () => {
   const s = shell();
-  const r = applyLineCut(s, { view: 'top', closed: true, points: [[30, -10], [70, -10], [70, 10], [30, 10]] });
+  const out = await replayEngine(s, [{ id: 'l', type: 'linecut', enabled: true, params: { view: 'top', closed: true, points: [[30, -10], [70, -10], [70, 10], [30, 10]] } }]);
+  const r = { ...out.mesh, info: out.results[0]!.info as { rims: number } };
   const P = r.positions, T = r.indices;
   for (let f = 0; f < T.length; f += 3) {
     const c = [0, 1, 2].map((k) => (P[T[f] * 3 + k] + P[T[f + 1] * 3 + k] + P[T[f + 2] * 3 + k]) / 3);

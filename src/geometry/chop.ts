@@ -13,7 +13,6 @@
 // Points move but the triangles stay the same, so the mesh keeps its
 // connectivity, and the same function moves the preview in the view.
 import type { Mesh } from './types.ts';
-import { bounds } from './bounds.ts';
 
 export interface ChopParams {
   /** Window line, Z in mm: below it nothing moves. */
@@ -74,19 +73,4 @@ export function chopMover(p: ChopParams, noseX: number, tailX: number) {
     }
     out[i + 2] = z;
   };
-}
-
-export function applyChop(mesh: Mesh, params: unknown): ChopResult {
-  const p = checkChop(params),
-    out = mesh.positions.slice(),
-    b = bounds(mesh.positions),
-    move = chopMover(p, b.min[0], b.max[0]);
-  let moved = 0;
-  for (let i = 0; i < out.length; i += 3) {
-    const x = out[i],
-      z = out[i + 2];
-    move(out, i);
-    if (out[i] !== x || out[i + 2] !== z) moved++;
-  }
-  return { positions: out, indices: mesh.indices, info: { moved } };
 }

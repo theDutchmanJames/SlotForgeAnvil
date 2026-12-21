@@ -1247,6 +1247,26 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
     return bool(h && h->distance <= r);
   }, -INFINITY);
   lap("fewer triangles");
+  // Nothing past the model's own extent: a corner the grid left outside the box the
+  // model fits in (at a sharp tail, with a coarse grid for a thick wall) stands proud
+  // by definition; it goes back onto the model where it is nearest.
+  int pulledIn = 0;
+  {
+    double mlo[3] = {INFINITY, INFINITY, INFINITY}, mhi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    for (size_t v = 0; v < mesh.vertexCount(); ++v)
+      for (int k = 0; k < 3; ++k) mlo[k] = std::min(mlo[k], double(mesh.pos[v * 3 + k])), mhi[k] = std::max(mhi[k], double(mesh.pos[v * 3 + k]));
+    const double tol = 1e-3;
+    for (size_t v = 0; v < m.vertexCount(); ++v) {
+      float* q = &m.pos[v * 3];
+      bool out = false;
+      for (int k = 0; k < 3; ++k) out = out || q[k] < mlo[k] - tol || q[k] > mhi[k] + tol;
+      if (!out) continue;
+      const auto h = whole.tree.closestPointToPoint({q[0], q[1], q[2]}, INFINITY);
+      if (!h) continue;
+      for (int k = 0; k < 3; ++k) q[k] = float(std::clamp(h->point[k], mlo[k], mhi[k]));
+      ++pulledIn;
+    }
+  }
   StepOut o;
   o.mesh = std::move(m);
   lap("done");

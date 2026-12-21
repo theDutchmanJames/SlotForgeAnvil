@@ -580,6 +580,24 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     }, -INFINITY);
   times["beforeThin"] = beforeThin;
   lap("fewer triangles");
+  // Nothing past the model's own extent: a corner the grid left outside the box the
+  // model fits in (a sharp nose or tail, a coarse grid for a thick wall) stands proud by
+  // definition; it goes back onto the model's surface where it is nearest.
+  {
+    const MeshBVH whole(mesh.pos, mesh.idx);
+    double mlo[3] = {INFINITY, INFINITY, INFINITY}, mhi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    for (size_t v = 0; v < mesh.vertexCount(); ++v)
+      for (int k = 0; k < 3; ++k) mlo[k] = std::min(mlo[k], double(mesh.pos[v * 3 + k])), mhi[k] = std::max(mhi[k], double(mesh.pos[v * 3 + k]));
+    for (size_t v = 0; v < m.vertexCount(); ++v) {
+      float* q = &m.pos[v * 3];
+      bool out = false;
+      for (int k = 0; k < 3; ++k) out = out || q[k] < mlo[k] - 1e-3 || q[k] > mhi[k] + 1e-3;
+      if (!out) continue;
+      const auto hit = whole.closestPointToPoint({q[0], q[1], q[2]}, INFINITY);
+      if (!hit) continue;
+      for (int k = 0; k < 3; ++k) q[k] = float(std::clamp(hit->point[k], mlo[k], mhi[k]));
+    }
+  }
   // crumbs: loose pieces of less than half a percent of the volume, dropped and counted
   int crumbs = 0;
   nlohmann::json loose = nlohmann::json::array();

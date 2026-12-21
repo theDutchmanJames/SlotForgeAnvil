@@ -2,13 +2,16 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { applyFloor, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { applyWindows, pillarWarnings, windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
 type Vec3 = import('../src/geometry/types.ts').Vec3;
 type Mesh = import('../src/geometry/types.ts').Mesh;
 type CarWindow = import('../src/geometry/windows.ts').CarWindow;
@@ -99,21 +102,21 @@ test('a window drawn on a solid body warns that it needs hollowing', () => {
 });
 
 const MAIN3 = model('Main3.stl');
-test('test car Main3: side windows cut cleanly after hollowing', { skip: !existsSync(MAIN3) }, () => {
+test('test car Main3: side windows cut cleanly after hollowing', { skip: (!existsSync(MAIN3)) || (!built && 'engine not built') }, async () => {
   const src = readSTLMesh(readFileSync(MAIN3));
   const steps = [
     { id: 'o', type: 'orient', enabled: true, params: { front: '+z', up: '+y' } },
     { id: 'f', type: 'floor', enabled: true, params: { mode: 'cut', at: 4.5 } },
     { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
   ];
-  const body = replay(src, steps).mesh;
+  const body = (await replayEngine(src, steps)).mesh;
   const b = bounds(body.positions);
   // A window on the side of the cabin, found by shooting at the body side.
   const L = b.size[0], H = b.size[2];
   const xs = [0.42, 0.58].map((k) => b.min[0] + L * k), zs = [0.72, 0.85].map((k) => b.min[2] + H * k);
   const y = sideAt(body, (xs[0] + xs[1]) / 2, (zs[0] + zs[1]) / 2);
   const w: CarWindow = { id: 'w', name: 'Side', corners: [], normal: [0, -1, 0], mirror: true, open: true, points: [[xs[0], y, zs[0]], [xs[1], y, zs[0]], [xs[1], y, zs[1]], [xs[0], y, zs[1]]].map(([x, , z]): Vec3 => [x, sideAt(body, x, z), z]) };
-  const { mesh, results } = replay(src, [...steps, { id: 'w', type: 'windows', enabled: true, params: { windows: [w], depth: 3 } }]);
+  const { mesh, results } = await replayEngine(src, [...steps, { id: 'w', type: 'windows', enabled: true, params: { windows: [w], depth: 3 } }]);
   assert.equal(results[3].state, 'ok', JSON.stringify(results[3]));
   assert.equal((results[3].info as import('../src/geometry/windows.ts').WindowsInfo).cut, 2, JSON.stringify(results[3].info));
   const s = meshStats(mesh);
@@ -131,7 +134,7 @@ function sideAt(mesh: Mesh, x: number, z: number) {
 
 // A headlight drawn on the Datsun's lamp, which sits in a bowl: the hollowed
 // skins fold there, and along the cut the wall is thicker than it reaches.
-test('test car Datsun: an open window on the headlight in its bowl closes', { skip: !existsSync(model('datsun.stl')) }, async () => {
+test('test car Datsun: an open window on the headlight in its bowl closes', { skip: (!existsSync(model('datsun.stl'))) || (!built && 'engine not built') }, async () => {
   const { guessOrient } = await import('../src/geometry/engine.ts');
   const src = readSTLMesh(readFileSync(model('datsun.stl')));
   const g = guessOrient(src);
@@ -140,10 +143,10 @@ test('test car Datsun: an open window on the headlight in its bowl closes', { sk
   // it is (1.23 mm), so that lens is hollow behind and its window cuts
   // cleanly; on the left it is 0.94 mm, closed at a 1 mm wall, and that lens
   // stays solid (the cut there rightly says the wall is too thick).
-  const body = replay(src, [
+  const body = (await replayEngine(src, [
     { id: 'o', type: 'orient', enabled: true, params: { front: g.front, up: g.up, turn: 0 } },
     { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
-  ]).mesh;
+  ])).mesh;
   const hollowed = meshStats(body);
   assert.equal(hollowed.openEdges, 0);
   assert.equal(hollowed.faultyEdges, 0);

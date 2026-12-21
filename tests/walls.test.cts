@@ -2,7 +2,7 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { applySlice, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyFloor, applyHollow }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { applyFloor }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { applyArchCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
 const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 
@@ -43,13 +43,6 @@ test('floor line on a shell closes the wall along the cut and leaves the inside 
   assert.ok(meshStats(applyFloor(closedShell(), { mode: 'cut', at: 5, closeWalls: false })).openEdges > 0);
 });
 
-test('floor line on a solid body still opens the underside for Hollow', () => {
-  const b = box(100, 40, 30, 16);
-  const out = applyFloor(b, { mode: 'cut', at: 2 });
-  assert.ok(meshStats(out).openEdges > 0);
-  assert.equal(out.info.walls, 0);
-  assert.equal(meshStats(applyHollow(out, { wall: 1 })).openEdges, 0);
-});
 
 test('wheel arches cut through a shell close the wall round the cut', () => {
   const s = applyFloor(closedShell(), { mode: 'cut', at: 5 });

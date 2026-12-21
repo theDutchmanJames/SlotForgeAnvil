@@ -5,11 +5,13 @@ import type { TapeSpot } from '../src/geometry/tape.ts';
 import type { CarWindow } from '../src/geometry/windows.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { applyDelete, encodeRuns, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { applyArchCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
 const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { holdTaped, keepTaped, tapeField, tapedCorners }: typeof import('../src/geometry/tape.ts') = require('../src/geometry/tape.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
 
 const near = (mesh: Mesh, at: readonly number[], r: number) => {
   let n = 0;
@@ -49,14 +51,8 @@ test('a window cut leaves a taped mirror stalk across the opening', () => {
   assert.ok(near(taped, spot.at, 3.01) > 0);
 });
 
-test('Delete keeps the taped faces it was asked to take', () => {
-  const b = box(10, 10, 10, 4);
-  const all = encodeRuns([...Array(b.indices.length / 3).keys()]);
-  const out = applyDelete(b, { faces: all }, { tape: [{ at: [0, 0, 0], r: 4 }] });
-  assert.ok(out.indices.length > 0 && out.indices.length < b.indices.length);
-});
 
-test('a Tape step holds its corners still in a smoothing step after it, not before', () => {
+test('a Tape step holds its corners still in a smoothing step after it, not before', { skip: (!built && 'engine not built') }, async () => {
   const b = box(40, 40, 20, 20);
   for (let i = 0; i < b.positions.length; i += 3) if (b.positions[i + 2] === 20 && Math.abs(b.positions[i] - 20) < 3 && Math.abs(b.positions[i + 1] - 20) < 3) b.positions[i + 2] = 20.8;
   const spot: TapeSpot = { at: [20, 20, 20.8], r: 2.5 };
@@ -64,8 +60,8 @@ test('a Tape step holds its corners still in a smoothing step after it, not befo
   const tape = { id: 't', type: 'tape', enabled: true, params: { spots: [spot] } };
   const under = tapedCorners(b.positions, [spot]);
   assert.ok(under.some(Boolean));
-  const held = replay(b, [tape, smooth]);
-  const moved = replay(b, [smooth, tape]);
+  const held = await replayEngine(b, [tape, smooth]);
+  const moved = await replayEngine(b, [smooth, tape]);
   let same = 0, differs = 0;
   for (let v = 0; v < under.length; v++) {
     if (!under[v]) continue;

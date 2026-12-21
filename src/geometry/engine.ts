@@ -8,42 +8,26 @@ import { meshEdges } from './mesh-topology.ts';
 import { bounds } from './bounds.ts';
 
 export { bounds };
-import { applyFill, applyRepair } from './repair.ts';
-import { applyReduce } from './reduce.ts';
-import { applyScanSmooth } from './denoise.ts';
-import { applyFloor, applyHollow } from './shell.ts';
-import { applySteppedHollow } from './shellwall.ts';
-import { applyClayHollow, type ClayHollowParams } from './clay.ts';
-import { applyShellHollow } from './shellhollow/index.ts';
-import type { ShellHollowParams } from './shellhollow/types.ts';
-import type { SteppedHollowParams } from './shellwall.ts';
-import type { HollowParams } from './shell.ts';
-import { applyHammer } from './hammer.ts';
+import { applyFloor } from './shell.ts';
 import { applyArchCut, applyGuideCut, applyStretch } from './arches.ts';
 import { applyPosts } from './posts.ts';
 import { applyWindows } from './windows.ts';
-import { applyAddPart, applySmooth, capPlane } from './finish.ts';
-import { boundaryLoops, pairEdges, splitTouching } from './topology.ts';
-import { fillLoop } from './fill.ts';
+import { applyAddPart, capPlane } from './finish.ts';
 import { applyCutoff } from './cutoff.ts';
 import { applySolid } from './solid.ts';
 import { applyMounts } from './mounts.ts';
 import type { MountsParams } from './mounts.ts';
-import { applyRebuild } from './rebuild.ts';
 import { glueTabs } from './gluetabs.ts';
 import { applyPanelLines, applyText } from './detail.ts';
 import { applyInterior } from './interior.ts';
 import { applyLights } from './lights.ts';
-import { applySymmetrize } from './symmetry.ts';
 import { applyBodyShape } from './bodyshape.ts';
-import { holdTaped, tapedFaces } from './tape.ts';
+import { holdTaped} from './tape.ts';
 import { applyRaise } from './raise.ts';
-import { applyChop } from './chop.ts';
 import { applyLineCut } from './linecut.ts';
 import { applyShape } from './addshape.ts';
 import { applyTube } from './tube.ts';
 import { applyStamp } from './stamps.ts';
-import { applyRound } from './roundedge.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -609,91 +593,52 @@ function sliceOne(mesh: Mesh, plane: SlicePlane, at: number, keep: string) {
 
 // ---------------------------------------------------------------- delete
 
-// Delete triangles. patch: 'smooth' closes the openings this leaves with a
-// patch that bends with its rim (openings that were there before stay open).
-export function applyDelete(mesh: Mesh, { faces, patch = 'open' }: DeleteParams, { tape }: { tape?: Tape } = {}) {
-  const count = mesh.indices.length / 3;
-  const drop = new Uint8Array(count);
-  for (let i = 0; i < faces.length; i += 2) {
-    if (faces[i] + faces[i + 1] > count)
-      throw Error('This step no longer matches the model, because an earlier step changed it.');
-    drop.fill(1, faces[i], faces[i] + faces[i + 1]);
-  }
-  // Faces under masking tape stay.
-  if (tape?.length) for (const f of tapedFaces(mesh, tape)) drop[f] = 0;
-  const keep: number[] = [];
-  const touched = new Uint8Array(mesh.positions.length / 3);
-  for (let f = 0; f < count; f++)
-    if (!drop[f]) keep.push(mesh.indices[f * 3], mesh.indices[f * 3 + 1], mesh.indices[f * 3 + 2]);
-    else for (let k = 0; k < 3; k++) touched[mesh.indices[f * 3 + k]] = 1;
-  if (!keep.length) throw Error('This would delete the whole model.');
-  const out = compact(mesh.positions, Uint32Array.from(keep), touched);
-  if (patch !== 'smooth') return { positions: out.positions, indices: out.indices };
-  // Where the hole touches itself at a corner, give each side its own corner
-  // first, so each opening is a clean outline.
-  const sp = splitTouching(out.positions, out.indices, pairEdges(out.indices, out.positions.length / 3, out.positions).twins);
-  const n0 = out.positions.length / 3;
-  const wasTouched = (v: number) => (v < n0 ? out.touched![v] : out.touched![sp.extra[v - n0]]);
-  // The new openings: every corner on them was on a deleted triangle.
-  const { twins } = pairEdges(sp.indices, sp.positions.length / 3, sp.positions);
-  const pos = Array.from(sp.positions);
-  const add: number[] = [];
-  let patched = 0;
-  for (const loop of boundaryLoops(sp.indices, twins)) {
-    if (!loop.every(wasTouched)) continue;
-    for (const f of fillLoop(pos, loop, 'smooth')) add.push(...f);
-    patched++;
-  }
-  return { positions: Float32Array.from(pos), indices: Uint32Array.from([...sp.indices, ...add]), info: { patched } };
-}
-
 // ---------------------------------------------------------------- replay
 
 // untrusted: a step's params come from the project file; each step reads and checks its own.
 type StepOp = (mesh: Mesh, params: any, ctx?: StepContext) => StepOutput;
 /** The Wrap Hollow lives only in the native engine. */
-function noEngineHollow(): never {
-  throw new Error('The Wrap and Scan Hollows need the Anvil engine, and it is not running. Restart Anvil, or choose another Hollow.');
-}
+// Steps that only Anvil's engine does (Anvil 2.0): their Anvil 1 code is gone. Without
+// the engine (it stopped, or was not found) such a step says so.
+const needsEngine = (name: string): StepOp => () => {
+  throw new Error(`${name} needs Anvil's engine, and it is not running. Restart Anvil.`);
+};
 const OPS: Record<string, StepOp> = {
   bodyshape: applyBodyShape,
   orient: applyOrient,
   scale: applyScale,
   slice: applySlice,
   cutoff: applyCutoff,
-  delete: applyDelete,
+  delete: needsEngine('Delete'),
   raise: applyRaise,
-  chop: applyChop,
+  chop: needsEngine('Chop top'),
   linecut: applyLineCut,
   addshape: applyShape,
   tube: applyTube,
   stamp: applyStamp,
-  round: applyRound,
-  repair: applyRepair,
-  fill: applyFill,
+  round: needsEngine('Round an edge'),
+  repair: needsEngine('Light fix'),
+  fill: needsEngine('Close openings'),
   solid: applySolid,
-  reduce: applyReduce,
-  scansmooth: applyScanSmooth,
+  reduce: needsEngine('Reduce'),
+  scansmooth: needsEngine('Smooth scan'),
   floor: applyFloor,
-  // method 'stepped': the stepped Hollow (shellwall.ts); without: the Hollow as it was.
-  hollow: (mesh: Mesh, params: HollowParams & { method?: string }, ctx?: StepContext) => (params.method === 'stepped' ? applySteppedHollow(mesh, params as SteppedHollowParams, ctx?.tape) : params.method === 'clay' ? applyClayHollow(mesh, params as ClayHollowParams, ctx?.tape) : params.method === 'shell' ? applyShellHollow(mesh, params as unknown as ShellHollowParams) : params.method === 'field' || params.method === 'scan' ? noEngineHollow() : applyHollow(mesh, params, ctx ?? {})),
-  hammer: applyHammer,
+  hollow: needsEngine('Hollow'),
+  hammer: needsEngine('Hammer'),
   stretch: applyStretch,
   arches: applyArchCut,
   guidecut: applyGuideCut,
   mounts: (mesh: Mesh, p: MountsParams) => applyMounts(mesh, p),
-  rebuild: applyRebuild,
-  printable: () => {
-    throw new Error('Make printable needs the Anvil engine, and it is not running. Restart Anvil.');
-  },
-  symmetrize: applySymmetrize,
+  rebuild: needsEngine('Rebuild'),
+  printable: needsEngine('Make printable'),
+  symmetrize: needsEngine('Symmetry'),
   panellines: applyPanelLines,
   text: applyText,
   interior: applyInterior,
   lights: applyLights,
   posts: applyPosts,
   windows: applyWindows,
-  smooth: applySmooth,
+  smooth: needsEngine('Smooth'),
   addpart: applyAddPart,
   // Masking tape changes nothing itself: the steps after it see it (see replay).
   tape: (mesh: Mesh, { spots = [] }: { spots?: TapeSpot[] }) => ({ positions: mesh.positions, indices: mesh.indices, info: { spots: spots.length } }),

@@ -1,6 +1,6 @@
 // Geometry runs here so the window stays responsive on dense car models.
 import { readSTLMesh } from './stl-mesh.ts';
-import { angleMatrix, applyOrient, guessOrient, matrixAngles, meshStats, mul, replay, squareAngles } from './engine.ts';
+import { angleMatrix, applyOrient, guessOrient, matrixAngles, meshStats, mul, squareAngles } from './engine.ts';
 import type { Matrix3, OrientAngles, OrientParams } from './engine.ts';
 import { checkModel, listOpenings } from './repair.ts';
 import { classifySkins, volume, wallThickness } from './shell.ts';
@@ -18,9 +18,8 @@ import type { LensesResult } from './lenses.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
-import { setSolidLibrary, steppedHollowPreview, type OpeningPreview } from './shellwall.ts';
+import { setSolidLibrary, type OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
-import type { TapeSpot } from './tape.ts';
 import { onProgress } from './progress.ts';
 import { attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps } from '../engine-native/link.ts';
 import { replayNative } from '../engine-native/replay.ts';
@@ -160,7 +159,7 @@ const methods = {
     // The body without its posts, for finding the arches: a post hanging below
     // the sills must not look like part of the body. Comes from the cache.
     const at = steps.findIndex((s) => (s.type === 'posts' || s.type === 'mounts' || s.type === 'interior') && s.enabled);
-    body = at < 0 ? mesh : replay(source, steps.slice(0, at), cache, ctx).mesh;
+    body = at < 0 ? mesh : (await replayNative(source, steps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
     checked = openings = walls = skins = solidView = symmetryView = null;
     const stats: MeshStats & { volume?: number } = meshStats(mesh);
     // Weight needs a closed body.
@@ -302,10 +301,10 @@ const methods = {
   // Find the windows, on the body as it was before it was hollowed (Hollow
   // keeps the outside as it is, and the model's own openings are clean
   // there) and before anything is cut or fitted.
-  trace({ opts }) {
+  async trace({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => ['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior'].includes(s.type) && s.enabled);
-    const before = at < 0 ? current! : replay(source, lastSteps.slice(0, at), cache, ctx).mesh;
+    const before = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
     return traceWindows(before, opts);
   },
   // A window outline made larger by `by` along the body (glass on the
@@ -488,10 +487,8 @@ const methods = {
   },
   // The stepped Hollow's preview: its openings and what of the body goes, for
   // the body as it is before the Hollow step (steps: the ones before it).
-  async hollowPreview({ steps, wall, openings: choices, detail, gap, floor }) {
+  async hollowPreview({ steps, wall }) {
     if (!source) throw Error('No model is loaded.');
-    // The masking tape of the Tape steps before it: what lies under it does not go.
-    const tape = steps.filter((s) => s.enabled && s.type === 'tape').flatMap((s) => ((s.params as { spots?: TapeSpot[] }).spots ?? []));
     const engine = nativeEngine();
     let pv: SteppedHollowPreview;
     if (engine) {
@@ -507,10 +504,7 @@ const methods = {
         kept: v.kept,
         removed: v.removed,
       };
-    } else {
-      const { mesh } = replay(source, steps, cache, ctx);
-      pv = steppedHollowPreview(mesh, { wall, openings: choices, detail, gap, floor }, tape);
-    }
+    } else throw Error(`The stepped Hollow's preview needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
   },

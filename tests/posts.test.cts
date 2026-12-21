@@ -1,47 +1,21 @@
 'use strict';
-import type { Mesh, Vec3 } from '../src/geometry/types.ts';
+import type { Mesh} from '../src/geometry/types.ts';
 import type { PostType } from '../src/geometry/posts.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyFloor, applyHollow, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve }: typeof import('../src/geometry/posts.ts') = require('../src/geometry/posts.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
-function box(sx: number, sy: number, sz: number, n = 8): Mesh {
-  const pos: number[] = [], idx: number[] = [], key = new Map<string, number>();
-  const vert = (x: number, y: number, z: number) => {
-    const k = `${x},${y},${z}`;
-    if (!key.has(k)) {
-      key.set(k, pos.length / 3);
-      pos.push(x, y, z);
-    }
-    return key.get(k)!;
-  };
-  const face = (o: Vec3, u: Vec3, v: Vec3) => {
-    for (let j = 0; j < n; j++)
-      for (let i = 0; i < n; i++) {
-        const p = (a: number, b: number) => vert(...(o.map((x, k) => x + (u[k] * a) / n + (v[k] * b) / n) as Vec3));
-        const a = p(i, j), b = p(i + 1, j), c = p(i + 1, j + 1), d = p(i, j + 1);
-        idx.push(a, b, c, a, c, d);
-      }
-  };
-  face([0, 0, 0], [0, sy, 0], [sx, 0, 0]);
-  face([0, 0, sz], [sx, 0, 0], [0, sy, 0]);
-  face([0, 0, 0], [sx, 0, 0], [0, 0, sz]);
-  face([0, sy, 0], [0, 0, sz], [sx, 0, 0]);
-  face([0, 0, 0], [0, 0, sz], [0, sy, 0]);
-  face([sx, 0, 0], [0, sy, 0], [0, 0, sz]);
-  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
-}
 // A 100 × 40 × 30 shell with a 1 mm wall, open underneath, centred on Y = 0.
-const shell = () => {
-  const b = box(100, 40, 30);
-  for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;
-  return applyHollow(applyFloor(b, { mode: 'cut', at: 0.5 }), { wall: 1 });
-};
+const { hollowBox }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
+const shell = () => hollowBox(100, 40, 30, 8, 1, 0.5);
 // Only the post: the faces added after the body.
 const postPart = (body: Mesh, out: Mesh) => ({
   positions: out.positions.slice(body.positions.length),
@@ -112,18 +86,18 @@ test('loose post and fit test piece are closed solids', () => {
 });
 
 const MAIN3 = model('Main3.stl');
-test('test car Main3: two posts under the roof after hollowing', { skip: !existsSync(MAIN3) }, () => {
+test('test car Main3: two posts under the roof after hollowing', { skip: (!existsSync(MAIN3)) || (!built && 'engine not built') }, async () => {
   const src = readSTLMesh(readFileSync(MAIN3));
   const steps = [
     { id: 'o', type: 'orient', enabled: true, params: { front: '+z', up: '+y' } },
     { id: 'f', type: 'floor', enabled: true, params: { mode: 'cut', at: 4.5 } },
     { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
   ];
-  const body = replay(src, steps).mesh;
+  const body = (await replayEngine(src, steps)).mesh;
   const b = bounds(body.positions);
   const x1 = b.min[0] + b.size[0] * 0.3, x2 = b.min[0] + b.size[0] * 0.7;
   const posts = [x1, x2].map((x) => ({ x, y: 0, base: 3 }));
-  const { mesh, results } = replay(src, [...steps, { id: 'p', type: 'posts', enabled: true, params: { posts, type: POST_TYPES.screw } }]);
+  const { mesh, results } = await replayEngine(src, [...steps, { id: 'p', type: 'posts', enabled: true, params: { posts, type: POST_TYPES.screw } }]);
   assert.equal(results[3].state, 'ok', JSON.stringify(results[3]));
   assert.equal((results[3].info as { made: number }).made, 2, JSON.stringify(results[3].info));
   const top = bounds(mesh.positions).max[2];

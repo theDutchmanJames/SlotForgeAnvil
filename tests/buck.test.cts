@@ -2,13 +2,16 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { makeBuck }: typeof import('../src/geometry/buck.ts') = require('../src/geometry/buck.ts');
 const { windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
 
 // The shell is 100 × 40 × 30 with a 1 mm wall: outside y ±20, roof at 30.
 const opts = { wall: 1, sheet: 0.5, allowance: 0.1, trim: { front: 15, rear: 15 }, skirt: 3, plinth: 2, draft: 0, guide: 0 };
@@ -56,13 +59,13 @@ test('a trim line above the roof is refused', () => {
 });
 
 const MAIN3 = model('Main3.stl');
-test('test car Main3: a cabin buck', { skip: !existsSync(MAIN3) }, () => {
+test('test car Main3: a cabin buck', { skip: (!existsSync(MAIN3)) || (!built && 'engine not built') }, async () => {
   const src = readSTLMesh(readFileSync(MAIN3));
-  const body = replay(src, [
+  const body = (await replayEngine(src, [
     { id: 'o', type: 'orient', enabled: true, params: { front: '+z', up: '+y' } },
     { id: 'f', type: 'floor', enabled: true, params: { mode: 'cut', at: 4.5 } },
     { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
-  ]).mesh;
+  ])).mesh;
   const t0 = Date.now();
   const { mesh, info } = makeBuck(body, { ...opts, draft: 1, guide: 0.15, trim: { front: 40, rear: 40 } });
   const ms = Date.now() - t0;

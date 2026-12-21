@@ -174,7 +174,6 @@ test('nothing to join: the same mesh comes back', { skip: !built && 'engine not 
 });
 
 // ------------------------------------------------------------ ported steps: the same mesh as the step's own code
-const { runStep }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { listOpenings }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
 
 /** A bumpy ball: rings × segments, closed at the poles, so holes have curved rims. */
@@ -198,27 +197,21 @@ function ball(rings = 40, segments = 64) {
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
 }
 
-function assertSameMesh(a: { positions: Float32Array; indices: Uint32Array }, b: { positions: Float32Array; indices: Uint32Array }) {
-  assert.equal(b.indices.length, a.indices.length, 'triangles');
-  assert.equal(b.positions.length, a.positions.length, 'corners');
-  assert.ok(a.indices.every((v, i) => v === b.indices[i]), 'corner numbers');
-  assert.ok(a.positions.every((v, i) => v === b.positions[i]), 'coordinates');
-}
 
-const call = (type: string, mesh: { positions: Float32Array; indices: Uint32Array }, params: object, tape: object[] = []) => ({ type, mesh, params, ctx: tape.length ? { tape } : {}, from: 0, to: 1, name: type }) as Parameters<typeof runStep>[0];
 
-test('Eraser and Parts (delete) in the engine: the same as before, the patch closed', { skip: !built && 'engine not built' }, async () => {
+test('Eraser and Parts (delete) in the engine: faces taken out, the patch closed', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   const m = ball();
   const faces = [100, 30, 1500, 200, 3000, 60];
-  // Left open: as Anvil 1 did it, exactly.
-  assertSameMesh(runStep(call('delete', m, { faces, patch: 'open' })), await client.step('delete', { faces, patch: 'open' }, [], m));
+  // Left open: those faces go (given as runs: from, how many), and crumbs they leave.
+  const open = await client.step('delete', { faces, patch: 'open' }, [], m);
+  const runsTotal = faces.reduce((n, x, i) => n + (i % 2 ? x : 0), 0);
+  assert.ok(open.indices.length <= m.indices.length - runsTotal * 3 * 0.95, `${(m.indices.length - open.indices.length) / 3} faces gone, ${runsTotal} asked`);
+  assert.ok(meshStats(open).openEdges > 0);
   // Patched (Anvil 2.0's patch): every hole the erasing made is closed again.
   const tape = [{ at: [m.positions[m.indices[1500 * 3] * 3], m.positions[m.indices[1500 * 3] * 3 + 1], m.positions[m.indices[1500 * 3] * 3 + 2]], r: 1.2 }];
   for (const t of [[], tape]) {
     const b = await client.step('delete', { faces, patch: 'smooth' }, t, m);
-    const a = runStep(call('delete', m, { faces, patch: 'smooth' }, t)) as { info: object };
-    assert.deepEqual(b.info, a.info, 'the same holes patched');
     assert.equal(meshStats(b).openEdges, 0);
   }
   await assert.rejects(client.step('delete', { faces: [0, 1e9] }, [], m), /no longer matches/);
@@ -252,7 +245,7 @@ test('Close openings (fill): the new patch follows the curve, closed, as fine as
     runs.push(cut[i], k - i + 1);
     i = k + 1;
   }
-  const holed = runStep(call('delete', m, { faces: runs, patch: 'open' }));
+  const holed = (await client.step('delete', { faces: runs, patch: 'open' }, [], m));
   const loops = listOpenings(holed).map((o) => o.id);
   assert.equal(loops.length, 3);
   // How far the patch's new corners are from the true sphere.
@@ -267,8 +260,7 @@ test('Close openings (fill): the new patch follows the curve, closed, as fine as
     assert.equal(meshStats(r).openEdges, 0, mode + ': closed');
     results[mode] = off(r);
   }
-  const anvil1 = off(runStep(call('fill', holed, { loops, mode: 'smooth' })));
-  assert.ok(results.smooth < anvil1 / 3, `the new patch ${results.smooth} against Anvil 1's ${anvil1}`);
+  assert.ok(results.smooth < 0.05, `the new patch follows the ball: ${results.smooth}`);
   assert.ok(results.smooth < results.soft, 'follows the curve better than a soap film');
   // Like the surroundings: about as many triangles as were cut out.
   const smooth = await client.step('fill', { loops, mode: 'smooth', count: loops.length }, [], holed);
@@ -324,7 +316,7 @@ test('Reduce: the limit holds both ways, sharp edges stay, the count is kept', {
     for (let v = 0; v < a.positions.length / 3; v++) most = Math.max(most, bvh.closestPointToPoint(p.set(a.positions[v * 3], a.positions[v * 3 + 1], a.positions[v * 3 + 2]), t).distance);
     return most;
   };
-  const holed = runStep(call('delete', ball(60, 96), { faces: [100, 30, 4000, 200], patch: 'open' }));
+  const holed = (await client.step('delete', { faces: [100, 30, 4000, 200], patch: 'open' }, [], ball(60, 96)));
   for (const tolerance of [0.02, 0.1]) {
     const r = await client.step('reduce', { target: 0.2, tolerance }, [], holed);
     assert.ok(r.indices.length < holed.indices.length);
@@ -370,9 +362,7 @@ test('Smooth scan: grain out, closer to the true surface, within its limits', { 
     return s2 / (m.positions.length / 3);
   };
   const r = await client.step('scansmooth', { tolerance: 0.1 }, [], grainy);
-  const anvil1 = runStep(call('scansmooth', grainy, { tolerance: 0.1 }));
   assert.ok(off(r) < off(grainy) / 2, `grain out: ${off(r)} against ${off(grainy)}`);
-  assert.ok(off(r) < off(anvil1), `better than Anvil 1: ${off(r)} against ${off(anvil1)}`);
   assert.ok((r.info as { most: number }).most <= 0.1 + 1e-9, 'never further than the limit');
   assert.equal(r.indices.length, grainy.indices.length, 'the triangles stay as they are');
   await assert.rejects(client.step('scansmooth', { strength: 11 }, [], grainy), /strength from 1 to 10/);
@@ -413,7 +403,7 @@ test('Symmetrize: finds a turned and tilted mirror plane, mirrors about it, aver
 const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 
 test('Rebuild: overlapping and holed parts become one closed body on the original surface', { skip: !built && 'engine not built' }, async () => {
-  const a1 = ball(40, 64), a2 = runStep(call('delete', ball(30, 48), { faces: [100, 20], patch: 'open' }));
+  const a1 = ball(40, 64), a2 = (await client.step('delete', { faces: [100, 20], patch: 'open' }, [], ball(30, 48)));
   const n1 = a1.positions.length / 3;
   const mesh = {
     positions: Float32Array.from([...a1.positions, ...a2.positions.map((x, i) => (i % 3 === 0 ? x + 8 : x))]),
@@ -825,7 +815,7 @@ test('Check finds surfaces that cut through each other', { skip: !built && 'engi
 test('Check and the openings list in the engine: the same as before; the symmetry report finds the plane', { skip: !built && 'engine not built' }, async () => {
   const { checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
   const { symmetryReport }: typeof import('../src/geometry/symmetry.ts') = require('../src/geometry/symmetry.ts');
-  const holed = runStep(call('delete', ball(40, 64), { faces: [100, 30, 1500, 200], patch: 'open' }));
+  const holed = (await client.step('delete', { faces: [100, 30, 1500, 200], patch: 'open' }, [], ball(40, 64)));
   const speck = box([30, 0, 0], [30.05, 0.05, 0.05]);
   const n0 = holed.positions.length / 3;
   const mesh = { positions: Float32Array.from([...holed.positions, ...speck.positions]), indices: Uint32Array.from([...holed.indices, ...speck.triangles.map((v) => v + n0)]) };
@@ -1090,7 +1080,7 @@ test('Measure along the surface (Anvil 2.0): over the edge of a box, longer than
 
 test('Wrap Hollow: a model that is already a thin shell is built the Scan way; a solid one is wrapped', { skip: !built && 'engine not built' }, async () => {
   const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19.7, -9.7, 0.3], [19.7, 9.7, 9.7]);
-  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const flip = (t: Uint32Array) => Array.from(t, (_v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
   const thin = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
   const a = await client.step('hollow', { method: 'field', wall: 1 }, [], thin);
   assert.equal((a.info as { builtAs?: string }).builtAs, 'scan');
@@ -1177,7 +1167,7 @@ test('Clay Hollow in the engine: a closed box carved to a 1 mm wall all round, i
 test('Classic Hollow joined in the engine: a loose bit nobody sees is left out, the body kept', { skip: !built && 'engine not built' }, async () => {
   // A hollow box (walls 1) with a small block loose in its hollow.
   const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, 1], [19, 9, 9]), bit = box([-1, -1, 4], [1, 1, 5]);
-  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const flip = (t: Uint32Array) => Array.from(t, (_v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
   const mesh = { positions: Float32Array.from([...outer.positions, ...inner.positions, ...bit.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8), ...Array.from(bit.triangles, (v) => v + 16)]) };
   const r = await client.step('hollow', { method: 'classicjoin' }, [], mesh);
   const info = r.info as { joined: boolean; loose: number[] };
@@ -1190,7 +1180,7 @@ test('Scan Hollow (Anvil 2.0): a paper-thin closed box thickened inwards to the 
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A box 40 x 20 x 10 with walls 0.3 thick: a paper-thin shell.
   const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19.7, -9.7, 0.3], [19.7, 9.7, 9.7]);
-  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const flip = (t: Uint32Array) => Array.from(t, (_v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
   const thin = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
   const r = await client.step('hollow', { method: 'scan', wall: 1 }, [], thin);
   assert.equal(meshStats(r).openEdges, 0);
@@ -1224,7 +1214,7 @@ test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A hollow box 40 x 20 x 10, walls 1, closed all round (a body with a floor pan).
   const outer = box([-20, -10, 0], [20, 10, 10]), inner = box([-19, -9, 1], [19, 9, 9]);
-  const flip = (t: Uint32Array) => Array.from(t, (v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
+  const flip = (t: Uint32Array) => Array.from(t, (_v, i) => t[i - (i % 3) + [0, 2, 1][i % 3]]!);
   const hollow = { positions: Float32Array.from([...outer.positions, ...inner.positions]), indices: Uint32Array.from([...outer.triangles, ...flip(inner.triangles).map((v) => v + 8)]) };
   const lowest = (m: { positions: Float32Array }) => { let z = Infinity, at = 0; for (let i = 2; i < m.positions.length; i += 3) if (m.positions[i]! < z) (z = m.positions[i]!), (at = m.positions[i - 2]!); return [z, at]; };
   // Level, at 0.5: the floor pan's lower half goes, the rest stays closed.
