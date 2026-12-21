@@ -1662,6 +1662,17 @@ StepOut applySolidNative(const Mesh& mesh, const nlohmann::json& params, const T
   Mesh closedM;
   closedM.pos.assign(pd.begin(), pd.end());
   closedM.idx = std::move(keep);
+  // Small gaps the patches left (where an outline folds back on itself): closed too,
+  // a couple of rounds, as Anvil 1 did.
+  for (int round = 0; round < 3; ++round) {
+    const EdgePairs ep3 = pairEdges(closedM.idx, closedM.vertexCount(), &closedM.pos);
+    const auto rest = boundaryLoops(closedM.idx, ep3.twins);
+    if (rest.empty()) break;
+    std::vector<double> p2(closedM.pos.begin(), closedM.pos.end());
+    for (const auto& loop : rest)
+      for (const Face& t : fillLoop(p2, loop, FillMode::Flat)) closedM.idx.insert(closedM.idx.end(), {t[0], t[1], t[2]});
+    closedM.pos.assign(p2.begin(), p2.end());
+  }
   Manifold m = solidOfMesh(closedM);
   std::string how = "exact";
   if (m.IsEmpty()) {
