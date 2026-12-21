@@ -1179,6 +1179,20 @@ test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip
   // the floor sets it free, so it is left out and listed, and the body stays one piece.
   const sO = await client.solid(Float64Array.from(outer.positions), outer.triangles);
   const sI = await client.solid(Float64Array.from(inner.positions), inner.triangles);
+  // A splitter sticking out 4 forward at the very bottom: the front face set back
+  // above it keeps its lip (the lip follows the outline at each height, not only
+  // the outline at the bottom, which reaches out to the splitter's tip).
+  {
+    const spl = box([-24, -8, 0], [-19.5, 8, 0.8]);
+    const sS = await client.solid(Float64Array.from(spl.positions), spl.triangles);
+    const withSplitter = await client.mesh(await client.union([await client.subtract(sO, [sI]), sS]));
+    const body = { positions: Float32Array.from(withSplitter.positions), indices: withSplitter.triangles };
+    const r = await client.step('floor', { mode: 'cut', at: 0.2, lip: 2, openTo: 3 }, [], body);
+    assert.equal(meshStats(r).openEdges, 0);
+    let faceLow = Infinity;
+    for (let i = 0; i < r.positions.length; i += 3) if (Math.abs(r.positions[i]! + 20) < 1e-3 && Math.abs(r.positions[i + 1]!) < 7) faceLow = Math.min(faceLow, r.positions[i + 2]!);
+    assert.ok(faceLow < 0.85, 'the front face above the splitter reaches down to it: ' + faceLow);
+  }
   const pil = box([-2, -2, 0.5], [2, 2, 6]);
   const sP = await client.solid(Float64Array.from(pil.positions), pil.triangles);
   const shellH = await client.subtract(sO, [sI]);

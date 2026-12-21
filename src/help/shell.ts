@@ -16,7 +16,7 @@ export default [
   <li><b>Squish reaches up</b> with Squish, how tall a zone above the line is pressed together. The panel says how much shorter that zone gets.</li>
   <li><b>From the chassis</b> (with a chassis set) puts the line at the chassis's deck plus the gap it keeps, so the underside is opened just above the chassis.</li>
   <li><b>Rake</b> sets the line at the back on its own, higher or lower than at the front, for a raked stance.</li>
-  <li><b>Open the floor, keep a lip</b> for a body with a floor pan: inside the bottom of the sides, less the lip, everything is opened up to <b>Open up to</b>, so the floor goes and the sides keep their full depth. Bits the cut sets loose are left out.</li>
+  <li><b>Open the floor, keep a lip</b> for a body with a floor pan: everything inside the body's outline, less the lip, is opened up to <b>Open up to</b>, so the floor goes and the sides keep their full depth. The lip follows the outline at every height, as seen from outside: a face set back above a splitter, or a sill tucked in at the bottom, keeps its lip behind it. Bits the cut sets loose are left out.</li>
   <li><b>Cut</b> or <b>Squish</b> (the button) makes it a <b>Floor line</b> step. Click it in the Steps list to change it.</li>
 </ul>
 <p>On a body that is already one closed hollow shell (after Shell, Wrap or Scan), the cut is exact, in the engine: the wall ends square along the cut. Rake and the lip need that; on an open model the line is cut level, the old way.</p>

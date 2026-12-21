@@ -247,6 +247,47 @@ StepOut handBack(const Mesh& mesh, const char* why) { return {mesh, {{"fallback"
 
 // ------------------------------------------------------------ Floor line
 
+namespace {
+// A slice of the body filled the way it is seen from outside along the floor:
+// each row (along x) filled from its first wall to its last, each column (along
+// y) the same, and the two kept where they meet. A recess (the face behind a
+// splitter, a sill tucked in) stays outside; a wheel arch open at the side does
+// not let the outline in, as its liner closes it from the front and back.
+CrossSection seenOutline(const Polygons& sec, double cell) {
+  if (sec.empty()) return CrossSection();
+  double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+  for (const auto& poly : sec)
+    for (const vec2& p : poly)
+      for (int k = 0; k < 2; ++k) lo[k] = std::min(lo[k], p[k]), hi[k] = std::max(hi[k], p[k]);
+  CrossSection fill[2];
+  for (int a = 0; a < 2; ++a) {  // a: the axis the rows run along
+    const int b = 1 - a;
+    Polygons rects;
+    for (double t = lo[b] + cell / 2; t < hi[b]; t += cell) {
+      double mn = INFINITY, mx = -INFINITY;
+      for (const auto& poly : sec)
+        for (size_t i = 0; i < poly.size(); ++i) {
+          const vec2 &p = poly[i], &q = poly[(i + 1) % poly.size()];
+          if ((p[b] <= t) == (q[b] <= t)) continue;
+          const double x = p[a] + (q[a] - p[a]) * (t - p[b]) / (q[b] - p[b]);
+          mn = std::min(mn, x), mx = std::max(mx, x);
+        }
+      if (!(mx > mn)) continue;
+      const double t0 = t - cell / 2 - 1e-4, t1 = t + cell / 2 + 1e-4;
+      SimplePolygon r(4);
+      r[0][a] = mn, r[0][b] = t0;
+      r[1][a] = mx, r[1][b] = t0;
+      r[2][a] = mx, r[2][b] = t1;
+      r[3][a] = mn, r[3][b] = t1;
+      if (a == 1) std::reverse(r.begin(), r.end());  // counter-clockwise either way
+      rects.push_back(r);
+    }
+    fill[a] = CrossSection(rects);
+  }
+  return fill[0] ^ fill[1];
+}
+}  // namespace
+
 // The underside opened (Anvil 2.0): everything below the floor line cut away
 // exactly, the wall left square along the cut. The line may rake: at at the
 // front, atRear at the back. With a lip, a body with a floor pan keeps the full
@@ -274,14 +315,27 @@ StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   const double lip = params.value("lip", 0.0);
   if (lip > 0) {
     // The bottom outline: the body just above the line, seen from above, less the lip.
+    // The lip follows the body's outline at every height up to openTo, as seen
+    // from outside: a band at a time, the outline at its foot and at its top
+    // (whichever is the smaller), less the lip, is opened. A face set back above
+    // a splitter, or a sill tucked in at the bottom, keeps its lip behind it.
     const double zMid = (zF + zR) / 2, openTo = params.value("openTo", zMid + 3.0);
-    const CrossSection bottom = CrossSection(out.Slice(std::max(zF, zR) + 0.05)).Hull();
-    const CrossSection inner = bottom.Offset(-lip, CrossSection::JoinType::Round);
-    if (inner.Area() > 0) {
-      const double z0 = bb.min.z - 1;
-      const Manifold prism = Manifold::Extrude(inner.ToPolygons(), openTo - z0).Translate({0, 0, z0});
+    const double zTop = std::max(zF, zR) + 0.05, band = 0.1, cell = 0.1;
+    std::vector<Manifold> slabs;
+    CrossSection foot = seenOutline(out.Slice(zTop), cell);
+    for (double z = zTop; z < openTo - 1e-6; z += band) {
+      const double z1 = std::min(openTo, z + band);
+      const CrossSection top = seenOutline(out.Slice(std::min(z1, openTo - 0.01)), cell);
+      const CrossSection inner = (foot ^ top).Offset(-lip, CrossSection::JoinType::Round);
+      if (inner.Area() > 0) {
+        const double zb = z == zTop ? bb.min.z - 1 : z - 0.01;
+        slabs.push_back(Manifold::Extrude(inner.ToPolygons(), z1 - zb).Translate({0, 0, zb}));
+      }
+      foot = top;
+    }
+    if (!slabs.empty()) {
       const double v0 = out.Volume();
-      out = out - prism;
+      out = out - Manifold::BatchBoolean(slabs, manifold::OpType::Add);
       opened = v0 - out.Volume();
     }
   }
