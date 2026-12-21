@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -127,6 +128,115 @@ std::vector<uint8_t> fromBorder(const Dims& g, Ok ok) {
 
 StepOut applyReduceNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyReduceNewHolding(const Mesh& mesh, const nlohmann::json& params, const std::vector<uint8_t>& keep);
+// Fewer triangles where the surface is flat, moving nothing more than a hair (tol); the
+// inside, which nobody sees, looser (innerTol), every corner on the outside held (nearSkin:
+// whether a point lies within a distance of the outer skin). In slices along the car.
+void thinTriangles(Mesh& m, double tol, double innerTol, const std::function<bool(const std::array<double, 3>&, double)>& nearSkin, double holdBelow) {
+  const auto ekey = [](uint32_t a, uint32_t b) { return a < b ? (uint64_t(a) << 32) | b : (uint64_t(b) << 32) | a; };
+  // separate corners at the very same spot are set a hair apart first, towards their own
+  // faces: the slices are joined back by the place of their cut edges' corners, and two such
+  // corners would be joined into one (its edges then shared by more than two triangles)
+  {
+    std::unordered_map<std::string, uint32_t> at;
+    std::vector<uint32_t> dup;
+    for (uint32_t v = 0; v < m.vertexCount(); ++v)
+      if (!at.emplace(std::string(reinterpret_cast<const char*>(&m.pos[size_t(v) * 3]), 12), v).second) dup.push_back(v);
+    if (!dup.empty()) {
+      std::vector<uint8_t> isDup(m.vertexCount(), 0);
+      for (uint32_t v : dup) isDup[v] = 1;
+      std::vector<std::array<double, 3>> toward(m.vertexCount(), {0, 0, 0});
+      for (size_t t = 0; t < m.faceCount(); ++t)
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t v = m.idx[t * 3 + k];
+          if (!isDup[v]) continue;
+          for (int c = 0; c < 3; ++c) toward[v][c] += (double(m.pos[size_t(m.idx[t * 3]) * 3 + c]) + m.pos[size_t(m.idx[t * 3 + 1]) * 3 + c] + m.pos[size_t(m.idx[t * 3 + 2]) * 3 + c]) / 3.0 - m.pos[size_t(v) * 3 + c];
+        }
+      for (uint32_t v : dup) {
+        const double l = std::sqrt(toward[v][0] * toward[v][0] + toward[v][1] * toward[v][1] + toward[v][2] * toward[v][2]);
+        if (l > 0)
+          for (int c = 0; c < 3; ++c) m.pos[size_t(v) * 3 + c] += float(2e-4 * toward[v][c] / l);
+      }
+    }
+  }
+  {
+    if (tol > 0) {
+      // in slices along the car, side by side; each slice's cut edges stay put, so the
+      // slices fit back together exactly
+      const size_t NF = m.faceCount();
+      double xlo = INFINITY, xhi = -INFINITY;
+      for (size_t v = 0; v < m.vertexCount(); ++v) xlo = std::min(xlo, double(m.pos[v * 3])), xhi = std::max(xhi, double(m.pos[v * 3]));
+      const int K = std::max(1, std::min(24, int(NF / 150000)));
+      std::vector<std::vector<uint32_t>> faces(K);
+      for (size_t f = 0; f < NF; ++f) {
+        const double cx = (m.pos[size_t(m.idx[f * 3]) * 3] + m.pos[size_t(m.idx[f * 3 + 1]) * 3] + m.pos[size_t(m.idx[f * 3 + 2]) * 3]) / 3.0;
+        faces[std::min(K - 1, int((cx - xlo) / std::max(1e-9, xhi - xlo) * K))].push_back(uint32_t(f));
+      }
+      std::vector<Mesh> parts(K);
+      tbb::parallel_for(0, K, [&](int k) {
+        Mesh sub;
+        std::unordered_map<uint32_t, uint32_t> map;
+        for (uint32_t f : faces[k])
+          for (int j = 0; j < 3; ++j) {
+            const uint32_t v = m.idx[size_t(f) * 3 + j];
+            auto it = map.find(v);
+            if (it == map.end()) {
+              it = map.emplace(v, uint32_t(sub.pos.size() / 3)).first;
+              sub.pos.insert(sub.pos.end(), {m.pos[size_t(v) * 3], m.pos[size_t(v) * 3 + 1], m.pos[size_t(v) * 3 + 2]});
+            }
+            sub.idx.push_back(it->second);
+          }
+        if (sub.idx.empty()) return;
+        if (std::isfinite(holdBelow)) {
+          // (corners flattened onto the floor stay put: merged, flat bits there would touch)
+          std::vector<uint8_t> low(sub.vertexCount(), 0);
+          for (size_t v = 0; v < sub.vertexCount(); ++v) low[v] = sub.pos[v * 3 + 2] < holdBelow;
+          parts[k] = applyReduceNewHolding(sub, {{"target", 0.02}, {"tolerance", tol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, low).mesh;
+        } else
+          parts[k] = applyReduceNew(sub, {{"target", 0.02}, {"tolerance", tol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, Tape{}).mesh;
+        // the inner surface nobody sees needs no hair's accuracy: thinned again, looser,
+        // every corner on the outside held where it is
+        if (innerTol > tol) {
+          Mesh& q = parts[k];
+          std::vector<uint8_t> onSkin(q.vertexCount(), 0);
+          for (size_t v = 0; v < q.vertexCount(); ++v) {
+            onSkin[v] = nearSkin({q.pos[v * 3], q.pos[v * 3 + 1], q.pos[v * 3 + 2]}, 2 * tol) || q.pos[v * 3 + 2] < holdBelow;
+          }
+          q = applyReduceNewHolding(q, {{"target", 0.02}, {"tolerance", innerTol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, onSkin).mesh;
+        }
+      });
+      // back together: the cut edges' corners are the same numbers in both slices
+      Mesh all;
+      std::unordered_map<std::string, uint32_t> at;
+      for (const Mesh& p : parts) {
+        std::vector<uint32_t> id(p.vertexCount());
+        // only the corners on a slice's cut edges are shared with the next slice
+        std::unordered_map<uint64_t, int> use;
+        for (size_t f = 0; f < p.faceCount(); ++f)
+          for (int k = 0; k < 3; ++k) use[ekey(p.idx[f * 3 + k], p.idx[f * 3 + (k + 1) % 3])]++;
+        std::vector<uint8_t> seam(p.vertexCount(), 0);
+        for (const auto& [e, n] : use)
+          if (n == 1) seam[e >> 32] = seam[e & 0xffffffffu] = 1;
+        for (size_t v = 0; v < p.vertexCount(); ++v) {
+          if (!seam[v] || K == 1) {
+            id[v] = uint32_t(all.pos.size() / 3);
+            all.pos.insert(all.pos.end(), {p.pos[v * 3], p.pos[v * 3 + 1], p.pos[v * 3 + 2]});
+            continue;
+          }
+          const std::string key(reinterpret_cast<const char*>(&p.pos[v * 3]), 12);
+          auto it = at.find(key);
+          if (it == at.end()) {
+            it = at.emplace(key, uint32_t(all.pos.size() / 3)).first;
+            all.pos.insert(all.pos.end(), {p.pos[v * 3], p.pos[v * 3 + 1], p.pos[v * 3 + 2]});
+          }
+          id[v] = it->second;
+        }
+        for (uint32_t x : p.idx) all.idx.push_back(id[x]);
+      }
+      m = std::move(all);
+    }
+  }
+}
+
 
 
 // The wall at a point (Anvil 2.0): the set wall, towards `top` at the roof when
@@ -1127,80 +1237,10 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
   }
   // fewer triangles where it is flat, moving nothing more than a hair
   size_t before = m.faceCount();
-  {
-    const double tol = params.value("reduceTolerance", std::max(0.005, vox * 0.08));
-    const double innerTol = params.value("innerTolerance", 0.05 * T);
-    if (tol > 0) {
-      // in slices along the car, side by side; each slice's cut edges stay put, so the
-      // slices fit back together exactly
-      const size_t NF = m.faceCount();
-      double xlo = INFINITY, xhi = -INFINITY;
-      for (size_t v = 0; v < m.vertexCount(); ++v) xlo = std::min(xlo, double(m.pos[v * 3])), xhi = std::max(xhi, double(m.pos[v * 3]));
-      const int K = std::max(1, std::min(24, int(NF / 150000)));
-      std::vector<std::vector<uint32_t>> faces(K);
-      for (size_t f = 0; f < NF; ++f) {
-        const double cx = (m.pos[size_t(m.idx[f * 3]) * 3] + m.pos[size_t(m.idx[f * 3 + 1]) * 3] + m.pos[size_t(m.idx[f * 3 + 2]) * 3]) / 3.0;
-        faces[std::min(K - 1, int((cx - xlo) / std::max(1e-9, xhi - xlo) * K))].push_back(uint32_t(f));
-      }
-      std::vector<Mesh> parts(K);
-      tbb::parallel_for(0, K, [&](int k) {
-        Mesh sub;
-        std::unordered_map<uint32_t, uint32_t> map;
-        for (uint32_t f : faces[k])
-          for (int j = 0; j < 3; ++j) {
-            const uint32_t v = m.idx[size_t(f) * 3 + j];
-            auto it = map.find(v);
-            if (it == map.end()) {
-              it = map.emplace(v, uint32_t(sub.pos.size() / 3)).first;
-              sub.pos.insert(sub.pos.end(), {m.pos[size_t(v) * 3], m.pos[size_t(v) * 3 + 1], m.pos[size_t(v) * 3 + 2]});
-            }
-            sub.idx.push_back(it->second);
-          }
-        if (sub.idx.empty()) return;
-        parts[k] = applyReduceNew(sub, {{"target", 0.02}, {"tolerance", tol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, Tape{}).mesh;
-        // the inner surface nobody sees needs no hair's accuracy: thinned again, looser,
-        // every corner on the outside held where it is
-        if (innerTol > tol) {
-          Mesh& q = parts[k];
-          std::vector<uint8_t> onSkin(q.vertexCount(), 0);
-          for (size_t v = 0; v < q.vertexCount(); ++v) {
-            const auto h = whole.tree.closestPointToPoint({q.pos[v * 3], q.pos[v * 3 + 1], q.pos[v * 3 + 2]}, 2 * tol);
-            onSkin[v] = h && h->distance <= 2 * tol;
-          }
-          q = applyReduceNewHolding(q, {{"target", 0.02}, {"tolerance", innerTol}, {"sharp", true}, {"angle", 30}, {"lockOpen", K > 1}}, onSkin).mesh;
-        }
-      });
-      // back together: the cut edges' corners are the same numbers in both slices
-      Mesh all;
-      std::unordered_map<std::string, uint32_t> at;
-      for (const Mesh& p : parts) {
-        std::vector<uint32_t> id(p.vertexCount());
-        // only the corners on a slice's cut edges are shared with the next slice
-        std::unordered_map<uint64_t, int> use;
-        for (size_t f = 0; f < p.faceCount(); ++f)
-          for (int k = 0; k < 3; ++k) use[ekey(p.idx[f * 3 + k], p.idx[f * 3 + (k + 1) % 3])]++;
-        std::vector<uint8_t> seam(p.vertexCount(), 0);
-        for (const auto& [e, n] : use)
-          if (n == 1) seam[e >> 32] = seam[e & 0xffffffffu] = 1;
-        for (size_t v = 0; v < p.vertexCount(); ++v) {
-          if (!seam[v] || K == 1) {
-            id[v] = uint32_t(all.pos.size() / 3);
-            all.pos.insert(all.pos.end(), {p.pos[v * 3], p.pos[v * 3 + 1], p.pos[v * 3 + 2]});
-            continue;
-          }
-          const std::string key(reinterpret_cast<const char*>(&p.pos[v * 3]), 12);
-          auto it = at.find(key);
-          if (it == at.end()) {
-            it = at.emplace(key, uint32_t(all.pos.size() / 3)).first;
-            all.pos.insert(all.pos.end(), {p.pos[v * 3], p.pos[v * 3 + 1], p.pos[v * 3 + 2]});
-          }
-          id[v] = it->second;
-        }
-        for (uint32_t x : p.idx) all.idx.push_back(id[x]);
-      }
-      m = std::move(all);
-    }
-  }
+  thinTriangles(m, params.value("reduceTolerance", std::max(0.005, vox * 0.08)), params.value("innerTolerance", 0.05 * T), [&](const std::array<double, 3>& p, double r) {
+    const auto h = whole.tree.closestPointToPoint({p[0], p[1], p[2]}, r);
+    return bool(h && h->distance <= r);
+  }, -INFINITY);
   lap("fewer triangles");
   StepOut o;
   o.mesh = std::move(m);

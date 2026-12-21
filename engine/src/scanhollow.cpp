@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -105,6 +106,7 @@ struct WallMap {
   }
 };
 
+void thinTriangles(Mesh& m, double tol, double innerTol, const std::function<bool(const std::array<double, 3>&, double)>& nearSkin, double holdBelow);
 StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
@@ -431,7 +433,10 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     if (sv < 0)
       for (size_t f = 0; f < m.faceCount(); ++f) std::swap(m.idx[f * 3 + 1], m.idx[f * 3 + 2]);
   }
-  for (size_t v = 0; v < m.vertexCount(); ++v) m.pos[v * 3 + 2] = std::max(m.pos[v * 3 + 2], float(zlo));  // (flat at the lowest point, not a grid step under it)
+  // (flat at the lowest point, not a grid step under it; corners that lay one above another
+  // keep that order by a hair, so none land on the same spot)
+  for (size_t v = 0; v < m.vertexCount(); ++v)
+    if (m.pos[v * 3 + 2] < float(zlo)) m.pos[v * 3 + 2] = float(zlo + 1e-3 * (zlo - double(m.pos[v * 3 + 2])));
   lap("surface");
   // the outer corners (within a grid cell of the outer faces) back on the original,
   // unless a triangle would turn over
@@ -542,6 +547,15 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     for (size_t r = 0; r < per.size(); ++r) times["refined" + std::to_string(r)] = per[r];
   }
   lap("on the original");
+  // fewer triangles where it is flat, moving the outside nothing more than a hair (as Wrap)
+  const size_t beforeThin = m.faceCount();
+  if (params.value("thin", true))
+    thinTriangles(m, params.value("reduceTolerance", std::max(0.005, h * 0.08)), params.value("innerTolerance", 0.05 * T), [&](const std::array<double, 3>& p, double r) {
+      const auto hit = skin.closestPointToPoint({p[0], p[1], p[2]}, r);
+      return bool(hit && hit->distance <= r);
+    }, -INFINITY);
+  times["beforeThin"] = beforeThin;
+  lap("fewer triangles");
   // crumbs: loose pieces of less than half a percent of the volume, dropped and counted
   int crumbs = 0;
   nlohmann::json loose = nlohmann::json::array();
