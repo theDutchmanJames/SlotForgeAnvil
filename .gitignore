@@ -14,6 +14,12 @@ docs/ui-reference/
 Thumbs.db
 desktop.ini
 .DS_Store
+# Planning notes (kept on this computer)
+/plan.md
+/research.md
+/features.md
+/foundry-reuse.md
+docs/typescript-plan.md
 # Icon design sketches (kept on this computer)
 docs/icon-concepts/
 

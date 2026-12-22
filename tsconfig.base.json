@@ -1,6 +1,5 @@
 // Shared by every config: TypeScript's full strict mode plus Livery's four extra checks.
 // Only erasable TypeScript, so Node can run the same files by stripping the types.
-// See docs/typescript-plan.md.
 {
   "compilerOptions": {
     "noEmit": true,

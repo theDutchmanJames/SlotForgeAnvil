@@ -11,7 +11,7 @@ npm install
 - `npm run engine` builds Anvil's native geometry engine (`engine/`, see below) and puts it in `engine/bin/<platform>-<arch>/`. Run it once, and again after changing `engine/`.
 - `npm start` builds the page and opens the Anvil window. Anvil runs as a desktop app only: opened in a web browser, the page just says so (its geometry engine is a native program the app starts). It does not build the engine: on a fresh checkout run `npm run engine` first, or every step that needs the engine says it is not running.
 - `npm test` runs the unit tests, including the update check's.
-- `npm run typecheck` checks every TypeScript file (see `docs/typescript-plan.md`); it reports 0 errors.
+- `npm run typecheck` checks every TypeScript file; it reports 0 errors.
 - `npm run test:desktop` starts the built desktop app twice on a throwaway data folder and checks that it opens on Home with its top bar, menus, 3D view, update check and library, and that nothing outside the app (a browser, folder, file or dialog) was opened.
 
 ## The native engine
@@ -50,7 +50,3 @@ The Light / Dark theme is `src/app-theme.ts`, also from Foundry. It is saved und
 
 - Car models used for testing are never added to this project or to a build.
 - `anvil.local.json` (not committed) may name folders of test models: `{ "testModels": ["C:/path/to/models"] }`. The tests that need them look there and are skipped without them. The dev page can open one with `?open=/@fs/C:/path/to/models/car.stl`.
-
-## Planning documents
-
-[research.md](../research.md), [features.md](../features.md), [foundry-reuse.md](../foundry-reuse.md) and [plan.md](../plan.md), which also lists every milestone.
