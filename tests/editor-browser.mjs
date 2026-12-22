@@ -2,14 +2,15 @@
 // Run after npm run build. Uses only a generated shell; never private car assets.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 import {shell} from './shapes.js';
 import {encodeSTL} from '../src/geometry/stl-mesh.ts';
 import {newProject, encodeProjectFile} from '../src/project.ts';
 import {POST_TYPES} from '../src/geometry/posts.ts';
-const root=fileURLToPath(new URL('..',import.meta.url)), out=path.join(root,'test-results');fs.mkdirSync(out,{recursive:true});
+// The pictures go in a folder of their own, removed at the end, also when a check fails.
+const out=fs.mkdtempSync(path.join(os.tmpdir(),'anvil-browser-'));process.on('exit',()=>fs.rmSync(out,{recursive:true,force:true}));
 const browsers=[process.env.SLOTFORGE_BROWSER,'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].filter(Boolean);
 const executablePath=browsers.find(p=>fs.existsSync(p));if(!executablePath)throw Error('Set SLOTFORGE_BROWSER to an installed Chromium browser.');
 const p=newProject('Generated test shell.stl',encodeSTL(shell()),{front:'-x',up:'+z'});
@@ -66,4 +67,4 @@ try{
   const after=(await save()).steps.find(s=>s.type==='posts').params.posts;assert.ok(Math.abs(after[0].x-(-20+2.54))<1e-8);
   console.log('PASS: inch inputs resolve to millimetres.');
   assert.deepEqual(errors,[]);console.log('PASS: no browser page errors.');
-}catch(e){await page.screenshot({path:path.join(out,'editor-browser-failure.png')});throw e;}finally{await context.close();await browser.close();}
+}finally{await context.close();await browser.close();}
