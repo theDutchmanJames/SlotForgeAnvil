@@ -5,6 +5,7 @@
 // candidates wins, which boxes are passed over) then give the old code's answer.
 #pragma once
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <vector>
