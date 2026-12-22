@@ -1,6 +1,8 @@
 'use strict';
 // Draws the app icon files from src/assets/slotforge-anvil.svg:
-// desktop/build/icon.png (1024 px) and icon.ico (16 to 256 px).
+// desktop/build/icon.png (1024 px, for macOS), icon.ico (16 to 256 px) and
+// desktop/build/icons/<size>x<size>.png (16 to 512 px) for Linux, whose
+// desktops look app icons up only in the standard sizes, up to 512 px.
 // Run: npx electron desktop/make-icons.cts
 import type { BrowserWindow as Window } from 'electron';
 const { app, BrowserWindow }: typeof import('electron') = require('electron');
@@ -51,6 +53,9 @@ app.whenReady().then(async () => {
   const pngs: [number, Buffer][] = [];
   for (const s of sizes) pngs.push([s, await draw(win, s)]);
   fs.writeFileSync(path.join(out, 'icon.ico'), ico(pngs));
-  console.log('Wrote icon.png and icon.ico');
+  const dir = path.join(out, 'icons');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const s of [16, 24, 32, 48, 64, 96, 128, 256, 512]) fs.writeFileSync(path.join(dir, `${s}x${s}.png`), await draw(win, s));
+  console.log('Wrote icon.png, icon.ico and icons/');
   app.quit();
 });

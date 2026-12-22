@@ -144,7 +144,7 @@
         "deb"
       ],
       "category": "Graphics",
-      "icon": "desktop/build/icon.png",
+      "icon": "desktop/build/icons",
       "maintainer": "theDutchmanJames",
       "synopsis": "Turn any car model into a printable slotcar body",
       "artifactName": "SlotForgeAnvil-${version}-linux-${arch}.${ext}",
