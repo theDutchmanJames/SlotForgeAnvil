@@ -174,11 +174,12 @@ std::vector<vec2> pinSpots(const Polygons& polys, int count, double rNeed) {
     if (r.d[i] < -rNeed) c.push_back({r.d[i], i});
   std::sort(c.begin(), c.end());
   std::vector<vec2> out;
+  const double apart = std::max(4 * rNeed + 2, spacingOf(polys));  // (worked out once, not for every spot)
   for (const auto& [d, i] : c) {
     if ((int)out.size() >= count) break;
     const vec2 p{r.x0 + (i % r.nx) * r.g, r.y0 + (i / r.nx) * r.g};
     bool far = true;
-    for (const vec2& q : out) far = far && std::hypot(p.x - q.x, p.y - q.y) > std::max(4 * rNeed + 2, spacingOf(polys));
+    for (const vec2& q : out) far = far && std::hypot(p.x - q.x, p.y - q.y) > apart;
     if (far) out.push_back(p);
   }
   return out;
@@ -376,7 +377,8 @@ StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Ta
       if (!loose.empty()) out = Manifold::BatchBoolean(keep, manifold::OpType::Add);
     }
   }
-  return {meshOf(out, false, id), {{"how", "exact"}, {"pressed", 0}, {"walls", 1}, {"opened", opened}, {"crumbs", crumbs}, {"loose", loose}, {"looseAt", looseAt}}};
+  const bool closeWalls = params.value("closeWalls", true);
+  return {meshOf(out, !closeWalls, id), {{"how", "exact"}, {"pressed", 0}, {"walls", closeWalls ? 1 : 0}, {"opened", opened}, {"crumbs", crumbs}, {"loose", loose}, {"looseAt", looseAt}}};
 }
 
 // ------------------------------------------------------------ Wheel arches and Guide cut
@@ -542,8 +544,10 @@ StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   V3 by{0, 0, 0};
   by[k] = gap;
   hi = moved(hi, by);
-  Mesh out = joinMeshes({meshOf(lo, false, id), meshOf(hi, false, id)});
-  return {std::move(out), {{"how", "exact"}, {"changed", 1}, {"capped", 2}, {"joint", joint.empty() ? "plain" : joint}, {"pins", pins}, {"crumbs", crumbs}, {"warnings", warnings}}};
+  // (left open unless Close the cut is on; a joint needs its faces, so it closes them)
+  const bool closeIt = cap || !joint.empty();
+  Mesh out = joinMeshes({meshOf(lo, !closeIt, id), meshOf(hi, !closeIt, id)});
+  return {std::move(out), {{"how", "exact"}, {"changed", 1}, {"capped", closeIt ? 2 : 0}, {"joint", joint.empty() ? "plain" : joint}, {"pins", pins}, {"crumbs", crumbs}, {"warnings", warnings}}};
 }
 
 // Where to slice: the section along the car (or across, or by height) at
@@ -664,14 +668,31 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
       const CrossSection s = sectionAt(part, f, 1e-4);
       const auto spots = pinSpots(s.ToPolygons(), count, 0.15);
       if ((int)spots.size() < count) warnings.push_back("Not room for all the pins on a cut.");
-      // Auto: the pin on the side with more behind it (the part is usually the smaller).
-      const bool onBody = on == "body" || (on == "auto" && part.Volume() < rest.Volume());
+      // Auto: the hole in the piece with more behind it (the bigger, usually the body),
+      // so the pins stand on the other (as the page's own code chooses).
+      const bool onBody = on == "body" || (on == "auto" && part.Volume() > rest.Volume());
       if (onBody) addPins(rest, part, f, spots, dia, len, clr, true, outerFill(s));  // pins from the body out into the part
       else addPins(part, rest, f, spots, dia, len, clr, false, outerFill(s));
       pins += (int)spots.size();
     }
-  const CutFrame& f0 = frames.front();
-  part = moved(part, {f0.n[0] * gap, f0.n[1] * gap, f0.n[2] * gap});
+  // Each piece of the part moves away along its own cut (a mirrored pair, or two cuts
+  // facing different ways, each goes its own way, not into the body).
+  if (frames.size() == 1) {
+    const CutFrame& f0 = frames.front();
+    part = moved(part, {f0.n[0] * gap, f0.n[1] * gap, f0.n[2] * gap});
+  } else {
+    std::vector<Manifold> pieces = part.Decompose(), out;
+    for (const Manifold& pc : pieces) {
+      const CutFrame* best = &frames.front();
+      double most = -1;
+      for (const CutFrame& f : frames) {
+        const double a = sectionAt(pc, f, 1e-4).Area();
+        if (a > most) most = a, best = &f;
+      }
+      out.push_back(moved(pc, {best->n[0] * gap, best->n[1] * gap, best->n[2] * gap}));
+    }
+    if (!out.empty()) part = Manifold::BatchBoolean(out, manifold::OpType::Add);
+  }
   info["split"] = true, info["pins"] = pins, info["warnings"] = warnings;
   return {joinMeshes({meshOf(rest, false, id), meshOf(part, false, id)}), info};
 }

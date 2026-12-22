@@ -91,6 +91,14 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   text: (p, f) => ({ ...p, texts: (p.texts ?? []).map((t) => ({ ...t, at: P(t.at, f) })) }),
 };
 
+// A Scale step put in before others (before Hollow, so the wall keeps its thickness): the
+// steps after it were placed on the body at its old size, in millimetres; their places
+// (windows, posts, lights, text, …) grow or shrink with it, as a variant's do.
+export function scaleStepsAfter(steps: Step[], from: number, f: number): Step[] {
+  if (!(f > 0) || f === 1) return steps;
+  return steps.map((s, i) => (i < from || !SCALE[s.type] ? s : { ...s, params: SCALE[s.type](s.params as ScalableParams, f) as StepParams }));
+}
+
 // The steps of a variant: those it leaves out gone, and its scale put in.
 export function variantSteps(steps: Step[], variant: Pick<Variant, 'off' | 'from' | 'to'> & { id?: string }): Step[] {
   const off = new Set<string>(variant.off ?? []);

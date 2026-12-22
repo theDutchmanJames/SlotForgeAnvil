@@ -57,7 +57,7 @@ export default [
 <p>The stepped Hollow works in four steps. Click a step's name at the top of the panel to go back to it.</p>
 <p>With the Anvil engine (the desktop app), the wall itself is built as the <b>Wrap</b> Hollow builds it: the car is wrapped to find its outside, the wall grows inwards from it, and its outside is laid back on the original surface. The openings you check in step 2 are then cut exactly, each as a square block as deep as you chose. That is about four times faster on most cars, with no memory limit, and the body comes out as one piece. Pieces the cuts set free (an inside wall in the front compartment) are left out and counted. The openings are found in the engine too, and steps 1 and 2 show what it will do: what Wrap does not take as the outer skin, and each opening's block as it will be cut.</p>
 <h4>1 Outside</h4>
-<p><b>Find the outside</b> wraps the car, as a ball rolling round it would (without the engine: fills the space round it with air, every opening closed). All it reaches from outside is the outside: it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor. <b>Show what goes</b> draws it in orange, seen through the body.</p>
+<p><b>Find the outside</b> wraps the car, as a ball rolling round it would. All it reaches from outside is the outside: it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor. <b>Show what goes</b> draws it in orange, seen through the body.</p>
 <h4>2 Openings</h4>
 <p>Each opening Anvil found, with its size. Each is cut straight through, at 90° to it, and nothing may stay in the way:</p>
 <ul class="help-list">

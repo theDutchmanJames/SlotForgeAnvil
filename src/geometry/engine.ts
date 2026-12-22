@@ -600,6 +600,7 @@ type StepOp = (mesh: Mesh, params: any, ctx?: StepContext) => StepOutput;
 /** The Wrap Hollow lives only in the native engine. */
 // Steps that only Anvil's engine does (Anvil 2.0): their Anvil 1 code is gone. Without
 // the engine (it stopped, or was not found) such a step says so.
+const ENGINE_MISSING = /needs Anvil's engine, and it is not running/;
 const needsEngine = (name: string): StepOp => () => {
   throw new Error(`${name} needs Anvil's engine, and it is not running. Restart Anvil.`);
 };
@@ -646,7 +647,8 @@ const OPS: Record<string, StepOp> = {
 const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
-const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'linecut', 'addshape', 'tube']);
+// (reduce: the engine keeps every triangle under tape itself, so it gets the tape but no hold after)
+const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'reduce']);
 const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise', 'chop']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
@@ -726,6 +728,9 @@ export function* replaySteps(source: Mesh, steps: readonly Step[], cache: Replay
   }
   const todo = steps.slice(start).filter((s) => s.enabled).length;
   let done = 0;
+  // Once a step failed only because the engine was not there, nothing from it on is
+  // remembered: the next build, with the engine back, does it again.
+  let noCache = false;
   for (let i = start; i < steps.length; i++) {
     const step = steps[i];
     if (!step.enabled) results.push({ id: step.id, state: 'off' });
@@ -749,10 +754,11 @@ export function* replaySteps(source: Mesh, steps: readonly Step[], cache: Replay
         }
         results.push({ id: step.id, state: 'ok', info: taped ? { ...next.info, taped: taped.length } : next.info });
       } catch (e) {
+        if ((e as { gone?: boolean }).gone || ENGINE_MISSING.test((e as Error).message)) noCache = true;
         results.push({ id: step.id, state: 'error', error: (e as Error).message });
       }
     }
-    if (cache) {
+    if (cache && !noCache) {
       cache.set(keys[i], { mesh, original, results: results.slice() });
       while (cache.size > 8) cache.delete(cache.keys().next().value!);
     }

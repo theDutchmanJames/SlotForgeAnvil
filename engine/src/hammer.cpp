@@ -212,7 +212,7 @@ D3 vec3Of(const nlohmann::json& j) {
 
 }  // namespace
 
-StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   std::vector<Blow> blows;
   std::vector<Dolly> dollies;
   if (params.contains("blows") && params["blows"].is_array())
@@ -242,6 +242,14 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
   const size_t added = refine(pos, tri, blows);
   const size_t flipped = tidy(pos, tri, blows);
   const size_t V = pos.size() / 3;
+  // Masking tape: a corner under it never moves (the blows' split edges included, which
+  // the page's own hold cannot put back, the triangles having changed)
+  const std::vector<double> beforeBlows = tape.empty() ? std::vector<double>{} : pos;
+  const auto taped = [&](const D3& p) {
+    for (const auto& t : tape)
+      if ((p[0] - t.at[0]) * (p[0] - t.at[0]) + (p[1] - t.at[1]) * (p[1] - t.at[1]) + (p[2] - t.at[2]) * (p[2] - t.at[2]) < t.r * t.r) return true;
+    return false;
+  };
 
   // neighbours, each list in the order the page's Set has it
   std::vector<std::vector<uint32_t>> nb(V);
@@ -280,6 +288,7 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
     return out;
   };
   auto freeOf = [&](const D3& p) {
+    if (!tape.empty() && taped(p)) return 0.0;
     double f = 1;
     for (const auto& d : dollies) {
       const double dist = norm(sub(p, d.at));
@@ -486,6 +495,10 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
     }
   }
 
+  if (!tape.empty())
+    for (size_t v = 0; v < V; ++v)
+      if (taped({beforeBlows[v * 3], beforeBlows[v * 3 + 1], beforeBlows[v * 3 + 2]}))
+        for (int c = 0; c < 3; ++c) pos[v * 3 + c] = beforeBlows[v * 3 + c];
   StepOut out;
   out.mesh.pos.assign(pos.begin(), pos.end());
   out.mesh.idx = std::move(tri);

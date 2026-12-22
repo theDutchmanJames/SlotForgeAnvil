@@ -447,7 +447,9 @@ function splitOff(sp: SplitModel, gone: Uint8Array, frames: CutPlane[], opts: Sp
         const start = to3(s.p).map((c, i) => c + dir[i] * 1e-3);
         return cast(start, dir);
       });
-      let holeSide = o.on === 'body' ? 0 : o.on === 'part' ? 1 : room[0] >= room[1] ? 0 : 1;
+      // Pins on the body: their holes in the part (and the other way round); auto, the
+      // hole where there is more room behind the face.
+      let holeSide = o.on === 'body' ? 1 : o.on === 'part' ? 0 : room[0] >= room[1] ? 0 : 1;
       let length = o.length;
       if (room[holeSide] < length + 0.8) {
         const fits = room[holeSide] - 0.8;

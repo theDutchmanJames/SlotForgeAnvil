@@ -10,6 +10,7 @@
 // where it was.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -23,6 +24,7 @@
 #include <manifold/manifold.h>
 #include <manifold/polygon.h>
 #include <openvdb/openvdb.h>
+#include <openvdb/tools/LevelSetFilter.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
 #include <openvdb/tree/LeafManager.h>
@@ -144,7 +146,9 @@ struct Opening {
 
 // The faces seen first from each of the given directions (rays every `step` across the car).
 std::vector<uint8_t> seenFrom(const Mesh& mesh, const RayCaster& rc, const std::vector<V3>& dirs, double step) {
-  std::vector<uint8_t> seen(mesh.faceCount(), 0);
+  // (set from several threads at once: atomic flags, copied out at the end)
+  std::vector<std::atomic<uint8_t>> seenA(mesh.faceCount());
+  for (auto& x : seenA) x.store(0, std::memory_order_relaxed);
   double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
   for (size_t v = 0; v < mesh.vertexCount(); ++v)
     for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], double(mesh.pos[v * 3 + k])), hi[k] = std::max(hi[k], double(mesh.pos[v * 3 + k]));
@@ -163,10 +167,12 @@ std::vector<uint8_t> seenFrom(const Mesh& mesh, const RayCaster& rc, const std::
         const double x = a0 + (i + 0.5) * step, y = b0 + (j + 0.5) * step;
         const V3 o{a[0] * x + b[0] * y + d[0] * (s0 - 1), a[1] * x + b[1] * y + d[1] * (s0 - 1), a[2] * x + b[2] * y + d[2] * (s0 - 1)};
         const auto hit = rc.firstHit(o, d);
-        if (hit.face >= 0) seen[size_t(hit.face)] = 1;
+        if (hit.face >= 0) seenA[size_t(hit.face)].store(1, std::memory_order_relaxed);
       }
     });
   }
+  std::vector<uint8_t> seen(seenA.size());
+  for (size_t f = 0; f < seen.size(); ++f) seen[f] = seenA[f].load(std::memory_order_relaxed);
   return seen;
 }
 
@@ -180,6 +186,9 @@ struct Grid3 {
 // The triangles (all, or those keep marks) sampled onto the grid, finely enough that nothing slips through.
 void rasterise(const Mesh& m, const std::vector<uint8_t>* keep, const V3& o, double h, const Grid3& g, std::vector<uint8_t>& out) {
   const size_t F = m.faceCount();
+  // (several threads may mark the same cell: atomic flags, copied out at the end)
+  std::vector<std::atomic<uint8_t>> mark(out.size());
+  for (size_t q = 0; q < out.size(); ++q) mark[q].store(out[q], std::memory_order_relaxed);
   tbb::parallel_for(size_t(0), F, [&](size_t f) {
     if (keep && !(*keep)[f]) return;
     const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
@@ -192,9 +201,10 @@ void rasterise(const Mesh& m, const std::vector<uint8_t>* keep, const V3& o, dou
         const int j = int(std::floor(((a[1] * double(w) + b[1] * double(u) + c[1] * double(v)) / s - o[1]) / h));
         const int k = int(std::floor(((a[2] * double(w) + b[2] * double(u) + c[2] * double(v)) / s - o[2]) / h));
         if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) continue;
-        out[g.at(i, j, k)] = 1;  // (several threads may set the same cell to 1: harmless)
+        mark[g.at(i, j, k)].store(1, std::memory_order_relaxed);
       }
   });
+  for (size_t q = 0; q < out.size(); ++q) out[q] = mark[q].load(std::memory_order_relaxed);
 }
 // Euclidean distance (in cells) from each cell to the nearest seed cell (Felzenszwalb & Huttenlocher), lines in parallel.
 std::vector<float> distanceTo(const std::vector<uint8_t>& seed, const Grid3& g) {
@@ -476,12 +486,13 @@ BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const 
   for (const auto& j : list) {
     Opening o;
     o.kind = j.value("kind", std::string("front"));
-    o.r = v3(j["r"]), o.u = v3(j["u"]), o.d = v3(j["d"]), o.origin = v3(j["origin"]);
+    if (!j.is_object() || !j.contains("r") || !j.contains("u") || !j.contains("d") || !j.contains("origin")) throw StepError("An opening of this Hollow step is damaged.");
+    o.r = v3(j.at("r")), o.u = v3(j.at("u")), o.d = v3(j.at("d")), o.origin = v3(j.at("origin"));
     o.h = j.value("h", 0.2), o.from = j.value("from", 0.0), o.mouth = j.value("mouth", 0.0);
-    for (const auto& g : j["guard"]) o.guard.push_back(v3(g));
-    for (const auto& pj : j["parts"]) {
+    for (const auto& g : j.value("guard", nlohmann::json::array())) o.guard.push_back(v3(g));
+    for (const auto& pj : j.value("parts", nlohmann::json::array())) {
       Opening::Part part{pj.value("deep", 0.0), {}};
-      for (const auto& lj : pj["loops"]) {
+      for (const auto& lj : pj.value("loops", nlohmann::json::array())) {
         SimplePolygon loop;
         for (const auto& pt : lj) {
           const double x = pt[0].get<double>(), y = pt[1].get<double>();
@@ -569,7 +580,13 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
   p2.erase("openings");
   p2.erase("blocks");
   p2.erase("detail");
-  if (params.value("detail", std::string("normal")) == "fine") p2["detail"] = T / 16;
+  {
+    const std::string d = params.value("detail", std::string("normal"));
+    if (d == "fine") p2["detail"] = T / 16;
+    else if (d == "fast") p2["detail"] = T / 5;
+  }
+  // Fine-tune: the closed floor kept, the inside rounded (smooth: a share of the wall)
+  if (params.contains("floor") && params["floor"].is_boolean()) p2["keepFloor"] = !params["floor"].get<bool>();
   StepOut w = applyFieldHollow(mesh, p2);
   const double tWall = secs();
   Manifold R = solidOfMesh(w.mesh);
@@ -671,8 +688,8 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
 
 namespace anvil {
 
-namespace {
 // The painted wall at a point (the Hollow's base wall, Lighten the top, painted strokes), as thicknessAt.
+// (Shell's wall reads it too: shellstep.cpp)
 double wallAtPoint(const nlohmann::json& params, double T, double zmin, double zmax, const V3& p) {
   double t = T;
   if (params.contains("top") && params["top"].is_number()) {
@@ -691,7 +708,6 @@ double wallAtPoint(const nlohmann::json& params, double T, double zmin, double z
     }
   return t;
 }
-}  // namespace
 
 // The Clay Hollow in the engine (Anvil 2.0), its own steps as the page's: the car on
 // a table that fills the space under it; a big slab of clay rolled round it says
@@ -702,6 +718,7 @@ double wallAtPoint(const nlohmann::json& params, double T, double zmin, double z
 double thinShellShare(const Mesh& mesh, double limit);
 StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params);
 Manifold partJoins(const Mesh& mesh, double gap, int& joined);
+StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape);
 
 StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto t0 = std::chrono::steady_clock::now();
@@ -719,7 +736,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       nlohmann::json p2 = params;
       p2["method"] = "scan";
       p2["detail"] = std::max(0.2, wall) / 6;
-      StepOut o = applyScanHollow(mesh, p2);
+      StepOut o = keepUnderTape(mesh, applyScanHollow(mesh, p2), tape);
       o.info["method"] = "clay";
       o.info["builtAs"] = "scan";
       o.info["thinShare"] = share;
@@ -848,6 +865,12 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   };
   // The outer skin: the triangles the clay touches, and its outside (+1 as wound, -1 the other way, 2 both: a fin).
   std::vector<int8_t> side(F, 0);
+  const RayCaster sideRays(mesh.pos, mesh.idx);
+  std::vector<V3> skyDirs;
+  for (int i = 0; i < 96; ++i) {
+    const double z = 1 - 2 * (i + 0.5) / 96, r = std::sqrt(std::max(0.0, 1 - z * z)), an = i * 2.399963229728653;
+    skyDirs.push_back({r * std::cos(an), r * std::sin(an), z});
+  }
   tbb::parallel_for(size_t(0), F, [&](size_t f) {
     const V3 a = P(mesh.idx[f * 3]), c1 = P(mesh.idx[f * 3 + 1]), c2 = P(mesh.idx[f * 3 + 2]);
     const V3 e1{c1[0] - a[0], c1[1] - a[1], c1[2] - a[2]}, e2{c2[0] - a[0], c2[1] - a[1], c2[2] - a[2]};
@@ -872,7 +895,26 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
           nearPlus = std::min(nearPlus, slabGap(fwd)), nearMinus = std::min(nearMinus, slabGap(back));
         }
       }
-    side[f] = bigPlus && bigMinus ? 2 : bigPlus ? 1 : bigMinus ? -1 : plus && minus ? (nearPlus <= nearMinus ? 1 : -1) : plus ? 1 : minus ? -1 : 0;
+    int tie = nearPlus < nearMinus ? 1 : nearMinus < nearPlus ? -1 : 0;
+    if (!bigPlus && !bigMinus && plus && minus && tie == 0) {
+      // the big slab reached neither side (it rarely fits in the grid's border): the side
+      // that sees the sky is the outside, as wound when neither (or both) does
+      const V3 nu{nv[0] / h, nv[1] / h, nv[2] / h};
+      const V3 ctr{(a[0] + c1[0] + c2[0]) / 3, (a[1] + c1[1] + c2[1]) / 3, (a[2] + c1[2] + c2[2]) / 3};
+      int up = 0, down = 0;
+      for (const V3& d : skyDirs) {
+        const double dn = dot(d, nu);
+        if (std::fabs(dn) < 0.05) continue;
+        const int sg = dn > 0 ? 1 : -1;
+        if ((sg > 0 ? up : down)) continue;
+        if (d[2] < -0.2 && ctr[2] < bmin[2] + 0.25 * (bmax[2] - bmin[2])) continue;
+        if (!std::isfinite(sideRays.first({ctr[0] + nu[0] * sg * 1e-4, ctr[1] + nu[1] * sg * 1e-4, ctr[2] + nu[2] * sg * 1e-4}, d))) (sg > 0 ? up : down) = 1;
+        if (up && down) break;
+      }
+      tie = up && !down ? 1 : down && !up ? -1 : 1;
+    }
+    if (tie == 0) tie = 1;
+    side[f] = bigPlus && bigMinus ? 2 : bigPlus ? 1 : bigMinus ? -1 : plus && minus ? tie : plus ? 1 : minus ? -1 : 0;
   });
   dBig.clear(), dBig.shrink_to_fit();
   if (closedOutwards(mesh))
@@ -1056,8 +1098,10 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
                            : float(-std::min(3.0, dS[c] + 0.2));
   });
   lap("measured");
-  Manifold inside = gridSolid(isoSurface(field, g, o, h));
-  if (inside.IsEmpty() && inside.Status() != Manifold::Error::NoError) throw StepError("The car's inside did not come out as one closed solid.");
+  const Mesh insideMesh = isoSurface(field, g, o, h);
+  Manifold inside = gridSolid(insideMesh);
+  // (a surface there that is no closed solid would leave the inside out silently)
+  if (inside.IsEmpty() && !insideMesh.idx.empty()) throw StepError("The car's inside did not come out as one closed solid.");
   // The body: the model as one closed solid; an open model (a skin) closed flat for it.
   bool skin = false;
   Manifold body = solidOfMesh(mesh);
@@ -1224,6 +1268,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   const Mesh cavMesh = isoSurface(field, g, o, h);
   lap("cavity surface");
   Manifold cavity = gridSolid(cavMesh);
+  if (cavity.IsEmpty() && !cavMesh.idx.empty()) throw StepError("The hollow did not come out as one closed solid: try another clay size or detail.");
   lap("cavity solid");
   if (params.value("simplify", false)) cavity = cavity.Simplify(1e-3);
   lap("cavity");
@@ -1422,7 +1467,10 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   for (size_t v = 0; v < pts.size(); ++v) pts[v] = {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]};
   std::vector<openvdb::Vec3I> tris(mesh.faceCount());
   for (size_t f = 0; f < tris.size(); ++f) tris[f] = openvdb::Vec3I(mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]);
-  auto grid = openvdb::tools::meshToLevelSet<openvdb::FloatGrid>(*xf, pts, tris, float(thickest / vox + 3));
+  // Inside › Smoothed (1) or Smoother (2): the hollow's corners and the outside's fine
+  // detail rounded off by half a wall or a whole one (the wall grows there, never thins)
+  const double roundR = params.contains("smooth") && params["smooth"].is_number() ? 0.5 * T * std::max(0.0, params["smooth"].get<double>()) : 0.0;
+  auto grid = openvdb::tools::meshToLevelSet<openvdb::FloatGrid>(*xf, pts, tris, float((thickest + 2 * roundR) / vox + 3));
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
     leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
@@ -1431,6 +1479,11 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
         it.setValue(float(*it + wallAtPoint(params, T, zlo, zhi, {w.x(), w.y(), w.z()})));
       }
     });
+  }
+  if (roundR > 0) {  // the hollow opened by a ball: shrunk, then grown back
+    openvdb::tools::LevelSetFilter<openvdb::FloatGrid> filter(*grid);
+    filter.offset(float(roundR));
+    filter.offset(float(-roundR));
   }
   lap("field");
   std::vector<openvdb::Vec3s> cp;
@@ -1514,6 +1567,9 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
       }
       out.info["sealedLeft"] = sealed;
     }
+    // no hollow the underside reaches (the car's lowest faces are sills, its floor higher
+    // up): the body would come back solid, so the Wrap wall builds it instead
+    if (away.size() < 2) return StepOut{};
   }
   lap("underside");
   Manifold m = away.empty() ? body : body - Manifold::BatchBoolean(away, manifold::OpType::Add);
@@ -1656,7 +1712,14 @@ StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape) {
 // a window with a patch bending with its rim. The solid library then makes it one exact
 // solid: seats and dashboards closed in by the body are taken up into it, crumbs are
 // dropped, and a flat bottom is cut exactly. A model it cannot close: the page's code.
-StepOut applySolidNative(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+StepOut applySolidNativeUntaped(const Mesh& mesh, const nlohmann::json& params);
+// Masking tape: under it the model stays as it was, where the model is one closed solid
+// (otherwise the panel says the tape was not kept).
+StepOut applySolidNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  return keepUnderTape(mesh, applySolidNativeUntaped(mesh, params), tape);
+}
+
+StepOut applySolidNativeUntaped(const Mesh& mesh, const nlohmann::json& params) {
   const bool hasBottom = params.contains("bottom") && params["bottom"].is_number();
   const double bottom = hasBottom ? params["bottom"].get<double>() : 0.0;
   const RayCaster cast(mesh.pos, mesh.idx);

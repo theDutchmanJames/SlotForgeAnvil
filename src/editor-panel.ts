@@ -146,7 +146,7 @@ export function createEditorTools(api: EditorToolsApi) {
     ${p.mirror ? '<div class="note">Mirror is on: a light or text and its other side move together, mirrored across.</div>' : ''}
     ${['lights', 'text', 'windows'].includes(step.type) ? `<label class="chk"><input type="checkbox" data-editor="layout-surface" ${layout.onSurface ? 'checked' : ''}>Onto the surface</label><div class="hint">On: what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</div>` : ''}
     <div class="row"><button class="btn sm" data-editor-act="layout-move">Move</button><button class="btn primary sm" data-editor-act="layout-copy">Repeat</button></div>
-    ${api.about('<div class="hint">Positions are measured as they are at this step. Lights, text and window outlines keep the direction they face and are not laid onto another panel: check them on curved panels. Copies are separate features, not linked.</div>')}`;
+    ${api.about('<div class="hint">Positions are measured as they are at this step. With Onto the surface on, what is moved or copied is laid onto the body where it lands, facing it; with it off, lights, text and window outlines keep the direction they face: check them on curved panels. Copies are separate features, not linked.</div>')}`;
   }
 
   function metadataPanel(step: Step) {
@@ -232,7 +232,17 @@ export function createEditorTools(api: EditorToolsApi) {
         });
         // Onto the surface: lights, text and window outlines put back onto the body where they now are.
         const cast = layout.onSurface && source && ['lights', 'text', 'windows'].includes(source.type) ? api.surfaceCast?.() : null;
-        if (cast) steps = seatOnSurface(steps, layout.step, cast).steps;
+        if (cast) {
+          // only what was moved or copied: the items that are new or whose place changed
+          const key = ({ lights: 'lights', text: 'texts', windows: 'windows' } as Record<string, string>)[source!.type]!;
+          const before = ((source!.params as Record<string, unknown>)[key] ?? []) as unknown[];
+          const after = ((steps.find((s) => s.id === layout.step)?.params as Record<string, unknown>)[key] ?? []) as unknown[];
+          const changed = new Set<number>();
+          after.forEach((item, i) => {
+            if (i >= before.length || JSON.stringify(item) !== JSON.stringify(before[i])) changed.add(i);
+          });
+          steps = seatOnSurface(steps, layout.step, cast, changed).steps;
+        }
         api.commit(() => (p.steps = steps));
       } else if (act === 'step-save') {
         const step = api.editing();

@@ -166,9 +166,15 @@ Frame opStep(const Frame& req) {
   mesh.pos.assign(pos.as<float>(), pos.as<float>() + pos.count<float>());
   mesh.idx.assign(tri.as<uint32_t>(), tri.as<uint32_t>() + tri.count<uint32_t>());
   if (mesh.pos.size() % 3 || mesh.idx.size() % 3) throw std::runtime_error("damaged mesh");
+  if (mesh.idx.empty()) throw anvil::StepError("The body is empty: an earlier step left nothing.");
   for (uint32_t v : mesh.idx)
     if (v >= mesh.vertexCount()) throw std::runtime_error("a triangle names a vertex that does not exist");
   const json params = req.header.value("params", json::object());
+  // A step that names triangles by number (Eraser, Parts, Smooth on a selection) says how
+  // many the body had: a change before it moves the numbers, so it stops rather than
+  // deleting the wrong ones.
+  if (params.is_object() && params.contains("facesOf") && params["facesOf"].is_number() && params["facesOf"].get<double>() != double(mesh.faceCount()))
+    throw anvil::StepError("This step no longer matches the model, because an earlier step changed it. Remove it and make it again.");
   const anvil::Tape tape = anvil::tapeOf(req.header.value("tape", json::array()));
   anvil::StepOut out = it->second(mesh, params, tape);
   Frame reply;
@@ -189,6 +195,8 @@ Frame opQuery(const Frame& req) {
   anvil::Mesh mesh;
   mesh.pos.assign(pos.as<float>(), pos.as<float>() + pos.count<float>());
   mesh.idx.assign(tri.as<uint32_t>(), tri.as<uint32_t>() + tri.count<uint32_t>());
+  if (mesh.pos.size() % 3 || mesh.idx.size() % 3) throw std::runtime_error("damaged mesh");
+  if (mesh.idx.empty()) throw anvil::StepError("The body is empty: an earlier step left nothing.");
   for (uint32_t v : mesh.idx)
     if (v >= mesh.vertexCount()) throw std::runtime_error("a triangle names a vertex that does not exist");
   anvil::QueryOut out = it->second(mesh, req.header.value("params", json::object()));
@@ -243,6 +251,10 @@ int main() {
       else if (op == "query") reply = opQuery(req);
       else if (op == "quit") reply.header = json::object(), quit = true;
       else throw std::runtime_error("unknown op: " + op);
+    } catch (const json::exception& e) {
+      // A setting of the wrong kind (a number left empty arrives as null): said plainly.
+      reply = Frame{};
+      reply.header = {{"error", std::string("A setting of this step is missing or damaged (") + e.what() + ")."}, {"stepError", true}};
     } catch (const anvil::StepError& e) {
       // A step's own error, for the user: the step shows it.
       reply = Frame{};
@@ -252,7 +264,14 @@ int main() {
       reply.header = {{"error", e.what()}};
     }
     reply.header["id"] = id;
-    anvil::writeFrame(stdout, reply);
+    try {
+      anvil::writeFrame(stdout, reply);
+    } catch (const std::exception& e) {
+      // The answer could not be written: a plain error with the same id, so Anvil is not left waiting.
+      Frame err;
+      err.header = {{"error", std::string("The engine could not send its answer: ") + e.what()}, {"id", id}};
+      anvil::writeFrame(stdout, err);
+    }
     if (quit) break;
   }
   return 0;

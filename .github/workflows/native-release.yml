@@ -56,7 +56,9 @@ jobs:
     needs: source
     name: Build ${{ matrix.platform }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # The engine's libraries (oneTBB, Manifold, OpenVDB) build from source: the Mac
+    # builds them twice (both processors), so it gets time, and they are cached.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -91,6 +93,11 @@ jobs:
       # Anvil's native geometry engine (engine/), built with CMake and linked
       # in; packaging puts it in the app. The Mac app is universal, so the
       # engine is built for both processors (electron-builder joins them).
+      - name: Cache the engine's libraries
+        uses: actions/cache@v4
+        with:
+          path: engine/build
+          key: engine-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('engine/CMakeLists.txt', 'scripts/build-engine.cts') }}
       - name: Build the native engine (Linux)
         if: matrix.platform == 'linux'
         run: npm run engine

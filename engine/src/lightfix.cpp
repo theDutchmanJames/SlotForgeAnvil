@@ -181,6 +181,8 @@ int splitTJunctions(std::vector<float>& pos, std::vector<uint32_t>& idx, double 
         const size_t e = openEdges[i];
         const uint32_t ia = idx[e], ib = idx[nextEdge((int)e)];
         if (ia == v || ib == v || faceUsed[e / 3]) return;
+        // (the edge's own triangle holding v: splitting it there makes two empty triangles)
+        if (idx[(e / 3) * 3] == v || idx[(e / 3) * 3 + 1] == v || idx[(e / 3) * 3 + 2] == v) return;
         const V3 a = at(pos, ia), b = at(pos, ib);
         const V3 d = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
         const double dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -228,8 +230,10 @@ bool insideOutByWinding(const std::vector<float>& pos, const std::vector<uint32_
 }  // namespace
 
 StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+  // (Remove needle triangles and Stitch are new in Anvil 2.0: a Light fix step from Anvil 1
+  // has neither, and replays without them, so its triangles come out as they did)
   const auto on = [&](const char* k) {
-    if (!params.is_object() || !params.contains(k) || params[k].is_null()) return true;
+    if (!params.is_object() || !params.contains(k) || params[k].is_null()) return std::string(k) != "slivers" && std::string(k) != "stitch";
     return params[k].is_boolean() ? params[k].get<bool>() : true;
   };
   const auto size = [&](const char* k, double dflt) {

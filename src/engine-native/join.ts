@@ -125,7 +125,10 @@ export async function joinPieces(mesh: Mesh, engine: EngineClient): Promise<{ me
         kept.push(...groups.get(s)!);
       }
     }
-    if (handles.length < 2) return nothing;
+    if (handles.length < 2) {
+      await engine.free(handles);
+      return { ...nothing, info: { ...nothing.info, why: refused ? `${refused} piece${refused === 1 ? ' is' : 's are'} not a closed solid the engine can join` : nothing.info.why } };
+    }
     const joined = await engine.union(handles);
     const out = await engine.mesh(joined);
     await engine.free([...handles, joined]);

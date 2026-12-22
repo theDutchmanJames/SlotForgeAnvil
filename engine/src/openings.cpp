@@ -769,6 +769,11 @@ nlohmann::json steppedOpenings(const Mesh& mesh, double wall, const nlohmann::js
       ++left;
       continue;
     }
+    // (no rim measured round it: its depth is unknown, so it is left out, not cut endlessly)
+    if (!std::isfinite(o.rim) || !std::isfinite(o.rimNear)) {
+      ++left;
+      continue;
+    }
     // how deep its block goes (shellwall.ts place and depthOf)
     const std::string depth = choice && choice->contains("depth") && (*choice)["depth"].is_string() ? (*choice)["depth"].get<std::string>()
                               : (o.kind == "arch" || o.kind == "side window") ? "centre"

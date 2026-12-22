@@ -30,7 +30,7 @@ namespace {
 using V3 = std::array<double, 3>;
 }
 
-StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
+StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto num = [&](const char* k, double dflt) {
     if (!params.is_object() || !params.contains(k)) return dflt;
     return params[k].is_number() ? params[k].get<double>() : NAN;
@@ -99,7 +99,9 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
   spacing = F ? spacing / F * 1.5 : 1;
 
   // 1. Cleaned facings.
-  const double sr2 = 2 * 0.35 * 0.35, ss2 = 2 * spacing * spacing;
+  // (the brush with Keep sharp edges off: facings mix across creases too, so edges soften)
+  const bool keepEdges = params.is_object() && params.contains("keepEdges") ? flag("keepEdges", true) : true;
+  const double sr2 = keepEdges ? 2 * 0.35 * 0.35 : 2 * 0.9 * 0.9, ss2 = 2 * spacing * spacing;
   std::vector<V3> M = N, out(F);
   for (int r = 0; r < rounds * 2; ++r) {
     tbb::parallel_for(size_t(0), F, [&](size_t f) {
@@ -143,6 +145,21 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
     }
     for (size_t v = 0; v < V; ++v) allow[v] = tolerance * w[v];
   }
+  // Keep sharp edges (the brush): corners on an edge sharper than 35 degrees stay put.
+  if (params.is_object() && params.contains("keepEdges") && keepEdges) {
+    const double c35 = std::cos(35 * 3.14159265358979 / 180);
+    for (size_t e = 0; e < T.size(); ++e) {
+      const int64_t t = twins[e];
+      if (t < 0 || size_t(t) < e) continue;
+      const size_t f = e / 3, g = size_t(t) / 3;
+      if (N0[f][0] * N0[g][0] + N0[f][1] * N0[g][1] + N0[f][2] * N0[g][2] < c35) allow[T[e]] = 0, allow[T[e % 3 == 2 ? e - 2 : e + 1]] = 0;
+    }
+  }
+  // Masking tape: a corner under it does not move (so the turned-over guard sees the real result).
+  std::vector<uint8_t> tapedV(V, 0);
+  for (const auto& sp : tape)
+    for (size_t v = 0; v < V; ++v)
+      if ((P0[v][0] - sp.at[0]) * (P0[v][0] - sp.at[0]) + (P0[v][1] - sp.at[1]) * (P0[v][1] - sp.at[1]) + (P0[v][2] - sp.at[2]) * (P0[v][2] - sp.at[2]) < sp.r * sp.r) tapedV[v] = 1, allow[v] = 0;
   const auto clamp = [&](size_t v, V3 x) {
     V3 d = {x[0] - P0[v][0], x[1] - P0[v][1], x[2] - P0[v][2]};
     const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -184,7 +201,7 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
     }
     std::vector<uint32_t> chain;
     for (uint32_t v = 0; v < V; ++v)
-      if (count[v] == 2) chain.push_back(v), allow[v] = rim;
+      if (count[v] == 2) chain.push_back(v), allow[v] = tapedV[v] ? 0 : rim;
     rimPoints = (int)chain.size();
     std::vector<V3> next(chain.size());
     const auto pass = [&](double factor) {

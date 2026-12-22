@@ -53,6 +53,7 @@ QueryOut checkModel(const Mesh& mesh, const nlohmann::json&) {
   std::stable_sort(parts.begin(), parts.end(), [](const PartInfo& a, const PartInfo& b) { return b.triangles < a.triangles; });
 
   // Wall: from the outside of the biggest part, how far to the next surface inwards.
+  if (parts.empty()) throw StepError("The body is empty.");
   const PartInfo& main = parts[0];
   std::vector<double> walls;
   for (uint32_t f : sampleFaces(byPart[main.id], 400)) {

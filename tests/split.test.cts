@@ -65,7 +65,8 @@ test('split off: two pins when asked and there is room; a thin leg says there is
 
 test('split off: a short part gets a shorter pin', () => {
   // Cut 1.6 mm below the top of the post: the part is too thin for a 3 mm hole.
-  const out = applyCutoff(model(), { cuts: [{ ...cut, at: [20, 0, 33.4] }], split: { on: 'part' } });
+  // (pins on the body: their holes in the part)
+  const out = applyCutoff(model(), { cuts: [{ ...cut, at: [20, 0, 33.4] }], split: { on: 'body' } });
   assert.match(out.info.warnings!.join(' '), /No room for a pin hole|shortened/);
   assert.equal(meshStats(out).openEdges, 0);
 });

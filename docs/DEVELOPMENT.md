@@ -9,7 +9,7 @@ npm install
 ```
 
 - `npm run engine` builds Anvil's native geometry engine (`engine/`, see below) and puts it in `engine/bin/<platform>-<arch>/`. Run it once, and again after changing `engine/`.
-- `npm start` builds the page and opens the Anvil window. Anvil runs as a desktop app only: opened in a web browser, the page just says so (its geometry engine is a native program the app starts). Anvil runs as a desktop app only: opened in a web browser, the page just says so (its geometry engine is a native program the app starts).
+- `npm start` builds the page and opens the Anvil window. Anvil runs as a desktop app only: opened in a web browser, the page just says so (its geometry engine is a native program the app starts). It does not build the engine: on a fresh checkout run `npm run engine` first, or every step that needs the engine says it is not running.
 - `npm test` runs the unit tests, including the update check's.
 - `npm run typecheck` checks every TypeScript file (see `docs/typescript-plan.md`); it reports 0 errors.
 - `npm run test:desktop` starts the built desktop app twice on a throwaway data folder and checks that it opens on Home with its top bar, menus, 3D view, update check and library, and that nothing outside the app (a browser, folder, file or dialog) was opened.
@@ -18,7 +18,7 @@ npm install
 
 Anvil 2.0's geometry runs in a native program, `anvil-engine` (`engine/`, C++), on every core and with all of the computer's memory. The desktop app starts one for each geometry worker and stops it with the worker; Settings › Engine shows whether it runs. The messages are in `engine/PROTOCOL.md`; Anvil's side is `src/engine-native/` and `desktop/engine-process.cts`.
 
-Building it needs CMake and a C++ compiler: on Windows, Visual Studio Build Tools 2022 with its C++ workload; on macOS, Xcode's command line tools; on Linux, `build-essential`. The libraries (Manifold, OpenVDB, oneTBB, nlohmann/json) are fetched from their own sources at fixed versions and linked in, so the program needs nothing else installed. The `dist:` scripts build it first, and packaging puts it in the app's `resources/engine/`. The engine's tests (`tests/engine-native.test.cts`) are skipped when it has not been built.
+Building it needs CMake and a C++ compiler: on Windows, Visual Studio Build Tools 2022 with its C++ workload; on macOS, Xcode's command line tools; on Linux, `build-essential`. The libraries (Manifold, OpenVDB, oneTBB, nlohmann/json) are fetched from their own sources at fixed versions and linked in, so the program needs nothing else installed. The `dist:` scripts build it first, and packaging puts it in the app's `resources/engine/`. The engine's tests (`tests/engine-native.test.cts` and every test that builds a body) are skipped when it has not been built, and `npm test` warns when the engine program is missing or older than `engine/src`.
 
 ## Downloads and builds
 

@@ -176,6 +176,8 @@ if (!app.requestSingleInstanceLock()) {
   // the page gets a message port to an engine program of its own. Bytes pass
   // straight through; the engine stops when the worker's port closes (Stop,
   // a new worker, the window closing).
+  // Every running engine, so quitting Anvil ends them too (mid-step they would run on).
+  const engines = new Set<InstanceType<typeof EngineProcess>>();
   ipcMain.on('engine:connect', (event, token: unknown) => {
     if (!ownPage(event as unknown as IpcMainInvokeEvent) || typeof token !== 'number') return;
     const { port1, port2 } = new MessageChannelMain();
@@ -185,11 +187,13 @@ if (!app.requestSingleInstanceLock()) {
         resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
         onData: chunk => port1.postMessage(chunk),
         onExit: why => {
+          if (engine) engines.delete(engine);
           engine = null;
           port1.postMessage({ closed: why });
         },
         onLog: line => console.log('[engine]', line),
       });
+      engines.add(engine);
     } catch (e) {
       port1.postMessage({ closed: (e as Error).message });
     }
@@ -241,6 +245,8 @@ if (!app.requestSingleInstanceLock()) {
     win.focus();
   });
   app.on('before-quit', () => {
+    for (const e of engines) e.kill();
+    engines.clear();
     clearTimeout(updateTimer);
     updateCheck.stop(); // abandons a check or download in progress
   });

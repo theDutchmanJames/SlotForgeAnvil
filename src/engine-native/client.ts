@@ -108,7 +108,15 @@ export function decodeFrame(bytes: Uint8Array): Reply {
   return { header, buffers };
 }
 
-export class EngineError extends Error {}
+export class EngineError extends Error {
+  /** The engine has stopped (not a step that failed): such an error must not be remembered. */
+  gone = false;
+}
+function goneError(why: string) {
+  const e = new EngineError(why);
+  e.gone = true;
+  return e;
+}
 
 /** Talks to one running engine. Requests are answered in order. */
 export class EngineClient {
@@ -139,12 +147,12 @@ export class EngineClient {
   /** The engine stopped: every request still waiting fails. */
   closed(why: string) {
     this.gone = why;
-    for (const w of this.waiting.values()) w.reject(new EngineError(why));
+    for (const w of this.waiting.values()) w.reject(goneError(why));
     this.waiting.clear();
   }
 
   request(op: string, args: Header = {}, buffers: ArrayBufferView[] = []): Promise<Reply> {
-    if (this.gone !== null) return Promise.reject(new EngineError(this.gone));
+    if (this.gone !== null) return Promise.reject(goneError(this.gone));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });

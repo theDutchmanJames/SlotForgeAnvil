@@ -17,6 +17,11 @@ let from = 0,
   prefix = '';
 
 /** Listen to the progress of the work that follows (null: stop listening). */
+/** The sink now set, so a job can clear only its own. */
+export function progressSink(): Sink | null {
+  return sink;
+}
+
 export function onProgress(fn: Sink | null) {
   sink = fn;
   from = 0;

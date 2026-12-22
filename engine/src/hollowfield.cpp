@@ -30,6 +30,7 @@
 #include <mutex>
 #include <manifold/manifold.h>
 #include <openvdb/openvdb.h>
+#include <openvdb/tools/LevelSetFilter.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
 #include <openvdb/tree/LeafManager.h>
@@ -242,6 +243,7 @@ void thinTriangles(Mesh& m, double tol, double innerTol, const std::function<boo
 // The wall at a point (Anvil 2.0): the set wall, towards `top` at the roof when
 // Lighten the top is on, then the painted strokes on top (soft-edged, the last
 // one wins), as Classic's thicknessAt does.
+namespace {  // (this file's own: scanhollow.cpp has its own copy)
 struct WallMap {
   double base, top = NAN, zmin = 0, zmax = 1;
   struct Stroke { double at[3], r, wall; };
@@ -270,6 +272,7 @@ struct WallMap {
     return t;
   }
 };
+}  // namespace
 
 StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params);
 
@@ -378,13 +381,20 @@ Mesh bridgeParts(const Mesh& mesh, double gap, int& joined, manifold::Manifold* 
   // each part's closest approach to the body: only the faces near it are filled (a
   // small joint where the part comes closest, not the whole gap round it)
   std::vector<double> cornerD(NV, INFINITY);
-  tbb::parallel_for(size_t(0), cand.size(), [&](size_t i) {
-    for (int k = 0; k < 3; ++k) {
-      const uint32_t v = mesh.idx[cand[i] * 3 + k];
-      const float* p = &mesh.pos[size_t(v) * 3];
-      const auto r = bodyTree.closestPointToPoint({p[0], p[1], p[2]}, gap);
-      if (r) cornerD[v] = r->distance;  // (a corner shared by faces: the same answer each time)
-    }
+  std::vector<uint32_t> corners;  // (each corner once: one thread each)
+  {
+    std::vector<uint8_t> have(NV, 0);
+    for (size_t f : cand)
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t v = mesh.idx[f * 3 + k];
+        if (!have[v]) have[v] = 1, corners.push_back(v);
+      }
+  }
+  tbb::parallel_for(size_t(0), corners.size(), [&](size_t i) {
+    const uint32_t v = corners[i];
+    const float* p = &mesh.pos[size_t(v) * 3];
+    const auto r = bodyTree.closestPointToPoint({p[0], p[1], p[2]}, gap);
+    if (r) cornerD[v] = r->distance;
   });
   std::unordered_map<uint32_t, double> closest;
   for (size_t f : cand)
@@ -537,6 +547,7 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
     (void)once;
   }
   const size_t F = mesh.faceCount();
+  if (F == 0) throw StepError("The body is empty: there is nothing to hollow.");
   std::vector<openvdb::Vec3s> mpts(mesh.vertexCount());
   for (size_t v = 0; v < mpts.size(); ++v) mpts[v] = openvdb::Vec3s(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]);
   std::vector<openvdb::Vec3I> mtris(F);
@@ -699,19 +710,6 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
     for (int a = 0; a < 3; ++a)
       for (int b = 0; b < 3; ++b) sides[std::to_string(a) + std::to_string(b)] = cnt[a][b];
   }
-  if (params.contains("debugWrap")) {
-    std::FILE* fp = std::fopen(params["debugWrap"].get<std::string>().c_str(), "wb");
-    if (fp) {
-      const int32_t hdr[3] = {g.nx, g.ny, g.nz};
-      std::fwrite(hdr, 4, 3, fp);
-      const double org[4] = {cmin.x() * c, cmin.y() * c, cmin.z() * c, c};
-      std::fwrite(org, 8, 4, fp);
-      std::vector<uint8_t> v(g.count());
-      for (size_t q = 0; q < v.size(); ++q) v[q] = blocked[q] ? 3 : label[q];
-      std::fwrite(v.data(), 1, v.size(), fp);
-      std::fclose(fp);
-    }
-  }
   // Faces just inside an opening (a window frame's depth, a lip turned in) are seen from
   // outside through it: they are the outer skin too, when outside air is in sight within
   // the frame depth.
@@ -796,6 +794,8 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
       if (seen[f]) (seen[f] == 1 ? front : back)[f] = 1, ++hanging;
   }
   std::vector<int8_t> out(F, 0);  // +1: outside in front (as wound), -1: behind, 0: not the outer skin
+  // (Stepped's Fine-tune › closed floor kept: the underside is skin too, the inside closed)
+  const bool keepFloor = params.value("keepFloor", false);
   for (size_t f = 0; f < F; ++f) {
     const uint8_t a = front[f] ? front[f] : 2, b = back[f] ? back[f] : 2;
     if (a == 1) out[f] = 1;
@@ -805,7 +805,7 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
     if (out[f] && fn[f][2] * out[f] < -0.9) {
       double z = 0;
       for (int k = 0; k < 3; ++k) z += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + 2] / 3;
-      if (z < lo[2] + 0.3 * T) out[f] = 0;
+      if (z < lo[2] + 0.3 * T && !keepFloor) out[f] = 0;
     }
   }
   // The Classic Hollow's outside (Anvil 2.0): the model's own skin, as wound, every face of
@@ -821,7 +821,7 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
       if (out[f] && fn[f][2] * out[f] < -0.9) {
         double z = 0;
         for (int k = 0; k < 3; ++k) z += mesh.pos[size_t(mesh.idx[f * 3 + k]) * 3 + 2] / 3;
-        if (z < lo[2] + 0.3 * T) out[f] = 0;
+        if (z < lo[2] + 0.3 * T && !keepFloor) out[f] = 0;
       }
     }
     // already hollow? from outward-looking faces the next surface inwards is close by (shell.ts wallEstimate)
@@ -975,17 +975,6 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
   }
   if (idx.empty()) throw StepError("Nothing of this model encloses an inside: there is no body to hollow.");
   const size_t SF = idx.size() / 3;
-  if (params.contains("debugWrap")) {
-    std::FILE* fp = std::fopen((params["debugWrap"].get<std::string>() + ".skin.json").c_str(), "wb");
-    if (fp) {
-      std::fputs("{\"p\":[", fp);
-      for (size_t v = 0; v < pos.size(); ++v) std::fprintf(fp, v ? ",%.5g" : "%.5g", pos[v]);
-      std::fputs("],\"i\":[", fp);
-      for (size_t v = 0; v < idx.size(); ++v) std::fprintf(fp, v ? ",%u" : "%u", idx[v]);
-      std::fputs("]}", fp);
-      std::fclose(fp);
-    }
-  }
   lap("outside");
   // rims: edges of the skin with one face
   std::unordered_map<uint64_t, int> edgeUse;
@@ -998,7 +987,10 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
   std::vector<openvdb::Vec3I> tris(SF);
   for (size_t f = 0; f < SF; ++f) tris[f] = openvdb::Vec3I(idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]);
   const WallMap wmap(params, T, lo[2], hi[2]);
-  const float band = float((wmap.most + 3 * vox) / vox + 2);
+  // Inside rounded off (Fine-tune › Inside): corners of the hollow rounded by this much, so
+  // the wall grows there, never thins (a share of the wall).
+  const double roundR = std::max(0.0, params.value("smooth", 0.0)) * T;
+  const float band = float((wmap.most + 3 * vox + roundR) / vox + 2);
   openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
   std::vector<float> spos(pos.begin(), pos.end());
   const double reach = band * vox;
@@ -1029,8 +1021,9 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
         }
       }
     }
-    double at(const V3& p, const std::vector<double>& P, double T, double reach, const WallMap* wm = nullptr) const {
+    double at(const V3& p, const std::vector<double>& P, double T, double reach, const WallMap* wm = nullptr, double* skinSide = nullptr) const {
       const auto hit = tree.closestPointToPoint(p, reach);
+      if (skinSide) *skinSide = reach;
       if (!hit) return reach;
       const auto cn = tree.corners(hit->face);
       const V3 A{P[size_t(cn[0]) * 3], P[size_t(cn[0]) * 3 + 1], P[size_t(cn[0]) * 3 + 2]};
@@ -1061,7 +1054,9 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
       // behind the skin, less than the wall from it; in front: outside
       // (a wall that varies is read at the skin, so a painted spot is as thick all through)
       const double Tl = wm && wm->varies() ? wm->at(hit->point.data()) : T;
-      double g = vdot(vsub(p, hit->point), side) > 0 ? d : d - Tl;
+      const bool inFront = vdot(vsub(p, hit->point), side) > 0;
+      if (skinSide) *skinSide = inFront ? d : -d;
+      double g = inFront ? d : d - Tl;
       // past an opening's rim: the plane square to the skin there
       for (int k = 0; k < 3; ++k) {
         const auto u = use.find(ekey(cn[k], cn[(k + 1) % 3]));
@@ -1088,13 +1083,18 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
     }
   std::unique_ptr<SkinField> seen;
   if (thicken && hiddenFaces && !seenIdx.empty()) seen = std::make_unique<SkinField>(spos, pos, seenIdx);
+  // (which side of the skin each point is: in front positive, behind negative, for the rounding)
+  openvdb::FloatGrid::Ptr sideGrid = roundR > 0 ? grid->deepCopy() : nullptr;
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
     leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+      auto* sideLeaf = sideGrid ? sideGrid->tree().probeLeaf(leaf.origin()) : nullptr;
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         const V3 p{w.x(), w.y(), w.z()};
-        double g = whole.at(p, pos, T, reach, &wmap);
+        double sSide = 0;
+        double g = whole.at(p, pos, T, reach, &wmap, sideLeaf ? &sSide : nullptr);
+        if (sideLeaf) sideLeaf->setValueOnly(it.offset(), float(sSide));
         if (seen) {
           // a thin part grows behind its seen side, never into a tyre's room
           double g2 = seen->at(p, pos, T, reach, &wmap);
@@ -1104,6 +1104,26 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
         }
         g = std::max(g, lo[2] - p[2]);  // never below the floor line
         it.setValue(float(g));
+      }
+    });
+  }
+  if (roundR > 0) {
+    // The wall closed by a ball of the rounding's size (grown, then shrunk back): the
+    // hollow's corners fill in. Only behind the skin: the outside stays as it is.
+    openvdb::FloatGrid::Ptr closed = grid->deepCopy();
+    closed->setGridClass(openvdb::GRID_LEVEL_SET);
+    {
+      openvdb::tools::LevelSetFilter<openvdb::FloatGrid> filter(*closed);
+      filter.offset(float(-roundR));
+      filter.offset(float(roundR));
+    }
+    openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
+    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+      auto cacc = closed->getConstAccessor();
+      const auto* sideLeaf = sideGrid->tree().probeConstLeaf(leaf.origin());
+      for (auto it = leaf.beginValueOn(); it; ++it) {
+        const float sSide = sideLeaf ? sideLeaf->getValue(it.offset()) : 1.f;
+        it.setValue(std::min(*it, std::max(cacc.getValue(it.getCoord()), sSide)));
       }
     });
   }

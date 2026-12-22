@@ -77,6 +77,7 @@ inline V3 unit3(const V3& a) {
 // The wall at a point (Anvil 2.0): the set wall, towards `top` at the roof when
 // Lighten the top is on, then the painted strokes on top (soft-edged, the last
 // one wins), as Classic's thicknessAt does.
+namespace {  // (this file's own: hollowfield.cpp has its own copy)
 struct WallMap {
   double base, top = NAN, zmin = 0, zmax = 1;
   struct Stroke { double at[3], r, wall; };
@@ -105,11 +106,13 @@ struct WallMap {
     return t;
   }
 };
+}  // namespace
 
 void thinTriangles(Mesh& m, double tol, double innerTol, const std::function<bool(const std::array<double, 3>&, double)>& nearSkin, double holdBelow);
 StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
+  nlohmann::json counts = nlohmann::json::object();  // (how many, not how long: apart from the times)
   const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
   const double T = std::max(0.2, params.value("wall", 1.0));
   const double h = std::clamp(params.value("detail", T / 6), 0.03, 0.4);
@@ -262,6 +265,45 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   // the rims: edges of the outer faces used by one of them only (an opening's edge)
   const RimTest rimOuter(mesh, oidx);
   const auto onRim = [&](const std::array<uint32_t, 3>& cn, const V3& q) { return rimOuter.on(mesh, cn, q); };
+  // The outer faces round each corner, so a point nearest an edge or a corner (under a
+  // sharp valley crease) is tested against every face meeting there, not only the one
+  // the tree gave: behind any of them, square enough, it is wall.
+  std::vector<std::vector<uint32_t>> facesAt(mesh.vertexCount());
+  std::vector<V3> faceN(oidx.size() / 3);
+  for (size_t f = 0; f < oidx.size() / 3; ++f) {
+    const V3 a = P(oidx[f * 3]), b = P(oidx[f * 3 + 1]), c = P(oidx[f * 3 + 2]);
+    faceN[f] = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
+    for (int k = 0; k < 3; ++k) facesAt[oidx[f * 3 + k]].push_back(uint32_t(f));
+  }
+  const auto behindAny = [&](const std::array<uint32_t, 3>& cn, const V3& hitP, const V3& off, double dist) {
+    // which corners the nearest point lies on (one: a corner; two: an edge)
+    const V3 Q[3] = {P(cn[0]), P(cn[1]), P(cn[2])};
+    const double tiny = 1e-6 * (1 + std::fabs(Q[0][0]) + std::fabs(Q[0][1]) + std::fabs(Q[0][2]));
+    std::vector<uint32_t> at;
+    for (int k = 0; k < 3; ++k) {
+      const V3 d{hitP[0] - Q[k][0], hitP[1] - Q[k][1], hitP[2] - Q[k][2]};
+      if (dot3(d, d) < tiny * tiny) at = {cn[k]};
+    }
+    if (at.empty())
+      for (int k = 0; k < 3 && at.empty(); ++k) {
+        const V3 ab{Q[(k + 1) % 3][0] - Q[k][0], Q[(k + 1) % 3][1] - Q[k][1], Q[(k + 1) % 3][2] - Q[k][2]};
+        const V3 aq{hitP[0] - Q[k][0], hitP[1] - Q[k][1], hitP[2] - Q[k][2]};
+        const double t = std::clamp(dot3(aq, ab) / std::max(1e-18, dot3(ab, ab)), 0.0, 1.0);
+        const V3 e{aq[0] - ab[0] * t, aq[1] - ab[1] * t, aq[2] - ab[2] * t};
+        if (dot3(e, e) < tiny * tiny) at = {cn[k], cn[(k + 1) % 3]};
+      }
+    if (at.empty()) return false;
+    for (uint32_t f : facesAt[at[0]]) {
+      if (at.size() == 2) {  // (an edge: the faces holding both its ends)
+        bool both = false;
+        for (int k = 0; k < 3; ++k) both |= oidx[f * 3 + k] == at[1];
+        if (!both) continue;
+      }
+      const double al = dot3(off, faceN[f]);
+      if (al < 0 && -al >= 0.7 * dist - 1e-9) return true;
+    }
+    return false;
+  };
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
     leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
@@ -288,7 +330,8 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
           continue;
         }
         // behind the face, square to it: wall, as deep as the wall
-        if (along < 0 && -along >= 0.7 * dist - 1e-9 && !inRoom(p)) it.setValue(float(dist - wallHere));
+        const bool behind = along < 0 && -along >= 0.7 * dist - 1e-9;
+        if ((behind || (along < 0 && behindAny(cn, {hit->point[0], hit->point[1], hit->point[2]}, off, dist))) && !inRoom(p)) it.setValue(float(dist - wallHere));
         else it.setValue(float(dist));
       }
     });
@@ -563,12 +606,12 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         }
       size_t ev = 0;
       for (uint8_t x : evened) ev += x;
-      times["evened"] = ev;
+      counts["evened"] = ev;
     }
     for (uint8_t x : moved) snapped += x;
     // edges on the outside whose middles lie off the original split onto it
     const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { auto hit = skin.closestPointToPoint({p[0], p[1], p[2]}, r); if (hit && rimFilm.on(mesh, skin.corners(hit->face), hit->point)) hit.reset(); return hit; }, 1.6 * h, params.value("refineTolerance", 0.01), int(params.value("refineRounds", 3)));
-    for (size_t r = 0; r < per.size(); ++r) times["refined" + std::to_string(r)] = per[r];
+    for (size_t r = 0; r < per.size(); ++r) counts["refined" + std::to_string(r)] = per[r];
   }
   lap("on the original");
   // fewer triangles where it is flat, moving the outside nothing more than a hair (as Wrap)
@@ -578,7 +621,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       const auto hit = skin.closestPointToPoint({p[0], p[1], p[2]}, r);
       return bool(hit && hit->distance <= r);
     }, -INFINITY);
-  times["beforeThin"] = beforeThin;
+  counts["beforeThin"] = beforeThin;
   lap("fewer triangles");
   // Nothing past the model's own extent: a corner the grid left outside the box the
   // model fits in (a sharp nose or tail, a coarse grid for a thick wall) stands proud by
@@ -646,7 +689,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   }
   StepOut o;
   o.mesh = std::move(m);
-  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"loose", loose}, {"thinClosed", closedVoxels}, {"wheels", wheels}, {"times", times}};
+  o.info = {{"method", "scan"}, {"wall", T}, {"cell", h}, {"outerFaces", oidx.size() / 3}, {"innerFaces", inner}, {"snapped", snapped}, {"crumbs", crumbs}, {"loose", loose}, {"thinClosed", closedVoxels}, {"wheels", wheels}, {"times", times}, {"counts", counts}};
   return o;
 }
 

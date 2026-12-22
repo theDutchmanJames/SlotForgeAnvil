@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <manifold/manifold.h>
+#include <tbb/enumerable_thread_specific.h>
 #include <tbb/parallel_for.h>
 
 #include "bvh.h"
@@ -376,6 +377,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
 
   say("layer prisms");
   // ---- 1. the bulk
+  if (VP.empty() || faces.empty()) throw StepError("Nothing of this model was kept as its outside: there is no wall to build.");
   V3 bmin{INFINITY, INFINITY, INFINITY}, bmax{-INFINITY, -INFINITY, -INFINITY};
   for (const V3& p : VP)
     for (int k = 0; k < 3; ++k) bmin[k] = std::min(bmin[k], p[k]), bmax[k] = std::max(bmax[k], p[k]);
@@ -411,8 +413,8 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
           e.reflex[s] = false;
           continue;
         }
-        const uint32_t far = other->a == v ? other->c : other->a;
-        e.reflex[s] = dot(sub(VP[far], VP[v]), e.m) > 1e-9;
+        const uint32_t farV = other->a == v ? other->c : other->a;
+        e.reflex[s] = dot(sub(VP[farV], VP[v]), e.m) > 1e-9;
       }
     }
   }
@@ -492,13 +494,27 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   std::vector<float> field(N, -3.0f);
   const double cutIn = 0.06;
   const size_t NP = faces.size();
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, N, 4096), [&](const tbb::blocked_range<size_t>& rg) {
-    std::vector<int> seenP(NP, 0);
-    std::vector<double> bestD(NP);
-    std::vector<int> bestF(NP), bestW(NP);
-    std::vector<V3> bestP(NP);
-    std::vector<int> used;
+  // (each thread's scratch, as big as the face list, made once per thread, not per chunk:
+  // the stamps say which entries belong to the cell in hand)
+  struct Scratch {
+    std::vector<int> seenP, bestF, bestW;
+    std::vector<double> bestD;
+    std::vector<V3> bestP;
     int stamp = 0;
+  };
+  tbb::enumerable_thread_specific<Scratch> scratch([&] {
+    Scratch s;
+    s.seenP.assign(NP, 0), s.bestF.resize(NP), s.bestW.resize(NP), s.bestD.resize(NP), s.bestP.resize(NP);
+    return s;
+  });
+  tbb::parallel_for(tbb::blocked_range<size_t>(0, N, 4096), [&](const tbb::blocked_range<size_t>& rg) {
+    Scratch& sc = scratch.local();
+    std::vector<int>& seenP = sc.seenP;
+    std::vector<double>& bestD = sc.bestD;
+    std::vector<int>&bestF = sc.bestF, &bestW = sc.bestW;
+    std::vector<V3>& bestP = sc.bestP;
+    std::vector<int> used;
+    int& stamp = sc.stamp;
     std::vector<std::tuple<int, double, V3>> cuts;
     std::vector<std::tuple<V3, double, V3>> behind;
     std::vector<std::pair<V3, double>> front;
@@ -550,7 +566,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
         if (onOpen && dot(pc, t.n) < 0.999 * d) continue;
         const double dt = dot(pc, nn);
         if (dt > 0) {
-          double slab = std::min(d - eps, wall - d);
+          double slab = std::min(d - eps, (opt.wallAt ? opt.wallAt(at) : wall) - d);
           for (const auto& [cpn, c, q] : cuts)
             if (cpn == pn && c < slab && norm(sub(at, q)) < range + h) slab = c;
           if (slab > Bv) Bv = slab;

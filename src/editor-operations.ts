@@ -79,7 +79,9 @@ function twinsOf(items: FeatureItem[], type: string): number[] {
 // back onto the body where they now are, facing it, and window outlines' points
 // onto it along their facing (a row of louvres follows a curved bonnet).
 // cast(origin, dir): the first hit on the body, its distance and facing.
-export function seatOnSurface(steps: Step[], id: string, cast: (o: number[], d: number[]) => { t: number; n: number[] } | null): { steps: Step[]; seated: number } {
+// only: the items to seat (those just moved or copied); the rest stay exactly as they were
+// (seated again, a raised letter would land on its own top, a light in its own bore).
+export function seatOnSurface(steps: Step[], id: string, cast: (o: number[], d: number[]) => { t: number; n: number[] } | null, only?: ReadonlySet<number>): { steps: Step[]; seated: number } {
   let seated = 0;
   const onto = (p: number[], n: number[]) => {
     const l = Math.hypot(n[0]!, n[1]!, n[2]!) || 1, u = n.map((x) => x / l);
@@ -93,8 +95,9 @@ export function seatOnSurface(steps: Step[], id: string, cast: (o: number[], d: 
   const out = steps.map((s) => {
     if (s.id !== id || !['lights', 'text', 'windows'].includes(s.type)) return s;
     const key = LAYOUT_KEYS[s.type]!;
-    const items = ((s.params[key] ?? []) as FeatureItem[]).map((item) => {
+    const items = ((s.params[key] ?? []) as FeatureItem[]).map((item, i) => {
       const q = structuredClone(item);
+      if (only && !only.has(i)) return q;
       const n = q.normal as number[] | undefined;
       if (!n) return q;
       if (s.type === 'windows' && q.points) {

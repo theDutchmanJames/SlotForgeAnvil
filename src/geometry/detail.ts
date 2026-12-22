@@ -33,6 +33,8 @@ export interface PanelLineOptions extends GrooveOptions {
   minWall?: number;
   /** Pairs of first face and face count (a selection), or null for the whole body. */
   faces?: ArrayLike<number> | null;
+  /** How many triangles the body had when the selection was made (a change before it is noticed). */
+  facesOf?: number;
 }
 /** Where a text sits on the body. */
 export interface TextPlacement {

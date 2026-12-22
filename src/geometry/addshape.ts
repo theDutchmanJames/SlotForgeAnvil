@@ -159,13 +159,32 @@ export function shapeField(p: ShapeParams): Field {
     const l = Math.hypot(by - ay, ax - bx) || 1;
     ring.push([ax, ay, (by - ay) / l, (ax - bx) / l]);
   }
+  // Sitting on the surface: its base where it was placed, as the mesh is (shapeMeshes).
+  const lift = p.seat === 'surface' ? hz : 0;
+  const rr = Math.max(0, Math.min(p.radius ?? Math.min(hx, hy) * 0.3, hx, hy) - 1e-3);
+  const NACA = [0.083, 0.158, 0.236, 0.312, 0.388, 0.464, 0.54, 0.616, 0.692, 0.768, 0.844, 0.92, 1];
   const one = (q: ArrayLike<number>, my: number) => {
     const d = [q[0] - p.at[0], q[1] * my - p.at[1], q[2] - p.at[2]];
     const x = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
     const y = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
-    const z = d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+    const z = d[0] * w[0] + d[1] * w[1] + d[2] * w[2] - lift;
     const box = Math.min(hx - Math.abs(x), hy - Math.abs(y), hz - Math.abs(z));
     if (p.kind === 'box') return box;
+    if (p.kind === 'rbox') {
+      // inside a rounded rectangle (seen from above), and between top and bottom
+      const qx = Math.abs(x) - (hx - rr), qy = Math.abs(y) - (hy - rr);
+      const sd = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - rr;
+      return Math.min(hz - Math.abs(z), -sd);
+    }
+    if (p.kind === 'naca') {
+      // narrow at the front, opening to the mouth at the rear; the floor a ramp from the
+      // top at the front down to the bottom at the mouth (as the mesh)
+      const t = Math.min(1, Math.max(0, (x + hx) / (2 * hx))) * (NACA.length - 1);
+      const i = Math.min(NACA.length - 2, Math.floor(t));
+      const half = (NACA[i]! + (NACA[i + 1]! - NACA[i]!) * (t - i)) * hy;
+      const floor = hz - 2 * hz * ((x + hx) / (2 * hx));
+      return Math.min(hx - Math.abs(x), half - Math.abs(y), hz - z, (z - floor) * ((2 * hx) / slope));
+    }
     if (p.kind === 'round') {
       // The same many-sided outline as the mesh, so its sides read as on it.
       let side = Infinity;

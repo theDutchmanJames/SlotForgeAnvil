@@ -363,13 +363,28 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
         if (jt != unk.end()) y[jt->second] -= sign * w * t;
       }
     };
+    // (each row's unknowns as plain indices, looked up once: the solver runs this
+    // thousands of times, and a hash lookup per entry made a big patch crawl)
+    std::vector<int64_t> selfU(S.size());
+    std::vector<std::vector<std::pair<int64_t, double>>> nbU(S.size());
+    for (size_t i = 0; i < S.size(); ++i) {
+      const auto it = unk.find(S[i]);
+      selfU[i] = it == unk.end() ? -1 : int64_t(it->second);
+      for (const auto& [v, w] : wS[i]) {
+        const auto jt = unk.find(v);
+        if (jt != unk.end()) nbU[i].emplace_back(int64_t(jt->second), w);
+      }
+    }
     const auto apply = [&](const std::vector<double>& p, std::vector<double>& y) {
       std::fill(y.begin(), y.end(), 0.0);
-      const auto val = [&](uint32_t v) { auto it = unk.find(v); return it == unk.end() ? 0.0 : p[it->second]; };
       for (size_t i = 0; i < S.size(); ++i) {
-        const double t = Krow(i, val);
-        if (smooth) spread(i, t / area[i], y, 1);
-        else y[i] = t;  // S == U, in the same order
+        double t = selfU[i] >= 0 ? wsum[i] * p[size_t(selfU[i])] : 0.0;
+        for (const auto& [j, w] : nbU[i]) t -= w * p[size_t(j)];
+        if (smooth) {
+          t /= area[i];
+          if (selfU[i] >= 0) y[size_t(selfU[i])] += wsum[i] * t;
+          for (const auto& [j, w] : nbU[i]) y[size_t(j)] -= w * t;
+        } else y[i] = t;  // S == U, in the same order
       }
     };
     std::vector<double> out(m * 3);
@@ -387,8 +402,11 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
       apply(x, q);
       double rz = 0, bb = 0;
       for (size_t i = 0; i < m; ++i) r[i] = b[i] - q[i], z[i] = r[i] / diag[i], d[i] = z[i], rz += r[i] * z[i], bb += b[i] * b[i] / diag[i];
-      const double stop = 1e-24 * std::max(bb, 1e-30);
-      for (int it = 0; it < 20000 && rz > stop; ++it) {
+      // (to a millionth of the start, residual squared: far finer than a print shows;
+      // the squared bending of the smooth patch never reaches a trillionth in time)
+      const double stop = 1e-12 * std::max(bb, 1e-30);
+      const int most = int(std::min<size_t>(20000, 200 + 4 * m));
+      for (int it = 0; it < most && rz > stop; ++it) {
         apply(d, q);
         double dq = 0;
         for (size_t i = 0; i < m; ++i) dq += d[i] * q[i];
@@ -430,7 +448,10 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
       }
     worstStray = std::max(worstStray, size > 0 ? most / size : 0);
     if (fits && (!opts.guard || most <= room)) place(smoothX);
-    else fellBack++;  // the patch stays as triangulated: the least bending across the outline
+    else {  // the solve ran off: the soft patch instead (a soap film over the outline)
+      place(solve(false));
+      fellBack++;
+    }
   }
   return faces.size();
 }

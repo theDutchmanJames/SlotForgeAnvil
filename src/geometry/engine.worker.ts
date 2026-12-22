@@ -20,8 +20,8 @@ import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
 import { setSolidLibrary, type OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
-import { onProgress } from './progress.ts';
-import { attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps } from '../engine-native/link.ts';
+import { onProgress, progressSink } from './progress.ts';
+import { attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps, noEnginePort, whenEngineCloses } from '../engine-native/link.ts';
 import { replayNative } from '../engine-native/replay.ts';
 import { asStl, joinPieces } from '../engine-native/join.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
@@ -130,6 +130,8 @@ const methods = {
   },
   // bytes: the STL file. Returns the guessed orientation, squared up finely by the engine.
   async load({ bytes }) {
+    // A build still running on the old model must not set its body.
+    ++buildSeq;
     source = readSTLMesh(bytes);
     cache = new Map();
     current = body = lastSteps = checked = openings = walls = skins = solidView = symmetryView = null;
@@ -159,7 +161,13 @@ const methods = {
     // The body without its posts, for finding the arches: a post hanging below
     // the sills must not look like part of the body. Comes from the cache.
     const at = steps.findIndex((s) => (s.type === 'posts' || s.type === 'mounts' || s.type === 'interior') && s.enabled);
-    body = at < 0 ? mesh : (await replayNative(source, steps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+    const bodyNow = at < 0 ? mesh : (await replayNative(source, steps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+    // A newer build may have finished meanwhile: it set the body, so this one stops here.
+    if (seq !== buildSeq) {
+      const stats = meshStats(mesh);
+      return { value: { positions: copy(mesh.positions), indices: copy(mesh.indices), twins: stats.twins, original: { positions: copy(original.positions), indices: copy(original.indices) }, results, stats: { ...stats, twins: undefined } }, transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer] };
+    }
+    body = bodyNow;
     checked = openings = walls = skins = solidView = symmetryView = null;
     const stats: MeshStats & { volume?: number } = meshStats(mesh);
     // Weight needs a closed body.
@@ -551,22 +559,29 @@ const methods = {
 // One method's answer: a value, or a value with buffers to hand over (Sent).
 type MethodOut = Partial<Sent<unknown>> | null | undefined;
 
-onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessagePort }>) => {
+// The engine stopped on its own: the page closes this worker and starts a new
+// one (with a new engine) for the next job.
+whenEngineCloses((why) => postMessage({ engineClosed: why }));
+
+onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessagePort } | { noEngine: string }>) => {
   // The desktop side's line to this worker's own native engine (engine-native/link.ts).
   if ('enginePort' in data) return attachEnginePort(data.enginePort);
+  if ('noEngine' in data) return noEnginePort(data.noEngine);
   const { id, method, args } = data;
   await ready;
   // How far it is, for the page's progress bar: at most five times a second,
   // or when it starts on something new.
   let last = 0,
     lastLabel = '';
-  onProgress(({ done, label }) => {
+  // Jobs can overlap (the engine works while the next arrives): each clears only its own sink.
+  const sink = ({ done, label }: { done: number; label: string }) => {
     const now = performance.now();
     if (now - last < 200 && label === lastLabel) return;
     last = now;
     lastLabel = label;
     postMessage({ id, progress: { done, label } });
-  });
+  };
+  onProgress(sink);
   try {
     const out = await (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut | Promise<MethodOut>)(args);
     if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);
@@ -574,6 +589,6 @@ onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessageP
   } catch (e) {
     postMessage({ id, error: (e as Error | null)?.message ?? String(e) });
   } finally {
-    onProgress(null);
+    if (progressSink() === sink) onProgress(null);
   }
 };

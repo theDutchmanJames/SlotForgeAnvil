@@ -58,7 +58,8 @@ bool readFrame(std::FILE* in, Frame& frame) {
 }
 
 void writeFrame(std::FILE* out, const Frame& frame) {
-  const std::string json = frame.header.dump();
+  // Text that is not valid UTF-8 (a system message in the local code page) is replaced, not thrown on.
+  const std::string json = frame.header.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
   const uint32_t head[2] = {uint32_t(json.size()), uint32_t(frame.buffers.size())};
   writeAll(out, head, sizeof head);
   for (const Buffer& b : frame.buffers) {

@@ -53,8 +53,10 @@ StepOut applyDelete(const Mesh& mesh, const nlohmann::json& params, const Tape& 
       for (int k = 0; k < 3; ++k) touched[mesh.idx[f * 3 + k]] = 1;
   if (keep.empty()) throw StepError("This would delete the whole model.");
   Compacted out = compact(mesh.pos, keep, &touched);
+  // 'curve' (Anvil 2.0) carries the panel's curve across; 'smooth' is a step from Anvil 1,
+  // whose patch was a soap film: it replays as that, so an old project builds as it did
   const std::string patch = params.value("patch", std::string("open"));
-  if (patch != "smooth") return {std::move(out.mesh), nullptr};
+  if (patch != "smooth" && patch != "curve") return {std::move(out.mesh), nullptr};
   // Where the hole touches itself at a corner, give each side its own corner
   // first, so each opening is a clean outline.
   Split sp = splitTouching(out.mesh.pos, out.mesh.idx, pairEdges(out.mesh.idx, out.mesh.vertexCount(), &out.mesh.pos).twins);
@@ -67,7 +69,7 @@ StepOut applyDelete(const Mesh& mesh, const nlohmann::json& params, const Tape& 
   const auto loops = boundaryLoops(sp.mesh.idx, twins);
   // Anvil 2.0's patch (holefill.cpp): it carries the panel's curve across.
   HoleFiller filler(pos, idx);
-  const HoleOptions opts = holeOptions("smooth", params.value("density", std::string("match")));
+  const HoleOptions opts = holeOptions(patch == "curve" ? "smooth" : "soft", params.value("density", std::string("match")));
   int patched = 0;
   for (const auto& loop : loops) {
     if (!std::all_of(loop.begin(), loop.end(), wasTouched)) continue;
@@ -83,16 +85,22 @@ StepOut applyFill(const Mesh& mesh, const nlohmann::json& params, const Tape&) {
   const auto loops = boundaryLoops(mesh.idx, twins);
   if (params.contains("count") && !params["count"].is_null() && num(params["count"]) != (double)loops.size()) throw StepError(kNoLongerMatches);
   // mode: flat | soft (a soap film, as Anvil 1's smooth) | smooth (carries the curve across)
-  HoleOptions opts = holeOptions(params.value("mode", std::string("smooth")), params.value("density", std::string("match")));
+  // (a step from Anvil 1 has no density: its 'smooth' was the soap film, now 'soft')
+  std::string mode = params.value("mode", std::string("smooth"));
+  if (mode == "smooth" && !params.contains("density")) mode = "soft";
+  HoleOptions opts = holeOptions(mode, params.value("density", std::string("match")));
   if (params.value("guard", true) == false) opts.guard = false;  // for testing
   const nlohmann::json& chosen = params.contains("loops") ? params["loops"] : nlohmann::json::array();
   if (!chosen.is_array()) throw StepError("This step's settings are damaged.");
   std::vector<double> pos(mesh.pos.begin(), mesh.pos.end());
   std::vector<uint32_t> idx = mesh.idx;
   HoleFiller filler(pos, idx);
+  std::vector<uint8_t> done(loops.size(), 0);  // (an opening named twice is closed once)
   for (const auto& c : chosen) {
     const double i = num(c);
     if (!(i >= 0) || i >= loops.size() || i != std::floor(i)) throw StepError(kNoLongerMatches);
+    if (done[(size_t)i]) continue;
+    done[(size_t)i] = 1;
     filler.fill(loops[(size_t)i], opts);
   }
   return {Mesh{toFloats(pos), std::move(idx)}, {{"closed", chosen.size()}, {"soft", filler.fellBack}, {"stray", filler.worstStray}}};
@@ -175,7 +183,7 @@ bool insideOut(const std::vector<float>& pos, const std::vector<uint32_t>& idx, 
 
 // The brush Smooth (Shape), with Smooth scan's smoother: facings filtered, creases
 // kept apart, no shrinking; only the brushed or selected part moves, at most
-// a quarter of a millimetre for each point of strength.
+// at most 0.05 mm for each point of strength.
 StepOut applyBrushSmooth(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   nlohmann::json p = params;
   const double strength = std::clamp(params.value("strength", 3.0), 1.0, 10.0);

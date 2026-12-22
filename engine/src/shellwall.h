@@ -1,7 +1,9 @@
 // Shell's wall, in the engine: a port of src/geometry/shellhollow/wall.ts (buildWall).
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include <manifold/manifold.h>
@@ -17,7 +19,9 @@ struct ShellWallDebug {
   std::vector<double> hullPts;
 };
 struct ShellWallOptions {
-  double wall = 1;
+  double wall = 1;  // the thickest wall anywhere (wallAt below never goes past it)
+  // the wall at a point of the skin, when it varies (Lighten the top, painted strokes): empty, wall everywhere
+  std::function<double(const std::array<double, 3>&)> wallAt;
   double h = 0.25;       // the grid cell
   double layer = 0.2;    // the exact layer's depth
   double tol = 0.04;     // the grid surface simplified by this much

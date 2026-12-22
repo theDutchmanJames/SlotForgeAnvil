@@ -70,6 +70,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
 StepOut applyClassicJoin(const Mesh& mesh);
 StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params);
 StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape);
+double wallAtPoint(const nlohmann::json& params, double T, double zmin, double zmax, const std::array<double, 3>& p);
 
 // The Classic Hollow in the engine (Anvil 2.0): the Wrap Hollow's wall, with the outside
 // taken from the model's own skin as Classic always took it (every face, as wound; a
@@ -86,6 +87,17 @@ StepOut applyClassicNative(const Mesh& mesh, const nlohmann::json& params) {
   nlohmann::json p2 = params;
   p2["method"] = "field";
   p2["outsideFrom"] = clean ? "wrap" : "skin";
+  // Classic's settings in the Wrap wall's own terms: detail a grid size, Inside › Smoothed
+  // (1, 2) a rounding of half a wall or a whole one
+  p2.erase("detail");
+  {
+    const double T = std::max(0.2, params.value("wall", 1.0));
+    const std::string d = params.contains("detail") && params["detail"].is_string() ? params["detail"].get<std::string>() : "normal";
+    if (d == "fine") p2["detail"] = T / 16;
+    else if (d == "fast") p2["detail"] = T / 5;
+  }
+  p2.erase("smooth");
+  if (params.contains("smooth") && params["smooth"].is_number()) p2["smooth"] = 0.5 * params["smooth"].get<double>();
   StepOut o = applyFieldHollow(mesh, p2);
   o.info["method"] = "classic";
   o.info["builtOn"] = "wrap";
@@ -93,7 +105,8 @@ StepOut applyClassicNative(const Mesh& mesh, const nlohmann::json& params) {
 }
 
 StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  if (params.value("method", std::string()) == "stepped") return applySteppedWrap(mesh, params, tape);
+  // (Stepped cuts round taped spots; the wall under them is put back here too)
+  if (params.value("method", std::string()) == "stepped") return keepUnderTape(mesh, applySteppedWrap(mesh, params, tape), tape);
   if (params.value("method", std::string()) == "clay") return applyClayNative(mesh, params, tape);
   if (params.value("method", std::string()) == "classicjoin") return applyClassicJoin(mesh);
   if (params.value("method", std::string()) == "field") return keepUnderTape(mesh, applyFieldHollow(mesh, params), tape);
@@ -185,6 +198,22 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   const std::vector<Manifold> blocks = hasChassis ? archBlocks(mesh, keep3, s1.side, A, wall) : std::vector<Manifold>{};
   ShellWallOptions opt;
   opt.wall = wall;
+  // Lighten the top and painted strokes (Paint thickness, Clearance's "thin the wall
+  // here"): the wall read at the skin, the grid sized for the thickest
+  {
+    double zlo = INFINITY, zhi = -INFINITY;
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) zlo = std::min(zlo, double(mesh.pos[v * 3 + 2])), zhi = std::max(zhi, double(mesh.pos[v * 3 + 2]));
+    const bool varies = (params.contains("top") && params["top"].is_number()) || (params.contains("strokes") && params["strokes"].is_array() && !params["strokes"].empty());
+    if (varies) {
+      double most = wall;
+      if (params.contains("top") && params["top"].is_number()) most = std::max(most, params["top"].get<double>());
+      if (params.contains("strokes") && params["strokes"].is_array())
+        for (const auto& st : params["strokes"]) most = std::max(most, st.value("wall", wall));
+      opt.wall = most;
+      const nlohmann::json pcopy = params;
+      opt.wallAt = [pcopy, wall, zlo, zhi, most](const std::array<double, 3>& p) { return std::min(most, wallAtPoint(pcopy, wall, zlo, zhi, p)); };
+    }
+  }
   opt.h = shellCell(mesh, wall);
   opt.layer = std::max(0.2, opt.h + 0.05);
   opt.thinT = 2.2 * wall;

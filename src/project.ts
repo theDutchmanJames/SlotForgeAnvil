@@ -157,11 +157,34 @@ export const FORMAT = 'slotforge-anvil-project';
 // window's glass sits (outside, set in, set back, its own thickness);
 // version 6 adds Hollow's Clean out the inside.
 // Version 10 adds Raise or sink, Chop top, Cut along a line, Add or cut a shape, Tube along a line, Detail stamps, Round an edge, and the hammer's Flatten, Crease and Move.
-export const VERSION = 10;
+// Version 11 is Anvil 2.0's: Make printable, the Wrap and Scan Hollows, and the settings
+// only its engine knows (an Anvil 1 would skip or misread them and export the wrong shape).
+export const VERSION = 11;
+const anvil2 = (s: Step) => {
+  const p = s.params as Record<string, unknown>;
+  const list = (k: string) => (Array.isArray(p[k]) ? (p[k] as Record<string, unknown>[]) : []);
+  return (
+    s.type === 'printable' ||
+    (s.type === 'hollow' && (p.method === 'field' || p.method === 'scan')) ||
+    (s.type === 'symmetrize' && p.keep === 'average') ||
+    (s.type === 'stretch' && (p.where != null || p.widen != null)) ||
+    (s.type === 'slice' && (p.joint === 'lap' || p.joint === 'pins')) ||
+    (s.type === 'delete' && p.patch === 'curve') ||
+    (s.type === 'fill' && p.density != null) ||
+    (s.type === 'repair' && (p.slivers === true || p.stitch === true)) ||
+    (s.type === 'floor' && (p.atRear != null || p.lip != null || p.openTo != null)) ||
+    (s.type === 'panellines' && p.profile != null) ||
+    ((s.type === 'text' || s.type === 'stamp') && (p.edges === 'chamfer' || p.edges === 'round')) ||
+    (s.type === 'lights' && list('lights').some((l) => l.shape === 'lamp')) ||
+    (s.type === 'addshape' && p.kind === 'rbox')
+  );
+};
 const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
 export const fileVersion = (p: Pick<Project, 'steps'>) =>
-  p.steps.some((s) => s.type === 'raise' || s.type === 'chop' || s.type === 'linecut' || s.type === 'addshape' || s.type === 'tube' || s.type === 'stamp' || s.type === 'round' || newHammer(s))
+  p.steps.some(anvil2)
+    ? 11
+    : p.steps.some((s) => s.type === 'raise' || s.type === 'chop' || s.type === 'linecut' || s.type === 'addshape' || s.type === 'tube' || s.type === 'stamp' || s.type === 'round' || newHammer(s))
     ? 10
     : p.steps.some((s) => s.type === 'mounts' && ((s.params.tabs ?? []) as { kind?: string }[]).some((t) => t.kind === 'afx'))
     ? 9

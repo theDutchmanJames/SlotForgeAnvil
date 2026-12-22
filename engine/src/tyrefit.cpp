@@ -93,6 +93,7 @@ Body sampleBody(const Mesh& m, const std::vector<std::array<double, 4>>& rooms, 
     for (int k = 0; k < 3; k++) it->second[k] = std::min(it->second[k], (double)p[3 * v + k]), it->second[k + 3] = std::max(it->second[k + 3], (double)p[3 * v + k]);
   }
   std::unordered_map<uint32_t, bool> wheel;
+  std::vector<std::pair<uint32_t, double>> nearF;  // the faces by a wheel, and their longest edge
   for (const auto& [root, bx] : box) {
     bool inside = false;
     for (const auto& r : rooms) {  // r: x, z of the axle, radius reach, half width reach (both sides)
@@ -117,7 +118,24 @@ Body sampleBody(const Mesh& m, const std::vector<std::array<double, 4>>& rooms, 
     }
     if (!near) continue;
     const double L = std::max({std::hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), std::hypot(C[0] - A[0], C[1] - A[1], C[2] - A[2]), std::hypot(C[0] - B[0], C[1] - B[1], C[2] - B[2])});
-    const int n = std::clamp((int)std::ceil(L / step), 1, 400);
+    nearF.push_back({uint32_t(f), L});
+  }
+  // (a coarse body with big triangles by the wheels: the spacing grows so the points stay
+  // at most about three million, each tyre measured against all of them many times)
+  double st = step;
+  const auto total = [&](double s) {
+    double t = 0;
+    for (const auto& [f, L] : nearF) {
+      const double n = std::clamp(std::ceil(L / s), 1.0, 400.0);
+      t += (n + 1) * (n + 2) / 2;
+    }
+    return t;
+  };
+  while (total(st) > 3e6) st *= 1.25;
+  for (const auto& [f, L] : nearF) {
+    double A[3], B[3], C[3];
+    for (int k = 0; k < 3; k++) A[k] = p[3 * ix[3 * f] + k], B[k] = p[3 * ix[3 * f + 1] + k], C[k] = p[3 * ix[3 * f + 2] + k];
+    const int n = std::clamp((int)std::ceil(L / st), 1, 400);
     for (int i = 0; i <= n; i++)
       for (int j = 0; i + j <= n; j++) {
         const double u = (double)i / n, v = (double)j / n, w = 1 - u - v;

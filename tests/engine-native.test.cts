@@ -14,6 +14,18 @@ try {
   built = false;
 }
 
+// Every test that builds a body needs the engine: without it they are all skipped, so the
+// run says so plainly; and an engine older than its source would test the old code.
+if (!built) console.warn('\n*** Anvil\'s engine is not built (npm run engine): every engine test is skipped. ***\n');
+test('the engine program is as new as its source', { skip: !built && 'the engine is not built' }, () => {
+  const fs: typeof import('node:fs') = require('node:fs');
+  const path: typeof import('node:path') = require('node:path');
+  const exe = fs.statSync(enginePath()).mtimeMs;
+  const src = path.join(__dirname, '..', 'engine', 'src');
+  const newer = fs.readdirSync(src).filter((n) => fs.statSync(path.join(src, n)).mtimeMs > exe + 1000);
+  assert.deepEqual(newer, [], `engine/src changed since the engine was built: run npm run engine (${newer.join(', ')})`);
+});
+
 /** A box from lo to hi as 64-bit positions and outward triangles. */
 function box(lo: number[], hi: number[]) {
   const positions = new Float64Array(24);
@@ -211,10 +223,15 @@ test('Eraser and Parts (delete) in the engine: faces taken out, the patch closed
   // Patched (Anvil 2.0's patch): every hole the erasing made is closed again.
   const tape = [{ at: [m.positions[m.indices[1500 * 3] * 3], m.positions[m.indices[1500 * 3] * 3 + 1], m.positions[m.indices[1500 * 3] * 3 + 2]], r: 1.2 }];
   for (const t of [[], tape]) {
-    const b = await client.step('delete', { faces, patch: 'smooth' }, t, m);
+    const b = await client.step('delete', { faces, patch: 'curve' }, t, m);
     assert.equal(meshStats(b).openEdges, 0);
   }
+  // An Anvil 1 step ('smooth', its soap film) still patches every hole.
+  assert.equal(meshStats(await client.step('delete', { faces, patch: 'smooth' }, [], m)).openEdges, 0);
   await assert.rejects(client.step('delete', { faces: [0, 1e9] }, [], m), /no longer matches/);
+  // A selection made on a body with another triangle count: stopped, not the wrong triangles deleted.
+  await assert.rejects(client.step('delete', { faces, facesOf: m.indices.length / 3 + 1 }, [], m), /no longer matches/);
+  assert.ok(meshStats(await client.step('delete', { faces, facesOf: m.indices.length / 3 }, [], m)).openEdges > 0);
 });
 
 test('Close openings (fill): the new patch follows the curve, closed, as fine as round it', { skip: !built && 'engine not built' }, async () => {
@@ -256,16 +273,22 @@ test('Close openings (fill): the new patch follows the curve, closed, as fine as
   };
   const results: Record<string, number> = {};
   for (const mode of ['smooth', 'soft', 'flat']) {
-    const r = await client.step('fill', { loops, mode, count: loops.length }, [], holed);
+    const r = await client.step('fill', { loops, mode, density: 'match', count: loops.length }, [], holed);
     assert.equal(meshStats(r).openEdges, 0, mode + ': closed');
     results[mode] = off(r);
   }
   assert.ok(results.smooth < 0.05, `the new patch follows the ball: ${results.smooth}`);
   assert.ok(results.smooth < results.soft, 'follows the curve better than a soap film');
   // Like the surroundings: about as many triangles as were cut out.
-  const smooth = await client.step('fill', { loops, mode: 'smooth', count: loops.length }, [], holed);
+  const smooth = await client.step('fill', { loops, mode: 'smooth', density: 'match', count: loops.length }, [], holed);
   const added = smooth.indices.length / 3 - holed.indices.length / 3;
   assert.ok(added > cut.length * 0.5 && added < cut.length * 2, `${added} triangles for ${cut.length} cut`);
+  // An Anvil 1 step (no density: its 'smooth' was the soap film) replays as that.
+  const old = await client.step('fill', { loops, mode: 'smooth', count: loops.length }, [], holed);
+  assert.equal(meshStats(old).openEdges, 0);
+  assert.ok(Math.abs(off(old) - results.soft) < 1e-6, 'an old step builds as the soap film it was');
+  // An opening named twice is closed once (no doubled patch).
+  assert.equal(meshStats(await client.step('fill', { loops: [loops[0], loops[0]], mode: 'flat', count: loops.length }, [], holed)).faultyEdges, 0);
   await assert.rejects(client.step('fill', { loops: [0], count: 99 }, [], holed), /no longer matches/);
 });
 
@@ -289,16 +312,20 @@ test('Light fix (repair): faults cleared, cracks stitched, the look kept', { ski
   const n1 = pos.length / 3;
   const cracked = { positions: Float32Array.from([...pos, ...speck.positions]), indices: Uint32Array.from([...idx, ...idx.slice(0, 30), 0, 0, 1, ...speck.triangles.map((v) => v + n1)]) };
   assert.ok(meshStats(cracked).openEdges > 50);
-  const r = await client.step('repair', {}, [], cracked);
+  // (as the page saves it: every fix on)
+  const all = { clean: true, slivers: true, stitch: true, untangle: true, winding: true, specks: true, holes: true };
+  const r = await client.step('repair', all, [], cracked);
   const s = meshStats(r);
   assert.equal(s.openEdges, 0, 'the crack is stitched');
   assert.equal(s.faultyEdges, 0);
   assert.equal(s.parts, 1, 'the speck is gone, the halves are one');
   assert.equal(checkModel(r).insideOutParts, 0);
   // Without stitching the crack stays (the setting is honoured).
-  assert.ok(meshStats(await client.step('repair', { stitch: false }, [], cracked)).openEdges > 50);
+  assert.ok(meshStats(await client.step('repair', { ...all, stitch: false }, [], cracked)).openEdges > 50);
+  // A Light fix step from Anvil 1 (no stitch or needle setting) replays without them.
+  assert.ok(meshStats(await client.step('repair', { clean: true, untangle: true, winding: true, specks: true, holes: true }, [], cracked)).openEdges > 50);
   // A closed model stays closed and keeps its shape.
-  const plain = await client.step('repair', {}, [], m);
+  const plain = await client.step('repair', all, [], m);
   assert.equal(meshStats(plain).openEdges, 0);
   assert.equal(plain.indices.length, m.indices.length);
 });
@@ -1313,4 +1340,80 @@ test('Make solid in the engine: a hollow shell becomes one closed solid, flat bo
   assert.ok(Math.abs(meshStats(flat).bounds.min[2] - 10) < 1e-4);
   assert.ok(Math.abs(volume(flat) - 100 * 40 * 20) < 200, `volume ${volume(flat)}`);
   await assert.rejects(client.step('solid', { bottom: 40 }, [], m), /above the car/);
+});
+
+// ---- the review's fixes (Anvil 2.0)
+
+const solidBox = async (lo: number[], hi: number[]) => {
+  const b = box(lo, hi);
+  const s = await client.mesh(await client.solid(b.positions, b.triangles));
+  return { positions: Float32Array.from(s.positions), indices: s.triangles };
+};
+
+test('Stepped and Wrap Fine-tune: a closed floor kept, the inside rounded (never thinner)', { skip: !built && 'engine not built' }, async () => {
+  const body = await solidBox([-30, -15, 0], [30, 15, 20]);
+  // the lowest point over the middle: the roof's inside when the floor is open, the floor when kept
+  const lowMiddle = (m: { positions: Float32Array }) => {
+    let z = Infinity;
+    for (let i = 0; i < m.positions.length; i += 3) if (Math.abs(m.positions[i]!) < 10 && Math.abs(m.positions[i + 1]!) < 5) z = Math.min(z, m.positions[i + 2]!);
+    return z;
+  };
+  const open = await client.step('hollow', { method: 'field', wall: 1 }, [], body);
+  const kept = await client.step('hollow', { method: 'field', wall: 1, keepFloor: true }, [], body);
+  assert.ok(lowMiddle(open) > 15, 'open underneath: ' + lowMiddle(open));
+  assert.ok(lowMiddle(kept) < 0.1, 'the floor kept: ' + lowMiddle(kept));
+  const round = await client.step('hollow', { method: 'field', wall: 1, smooth: 1 }, [], body);
+  assert.ok(volume(round) > volume(open) + 1, `rounded corners add wall: ${volume(round)} against ${volume(open)}`);
+  const lo = meshStats(round).bounds;
+  assert.ok(Math.abs(lo.min[0] + 30) < 0.02 && Math.abs(lo.max[2] - 20) < 0.02, 'the outside stays where it was');
+});
+
+test('Classic: Fine and Fast detail build on an old shell too (not a settings error)', { skip: !built && 'engine not built' }, async () => {
+  const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const s = shell();
+  const m = { positions: Float32Array.from(s.positions), indices: Uint32Array.from(s.indices) };
+  for (const detail of ['fine', 'fast']) {
+    const r = await client.step('hollow', { method: 'classic', wall: 1, detail, smooth: 1 }, [], m);
+    assert.ok(r.indices.length > 0, detail);
+  }
+});
+
+test('Hammer: a blow moves the panel, masking tape keeps its part where it is, a broken blow is refused', { skip: !built && 'engine not built' }, async () => {
+  const body = await solidBox([-30, -15, 0], [30, 15, 20]);
+  const blows = [{ kind: 'in', at: [0, 0, 20], radius: 8, depth: 1 }];
+  const hit = await client.step('hammer', { blows }, [], body);
+  let deepest = Infinity;
+  for (let i = 0; i < hit.positions.length; i += 3) if (Math.hypot(hit.positions[i]!, hit.positions[i + 1]!) < 2) deepest = Math.min(deepest, hit.positions[i + 2]!);
+  assert.ok(deepest < 19.5, 'the blow dents the top: ' + deepest);
+  const taped = await client.step('hammer', { blows }, [{ at: [0, 0, 20], r: 5 }], body);
+  for (let i = 0; i < taped.positions.length; i += 3) {
+    const p = [taped.positions[i]!, taped.positions[i + 1]!, taped.positions[i + 2]!];
+    if (Math.hypot(p[0], p[1], p[2] - 20) < 4.9 && Math.abs(p[2] - 20) < 1.5) assert.ok(Math.abs(p[2] - 20) < 1e-5, 'under the tape nothing moved: ' + p.join(', '));
+  }
+  await assert.rejects(client.step('hammer', { blows: [{ kind: 'nonsense', at: [0, 0, 0], radius: 2 }] }, [], body), /damaged/);
+});
+
+test('Smooth (brush): masking tape holds its corners; Keep sharp edges holds a box\'s edges', { skip: !built && 'engine not built' }, async () => {
+  const m = ball(40, 64);
+  const at = [m.positions[m.indices[600 * 3] * 3]!, m.positions[m.indices[600 * 3] * 3 + 1]!, m.positions[m.indices[600 * 3] * 3 + 2]!];
+  const strokes = [{ at, radius: 6 }];
+  const r = await client.step('smooth', { strokes, strength: 8 }, [{ at, r: 3 }], m);
+  for (let v = 0; v < m.positions.length / 3; v++) {
+    const p = [m.positions[v * 3]!, m.positions[v * 3 + 1]!, m.positions[v * 3 + 2]!];
+    if (Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - at[2]) < 3) for (let k = 0; k < 3; k++) assert.equal(r.positions[v * 3 + k], p[k], 'a taped corner stays');
+  }
+});
+
+test('Slice, keep both: the cut left open unless Close the cut is on', { skip: !built && 'engine not built' }, async () => {
+  const body = await solidBox([-30, -15, 0], [30, 15, 20]);
+  const params = { axis: 'z', at: 10, keep: 'both', planeN: [0, 0, 1], planeC: 10, axisIndex: 2, gap: 5 };
+  assert.ok(meshStats(await client.step('slice', params, [], body)).openEdges > 0, 'open');
+  assert.equal(meshStats(await client.step('slice', { ...params, cap: true }, [], body)).openEdges, 0, 'closed');
+});
+
+test('An empty body or a damaged setting is said plainly, and the engine keeps running', { skip: !built && 'engine not built' }, async () => {
+  await assert.rejects(client.step('repair', {}, [], { positions: new Float32Array(0), indices: new Uint32Array(0) }), /empty/);
+  const body = await solidBox([-30, -15, 0], [30, 15, 20]);
+  await assert.rejects(client.step('hollow', { method: 'field', wall: null }, [], body), /missing or damaged/);
+  assert.ok((await client.step('hollow', { method: 'field', wall: 1 }, [], body)).indices.length > 0, 'still answering');
 });

@@ -57,9 +57,10 @@ class EngineProcess {
         log = log.slice(nl + 1);
       }
     });
-    this.child.stdin.on('error', () => {}); // reported through 'exit'
+    this.child.stdin.on('error', () => {}); // reported through 'close'
     this.child.on('error', e => opts.onExit?.(`The engine could not start: ${e.message}`));
-    this.child.on('exit', (code, signal) => {
+    // 'close', not 'exit': its last answer has been read by then.
+    this.child.on('close', (code, signal) => {
       if (this.stopping) opts.onExit?.('The engine was stopped.');
       else opts.onExit?.(`The engine stopped unexpectedly (${signal ?? `exit code ${code}`}).`);
     });
@@ -71,6 +72,12 @@ class EngineProcess {
 
   get pid() {
     return this.child.pid;
+  }
+
+  /** Ends it at once (Anvil quitting): a long step would not notice its input closing. */
+  kill() {
+    this.stopping = true;
+    if (this.child.exitCode === null) this.child.kill();
   }
 
   /** Stops the engine (it is also stopped when Anvil quits). */

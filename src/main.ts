@@ -30,7 +30,7 @@ import { GLUE_DEFAULTS, spreadTabs } from './geometry/gluetabs.ts';
 import { TEXT_FONTS, traceText } from './textoutline.ts';
 import { INTERIOR_DEFAULTS, interiorPieces } from './geometry/interior.ts';
 import { LED_SIZES, LIGHT_DEFAULTS } from './geometry/lights.ts';
-import { OPTIONAL_STEPS, variantFactor, variantSteps } from './variants.ts';
+import { OPTIONAL_STEPS, scaleStepsAfter, variantFactor, variantSteps } from './variants.ts';
 import { fitReport, frontRear, suggestChassis } from './geometry/chassis.ts';
 import { BLUEPRINT_AXES, bodyTopEdge, carInPicture } from './geometry/blueprintfit.ts';
 import { checkClearance, guideZone } from './geometry/clearance.ts';
@@ -790,7 +790,10 @@ const jobs = new Map<number, Job>();
 function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<EngineAnswers[M]> {
   if (!worker) {
     worker = new EngineWorker();
-    worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
+    worker.onmessage = ({ data }: MessageEvent<WorkerResponse | { engineClosed: string }>) => {
+      // The engine stopped on its own: this worker (and its caches, which may hold
+      // the failures) goes; the next job starts a new worker with a new engine.
+      if ('engineClosed' in data) return engineStopped(data.engineClosed);
       const job = jobs.get(data.id);
       if (!job) return;
       if (data.progress) {
@@ -825,7 +828,7 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
 let engineToken = 0;
 function connectEngine(w: Worker) {
   const connect = (globalThis as { slotforgeDesktop?: DesktopBridge }).slotforgeDesktop?.engineConnect;
-  if (!connect) return;
+  if (!connect) return w.postMessage({ noEngine: 'Anvil\'s engine is not part of this copy. Reinstall Anvil.' });
   const token = ++engineToken;
   const take = (e: MessageEvent) => {
     if (e.source !== window || e.data?.slotforgeEnginePort !== token || !e.ports[0]) return;
@@ -835,6 +838,17 @@ function connectEngine(w: Worker) {
   };
   addEventListener('message', take);
   connect(token);
+}
+
+function engineStopped(why: string) {
+  const w = worker;
+  if (!w) return;
+  for (const job of jobs.values()) job.reject(Error(`Anvil's engine stopped (${why}). Building again starts it anew.`)), work.end(job.work);
+  jobs.clear();
+  w.terminate();
+  worker = null;
+  loaded = false;
+  toast("Anvil's engine stopped. It starts again with the next build.", 'bad');
 }
 
 // Stop: the work in the geometry worker ends at once (the worker is closed;
@@ -1623,7 +1637,7 @@ function renderPanel() {
   secPanel = panel;
   help.follow(topicOfTool(panel));
   panelMenu = MENUS.find((m) => m.tools.some(([id]) => id === panel))?.name ?? '';
-  el.innerHTML = ({
+  el.innerHTML = (({
     bodyshape: (editing?: Step) => editor.shapePanel(editing) + warpSection(),
     featurelayout: editor.layoutPanel,
     home: panelHome,
@@ -1676,7 +1690,8 @@ function renderPanel() {
     tape: panelTape,
     addpart: panelAddPart,
     final: panelFinal,
-  } as Record<string, (editing?: Step<never>) => string>)[panel]!(editing as Step<never> | undefined);
+    stepdone: panelStepDone,
+  } as Record<string, (editing?: Step<never>) => string>)[panel] ?? panelStepDone)(editing as Step<never> | undefined);
   if (editing) el.insertAdjacentHTML('afterbegin', editor.metadataPanel(editing));
   drawSeparateParts();
   drawPostMarks(panel === 'posts');
@@ -2250,7 +2265,7 @@ function panelSelect() {
     ${
       ui.pointer === 'connected'
         ? `<label class="chk"><input type="checkbox" data-field="panel-only" ${ui.panelAngle > 0 ? 'checked' : ''}>Stop at sharp edges: one panel</label>
-      <label class="chk"><input type="checkbox" data-field="shut-lines" ${ui.shutLines ? 'checked' : ''}>Stop at shut lines too</label>${ui.shutLines && !shutLineFaces() ? '<div class="hint">Finding the shut lines…</div>' : ''}
+      <label class="chk"><input type="checkbox" data-field="shut-lines" ${ui.shutLines ? 'checked' : ''}>Stop at shut lines too</label>${ui.shutLines && !shutLineFaces() ? `<div class="hint">${shutLines.token === buildToken ? 'No shut lines were found on this body: the selection grows as without them.' : 'Finding the shut lines…'}</div>` : ''}
       <div class="hint">Stop at shut lines: the selection also stops at the panel lines the engine finds (a ball rolled over the outside, as Panel lines does), so a bonnet ends at its shut line even where the panels meet smoothly.</div>
       <label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly.connected ? 'checked' : ''}>Only surfaces facing me</label>
       ${ui.panelAngle > 0 ? `<div class="f">Sharper than<div class="row"><input type="range" data-field="panel-angle" min="5" max="60" step="1" value="${ui.panelAngle}"><span class="mono" id="panel-angle-val">${ui.panelAngle}°</span></div></div><div class="hint">Click a bonnet, a door or a roof: the selection stops at its shut lines and creases. A lower angle stops at softer edges.</div>` : ''}`
@@ -2305,6 +2320,17 @@ function panelMeasure() {
     ${body}`;
 }
 
+// A step with no panel of its own (Make printable, added from Final check): what it did.
+function panelStepDone(editing?: Step<never>) {
+  if (!editing) return `${head('Steps', 'Pick a tool.')}`;
+  const step = editing as unknown as Step;
+  const info = result?.results.find((r) => r.id === step.id)?.info as StepInfo | undefined;
+  return `${head(STEP_NAMES[step.type] ?? step.type, esc(stepLine(step, info) || 'This step has no settings to change.'))}
+    ${stepWarnings(step as Step<object>)}
+    <div class="note">To undo it, switch it off or remove it.</div>
+    <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
+}
+
 function panelStepInfo(editing: Step<DeleteParams>) {
   return `${head('Delete selection', `This step deletes ${runCount(editing.params.faces).toLocaleString()} triangles.`)}
     <div class="note">To change what it deletes, switch it off or remove it, then select again.</div>
@@ -2313,8 +2339,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -2897,7 +2923,6 @@ async function findSteppedNow() {
 
 // ---- Fine-tune: the settings that depend on the body. Folded away; each
 // left at its usual value builds as Hollow always has.
-const GAP_USUAL = 1.2;
 const DETAIL_NAMES: [HollowDetail, string, string][] = [
   ['fast', 'Fast', 'A coarser grid: quicker, for a first try'],
   ['normal', 'Normal', 'The usual grid'],
@@ -2907,7 +2932,6 @@ const detailSeg = (act: string, on: HollowDetail) => `<span class="seg">${DETAIL
 function tuneOf(p: SteppedTune): SteppedTune {
   const t: SteppedTune = {};
   if (p.detail && p.detail !== 'normal') t.detail = p.detail;
-  if (p.gap != null && p.gap !== GAP_USUAL) t.gap = p.gap;
   if (p.smooth) t.smooth = p.smooth;
   if (p.floor === false) t.floor = false;
   return t;
@@ -2918,12 +2942,9 @@ const STEPPED_SMOOTH: [number, string, string][] = [
   [1, 'More rounded', 'Inside corners rounded off by a whole wall'],
 ];
 function steppedTune(o: SteppedUi) {
-  const u = project!.units,
-    t = o.tune;
-  const parts = [t.detail && DETAIL_NAMES.find((d) => d[0] === t.detail)![1], t.gap != null && `gap ${fmtLen(t.gap, u, 1)}`, t.smooth && STEPPED_SMOOTH.find((s) => s[0] === t.smooth)?.[1].toLowerCase(), t.floor === false && 'floor kept'].filter(Boolean);
+  const t = o.tune;
+  const parts = [t.detail && DETAIL_NAMES.find((d) => d[0] === t.detail)![1], t.smooth && STEPPED_SMOOTH.find((s) => s[0] === t.smooth)?.[1].toLowerCase(), t.floor === false && 'floor kept'].filter(Boolean);
   return S('tune', 'Fine-tune', parts.length ? parts.join(' · ') : 'as usual', `<div class="f">Detail${detailSeg('sh-detail', t.detail ?? 'normal')}</div>
-    <div class="f">Narrowest gap<div class="row">${numField('sh-gap', round(toUnits(t.gap ?? GAP_USUAL, u), 2), u, 'any', 'min="0.2"')}</div>
-      <div class="hint">A slot narrower than this (a door line, a grille, the gap under a wing) is filled by the wall; a wider one stays open, as part of the outside. Smaller for a finely detailed model, larger for a rough scan. Too small, and the air can get into the car through a seam in a thin model: Check then warns you.</div></div>
     <div class="f">Inside<span class="seg">${STEPPED_SMOOTH.map(([v, name, tip]) => `<button data-act="sh-smooth" data-v="${v}" class="${(t.smooth ?? 0) === v ? 'on' : ''}" title="${tip}">${name}</button>`).join('')}</span>
       <div class="hint">${STEPPED_SMOOTH.find((s) => s[0] === (t.smooth ?? 0))?.[2] ?? ''}.</div></div>
     <label class="chk"><input type="checkbox" data-act="sh-floor" ${t.floor === false ? '' : 'checked'}>Cut out a closed floor</label>
@@ -2944,7 +2965,6 @@ function tuneSummary(p: object, u: Units) {
     q.method === 'clay' && q.clay != null && q.clay !== CLAY_USUAL && `${fmtLen(q.clay, u, 1)} clay`,
     q.method !== 'scan' && q.detail && q.detail !== 'normal' && `${q.detail} detail`,
     q.method === 'scan' && typeof q.detail === 'number' && q.detail < ((p as { wall?: number }).wall ?? 1) / 7 && 'fine detail',
-    stepped && q.gap != null && q.gap !== GAP_USUAL && `gap ${fmtLen(q.gap, u, 1)}`,
     q.smooth && (stepped || q.method === 'clay' ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
     stepped && q.floor === false && 'floor kept',
     q.method === 'clay' && q.arches === false && 'wheel tubs kept',
@@ -3287,7 +3307,6 @@ function panelStepped(editing?: Step) {
       const clear = info.blockLeft === 0;
       body = `<div class="${clear ? 'note ok' : 'note warn'}">${clear ? 'Every opening is clear: nothing in any of them.' : `${info.blockLeft} spots in the openings still have material in them.`}</div>
         <div class="kv"><div><span>Outer skin as it was</span><b>${Math.round(info.skinKept * 100)}%</b></div><div><span>Old inside removed</span><b>${info.removed.toLocaleString()}</b></div><div><span>Loose bits dropped</span><b>${info.loose}</b></div></div>
-        ${info.leaked ? `<div class="note warn">The air got into the car through a seam wider than the narrowest gap (${fmtLen(step.params.gap ?? GAP_USUAL, u, 1)}), so much of the old inside was taken for the outside and the wall is thin there. Set Fine-tune › Narrowest gap back to ${fmtLen(GAP_USUAL, u, 1)}.</div>` : ''}
         <div class="hint">Cut: ${cut || 'nothing'}${info.leftOut ? `; ${info.leftOut} left out` : ''}. The outer skin that changed is at the edges of the openings, where the straight cut replaces the old faces.</div>
         ${(info as { wrap?: { joinedParts?: number } }).wrap?.joinedParts ? `<div class="hint">${(info as { wrap?: { joinedParts?: number } }).wrap?.joinedParts} separate part${(info as { wrap?: { joinedParts?: number } }).wrap?.joinedParts === 1 ? '' : 's'} of the model (a bumper, a headlamp) sat within half a millimetre of the body: the gap where each comes closest was filled, so they print joined.</div>` : ''}
         <div class="row"><button class="btn sm" data-act="look" data-v="thickness">Show the wall thickness</button><button class="btn ghost sm" data-act="sh-stage" data-v="openings">Change the openings</button></div>`;
@@ -3295,7 +3314,7 @@ function panelStepped(editing?: Step) {
   }
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'A clean shell for a slot car, in four steps. The outside does not move.')}${hollowKind(editing, 'stepped')}
     ${stages}${body}
-    ${about('<div class="hint"><b>How it works.</b> 1 Anvil finds each opening by looking at the car from both true sides, the front, the rear, the top and from below. 2 With the openings closed, air fills the space round the car: what the air touches is the outside. 3 The wall: everything more than the wall in from the outside goes, and each opening is cut straight through. Nothing of the old inside is used. 4 Anvil checks that every opening is empty and that the outside is where it was.</div>')}`;
+    ${about('<div class="hint"><b>How it works.</b> 1 Anvil finds each opening by looking at the car from both true sides, the front, the rear, the top and from below. 2 The car is wrapped, as a ball rolling round it would: what it reaches from outside is the outside. 3 The wall grows in from the outside, as thick as set, laid back on the original surface; each opening is then cut straight through as a square block. Nothing of the old inside is used. 4 Anvil checks that every opening is empty and that the outside is where it was.</div>')}`;
 }
 
 // The view while the stepped Hollow's panel is open: what goes (step 1), the blocks (step 2).
@@ -4274,14 +4293,26 @@ function panelClearance(editing?: Step<GuideCutParams>) {
 
 // Steps that change the outside go before Hollow (after any hammering), so the
 // wall is built behind them and earlier hammer blows still land where they were made.
+// (an even Scale: by how much it grows the body, so the steps after it follow; a scale
+// along one axis only is left to them as it was)
+const evenFactor = (type: string, p: unknown) => (type === 'scale' && !(p as { along?: unknown }).along ? Number((p as { factor?: number }).factor) || 1 : 1);
 function addBeforeHollow(type: string, params: ParamsOf) {
   const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === type);
   commit((): StepParams | void => {
-    if (editing) return (editing.params = params as StepParams);
+    if (editing) {
+      const ratio = evenFactor(type, params) / evenFactor(type, editing.params);
+      const at = project!.steps.indexOf(editing);
+      editing.params = params as StepParams;
+      project!.steps = scaleStepsAfter(project!.steps, at + 1, ratio);
+      return editing.params;
+    }
     const step = { id: newId(), type, enabled: true, params: params as StepParams };
     const at = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
     if (at < 0) project!.steps.push(step);
-    else project!.steps.splice(at, 0, step);
+    else {
+      project!.steps.splice(at, 0, step);
+      project!.steps = scaleStepsAfter(project!.steps, at + 1, evenFactor(type, params));
+    }
     ui.editStep = step.id;
   });
 }
@@ -4320,7 +4351,10 @@ function fitPlan() {
   const ends = frontRear(a);
   const stick = Math.max(0, ...(['front', 'rear'] as const).map((key, i) => (ends[i]?.open ? 0 : r[key].outer - (ends[i]?.halfWidth ?? b.size[1] / 2) * k)));
   const widen = stick > 0.05 && o.widen !== 'leave' ? round(stick * 2 + 0.2, 2) : 0;
-  if (widen) steps.push({ type: 'stretch', params: widenParams(widen, o.widen as StretchUi['widen'], k === 1 ? a : { ...a, arches: a.arches.map((x) => ({ ...x, x: x.x * k, width: x.width * k, top: x.top * k })) }) });
+  // (the arches where the steps before put them: a stretch moves the rear one, past its zone, by its amount)
+  const stretched = Math.abs(off) > 0.05 && o.wb === 'stretch';
+  const archesNow = k === 1 ? (stretched ? { ...a, arches: a.arches.map((x, i) => (i === 1 ? { ...x, x: x.x - off } : x)) } : a) : { ...a, arches: a.arches.map((x) => ({ ...x, x: x.x * k, width: x.width * k, top: x.top * k })) };
+  if (widen) steps.push({ type: 'stretch', params: widenParams(widen, o.widen as StretchUi['widen'], archesNow) });
   const frontX = round(a.arches[0]!.x * k, 2);
   return { r, off, k, stick, widen, steps, frontX, moveChassis: Math.abs(frontX - c.frontX) > 0.05, length: b.size[0], size: b.size };
 }
@@ -5809,14 +5843,14 @@ function smoothOptions() {
 }
 // Brush strokes go into the last step when it is a Smooth step with the
 // same settings; otherwise a new one is added at the end.
-function addSmooth({ strokes = [], faces = null }: { strokes?: SmoothStroke[]; faces?: number[] | null }) {
+function addSmooth({ strokes = [], faces = null, facesOf }: { strokes?: SmoothStroke[]; faces?: number[] | null; facesOf?: number }) {
   const o = smoothOptions();
   const params = { strength: o.strength, keepEdges: o.keepEdges, protect: protectActive() };
   commit(() => {
     const last = project!.steps.at(-1) as Step<SmoothParams & { strokes: SmoothStroke[] }> | undefined;
     const same = last?.type === 'smooth' && last.enabled && !last.params.faces && !faces && (['strength', 'keepEdges', 'protect'] as const).every((k) => last.params[k] === params[k]);
     if (same) last!.params = { ...last!.params, strokes: [...last!.params.strokes, ...strokes] };
-    else project!.steps.push({ id: newId(), type: 'smooth', enabled: true, params: { ...params, strokes, faces } });
+    else project!.steps.push({ id: newId(), type: 'smooth', enabled: true, params: { ...params, strokes, faces, ...(faces && facesOf ? { facesOf } : {}) } });
   });
 }
 function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
@@ -6866,11 +6900,14 @@ function tubeClick(e: PointerEvent) {
 let lcFollow = false;
 const grooveSnap: { key: number; points: Float32Array | null; busy: boolean } = { key: -1, points: null, busy: false };
 function snapPoints() {
-  if (grooveSnap.key === buildToken || grooveSnap.busy) return grooveSnap.points;
+  // (the points of the body as built now only: while they are found, none, never the last build's)
+  if (grooveSnap.key === buildToken) return grooveSnap.points;
+  if (grooveSnap.busy) return null;
   grooveSnap.busy = true;
+  const token = buildToken;  // (the build they were found on, not whatever is current when they come)
   call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 2, points: true } })
-    .then((r) => ((grooveSnap.points = r?.numbers ?? null), (grooveSnap.key = buildToken)))
-    .catch(() => ((grooveSnap.points = null), (grooveSnap.key = buildToken)))
+    .then((r) => ((grooveSnap.points = r?.numbers ?? null), (grooveSnap.key = token)))
+    .catch(() => ((grooveSnap.points = null), (grooveSnap.key = token)))
     .finally(() => {
       grooveSnap.busy = false;
       if (ui.panel === 'linecut') renderPanel();
@@ -7131,7 +7168,8 @@ function finalRows(): FinalRow[] {
     const fits = (a: number, b: number) => (a <= bx && b <= by) || (a <= by && b <= bx);
     if (fits(sz[0], sz[1]) && sz[2] <= bz) row('ok', 'Fits the printer', `${fmtLen(sz[0], u, 1)} × ${fmtLen(sz[1], u, 1)} × ${fmtLen(sz[2], u, 1)} on a ${bx} × ${by} × ${bz} mm bed.`);
     else {
-      const over = Math.max(Math.min(sz[0] - bx, sz[0] - by), sz[2] - bz, 0);
+      // (by how much in the better of the two ways round on the bed, width counted too)
+      const over = Math.max(Math.min(Math.max(sz[0] - bx, sz[1] - by), Math.max(sz[0] - by, sz[1] - bx)), sz[2] - bz, 0);
       row('warn', 'Fits the printer', `The body is ${fmtLen(sz[0], u, 1)} × ${fmtLen(sz[1], u, 1)} × ${fmtLen(sz[2], u, 1)}: ${fmtLen(over, u, 1)} too big for the ${bx} × ${by} × ${bz} mm bed. Slice it in two (Best place to slice).`, 'slice', 'Slice');
     }
   }
@@ -7307,7 +7345,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
       ? `split off, ${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${info ? ` · ${info.pins} pin${info.pins === 1 ? '' : 's'}` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`
       : `${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${p.open ? ' · left open' : ''}${info?.changed ? ` · ${info.changed.toLocaleString()} triangles off` : ''}`;
   if (step.type === 'delete')
-    return p.label === 'parts' ? `${p.parts} part${p.parts === 1 ? '' : 's'} removed` : `${runCount(p.faces!).toLocaleString()} triangles${p.patch === 'smooth' ? ' · patched' : ''}`;
+    return p.label === 'parts' ? `${p.parts} part${p.parts === 1 ? '' : 's'} removed` : `${runCount(p.faces!).toLocaleString()} triangles${p.patch === 'smooth' || p.patch === 'curve' ? ' · patched' : ''}`;
   if (step.type === 'repair') {
     if (!info) return 'clean up faults';
     const bits = [
@@ -7638,7 +7676,10 @@ function deleteSelected(patch?: string) {
   if (!selectedCount) return toast('Select something first.');
   const faces: number[] = [];
   for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
-  const params = { faces: encodeRuns(faces), ...(patch === 'smooth' ? { patch: 'smooth' } : {}) };
+  // ('curve': Anvil 2.0's patch that carries the panel's curve across; 'smooth' in an
+  // older project is Anvil 1's soap film, and replays as that)
+  // (facesOf: how many triangles the body had, so a change before this step is noticed)
+  const params = { faces: encodeRuns(faces), facesOf: selection!.length, ...(patch === 'smooth' ? { patch: 'curve' } : {}) };
   commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params }));
   toast(`Deleted ${faces.length.toLocaleString()} triangles${patch === 'smooth' ? ' and patched the hole' : ''}. Undo or switch the step off to bring them back.`);
 }
@@ -8501,7 +8542,9 @@ const actions: Record<string, Action> = {
     if (!(f > 0)) return;
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'scale');
     const params = editing?.params.along ? { factor: f, along: editing.params.along } : { factor: f };
-    if (editing || ui.scale.withWall) addOrUpdateStep('scale', params);
+    // (changing a Scale step: the steps after it follow the new size too, in addBeforeHollow)
+    if (editing) addBeforeHollow('scale', params);
+    else if (ui.scale.withWall) addOrUpdateStep('scale', params);
     else addBeforeHollow('scale', params);
     if (ui.scale.mode === 'length') ui.scale.length = null;
     ui.scale.wheelbase = null; // a wheelbase typed in was the old size's
@@ -8702,7 +8745,7 @@ const actions: Record<string, Action> = {
     for (let f = 0; f < c.partOf.length; f++) if (ui.partsDrop!.has(c.partOf[f])) faces.push(f);
     const parts = ui.partsDrop!.size;
     ui.editStep = null;
-    commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params: { faces: encodeRuns(faces), label: 'parts', parts } }));
+    commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params: { faces: encodeRuns(faces), facesOf: c.partOf.length, label: 'parts', parts } }));
     ui.partsDrop = null;
   },
   'loop-close'(v: string) {
@@ -8776,7 +8819,7 @@ const actions: Record<string, Action> = {
       for (let f = 0; f < selection!.length; f++) if (selection![f]) list.push(f);
       faces = encodeRuns(list);
     }
-    const params = { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...(faces ? { faces } : {}), profile: o.profile, width: round(o.width, 3), shortest: round(o.shortest, 2), backing: true, minWall: PRINT_WALLS[printOf().process].min };
+    const params = { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...(faces ? { faces, facesOf: selection!.length } : {}), profile: o.profile, width: round(o.width, 3), shortest: round(o.shortest, 2), backing: true, minWall: PRINT_WALLS[printOf().process].min };
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'panellines');
     if (editing) return addOrUpdateStep('panellines', params);
     commit(() => {
@@ -8792,7 +8835,9 @@ const actions: Record<string, Action> = {
   'tx-edges'(v: string) {
     const e = v === 'chamfer' || v === 'round' ? v : 'sharp';
     ui.textEdges = { ...textEdges(), edges: e };
-    if (textStep()) setTexts(currentTexts());
+    // (into the step itself: the step's own value is what textEdges reads first)
+    const st = textStep();
+    if (st) commit(() => void (st.params = { ...st.params, edges: e }));
     else renderPanel();
   },
   'tx-mode'(v: string) {
@@ -9312,7 +9357,10 @@ const actions: Record<string, Action> = {
         const at = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
         const step = { id: newId(), type: st.type, enabled: true, params: st.params as StepParams };
         if (at < 0) project!.steps.push(step);
-        else project!.steps.splice(at, 0, step);
+        else {
+          project!.steps.splice(at, 0, step);
+          project!.steps = scaleStepsAfter(project!.steps, at + 1, evenFactor(st.type, st.params));
+        }
       }
       if (p.moveChassis) project!.chassis = { ...project!.chassis!, frontX: p.frontX };
     });
@@ -9411,7 +9459,8 @@ const actions: Record<string, Action> = {
       // Make printable: the crossing skins joined into one clean surface (Rebuild's
       // field), the outside put back on the original, as a step at the end.
       const wall = hollowStep()?.params.wall ?? 1;
-      const cell = round(Math.min(0.12, wall / 8), 3);
+      // (never finer than 0.08 mm: a thin wall's eighth would need gigabytes for a whole car)
+      const cell = round(Math.max(0.08, Math.min(0.12, wall / 8)), 3);
       ui.editStep = null;
       addOrUpdateStep('printable', { cell, snap: true, thin: cell, triangles: 'normal' } as unknown as ParamsOf);
       ui.editStep = null;
@@ -9424,7 +9473,7 @@ const actions: Record<string, Action> = {
     if (!selectedCount) return;
     const faces: number[] = [];
     for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
-    addSmooth({ faces: encodeRuns(faces) });
+    addSmooth({ faces: encodeRuns(faces), facesOf: selection!.length });
     toast(`Smoothing ${faces.length.toLocaleString()} triangles…`);
   },
   'ap-load'() {
@@ -10389,12 +10438,6 @@ document.addEventListener('change', (e) => {
   } else if (f === 'floor-blend') {
     if (v > 0) ui.floor!.blend = fromUnits(v, u);
     return renderPanel();
-  } else if (f === 'sh-gap') {
-    if (v > 0) {
-      const o = steppedOptions();
-      o.tune = tuneOf({ ...o.tune, gap: round(fromUnits(v, u), 2) });
-    }
-    return renderPanel();
   } else if (f === 'scanh-wall') {
     if (v > 0) scanHollowOptions().wall = snapWall(fromUnits(v, u));
     return renderPanel();
@@ -10560,7 +10603,8 @@ document.addEventListener('change', (e) => {
     if (f === 'edge-stamp' && ui.stamp) ui.stamp.edgeSize = v;
     if (f === 'edge-tx') {
       ui.textEdges = { ...textEdges(), edgeSize: v };
-      if (textStep()) setTexts(currentTexts());
+      const st = textStep();
+      if (st) commit(() => void (st.params = { ...st.params, edgeSize: v }));
     }
     return renderPanel();
   } else if (f.startsWith('tx-')) {

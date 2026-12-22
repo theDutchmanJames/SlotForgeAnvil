@@ -117,8 +117,13 @@ ShellArches archesOf(const Mesh& mesh, const std::vector<uint8_t>& keep, const S
         sd.open.push_back({s, ax, r, false});
         continue;
       }
+      // (an axle past the body's end, a wheelbase set too long: no arch to find there)
+      if (ax < b.min[0] || ax > b.max[0]) {
+        sd.open.push_back({s, ax, r, true});
+        continue;
+      }
       const auto lifted = [&](int q) { return std::isnan(sd.edge[size_t(q)]) || sd.edge[size_t(q)] > sd.base + 0.3; };
-      const int ia = std::max(0, int(std::floor((ax - b.min[0]) / h)));
+      const int ia = std::clamp(int(std::floor((ax - b.min[0]) / h)), 0, nx - 1);
       const int lo = std::max(0, int(std::floor((ax - r - m - b.min[0]) / h)));
       const int hi = std::min(nx - 1, int(std::floor((ax + r + m - b.min[0]) / h)));
       if (!lifted(ia)) {
@@ -355,9 +360,11 @@ std::vector<Manifold> archBlocks(const Mesh& mesh, const std::vector<uint8_t>& k
             if (r.face >= 0) z = std::min(z, b.min[2] - 1 + r.t);
           }
         if (!std::isfinite(z) || z > double(sd.edge[size_t(q)]) + A.h) z = double(sd.edge[size_t(q)]) - A.h / 2;
+        if (!std::isfinite(z)) continue;  // (a column past the arch with no skin: no point there)
         xs.push_back(x);
         lip.push_back(z - clear);
       }
+      if (xs.size() < 2) continue;
       const double zb = b.min[2] - 5, Hy = s > 0 ? b.max[1] + 5 - yc : yc - (b.min[1] - 5);
       manifold::SimplePolygon poly{{xs.front(), zb}, {xs.back(), zb}};
       for (long k = long(xs.size()) - 1; k >= 0; --k) poly.push_back({xs[size_t(k)], std::max(lip[size_t(k)], zb + 0.5)});

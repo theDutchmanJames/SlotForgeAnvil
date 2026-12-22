@@ -113,6 +113,7 @@ struct Surface {
   int nx, ny;
   std::vector<double> s;
   double ax, ay, c;  // the outline's plane: s = ax x + ay y + c
+  size_t hits = 0;   // grid points where a ray found the body (none: off the body)
   double operator()(double x, double y) const {
     const double fx = std::clamp((x - x0) / g, 0.0, nx - 1.0), fy = std::clamp((y - y0) / g, 0.0, ny - 1.0);
     const int i = std::min(nx - 2, (int)fx), j = std::min(ny - 2, (int)fy);
@@ -167,17 +168,19 @@ Surface surfaceOf(const RayCaster& cast, const WinFrame& fr, const std::vector<V
       const double x = sf.x0 + i * sf.g, y = sf.y0 + j * sf.g, plane = sf.ax * x + sf.ay * y + sf.c;
       // From well outside, towards the body; the hit nearest the plane is the surface.
       double s = plane, t0 = 0;
+      bool found = false;
       for (int k = 0; k < 6; ++k) {
         const double t = cast.first(fr.at(x, y, start + t0), fr.w);
         if (!std::isfinite(t)) break;
         const double hit = start + t0 + t;
         if (std::fabs(hit - plane) < std::max(3 * reach, 2.0)) {
-          s = hit;
+          s = hit, found = true;
           break;
         }
         if (hit > plane + 3 * reach) break;
         t0 += t + 1e-4;
       }
+      if (found) ++sf.hits;
       sf.s[size_t(j) * sf.nx + i] = s;
     }
   return sf;
@@ -286,6 +289,12 @@ using FieldFn = std::function<double(const V3& c, double s, const std::array<uin
 // byWindow: under the skin is told by the window's own direction (a panel facing it),
 // else by the nearest triangle's facing (a lip round an opening, which may curl).
 Manifold fieldSolid(const WinFrame& fr, const double lo[3], const double hi[3], double h, const FieldFn& F, const Skin& skin, double reach, bool byWindow) {
+  // (a big curved window with a fine recess or rebate: the grid coarsened to at most
+  // 60 million points, about a quarter of a gigabyte, rather than run out of memory)
+  {
+    const double cells = (std::ceil((hi[0] - lo[0]) / h) + 1) * (std::ceil((hi[1] - lo[1]) / h) + 1) * (std::ceil((hi[2] - lo[2]) / h) + 1);
+    if (cells > 6e7) h *= std::cbrt(cells / 6e7) * 1.01;
+  }
   const int nx = (int)std::ceil((hi[0] - lo[0]) / h) + 1, ny = (int)std::ceil((hi[1] - lo[1]) / h) + 1, nz = (int)std::ceil((hi[2] - lo[2]) / h) + 1;
   std::vector<float> val(size_t(nx) * ny * nz, (float)(3 * h));
   tbb::parallel_for(0, nz * ny, [&](int jk) {
@@ -875,7 +884,10 @@ StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const T
       const CrossSection outer = CrossSection(hole).Offset(tubeWall, manifold::JoinType::Round);
       const Polygons walls = (outer - CrossSection(hole)).ToPolygons();
       Manifold sock = slab(walls, fr, h, [&](double x, double y) { return surfAt(x, y) + 0.3; }, [&](double, double) { return reachBack; });
-      if (lamp || back == "closed") {
+      // (a spot under a thin window skin: the LED can only go in from behind, so its back
+      // stays open whatever was chosen, as the warning says)
+      if (!lamp && back == "closed" && m2 == "window") warnings.push_back(name + ": a closed back with a thin window leaves no way to fit the LED; left open.");
+      else if (lamp || back == "closed") {
         // The back: a lamp's box closed but for the LED's hole (the LED pushes in from
         // behind); a spot's socket closed but for its two legs (the LED from the front).
         Polygons holes = lamp ? circle(r) : circle(0.45, -std::min(1.27, d * 0.3), 0);
@@ -883,7 +895,6 @@ StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const T
         Manifold plate = slab(outer.ToPolygons(), fr, h, [&](double, double) { return reachBack; }, [&](double, double) { return reachBack + 0.8; });
         plate = plate - slab(holes, fr, h, [&](double, double) { return reachBack - 0.1; }, [&](double, double) { return reachBack + 0.9; });
         sock = sock + plate;
-        if (!lamp && m2 == "window") warnings.push_back(name + ": a closed back with a thin window leaves no way to fit the LED; left open.");
       }
       sockets.push_back(sock);
       adds.push_back(std::move(sock));
@@ -1112,7 +1123,11 @@ StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const T
     const double side = P.value("side", 1.0) > 0 ? 1.0 : -1.0;
     const manifold::Box b = piece.BoundingBox();
     WinFrame fr;
-    fr.o = {b.min.x, side * 80, b.min.z};
+    // (from just outside the widest point of the body: a body wider than 160 mm would
+    // otherwise be looked at from inside itself)
+    double yMost = 0;
+    for (size_t v = 0; v < mesh.vertexCount(); ++v) yMost = std::max(yMost, double(std::fabs(mesh.pos[v * 3 + 1])));
+    fr.o = {b.min.x, side * std::max(80.0, yMost + 5), b.min.z};
     fr.w = {0, -side, 0}, fr.u = {1, 0, 0}, fr.v = cross(fr.w, fr.u);
     const auto under = [&](double x, double y) {
       // (x, y): along the car and up (y runs with v, which points up or down with the side).
@@ -1572,8 +1587,8 @@ StepOut applyTextExact(const Mesh& mesh, const nlohmann::json& params, const Tap
     for (const SimplePolygon& r : area)
       for (const vec2& q : r) lo2[0] = std::min(lo2[0], q.x), lo2[1] = std::min(lo2[1], q.y), hi2[0] = std::max(hi2[0], q.x), hi2[1] = std::max(hi2[1], q.y);
     // Did the surface come out under the letters? (A text placed off the body.)
-    bool onBody = false;
-    for (double s2 : sf.s) onBody = onBody || std::fabs(s2) < depth + 2;
+    // (the plane stands in where no ray finds the body, so only real hits count)
+    const bool onBody = sf.hits > 0;
     if (!onBody) {
       warnings.push_back(name + " is not on the body");
       continue;
