@@ -1,6 +1,7 @@
 // A project is the imported file plus the list of steps taken on it.
 // Everything else (the shape you see) is rebuilt from these.
 
+import { cleanGuide, type GuideState } from './guide.ts';
 import type { Variant } from './variants.ts';
 import type { Chassis } from './geometry/chassis.ts';
 
@@ -77,6 +78,8 @@ export interface Project {
   blueprints?: Partial<Record<BlueprintView, Blueprint>>;
   source: ProjectFile;
   steps: Step[];
+  /** The guided setup (guide.ts): where you are in it. Not part of undo. */
+  guide?: GuideState;
 }
 
 export type BlueprintView = 'side' | 'top' | 'front' | 'rear';
@@ -371,6 +374,7 @@ export function encodeProjectFile(p: Project) {
     chassisMesh: p.chassisMesh ? { fileName: p.chassisMesh.fileName, stl: toBase64(new Uint8Array(p.chassisMesh.bytes)) } : null,
     source: { fileName: p.source.fileName, stl: toBase64(new Uint8Array(p.source.bytes)) },
     steps: p.steps,
+    guide: p.guide,
   });
 }
 
@@ -406,6 +410,7 @@ export function decodeProjectFile(text: string): Project {
     chassisMesh: data.chassisMesh?.stl ? { fileName: String(data.chassisMesh.fileName || 'chassis.stl'), bytes: fromBase64(data.chassisMesh.stl).buffer } : null,
     source: { fileName: String(data.source.fileName || 'model.stl'), bytes: fromBase64(data.source.stl).buffer },
     steps: data.steps,
+    guide: cleanGuide(data.guide),
   };
 }
 
@@ -421,7 +426,7 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps });
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, guide: p.guide });
 const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
 export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {
@@ -515,7 +520,7 @@ export async function listLocal(): Promise<BodyListing[]> {
 export async function loadLocal(id: string): Promise<Project | null> {
   // untrusted: what is kept on this device may be from any Anvil, checked below.
   const p: any = await run([BODIES], 'readonly', (tx) => tx.objectStore(BODIES).get(id));
-  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id } : null;
+  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id, guide: cleanGuide(p.guide) } : null;
 }
 export const touchLocal = (id: string) =>
   run([LIST], 'readwrite', (tx) => {

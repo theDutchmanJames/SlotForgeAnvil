@@ -165,11 +165,13 @@ See [Developing SlotForge Anvil](docs/DEVELOPMENT.md) for running the app from t
 
 ### Your first body
 
+Choose **Guided setup** on Home and Anvil takes you through it one step at a time, saying what to do at each step. Or do it yourself:
+
 1. Choose **Open** and pick an STL of a car. The **Check** opens and says what kind of model it is.
 2. If the check lists faults, choose **Light fix**.
 3. Under **Scale › Scale**, make it **1:32** or **1:24** and choose **Scale**.
-4. Under **Shell › Hollow**, choose resin or FDM and a wall, then **Hollow**. Switch on **Thickness** to see the wall.
-5. Under **Chassis › Chassis**, choose **New chassis that fits** and type over the numbers to match your chassis.
+4. Under **Chassis › Chassis**, choose **New chassis that fits** and type over the numbers to match your chassis. Do this before Hollow: the wheel wells are opened round its tyres.
+5. Under **Shell › Hollow**, choose resin or FDM and a wall, then **Hollow**. Switch on **Thickness** to see the wall.
 6. Choose **Final check**, fix what it points out, then **Export STL**.
 
 ### Updating, backups and moving computers

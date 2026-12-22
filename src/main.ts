@@ -90,6 +90,7 @@ import {
   touchLocal,
 } from './project.ts';
 import { renderHome } from './home.ts';
+import { GUIDE_STEPS, EXTRA_TOOLS, IX, newGuide, goStep, stepOfTool, guideMarks, type GuideState } from './guide.ts';
 import './home.css';
 import type { HomeState } from './home.ts';
 import { sizeWarnings } from './geometry/printsize.ts';
@@ -720,8 +721,9 @@ $('#app').innerHTML = `
     </div>
   </div>
 </header>
-<nav class="tools" id="tools"><div class="stages" id="stages" aria-label="Your body, stage by stage"></div><span class="vline"></span><div class="sub" id="sub"></div></nav>
+<nav class="tools" id="tools"><span class="modes" id="modes"></span><div class="stages" id="stages" aria-label="Your body, stage by stage"></div><span class="vline"></span><div class="sub" id="sub"></div></nav>
 <div class="ws">
+  <nav class="guidelist" id="guide" aria-label="Guided setup steps" hidden></nav>
   <div class="view" id="view">
     <div class="float views" id="views"></div>
     <div class="float looks" id="looks"></div>
@@ -738,6 +740,7 @@ $('#app').innerHTML = `
     <div class="sidetabs" role="tablist"><button role="tab" data-act="side" data-v="tool" id="tab-tool">Tool</button><button role="tab" data-act="side" data-v="steps" id="tab-steps">Steps <span class="c" id="stepcount"></span></button></div>
     <div class="panel" id="panel"></div>
     <div class="stepsbox" hidden><input class="editor-search" data-editor="search" type="search" aria-label="Search steps" placeholder="Search steps and notes"><div class="steps" id="steps"></div><div class="hint steps-hint">Click a step to change it in Tool. The eye switches a step off without removing it.</div></div>
+    <div class="gfoot" id="gfoot" hidden></div>
   </aside>
 </div>
 <main id="home" hidden></main>
@@ -1079,19 +1082,23 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
 
 // ------------------------------------------------------------ projects
 
-async function openFile(file: File) {
+async function openFile(file: File, inGuide = false) {
   try {
     const bytes = await file.arrayBuffer();
     if (/\.anvil$/i.test(file.name)) {
-      await startProject(decodeProjectFile(new TextDecoder().decode(bytes)));
+      const p = decodeProjectFile(new TextDecoder().decode(bytes));
+      if (inGuide) p.guide = p.guide ? { ...p.guide, on: true } : newGuide(false, guideStart(p));
+      await startProject(p);
     } else if (/\.stl$/i.test(file.name)) {
       setBusy(true);
       loaded = false;
       const info = await call('load', { bytes });
       loaded = true;
       sourceTriangles = info.triangles;
-      await startProject(newProject(file.name, bytes, info.guess), true, 'check');
-      toast(`Opened ${file.name}. Check the front and top under Scale › Orient.`);
+      const p = newProject(file.name, bytes, info.guess);
+      if (inGuide) p.guide = newGuide(true);
+      await startProject(p, true, 'check');
+      toast(inGuide ? `Opened ${file.name}. The steps are at the left; what to do is at the right.` : `Opened ${file.name}. Check the front and top under Scale › Orient.`);
     } else toast('Open an STL car model or an Anvil project (.anvil).', 'bad');
   } catch (e) {
     setBusy(false);
@@ -1099,7 +1106,14 @@ async function openFile(file: File) {
   }
 }
 
+// Where the guide starts on a body made without it: the first of the needed steps not done yet.
+function guideStart(p: Project) {
+  const has = (t: string) => p.steps.some((s) => s.enabled !== false && s.type === t);
+  return IX[!has('scale') ? 'scale' : !p.chassis ? 'chassis' : !has('hollow') ? 'hollow' : !has('posts') ? 'posts' : 'final']!;
+}
+
 async function startProject(p: Project, alreadyLoaded = false, panel = 'home') {
+  if (panel === 'home' && p.guide?.on) panel = guideTool(p.guide);
   editor.reset();
   if (saveTimer) saveNow(); // the body open until now keeps its last change
   if (!p.id) p.id = bodyId();
@@ -1222,9 +1236,16 @@ function leaveHome() {
   $('#home').hidden = true;
 }
 const bodyById = (id: string) => home.bodies.find((b) => b.id === id);
+// Pick a file to open; from Guided setup, it opens in the guide.
+let openGuided = false;
+function pickFile(inGuide = false) {
+  openGuided = inGuide;
+  $('#file').click();
+}
 const homeActions: Record<string, (data: DOMStringMap) => unknown> = {
-  stl: () => $('#file').click(),
-  anvil: () => $('#file').click(),
+  guided: () => pickFile(true),
+  stl: () => pickFile(),
+  anvil: () => pickFile(),
   guide: () => help.open('first-body'),
   async open({ id }) {
     const p = await loadLocal(id!);
@@ -1388,6 +1409,7 @@ function renderSide() {
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', String(on));
   }
+  $('#gfoot').hidden = steps || !guided() || !result;
   $<HTMLButtonElement>('#tab-steps').disabled = !project;
   $('#stepcount').textContent = project ? String(project.steps.length + 1) : '';
 }
@@ -1396,15 +1418,15 @@ function renderSide() {
 const STAGES: [string, string, string][] = [
   ['open', 'Open', 'The car model is open'],
   ['scale', 'Size', 'Scale it to the size you print'],
-  ['hollow', 'Shell', 'Hollow it into a shell'],
   ['chassis', 'Fit', 'Fit it to a chassis'],
+  ['hollow', 'Shell', 'Hollow it into a shell'],
   ['final', 'Check', 'Final check before you print'],
 ];
 
 function stagesDone(verdict: ReturnType<typeof finalVerdict>) {
   if (!project) return [false, false, false, false, false];
   const has = (...types: string[]) => project!.steps.some((st) => st.enabled !== false && types.includes(st.type));
-  return [!!result, has('scale'), has('hollow', 'solid'), !!project.chassis, !!verdict && !verdict.bad && !verdict.warn];
+  return [!!result, has('scale'), !!project.chassis, has('hollow', 'solid'), !!verdict && !verdict.bad && !verdict.warn];
 }
 
 function setFileMenu(open: boolean) {
@@ -1445,6 +1467,94 @@ function renderProgress() {
   else if (verdict.bad) (v.classList.add('bad'), (v.innerHTML = `${icon('warn')}${verdict.bad} to fix`));
   else if (verdict.warn) (v.classList.add('warn'), (v.innerHTML = `${icon('warn')}${verdict.warn} to look at`));
   else (v.classList.add('ok'), (v.innerHTML = `${icon('check')}Ready`));
+  renderGuide();
+}
+
+// ------------------------------------------------------------ the guided setup (guide.ts)
+
+const guided = () => !!project?.guide?.on;
+const guideToolName = (t: string) => (t === 'extras' ? 'All extras' : t === 'final' ? 'Final check' : t === 'solid' ? 'Make solid' : MENUS.flatMap((m) => m.tools).find(([id]) => id === t)?.[2] ?? t);
+const guideToolIcon = (t: string) => (t === 'extras' ? 'plus' : t === 'solid' ? 'rebuild' : MENUS.flatMap((m) => m.tools).find(([id]) => id === t)?.[1] ?? 'more');
+// The tool a step opens with: the one last used on it, or its first.
+const guideTool = (g: GuideState) => g.tools[GUIDE_STEPS[g.step]!.id] ?? GUIDE_STEPS[g.step]!.tools[0]!;
+
+function guideGo(i: number, how: 'next' | 'back' | 'jump' | 'return') {
+  const g = project!.guide!;
+  goStep(g, i, how);
+  ui.side = 'tool';
+  scheduleSave();
+  actions['final-go']!(guideTool(g));
+  $('#panel').scrollTop = 0;
+}
+// A tool opened another way (Final check's buttons, a step of the body, the tools on the view) takes the guide with it.
+function guideFollow(panel: string) {
+  if (!guided() || panel === 'select') return;
+  const g = project!.guide!,
+    i = stepOfTool(panel);
+  if (i < 0) return;
+  goStep(g, i, 'jump');
+  g.tools[GUIDE_STEPS[i]!.id] = panel;
+}
+
+// A line on where each step stands.
+function guideLine(id: string): string {
+  const p = project!, u = p.units, n = (k: number, one: string) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const on = (...types: string[]) => p.steps.filter((s) => s.enabled !== false && types.includes(s.type));
+  if (id === 'model') return result!.stats.openEdges || result!.stats.faultyEdges ? 'open or faulty edges' : 'closed, no faults';
+  if (id === 'orient') return 'front to the left';
+  if (id === 'scale') return `${fmtLen(result!.stats.bounds.size[0], u, 1)} long`;
+  if (id === 'chassis') return p.chassis ? p.chassis.name : 'none set yet';
+  if (id === 'arches') return on('arches', 'floor').length ? 'changed' : 'as modelled';
+  if (id === 'hollow') return on('hollow').length ? 'hollowed' : 'not hollowed yet';
+  if (id === 'windows') return windowsStep() ? n(allWindows().length, 'window') : 'none';
+  if (id === 'posts') return postsStep() ? n(postsStep()!.params.posts!.length, 'post') : 'none yet';
+  if (id === 'extras') {
+    const k = p.steps.filter((s) => s.enabled !== false && EXTRA_TOOLS.includes(STEP_PANEL[s.type] ?? '')).length;
+    return k ? `${k} added` : 'none added';
+  }
+  const v = finalVerdict();
+  return !v ? 'checking…' : v.bad ? `${v.bad} to fix` : v.warn ? `${v.warn} to look at` : 'ready to print';
+}
+const modeSwitch = () => `<span class="seg gmode" role="group" aria-label="Guided setup or free editing"><button class="${guided() ? 'on' : ''}" data-act="gmode" data-v="on" title="The guided setup: one step at a time">${icon('final')}Guided</button><button class="${guided() ? '' : 'on'}" data-act="gmode" data-v="off" title="Every tool, in any order">Free</button></span>`;
+
+// The step's What to do, above its tool.
+function guideHead(panel: string) {
+  if (!guided() || stepOfTool(panel) !== project!.guide!.step) return '';
+  const g = project!.guide!,
+    s = GUIDE_STEPS[g.step]!;
+  return `<div class="ghead"><span class="eyebrow">Step ${g.step + 1} of ${GUIDE_STEPS.length}${s.opt ? ' · optional' : ''}</span><div class="cond">${s.name}</div>
+    <div class="gtodo"><b>What to do</b><ol>${s.todo.map((t) => `<li>${t}</li>`).join('')}</ol>${s.tip ? `<p>${s.tip}</p>` : ''}</div></div>`;
+}
+// The guide's own panel: every extra, a click away.
+function panelExtras() {
+  return `${head('All extras', 'Everything else you can do to the body. None of it is needed.')}<div class="gx">${EXTRA_TOOLS.map((t) => `<button class="btn sm ghost" data-act="tool" data-v="${t}">${icon(guideToolIcon(t))}${guideToolName(t)}</button>`).join('')}</div>`;
+}
+
+// The step list at the left, and Back / Next under the tool.
+function renderGuide() {
+  const show = guided() && !!result;
+  $('#app').classList.toggle('guided', show);
+  $('#guide').hidden = !show;
+  $('#gfoot').hidden = !show || ui.side === 'steps';
+  $('#modes').innerHTML = result && !show ? modeSwitch() : '';
+  if (!show) return;
+  const g = project!.guide!,
+    marks = guideMarks(finalRows(), g.furthest);
+  // Done: you have been there, and nothing in it needs a look.
+  const states = GUIDE_STEPS.map((s, i) => (i === g.step ? 'cur' : marks[i] ? 'look' : g.done.includes(s.id) || i <= g.furthest ? 'done' : 'todo'));
+  const count = (x: string) => states.filter((v) => v === x).length;
+  const s = GUIDE_STEPS[g.step]!,
+    next = GUIDE_STEPS[g.step + 1];
+  // Extras shows its list and the one that is open, not all of them.
+  const tools = s.id === 'extras' ? [...new Set(['extras', guideTool(g)])] : s.tools;
+  const sub = tools.length > 1 ? `<div class="gsub">${tools.map((t) => `<button class="tbtn${secPanel === t ? ' on' : ''}" data-act="tool" data-v="${t}">${icon(guideToolIcon(t))}${guideToolName(t)}</button>`).join('')}</div>` : '';
+  const list = $('#guide'), top = list.scrollTop;
+  list.innerHTML = `${modeSwitch()}<div class="gl-h"><span>Step ${g.step + 1} of ${GUIDE_STEPS.length}</span><span>${[`${count('done')} done`, count('look') ? `${count('look')} to look at` : ''].filter(Boolean).join(' · ')}</span></div><div class="gbar">${states.map((x) => `<i class="${x}"></i>`).join('')}</div>` +
+    GUIDE_STEPS.map((x, i) => `<button class="gs ${states[i]}${x.opt ? ' opt' : ''}" data-act="gstep" data-v="${i}"${i === g.step ? ' aria-current="step"' : ''}><span class="n">${states[i] === 'done' ? icon('check') : states[i] === 'look' ? '!' : i + 1}</span><span class="t">${x.name}${x.opt ? ' <i>optional</i>' : ''}<small>${i <= g.furthest ? esc(guideLine(x.id)) : '–'}</small></span></button>${i === g.step ? sub : ''}`).join('');
+  list.scrollTop = top;
+  $('#gfoot').innerHTML = (g.came !== null ? `<button class="btn primary gret" data-act="gstep" data-v="${g.came}|return">Return to ${GUIDE_STEPS[g.came]!.name} (step ${g.came + 1}) ›</button>` : '') +
+    `<div class="grow"><button class="btn ghost" data-act="gback"${g.step ? '' : ' disabled'}>‹ Back</button>${next ? `<button class="btn${g.came !== null ? '' : ' primary'} gnext" data-act="gnext">${s.opt && !g.done.includes(s.id) ? 'Skip' : 'Next'}: ${next.name} ›</button>` : ''}</div>` +
+    (marks[g.step] && next && g.furthest > g.step ? '<small>Something here needs a look. You can still go on, and fix it later.</small>' : '');
 }
 
 // Saved or not: in the status bar, before the units.
@@ -1636,11 +1746,13 @@ function renderPanel() {
   secN = 0;
   secPanel = panel;
   help.follow(topicOfTool(panel));
+  guideFollow(panel);
   panelMenu = MENUS.find((m) => m.tools.some(([id]) => id === panel))?.name ?? '';
   el.innerHTML = (({
     bodyshape: (editing?: Step) => editor.shapePanel(editing) + warpSection(),
     featurelayout: editor.layoutPanel,
     home: panelHome,
+    extras: panelExtras,
     orient: panelOrient,
     scale: panelScale,
     slice: panelSlice,
@@ -1693,6 +1805,8 @@ function renderPanel() {
     stepdone: panelStepDone,
   } as Record<string, (editing?: Step<never>) => string>)[panel] ?? panelStepDone)(editing as Step<never> | undefined);
   if (editing) el.insertAdjacentHTML('afterbegin', editor.metadataPanel(editing));
+  el.insertAdjacentHTML('afterbegin', guideHead(panel));
+  renderGuide();
   drawSeparateParts();
   drawPostMarks(panel === 'posts');
   drawWindows(panel === 'windows' || panel === 'buck' || panel === 'lenses');
@@ -8261,7 +8375,7 @@ const help = createHelp({
   done: () => {
     if (!project) return null;
     const has = (...types: string[]) => project!.steps.some((st) => st.enabled !== false && types.includes(st.type));
-    return [true, has('scale'), has('hollow', 'solid'), !!project!.chassis, false];
+    return [true, has('scale'), !!project!.chassis, has('hollow', 'solid'), false];
   },
 });
 const helpHere = () => (result ? topicOfTool(secPanel) : '') || 'first-body';
@@ -8293,7 +8407,7 @@ const actions: Record<string, Action> = {
     renderAll();
     await showHome();
   },
-  open: () => $('#file').click(),
+  open: () => pickFile(),
   // Start over: the body as it was when its model was opened. Its name, units
   // and print settings stay; Undo brings every step back.
   async startover() {
@@ -8350,6 +8464,30 @@ const actions: Record<string, Action> = {
     ui.editStep = null;
     scheduleSave();
     rebuild('undo');
+  },
+  // The guided setup: its steps, and Guided or Free.
+  gstep(v: string) {
+    const [i, how] = v.split('|');
+    if (guided()) guideGo(+i!, how === 'return' ? 'return' : 'jump');
+  },
+  gnext() {
+    if (guided()) guideGo(project!.guide!.step + 1, 'next');
+  },
+  gback() {
+    if (guided()) guideGo(project!.guide!.step - 1, 'back');
+  },
+  gmode(v: string) {
+    if (!project || (v === 'on') === guided()) return;
+    if (v === 'on') {
+      if (project.guide) project.guide.on = true;
+      else project.guide = newGuide(false, guideStart(project));
+      guideGo(project.guide.step, 'jump');
+    } else {
+      project.guide!.on = false;
+      if (ui.panel === 'extras') ui.panel = 'home';
+      scheduleSave();
+      renderAll();
+    }
   },
   menu(v: string) {
     ui.menu = v;
@@ -10920,7 +11058,7 @@ $('#part-file').addEventListener('change', async (e) => {
 $('#file').addEventListener('change', (e) => {
   const file = (e.target as HTMLInputElement).files![0];
   (e.target as HTMLInputElement).value = '';
-  if (file) openFile(file);
+  if (file) openFile(file, openGuided);
 });
 
 // Drop a file anywhere on the window.

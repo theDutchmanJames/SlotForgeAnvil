@@ -96,8 +96,8 @@ function snippet(t: HelpTopic, q: string): string {
 const FIRST_STEPS: [string, string, string][] = [
   ['Open a car model', 'Drop an STL on Anvil, or use Open.', 'opening'],
   ['Stand it right and size it', 'Scale › Orient, then Scale to 1:32, 1:24 or your scale.', 'scale'],
-  ['Make it a shell', 'Repair › Check, then Shell › Hollow for a light wall.', 'hollow'],
-  ['Fit it to your chassis', 'Chassis: wheel arches, clearance and posts.', 'chassis'],
+  ['Fit it to your chassis', 'Chassis: your numbers, the tyres and clearance.', 'chassis'],
+  ['Make it a shell', 'Shell › Hollow for a light wall, then the posts.', 'hollow'],
   ['Check and export', 'Final check, then Export STL to print.', 'final'],
 ];
 

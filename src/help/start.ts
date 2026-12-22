@@ -15,17 +15,33 @@ export default [
     title: 'Your first body',
     note: 'Open a car model, size it, make it a light shell, fit it over your chassis, check it and export it to print.',
     words: 'start begin tutorial guide quick steps how',
-    related: ['opening', 'scale', 'hollow', 'final'],
-    body: `<ol class="help-howto">
+    related: ['guided', 'opening', 'scale', 'chassis', 'hollow', 'final'],
+    body: `<p>Rather be taken through it? Choose <b>Guided setup</b> on Home (see <b>The guided setup</b>).</p><ol class="help-howto">
       <li>Choose <b>Open</b> and pick an STL of a car. <b>Repair › Check</b> opens and says what kind of model it is.</li>
       <li>If the check lists faults, choose <b>Light fix</b>.</li>
       <li>Under <b>Scale › Scale</b>, make it <b>1:32</b> or <b>1:24</b> and choose <b>Scale</b>.</li>
+      <li>Under <b>Chassis › Chassis</b>, choose <b>New chassis that fits</b> and type over the numbers to match your chassis. Do this before Hollow: the wheel wells are opened round its tyres.</li>
       <li>Under <b>Shell › Hollow</b>, choose resin or FDM and a wall, then <b>Hollow</b>. Switch on <b>Thickness</b> to see the wall.</li>
-      <li>Under <b>Chassis › Chassis</b>, choose <b>New chassis that fits</b> and type over the numbers to match your chassis.</li>
       <li>Choose <b>Final check</b>, fix what it points out, then <b>Export STL</b>.</li>
     </ol>
     <p>That makes a basic body. Wheel arches, posts, windows and the other tools can wait until you need them.</p>
     <p class="help-tip"><b>Tip:</b> every tool you use becomes a step in the <b>Steps</b> list. Change one later and everything after it is made again, so you never have to start over.</p>`,
+  },
+  {
+    id: 'guided',
+    title: 'The guided setup',
+    note: 'Anvil takes you from a car model to a printable body one step at a time, and says what to do at each step.',
+    words: 'guided setup steps wizard walkthrough tutorial step by step next back return skip free beginner',
+    related: ['first-body', 'opening', 'final'],
+    body: `<p>On Home, choose <b>Guided setup</b> and pick an STL of a car. The steps are listed at the left, in the order the parts of a body depend on each other. Each one shows <b>What to do</b> above the tool: the same tool as in the menus, so nothing you do in the guide is different or fixed.</p>
+    <ul class="help-list">
+      <li><b>Next</b> and <b>Back</b> are under the tool. Next never stops you, and a step marked <b>optional</b> can be skipped.</li>
+      <li>Click any step in the list to go to it. After a jump back, <b>Return to</b> takes you to where you were.</li>
+      <li>A step with more than one tool lists them under its name.</li>
+      <li>A green tick is a step you have been through; an amber <b>!</b> is a step where Final check found something to look at.</li>
+      <li><b>Free</b>, at the top of the list, closes the guide and brings back every menu. <b>Guided</b>, at the left under the menus, opens it again where you were.</li>
+    </ul>
+    <p class="help-tip"><b>Tip:</b> where you are in the guide is kept with the body, on this device and in its project file.</p>`,
   },
   {
     id: 'opening',

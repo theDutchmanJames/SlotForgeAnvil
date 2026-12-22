@@ -119,7 +119,8 @@ ${last ? carry(last) : ''}
 <section aria-labelledby="home-start">
   <span class="eyebrow" id="home-start">Start a new body</span>
   <div class="wrow">
-    ${way('stl', 'shell', 'From a car model', 'An STL of the whole car. Anvil checks it, then you turn it the right way and scale it.', 'First time? Your first body walks you through it')}
+    ${way('guided', 'final', 'Guided setup', 'Pick an STL of a car, and Anvil takes you through it one step at a time: size, chassis, hollow, posts and export. Go back to any step.', bodies.length ? '' : 'First time? Start here')}
+    ${way('stl', 'shell', 'From a car model', 'An STL of the whole car, with every tool open to you. Anvil checks it, then you turn it the right way and scale it.')}
     ${way('anvil', 'file', 'From a project file', 'An .anvil file saved with Save project: the model and every step.')}
   </div>
   <div class="home-drop">${icon('export')}Or drop an STL or an .anvil file anywhere on this window.</div>
