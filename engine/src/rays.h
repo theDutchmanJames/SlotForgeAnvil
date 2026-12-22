@@ -4,6 +4,7 @@
 // exactly as three.js does, so the distances are the old code's to the last bit.
 #pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <vector>

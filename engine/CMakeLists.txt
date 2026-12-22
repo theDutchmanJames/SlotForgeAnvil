@@ -4,10 +4,17 @@
 # Every library is fetched from its own source at a fixed version and linked
 # in, so the program needs nothing else installed to run.
 cmake_minimum_required(VERSION 3.24)
-project(anvil_engine VERSION 2.0.1 LANGUAGES C CXX)
+project(anvil_engine VERSION 2.0.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# No fused multiply-add: GCC and Clang fuse a*b+c into one instruction wherever the
+# processor has one (every ARM, so Linux arm64 and Apple silicon), which rounds
+# differently from Windows. Exact cuts and rays at a face's edge or corner then
+# land on the other side: holes, extra pieces. Off for the engine and its libraries.
+if(NOT MSVC)
+  add_compile_options(-ffp-contract=off)
+endif()
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
