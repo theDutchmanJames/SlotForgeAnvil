@@ -1454,6 +1454,11 @@ test('Arch extensions: even on both sides, one closed piece, opened behind; a bo
   const off = await client.step('archflare', { ...slim, clear: true }, [], { positions: flared.positions, indices: flared.indices });
   const over = Math.max(...ends(off, 1)) - Math.max(...cy);
   assert.ok(over > 0.5 && over < 1.6, 'the old flare is off: ' + over);
+  // Covering the tyres: out to where they need it, measured from the wing itself and not from the old flare that comes off.
+  const need = Math.max(...cy) + 2.5;
+  const covered = await client.step('archflare', { ...slim, clear: true, arches: [{ ...arch, out: 1, band: 3, cover: need }] }, [], { positions: flared.positions, indices: flared.indices });
+  const far = Math.max(...ends(covered, 1));
+  assert.ok(far > need - 0.1 && far < need + 0.5, 'the tyre is covered: ' + far + ' for ' + need);
   await assert.rejects(client.step('archflare', { style: 'lip', arches: [{ ...arch, x: x0 + 50, out: 2 }] }, [], cut), /No clear edge/);
 });
 

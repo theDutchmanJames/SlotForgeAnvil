@@ -554,7 +554,7 @@ type StretchUi = { length: number; width: number; where: 'plain' | 'even'; widen
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
 /** Arch extensions, Anvil 2.0: joined to the body along the real edge of each arch. */
 type FlareStyle = 'bubble' | 'forest' | 'tarmac' | 'rivet' | 'rsr' | 'blister' | 'box';
-type FlareSet = { on: boolean; out: number; band: number; left: number; slide: number; lift: number };
+type FlareSet = { on: boolean; cover: number | null; out: number; band: number; left: number; slide: number; lift: number };
 type FlareUi = { stepId: string | null; style: FlareStyle; front: FlareSet; rear: FlareSet; foot: number; shoulder: number; thick: number; apart: boolean; open: boolean; clear: boolean; tyres: boolean };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined; keep?: number; gussets?: number };
 type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean; profile: 'v' | 'u'; width: number; shortest: number };
@@ -4583,7 +4583,7 @@ function panelArches(editing?: Step<{ which?: string[] }>) {
 
 // Arch extensions (Anvil 2.0): new arches that follow the model's own arch edges,
 // joined to the body and opened up behind. One step, before the posts.
-type FlareArch = { name: 'front' | 'rear'; on: boolean; x: number; width: number; top: number; out: number; band: number; outLeft?: number; slide?: number; lift?: number; tyreX?: number; tyreZ?: number; tyreR?: number };
+type FlareArch = { name: 'front' | 'rear'; on: boolean; x: number; width: number; top: number; out: number; band: number; cover?: number; outLeft?: number; slide?: number; lift?: number; tyreX?: number; tyreZ?: number; tyreR?: number };
 type FlareParams = { style: 'bubble' | 'tarmac' | 'rivet' | 'blister' | 'box'; design: FlareStyle; clear: boolean; flange?: number; flangeThick?: number; rivets?: boolean; rivetGap?: number; foot: number; shoulder: number; thick: number; open: boolean; arches: FlareArch[] };
 // The designs, drawn after photos of the real cars. Sizes in millimetres on a real car 3,980 long (an Escort), front and rear; about right, not measured on one.
 const FLARE_LENGTH = 3980;
@@ -4605,11 +4605,11 @@ function flareOptions(): FlareUi {
     const p = step.params;
     const of = (k: string): FlareSet => {
       const a = p.arches.find((f) => f.name === k);
-      return { on: a?.on ?? false, out: a?.out ?? 2, band: a?.band ?? 4, left: a?.outLeft ?? a?.out ?? 2, slide: a?.slide ?? 0, lift: a?.lift ?? 0 };
+      return { on: a?.on ?? false, cover: a?.cover ?? null, out: a?.out ?? 2, band: a?.band ?? 4, left: a?.outLeft ?? a?.out ?? 2, slide: a?.slide ?? 0, lift: a?.lift ?? 0 };
     };
     ui.flareOpts = { stepId: step.id, style: p.design ?? 'tarmac', front: of('front'), rear: of('rear'), foot: Math.round((p.foot ?? 0.33) * 100), shoulder: Math.round((p.shoulder ?? 0.5) * 100), thick: p.thick, apart: p.arches.some((f) => f.outLeft != null), open: p.open, clear: p.clear ?? false, tyres: p.arches.some((f) => f.tyreR != null) };
   } else {
-    const [f, q] = flareSizes('tarmac', result!.stats.bounds.size[0]).map((z) => ({ ...z, on: true, left: z.out, slide: 0, lift: 0 }));
+    const [f, q] = flareSizes('tarmac', result!.stats.bounds.size[0]).map((z) => ({ ...z, on: true, cover: null, left: z.out, slide: 0, lift: 0 }));
     ui.flareOpts = { stepId: null, style: 'tarmac', front: f, rear: q, foot: FLARE_DESIGNS.tarmac.foot, shoulder: FLARE_DESIGNS.tarmac.shoulder, thick: round(hollowWall() ?? 1, 2), apart: false, open: true, clear: true, tyres: false };
   }
   return ui.flareOpts;
@@ -4634,7 +4634,7 @@ function applyFlare() {
   const arches: FlareArch[] = found.map((f) => {
     const c = o.tyres && project!.chassis ? archCircle(f.name, archOptions().gap) : null;
     const q = o[f.name];
-    return { ...f, on: q.on, out: round(Math.max(0.2, q.out), 3), band: round(Math.max(0.5, q.band), 3), ...(o.apart ? { outLeft: round(Math.max(0.2, q.left), 3) } : {}), ...(q.slide ? { slide: round(q.slide, 3) } : {}), ...(q.lift ? { lift: round(q.lift, 3) } : {}), ...(c ? { tyreX: c.x, tyreZ: c.z, tyreR: c.r } : {}) };
+    return { ...f, on: q.on, out: round(Math.max(0.2, q.out), 3), band: round(Math.max(0.5, q.band), 3), ...(q.cover != null ? { cover: round(q.cover, 3) } : o.apart ? { outLeft: round(Math.max(0.2, q.left), 3) } : {}), ...(q.slide ? { slide: round(q.slide, 3) } : {}), ...(q.lift ? { lift: round(q.lift, 3) } : {}), ...(c ? { tyreX: c.x, tyreZ: c.z, tyreR: c.r } : {}) };
   });
   if (!arches.some((f) => f.on)) return toast('Tick the front or the rear arches.', 'bad');
   const real = result!.stats.bounds.size[0] / FLARE_LENGTH;
@@ -4662,8 +4662,12 @@ function panelArchFlare(editing?: Step<FlareParams>) {
   const pair = (k: 'front' | 'rear', name: string) => {
     if (!has(k)) return '';
     const q = o[k];
-    return S(k, name, q.on ? `${fmtLen(q.out, u)} out · ${fmtLen(q.band, u)} tall` : 'off', `<label class="chk"><input type="checkbox" data-act="flare-pick" data-v="${k}" ${q.on ? 'checked' : ''}>Make the ${k} arches</label>
+    // Covering the tyres: the engine works out how far, from the wing itself.
+    const made = q.cover != null && (run?.info as { made?: { name: string; out?: number }[] } | undefined)?.made?.filter((m) => m.name === k && m.out != null);
+    if (made && made.length) q.out = q.left = round(Math.max(...made.map((m) => m.out!)), 2);
+    return S(k, name, q.on ? `${q.cover != null ? 'covers your tyres' : `${fmtLen(q.out, u)} out`} · ${fmtLen(q.band, u)} tall` : 'off', `<label class="chk"><input type="checkbox" data-act="flare-pick" data-v="${k}" ${q.on ? 'checked' : ''}>Make the ${k} arches</label>
       ${q.on ? `<div class="g2"><span class="fx">${o.apart ? 'Out, right' : 'How far out'}${n(`fl-${k}-out`, q.out)}</span>${o.apart ? `<span class="fx">Out, left${n(`fl-${k}-left`, q.left)}</span>` : ''}<span class="fx">Height of the band${n(`fl-${k}-band`, q.band)}</span></div>
+      ${q.cover != null ? '<div class="hint">As far out as your tyres need. Type a number to set it yourself.</div>' : ''}
       <div class="g2"><span class="fx">Move back (− forward)${n(`fl-${k}-slide`, q.slide)}</span><span class="fx">Move up (− down)${n(`fl-${k}-lift`, q.lift)}</span></div>` : ''}`, { open: true });
   };
   return `${top}
@@ -9826,8 +9830,8 @@ const actions: Record<string, Action> = {
     if (!d) return;
     const o = flareOptions(), [f, q] = flareSizes(v, result!.stats.bounds.size[0]);
     Object.assign(o, { style: v, foot: d.foot, shoulder: d.shoulder });
-    Object.assign(o.front, f, { left: f.out });
-    Object.assign(o.rear, q, { left: q.out });
+    Object.assign(o.front, f, { left: f.out, cover: null });
+    Object.assign(o.rear, q, { left: q.out, cover: null });
     renderPanel();
   },
   'flare-flag'(v: 'apart' | 'open' | 'clear' | 'tyres') {
@@ -9839,8 +9843,10 @@ const actions: Record<string, Action> = {
   'flare-cover'() {
     const o = flareOptions();
     for (const k of ['front', 'rear'] as const) {
-      const need = coverTyres(k);
-      if (need != null) o[k].out = o[k].left = Math.max(0.3, need);
+      const need = coverTyres(k), c = project!.chassis;
+      if (need == null || !c) continue;
+      o[k].out = o[k].left = Math.max(0.3, need);
+      o[k].cover = c[k].inOut + c[k].width / 2 + 0.3;
     }
     renderPanel();
   },
@@ -10898,7 +10904,10 @@ document.addEventListener('change', (e) => {
     if (k === 'foot' || k === 'shoulder') o[k] = Math.min(100, Math.max(0, v));
     else if (k === 'thick') o.thick = Math.max(0.3, fromUnits(v, project!.units));
     else if ((k === 'front' || k === 'rear') && (sub === 'slide' || sub === 'lift')) o[k][sub] = fromUnits(v, project!.units);
-    else if ((k === 'front' || k === 'rear') && (sub === 'out' || sub === 'left' || sub === 'band') && v > 0) o[k][sub] = fromUnits(v, project!.units);
+    else if ((k === 'front' || k === 'rear') && (sub === 'out' || sub === 'left' || sub === 'band') && v > 0) {
+      o[k][sub] = fromUnits(v, project!.units);
+      if (sub !== 'band') o[k].cover = null;
+    }
     return renderPanel();
   }
   if (f.startsWith('st-') || f.startsWith('ar-')) {

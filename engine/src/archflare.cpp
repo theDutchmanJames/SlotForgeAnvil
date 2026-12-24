@@ -672,7 +672,15 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
           face[i] = sum / (2 * span + 1);
         }
       }
-      for (size_t i = 0; i < n; ++i) face[i] += out * full[i];
+      // Out to where the tyre needs it: measured over the wheel, from the wing as it is now (old flares off).
+      double outNow = out;
+      const double cover = num(arch, "cover", 0);
+      if (cover > 0) {
+        std::vector<double> over;  // straight above the wheel
+        for (size_t i = 0; i < n; ++i) if (std::abs(st[i].p[0] - q.c[0]) < 0.2 * q.r[q.r.size() / 2] && st[i].p[1] > q.c[1]) over.push_back(face[i]);
+        outNow = std::max(0.3, cover - (over.empty() ? mid : median(over)));
+      }
+      for (size_t i = 0; i < n; ++i) face[i] += outNow * full[i];
       // How thick the body is beside the edge: a wall to open, or a solid car (then as deep as its own wheel well).
       std::vector<double> walls, wells;
       std::vector<double> lips;  // (close to the edge: along a lip turned inwards, as deep as it runs)
@@ -816,7 +824,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       }
       double reach = 0;
       for (const double f : face) reach = std::max(reach, f);
-      made.push_back({{"name", name}, {"side", sd ? "left" : "right"}, {"reach", reach}, {"panel", mid}, {"wall", wallAt}, {"grown", grown}, {"roofed", roofed}, {"oldFlare", oldFlare}, {"top", q.c[1] + q.r[q.r.size() / 2]}});
+      made.push_back({{"name", name}, {"side", sd ? "left" : "right"}, {"reach", reach}, {"panel", mid}, {"out", outNow}, {"wall", wallAt}, {"grown", grown}, {"roofed", roofed}, {"oldFlare", oldFlare}, {"top", q.c[1] + q.r[q.r.size() / 2]}});
     }
   }
   if (adds.empty()) throw StepError(warnings.empty() ? std::string("No arch could be made.") : warnings[0].get<std::string>());

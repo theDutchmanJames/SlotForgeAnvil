@@ -135,7 +135,7 @@ export default [
   <li><b>Riveted</b> bolt-on over-fenders. <b>Porsche RSR</b> long, soft swells. <b>Blister</b> a flat face with a crease. <b>Group 5 box</b> square and very wide.</li>
   <li>Choosing a design fills in its sizes, scaled to your body. They are drawn after photos, not measured on a real car: change any number.</li>
   <li><b>Front</b> and <b>Rear</b> each have their own <b>How far out</b> and <b>Height of the band</b>. <b>Move back</b> and <b>Move up</b> shift an arch that sits slightly off.</li>
-  <li><b>Cover my tyres</b> works out how far they must stand out, from your chassis.</li>
+  <li><b>Cover my tyres</b> works out how far they must stand out, from your chassis. Press it again if you change your tyres.</li>
   <li><b>Feet</b> how much of the arch is left at the bottom of the body. <b>Shoulder</b> from a soft swell to a clear crease.</li>
   <li><b>Left and right each their own</b> gives the left side its own <b>How far out</b>.</li>
   <li><b>Take old flares off first</b> removes flares the model already has, down to the wing. It leaves a wing that swells by itself alone.</li>
