@@ -38,8 +38,10 @@ QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */
 QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
-/** Glass: the body seen from above on the buck grid, the glass laid across the openings the model came with (windowcut.cpp). */
-QueryOut buckHeights(const Mesh& mesh, const nlohmann::json& params);
+/** The glazing buck: one plug for the whole cabin, from below (glassparts.cpp). */
+QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params);
+/** Whether the insert goes in from below (glassparts.cpp). */
+QueryOut buckGoesIn(const Mesh& mesh, const nlohmann::json& params);
 /** Shell's wall, native (shellwall.cpp): keep, side, wall, h, layer, thin, blocks. */
 QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params);
 /** Shell's step 1, native (shelloutside.cpp): kind and side per face. */

@@ -10,8 +10,8 @@ import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { OpeningChoice, SteppedTune } from './shellwall.ts';
 
-/** The buck's settings from the page: makeBuck's, plus the window bucks' (the same object goes to makeWindowBucks). */
-export type BuckRequest = Omit<BuckParams, 'outlines' | 'posts' | 'plate'> & LensParams & { mode?: string };
+/** The bucks' settings from the page: the cabin buck's (the engine's) and the window bucks' (makeWindowBucks). */
+export type BuckRequest = Omit<BuckParams, 'plate'> & LensParams & { mode?: string };
 /** The clear parts' settings from the page; skip: the ids of the windows left out. */
 export type LensRequest = LensParams & { skip?: string[] };
 

@@ -33,7 +33,7 @@ export default [
       <li><b>Cut out</b> cuts it through the wall.</li>
       <li><b>Painted</b> sinks the glass a little, so a painted window gets a crisp edge. Set how far under <b>Painted windows sink</b>.</li>
       <li><b>Closed</b> fills an opening the model came with by a pane. Set its thickness under <b>Closed window's pane</b>.</li>
-      <li><b>Outline only</b> marks the outline for the glazing buck. Nothing is cut.</li>
+      <li><b>Outline only</b> keeps the outline. Nothing is cut.</li>
       <li><b>More</b> unfolds where its glass sits and <b>Rounded corners</b>: how far its sharp corners are rounded.</li>
       <li><b>The bulb button</b> (cut-out windows only) marks it as a light, a headlight or taillight. <b>Glass › Clear parts</b> makes a clear lens for it.</li>
       <li><b>The mirror button</b> switches between both sides and this side only.</li>

@@ -11,8 +11,6 @@ type Mesh = import('../src/geometry/types.ts').Mesh;
 type CarWindow = import('../src/geometry/windows.ts').CarWindow;
 type GlassKind = import('../src/geometry/lenses.ts').GlassKind;
 type LensGlass = import('../src/geometry/lenses.ts').LensGlass;
-type BuckParams = import('../src/geometry/buck.ts').BuckParams;
-type BuckOutline = import('../src/geometry/buck.ts').BuckOutline;
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0; a side
 // window 30 × 12 on its -Y side.
@@ -167,43 +165,10 @@ const roofWindow = (extra: Partial<CarWindow> = {}): CarWindow => ({
   state: 'open',
   ...extra,
 });
-const buckOpts = (outlines: readonly BuckOutline[], extra: Partial<BuckParams> = {}): BuckParams => ({ wall: 1, sheet: 0.5, allowance: 0.1, trim: { front: 20, rear: 20 }, outlines, posts: [], ...extra });
 const heightOf = (mesh: Mesh) => {
   const cast = rayCaster(mesh.positions, mesh.indices);
   return (x: number, y: number) => 100 - cast([x, y, 100], [0, 0, -1]);
 };
-
-test('the glazing buck spans an opening the model came with, instead of dropping into it', async () => {
-  const { makeBuck } = await import('../src/geometry/buck.ts');
-  // A model with its roof window already open: rays from above fall through.
-  const opened = applyWindows(body, { windows: [roofWindow()], depth: 3, fine: true });
-  const r = makeBuck(opened, buckOpts([]));
-  const h = heightOf(r.mesh);
-  assert.ok(r.info.filledHoles > 0);
-  assert.ok(Math.abs(h(50, 0) - (30 - 1.6)) < 0.1, `across the opening: ${h(50, 0)}`);
-  assert.ok(Math.abs(h(20, 0) - (30 - 1.6)) < 0.05, `the roof: ${h(20, 0)}`);
-  assert.equal(meshStats(r.mesh).openEdges, 0);
-});
-
-test('window marks on the glazing buck: raised areas stand proud, a groove runs along the outline', async () => {
-  const { makeBuck } = await import('../src/geometry/buck.ts');
-  const { windowOutlines } = await import('../src/geometry/windows.ts');
-  const outlines = windowOutlines([roofWindow()]).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal }));
-  const roof = 30 - 1.6;
-  const line = heightOf(makeBuck(body, buckOpts(outlines, { guide: 0 })).mesh);
-  const raised = makeBuck(body, buckOpts(outlines, { guide: 0, marks: 'raised', raise: 0.5 }));
-  const hr = heightOf(raised.mesh);
-  assert.equal(raised.info.marks, 'raised');
-  assert.ok(Math.abs(line(50, 0) - roof) < 0.02);
-  assert.ok(Math.abs(hr(50, 0) - (roof + 0.5)) < 0.02, `raised window: ${hr(50, 0)}`);
-  assert.ok(Math.abs(hr(20, 0) - roof) < 0.02, `roof round it: ${hr(20, 0)}`);
-  // The raised area is about the outline, a sheet and the allowance smaller.
-  assert.ok(hr(36.2, 0) > roof + 0.4 && hr(34.4, 0) < roof + 0.1, `edge: ${hr(36.2, 0)} ${hr(34.4, 0)}`);
-  const groove = heightOf(makeBuck(body, buckOpts(outlines, { guide: 0, marks: 'groove', grooveWidth: 0.6, grooveDepth: 0.3 })).mesh);
-  assert.ok(groove(35, 0) < roof - 0.15, `groove on the outline: ${groove(35, 0)}`);
-  assert.ok(Math.abs(groove(50, 0) - roof) < 0.02);
-  assert.throws(() => makeBuck(body, buckOpts(outlines, { marks: 'raised', raise: 2 })), /Raise the windows/);
-});
 
 test('a buck per window: its surface where the formed pane fits the glass', async () => {
   const { makeWindowBucks } = await import('../src/geometry/lenses.ts');
@@ -239,16 +204,6 @@ test('a window over an opening the model already has is left uncut, and its clea
   let minY = Infinity;
   for (let v = 1; v < P.length; v += 3) minY = Math.min(minY, P[v]);
   assert.ok(Math.abs(minY + 20) < 0.05, `face at ${minY}`);
-});
-
-test('an open car: with Span the model\'s openings off, the buck does not roof over its cockpit', async () => {
-  const { makeBuck } = await import('../src/geometry/buck.ts');
-  const opened = applyWindows(body, { windows: [roofWindow()], depth: 3, fine: true });
-  const spanned = heightOf(makeBuck(opened, buckOpts([])).mesh);
-  const open = makeBuck(opened, buckOpts([], { span: false }));
-  assert.equal(open.info.filledHoles, 0);
-  assert.ok(spanned(50, 0) > 28, 'spanned across');
-  assert.ok(heightOf(open.mesh)(50, 0) < 25, `left open: ${heightOf(open.mesh)(50, 0)}`);
 });
 
 test('cutting a window keeps small parts the model has elsewhere', async () => {

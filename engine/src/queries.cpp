@@ -191,7 +191,8 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"wallspots", wallSpots},  // the wall by its surface, and its thin spots (wallthick.cpp)
       {"walls", wallThicknessMap},  // on every core (wallthick.cpp)
       {"clearparts", clearParts},  // Anvil 2.0 (windowcut.cpp)
-      {"buckheights", buckHeights},  // Anvil 2.0 (windowcut.cpp)
+      {"buckgoesin", buckGoesIn},  // Anvil 2.0 (glassparts.cpp)
+      {"cabinbuck", cabinBuck},  // Anvil 2.0 (glassparts.cpp)
       {"shellwall", shellWallQuery},  // Anvil 2.0 (shellwall.cpp)
       {"shelloutside", shellOutsideQuery},  // Anvil 2.0 (shelloutside.cpp)
       // Outer and inner skin per face (skins.cpp, the same as src/geometry/shell.ts classifySkins).

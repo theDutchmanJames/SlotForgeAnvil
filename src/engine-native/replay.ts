@@ -67,12 +67,10 @@ export async function replayNative(
           // body is one closed solid, else it says so and the step's own code cuts.
           const p = c.params as WindowsParams;
           if (!(p.recess === undefined || p.recess > 0)) throw Error('Enter how far the recessed windows sink.');
-          const { params, panes } = windowsForEngine(p);
+          const { params } = windowsForEngine(p);
           out = await engine.step(c.type, params, c.ctx.tape, c.mesh);
           const info = out.info as { fallback?: boolean } | undefined;
           if (info?.fallback) out = handBack(c, out);
-          // The filled windows' panes, joined to the cut body (not when the step's own code cut it all).
-          if (!info?.fallback) out = panes.length ? { ...joinMeshes([out, ...panes]), info: { ...(out.info as object), filled: panes.length } } : { ...out, info: { ...(out.info as object), filled: 0 } };
         } else if (c.type === 'mounts') {
           // The tabs' shapes are made here, their outer side reaching well into the wall;
           // the engine trims each under the outside, along the real side wall, and joins it.

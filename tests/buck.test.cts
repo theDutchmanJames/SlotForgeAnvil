@@ -1,79 +1,100 @@
 'use strict';
-const { test }: typeof import('node:test') = require('node:test');
+const { test, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { makeBuck }: typeof import('../src/geometry/buck.ts') = require('../src/geometry/buck.ts');
-const { windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
-const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
-const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
-const { model }: import('./models.cts').ModelsModule = require('./models.cts');
-const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
-const { after: afterAll }: typeof import('node:test') = require('node:test');
-afterAll(() => stopEngine());
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+const { built, engineClient, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+type Mesh = import('../src/geometry/types.ts').Mesh;
+type BuckInfo = import('../src/geometry/buck.ts').BuckInfo;
+type Vec3 = import('../src/geometry/types.ts').Vec3;
+after(() => stopEngine());
+const skip = !built && 'engine not built';
 
-// The shell is 100 × 40 × 30 with a 1 mm wall: outside y ±20, roof at 30.
-const opts = { wall: 1, sheet: 0.5, allowance: 0.1, trim: { front: 15, rear: 15 }, skirt: 3, plinth: 2, draft: 0, guide: 0 };
+// A cabin 100 × 40 × 30 with 1 mm walls, open underneath, its sides leaning in by `lean` degrees.
+const wedge = (x0: number, x1: number, y: number, z0: number, z1: number, lean: number) => {
+  const t = Math.tan((lean * Math.PI) / 180), a = y - z0 * t, b = y - z1 * t;
+  const p = [x0, -a, z0, x1, -a, z0, x1, a, z0, x0, a, z0, x0, -b, z1, x1, -b, z1, x1, b, z1, x0, b, z1];
+  return { p: Float64Array.from(p), i: Uint32Array.from([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]) };
+};
+async function cabin(lean: number, holes: [Vec3, Vec3][] = [], adds: [Vec3, Vec3][] = []): Promise<Mesh> {
+  const client = engineClient();
+  const solid = (w: ReturnType<typeof wedge>) => client.solid(w.p, w.i);
+  const box = ([a, b]: [Vec3, Vec3]) => solid({ ...wedge(a[0], b[0], 1, a[2], b[2], 0), p: Float64Array.from([a[0], a[1], a[2], b[0], a[1], a[2], b[0], b[1], a[2], a[0], b[1], a[2], a[0], a[1], b[2], b[0], a[1], b[2], b[0], b[1], b[2], a[0], b[1], b[2]]) });
+  const c = 1 / Math.cos((lean * Math.PI) / 180);
+  let s = await client.subtract(await solid(wedge(0, 100, 20, 0, 30, lean)), [await solid(wedge(1, 99, 20 - c, -1, 29, lean)), ...(await Promise.all(holes.map(box)))]);
+  if (adds.length) s = await client.union([s, ...(await Promise.all(adds.map(box)))]);
+  const m = await client.mesh(s);
+  return { positions: Float32Array.from(m.positions), indices: m.triangles };
+}
+const roof = { name: 'Roof', normal: [0, 0, 1], points: [[30, -10, 30], [50, -10, 30], [70, -10, 30], [70, 0, 30], [70, 10, 30], [50, 10, 30], [30, 10, 30], [30, 0, 30]] };
+const side = { name: 'Side', normal: [0, -1, 0], points: [[30, -20, 14], [50, -20, 14], [70, -20, 14], [70, -20, 20], [70, -20, 25], [50, -20, 25], [30, -20, 25], [30, -20, 20]] };
+const roofHole: [Vec3, Vec3] = [[30, -10, 28], [70, 10, 31]], sideHole: [Vec3, Vec3] = [[30, -21, 14], [70, -18, 25]];
+const opts = { sheet: 0.5, allowance: 0.1, margin: 3, trim: { front: 10, rear: 10 }, cabin: { from: 0, to: 100 } };
+async function make(body: Mesh, params: object) {
+  const r = await engineClient().query('cabinbuck', body, { ...opts, ...params });
+  return { mesh: { positions: new Float32Array(r.buffers[0]), indices: new Uint32Array(r.buffers[1]) }, info: r.value as BuckInfo };
+}
+const heightOf = (mesh: Mesh) => {
+  const cast = rayCaster(mesh.positions, mesh.indices);
+  return (x: number, y: number) => 100 - cast([x, y, 100], [0, 0, -1]);
+};
 
-test('the buck sits wall + sheet + allowance inside the body, from the trim line up', () => {
-  const { mesh, info } = makeBuck(shell(), opts);
-  const s = meshStats(mesh);
-  assert.equal(s.openEdges, 0);
-  assert.equal(s.faultyEdges, 0);
-  assert.ok(volume(mesh) > 0);
-  const b = bounds(mesh.positions);
-  assert.ok(Math.abs(b.max[2] - (30 - 1.6)) < 0.05, `top ${b.max[2]}`);
-  let side = 0;
-  for (let i = 0; i < mesh.positions.length; i += 3) if (mesh.positions[i + 2] > 15.5) side = Math.max(side, mesh.positions[i + 1]);
-  assert.ok(Math.abs(side - (20 - 1.6)) < info.cell + 0.05, `side ${side}`);
-  assert.ok(Math.abs(b.min[2] - (15 - 3 - 2)) < 1e-4, 'skirt and plinth');
-  assert.equal(info.changedCount, 0, 'a box has no undercuts');
+for (const lean of [0, 5, 15])
+  test(`the cabin buck keeps its room to the wall with sides leaning ${lean}°, in one piece, nothing hanging over`, { skip }, async () => {
+    const { mesh, info } = await make(await cabin(lean), { outlines: [] });
+    const st = meshStats(mesh);
+    assert.deepEqual([st.parts, st.openEdges, st.faultyEdges], [1, 0, 0]);
+    assert.ok(Math.abs(heightOf(mesh)(50, 0) - 28.4) < 0.05, `the roof: ${heightOf(mesh)(50, 0)}`);
+    assert.ok(Math.abs(info.room.median - 0.1) < 0.05 && info.room.least > 0, `room ${JSON.stringify(info.room)}`);
+    // The side, square to the wall: a sheet and its room inside it.
+    const cast = rayCaster(mesh.positions, mesh.indices), t = (lean * Math.PI) / 180;
+    const inner = 20 - 1 / Math.cos(t) - 20 * Math.tan(t);
+    const gap = (inner - (40 - cast([50, 40, 20], [0, -1, 0]))) * Math.cos(t);
+    assert.ok(Math.abs(gap - 0.6) < 0.05, `side: ${gap}`);
+    // Nothing above the plate faces down.
+    const P = mesh.positions, I = mesh.indices, low = bounds(P).min[2];
+    let over = 0;
+    for (let f = 0; f < I.length; f += 3) {
+      const [a, b, c] = [I[f] * 3, I[f + 1] * 3, I[f + 2] * 3];
+      const nz = (P[b] - P[a]) * (P[c + 1] - P[a + 1]) - (P[b + 1] - P[a + 1]) * (P[c] - P[a]);
+      if (nz < 0 && (P[a + 2] + P[b + 2] + P[c + 2]) / 3 > low + 3.1) over -= nz / 2;
+    }
+    assert.ok(over < 0.5, `hanging over: ${over} mm²`);
+  });
+
+test('the cabin buck: glass that can stands forward in its opening, a door window stays behind the wall', { skip }, async () => {
+  const { mesh, info } = await make(await cabin(0, [roofHole, sideHole]), { outlines: [roof, side] });
+  assert.deepEqual(info.windows.map((w) => [w.name, w.forward]), [['Roof', true], ['Side', false]]);
+  const h = heightOf(mesh);
+  assert.ok(Math.abs(h(50, 0) - 29.2) < 0.03, `0.2 under the skin, less the sheet and its room: ${h(50, 0)}`);
+  assert.ok(Math.abs(h(20, 0) - 28.4) < 0.03, `the roof beside it: ${h(20, 0)}`);
+  const y = -40 + rayCaster(mesh.positions, mesh.indices)([50, -40, 20], [0, 1, 0]);
+  assert.ok(Math.abs(y + 18.4) < 0.05, `the door's glass, flat behind the wall: ${y}`);
+  assert.equal(meshStats(mesh).parts, 1);
 });
 
-test('guide lines, posts through the insert and a short glue margin are reported', () => {
-  const body = shell();
-  // corners as 1s, as an old saved window might have them (read as truthy).
-  const w: import('../src/geometry/windows.ts').CarWindow = { id: 'w', name: 'Side', points: [[30, -20, 12], [60, -20, 12], [60, -20, 24], [30, -20, 24]], corners: [1, 1, 1, 1] as unknown as boolean[], normal: [0, -1, 0], mirror: true };
-  const outlines = windowOutlines([w]).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal }));
-  const { mesh, info } = makeBuck(body, { ...opts, guide: 0.15, margin: 3, trim: { front: 14, rear: 14 }, outlines, posts: [{ x: 50, y: 0 }, { x: 150, y: 0 }] });
-  assert.ok(info.guides >= 3, `trim line and two windows: ${info.guides}`);
-  assert.deepEqual(info.postHits, [0]);
-  assert.ok(info.short.length > 0, 'the window bottom is 2 mm from the trim line');
-  assert.equal(meshStats(mesh).faultyEdges, 0);
-  const ok = makeBuck(body, { ...opts, guide: 0.15, margin: 1.5, trim: { front: 10, rear: 10 }, outlines });
-  assert.equal(ok.info.short.length, 0);
+test('the cabin buck: its trim line runs a glue edge below the lowest window', { skip }, async () => {
+  const { info } = await make(await cabin(5, [sideHole]), { outlines: [side], trim: undefined, cabin: undefined });
+  assert.ok(Math.abs(info.trim.front - 11) < 0.01 && Math.abs(info.trim.rear - 11) < 0.01, JSON.stringify(info.trim));
+  assert.ok(Math.abs(info.cabin.from - 26) < 0.5 && Math.abs(info.cabin.to - 74) < 0.5, JSON.stringify(info.cabin));
+  assert.deepEqual(info.warnings, []);
+  const high = await make(await cabin(5, [sideHole]), { outlines: [side], trim: { front: 16, rear: 16 } });
+  assert.match(high.info.warnings.join(), /cuts through Side/);
 });
 
-test('draft leans the sides out, and the body shows where the buck changed', () => {
-  const { mesh, info } = makeBuck(shell(), { ...opts, draft: 3 });
-  // Above the trim line the sides now reach further out than the wall allows.
-  let side = 0;
-  for (let i = 0; i < mesh.positions.length; i += 3) if (mesh.positions[i + 2] > 15) side = Math.max(side, mesh.positions[i + 1]);
-  assert.ok(side > 20 - 1.6 + 0.3, `${side}`);
-  assert.ok(info.changedCount > 0 && info.changedMost > 0.1);
+test('whether the insert goes in: open below it does, a shut floor stops it, a post is named', { skip }, async () => {
+  const goes = async (body: Mesh) => {
+    const { info } = await make(body, { outlines: [] });
+    return (await engineClient().query('buckgoesin', body, { foot: info.foot, trim: info.trim })).value as BuckInfo['goesIn'];
+  };
+  assert.deepEqual(await goes(await cabin(0)), { shut: 0, small: [] });
+  assert.ok((await goes(await cabin(0, [], [[[0, -20, 0], [100, 20, 1]]]))).shut > 0.95);
+  const post = await goes(await cabin(0, [], [[[48, -3, 2], [54, 3, 6]], [[48, 2.9, 2], [49, 19.5, 3]]]));
+  assert.ok(post.shut === 0 && post.small.length === 1, JSON.stringify(post));
 });
 
-test('a trim line above the roof is refused', () => {
-  assert.throws(() => makeBuck(shell(), { ...opts, trim: { front: 40, rear: 40 } }), /lower it/);
-});
-
-const MAIN3 = model('Main3.stl');
-test('test car Main3: a cabin buck', { skip: (!existsSync(MAIN3)) || (!built && 'engine not built') }, async () => {
-  const src = readSTLMesh(readFileSync(MAIN3));
-  const body = (await replayEngine(src, [
-    { id: 'o', type: 'orient', enabled: true, params: { front: '+z', up: '+y' } },
-    { id: 'f', type: 'floor', enabled: true, params: { mode: 'cut', at: 4.5 } },
-    { id: 'h', type: 'hollow', enabled: true, params: { wall: 1 } },
-  ])).mesh;
-  const t0 = Date.now();
-  const { mesh, info } = makeBuck(body, { ...opts, draft: 1, guide: 0.15, trim: { front: 40, rear: 40 } });
-  const ms = Date.now() - t0;
-  const s = meshStats(mesh);
-  assert.equal(s.faultyEdges, 0);
-  assert.equal(s.openEdges, 0);
-  const b = bounds(mesh.positions), bb = bounds(body.positions);
-  assert.ok(b.max[2] < bb.max[2] - 1.5, 'under the roof');
-  assert.ok(b.size[1] < bb.size[1], 'inside the sides');
-  console.log(`Main3 buck: ${info.triangles} triangles, ${ms} ms, changed ${info.changedCount} faces up to ${info.changedMost.toFixed(2)} mm, size ${b.size.map((v) => v.toFixed(1))}`);
+test('a solid body, or a trim line above the roof, is refused in plain words', { skip }, async () => {
+  const c = engineClient(), w = wedge(0, 100, 20, 0, 30, 0), m = await c.mesh(await c.solid(w.p, w.i));
+  await assert.rejects(make({ positions: Float32Array.from(m.positions), indices: m.triangles }, { outlines: [] }), /Hollow the body first/);
+  await assert.rejects(make(await cabin(0), { outlines: [], trim: { front: 40, rear: 40 } }), /trim line/);
 });

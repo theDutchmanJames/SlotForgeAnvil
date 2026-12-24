@@ -656,7 +656,7 @@ export function applyWindows(mesh: Mesh, { windows = [], depth = 3, fine = false
 // Anvil 2.0: what the engine's exact cut needs (engine/src/windowcut.cpp):
 // each open or recessed window's outline, facing and glass, sampled here.
 // The filled windows' panes are made here too, to join to its result.
-export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', ...rest }: WindowsParams): { params: object; panes: Mesh[] } {
+export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', ...rest }: WindowsParams): { params: object } {
   const gp: GlassParams = { ...GLASS_DEFAULTS, ...rest };
   const outlines: object[] = [];
   for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'recess'))) outlines.push({ name: o.window.name, state: 'recess', points: o.points, normal: o.normal });
@@ -664,8 +664,8 @@ export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0
     const g = glassFor(o.window, gp);
     outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal });
   }
-  const panes = windowOutlines(windows.filter((w) => windowState(w) === 'fill')).map((o) => paneIn(o.points, o.normal, pane));
-  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat }, panes };
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'fill', points: o.points, normal: o.normal });
+  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat, pane } };
 }
 
 function paneIn(points: readonly Vec3[], normal: Vec3, thick: number): Mesh {

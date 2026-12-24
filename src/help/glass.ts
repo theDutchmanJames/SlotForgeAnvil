@@ -5,23 +5,22 @@ export default [
     id: 'buck',
     tool: 'buck',
     title: 'Glazing buck',
-    note: 'A buck is a plug you vac-form clear sheet over, to make the windows. Anvil makes it from the body, with the window outlines on it.',
+    note: 'A buck is a plug you vac-form clear sheet over, to make the windows. Anvil makes it from the inside of the body.',
     words: 'buck plug vacform vac-form vacuum form former plate holes clear sheet glazing windows insert trim line pane',
     related: ['windows', 'windows-glass', 'lenses', 'export'],
-    body: `<p>Draw the windows first in <b>Windows</b>: their outlines go on the buck, and the trim line follows them. The buck is made from the body before its windows are cut. It is not a step: you make it when you need it, with <b>Make the buck</b>.</p>
-    <ul class="help-list">
-      <li><b>One insert</b>: one plug for the whole cabin, the formed sheet glued in from the inside. Glass on the outside cannot go in the one insert: those windows get their own buck.</li>
-      <li><b>A buck per window</b>: each window its own plug and pane, shaped for where its glass sits (set under Windows).</li>
-      <li><b>Windscreen and rear window</b> (switch it on in its header, on to start with): with a buck per window, a window across the car that faces up stands as it sits on the car, not laid face-up, so a wrap-round windscreen does not become a tall block. Round the glass the surface carries on a little, sunk by the <b>Step round the glass</b>, so the formed sheet breaks sharply right at the glass's edge: cut along it. Side windows are always laid face-up.</li>
-      <li><b>On one plate</b> (switch it on in its header): all the window bucks on one base plate for the vacuum former, packed in rows with a window and its mirrored twin side by side, and holes through the plate beside each buck so the vacuum pulls the sheet down round it. Set the <b>Plate thickness</b>, <b>Border round the bucks</b>, <b>Space between bucks</b> and <b>Vacuum holes, across</b>. Type in the size of <b>Your vacuum former's plate</b> and Anvil checks the plate fits, and makes the rows as long as it allows. <b>Export window buck plate</b> saves it as one STL.</li>
-      <li><b>Windows on the buck</b> (one insert): <b>Line</b> is a fine raised line along each outline. <b>Raised</b> stands each window proud with a sharp edge to trim along. <b>Groove</b> is a V-groove for the knife.</li>
-      <li><b>Span the model's openings</b>: window openings the model came with get a skin across on the buck. With a window drawn round such an opening, the skin follows the glass's own curve through the opening's rim (the same curve the clear parts follow), so the formed glass has the shape the car's glass has; other openings get a smooth skin. Turn it off for an open car, so its cockpit gets no roof.</li>
-      <li><b>Trim line</b> (green on the car): where the formed sheet is cut off. It should run at least the glue margin below every window. Set its <b>Height at the front</b> and <b>Height at the back</b>.</li>
-      <li><b>Cabin, measured from the nose</b> (<b>From</b> and <b>To</b>) keeps the bonnet and boot off the buck when they stand above the trim line.</li>
-      <li><b>Sheet and sizes</b>: <b>Glue margin</b>, <b>Body wall</b>, <b>Sheet thickness</b>, <b>Fit allowance</b>, <b>Skirt below the trim</b>, <b>Plinth</b>, <b>Draft</b> and <b>Guide line height</b>. The buck's surface sits wall + sheet + allowance inside the body. With the engine the inside of the wall is measured, so the buck sits sheet + allowance inside the real wall, thick or thin.</li>
+    body: `<p>Find or draw the windows first in <b>Windows</b>, and set them to <b>Cut out</b>. The buck is not a step: you make it when you need it, with <b>Make the buck</b>.</p>
+    <ul>
+      <li><b>One insert</b>: one plug for the whole cabin, the formed sheet glued in from the inside. Its shape is measured from the inside of the wall, with room for the sheet all round, and nothing on it hangs over, so the sheet always comes off.</li>
+      <li>Where a window's glass can come off the plug that way, it stands <b>forward in its opening</b>, just under the outside of the body. Other glass, mostly in the doors, stays flat behind the wall. The panel says which is which.</li>
+      <li><b>A buck per window</b>: each window its own plug and pane, shaped for where its glass sits (set under Windows). Glass on the outside cannot go in the one insert: those windows always get their own buck.</li>
+      <li><b>Trim line and cabin</b> (green on the car): cut the formed sheet along the small step on the buck. Left alone, the line runs the <b>Glue margin</b> below the lowest window. <b>From</b> and <b>To</b> keep the bonnet and boot off the buck. <b>Follow the windows again</b> undoes a line you set by hand.</li>
+      <li>Below the trim line come a leaning skirt and a plate, with holes and channels for the air. An arrow on the plate points to the front of the car.</li>
+      <li><b>Windscreen and rear window</b> (a buck per window, switch it on in its header): a window that faces up stands as it sits on the car, and round the glass the surface is sunk by the <b>Step round the glass</b>, to cut along.</li>
+      <li><b>On one plate</b> (switch it on in its header): all the window bucks on one base plate for the vacuum former. Set the <b>Plate thickness</b>, <b>Border round the bucks</b>, <b>Space between bucks</b> and <b>Vacuum holes, across</b>.</li>
+      <li><b>Sheet and sizes</b>: <b>Glue margin</b>, <b>Body wall</b>, <b>Sheet thickness</b>, <b>Room to the wall</b>, <b>Skirt below the trim</b>, <b>Plate</b> and how far the <b>Skirt leans</b>. Give the size of <b>your vacuum former's plate</b> and Anvil checks that the bucks fit on it.</li>
       <li><b>Export insert buck</b> and <b>Export window bucks</b> save them as their own STL files.</li>
     </ul>
-    <p>Where the sheet could not come off the body as it is shaped, the buck is filled, shown red on the car. Expect a small gap between the insert and the wall there, usually at the shoulder below the windows or a lip round the glass.</p>
+    <p>Anvil looks up from below to see whether the insert goes in, and says so when the floor or a post is in its way. A mirror or sun visor right behind the glass leaves a dent in the sheet: take it off the body first.</p>
     <p class="help-tip"><b>Tip:</b> if you change the body or a setting after making the buck, Anvil says so. Make it again before exporting.</p>
     <details class="help-more"><summary>How should I print a buck?</summary><p>Print it solid, in fine layers, and smooth it: layer lines show through the formed sheet.</p></details>`,
   },

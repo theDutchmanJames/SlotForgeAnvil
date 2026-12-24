@@ -263,28 +263,7 @@ interface Job {
 }
 
 /** The buck's settings: BUCK_DEFAULTS, the project's, and the defaults worked out from the body. */
-type BuckSettings = typeof BUCK_DEFAULTS & {
-  wall?: number;
-  trimFront?: number;
-  trimRear?: number;
-  cabinFrom?: number;
-  cabinTo?: number;
-  mode?: string;
-  marks?: string;
-  span?: boolean;
-  upright?: boolean;
-  step?: number;
-  plate?: boolean;
-  raise?: number;
-  grooveWidth?: number;
-  grooveDepth?: number;
-  plateThick?: number;
-  plateBorder?: number;
-  plateGap?: number;
-  plateHole?: number;
-  formerW?: number;
-  formerL?: number;
-} & Record<string, unknown>;
+type BuckSettings = typeof BUCK_DEFAULTS & { wall?: number; trimFront?: number; trimRear?: number; cabinFrom?: number; cabinTo?: number; mode?: string } & Record<string, unknown>;
 /** The clear parts' settings: LENS_DEFAULTS and the project's. */
 type LensSettings = typeof LENS_DEFAULTS & { wall?: number; skip?: string[] } & Record<string, unknown>;
 /** The buck's settings once buckSettings has filled in the wall, the trim line and the cabin. */
@@ -5625,7 +5604,7 @@ const WINDOW_STATES = [
   ['open', 'Cut out', 'Cut through the wall'],
   ['recess', 'Painted', 'Sunk a little, so painted glass gets a crisp edge'],
   ['fill', 'Closed', 'Fills an opening the model came with'],
-  ['solid', 'Outline only', 'Nothing is cut: an outline for the glazing buck'],
+  ['solid', 'Outline only', 'Nothing is cut: only the outline is kept'],
 ] as const;
 // Click a window: what to do, the last one's other edges, or no edge there.
 function pickTool() {
@@ -5724,7 +5703,7 @@ function panelWindows(editing?: Step<WindowsParams>) {
     ${start}
     ${about(
       '<div class="hint">Find windows looks for them all; Click a window takes the one you click. Both follow the edge the model has: an opening, a frame, a groove or a pane of its own. Where the body is smooth, place a ready shape or draw one by hand.</div>',
-      '<div class="hint">Cut out: through the wall. Painted: sunk a little, for a crisp painted edge. Closed: a pane fills an opening the model came with. Outline only: nothing is cut (for the buck). The pencil changes an outline; More has the glass and the corners.</div>',
+      '<div class="hint">Cut out: through the wall. Painted: sunk a little, for a crisp painted edge. Closed: a pane fills an opening the model came with. Outline only: nothing is cut. The pencil changes an outline; More has the glass and the corners.</div>',
       outside && `<div class="hint">Glass on the outside overlaps the body round the opening by the overlap, so the opening is that much smaller than the outline.${rebate ? ' A rebate is as deep as the glass plus its set-back; where the wall behind would get thinner than shown, it is thickened on the inside.' : ''}</div>`,
     )}
     ${drawing || d ? '' : ''}`;
@@ -6001,56 +5980,70 @@ function lineUp(e: PointerEvent): void {
 function buckSettings() {
   const s = { ...BUCK_DEFAULTS, ...(project!.buck ?? {}) } as BuckSettings;
   s.wall ??= hollowWall() ?? 1;
+  // Not set by hand: what the engine chose for the last buck, else about what it will choose.
+  const b = result!.stats.bounds, nose = b.min[0], made = buck.key === buckKey() ? buck.result?.info : undefined;
+  const pts = windowOutlines(cabinWindows(), 1).flatMap((o) => o.points);
   if (!Number.isFinite(s.trimFront) || !Number.isFinite(s.trimRear)) {
-    // Default trim line: the glue margin below the lowest window, front and
-    // back, measured on the buck (which sits wall + sheet + allowance further in).
-    const b = result!.stats.bounds;
-    const mid = b.min[0] + b.size[0] / 2;
-    const pts = windowOutlines(cabinWindows(), 1).flatMap((o) => o.points);
+    const mid = nose + b.size[0] / 2;
     const low = (front: boolean) => {
       const zs = pts.filter((p) => (p[0] < mid) === front).map((p) => p[2]);
-      return zs.length ? Math.min(...zs) - s.margin - (s.wall! + s.sheet + s.allowance) - 0.5 : b.min[2] + b.size[2] * 0.55;
+      return zs.length ? Math.min(...zs) - s.margin : b.min[2] + b.size[2] * 0.55;
     };
-    s.trimFront = round(Number.isFinite(s.trimFront) ? s.trimFront : low(true), 2);
-    s.trimRear = round(Number.isFinite(s.trimRear) ? s.trimRear : low(false), 2);
+    s.trimFront = round(made?.trim.front ?? low(true), 2);
+    s.trimRear = round(made?.trim.rear ?? low(false), 2);
   }
   if (!Number.isFinite(s.cabinFrom) || !Number.isFinite(s.cabinTo)) {
-    // Default cabin: the windows, plus room for the glue margin; else the middle of the car.
-    const b = result!.stats.bounds;
-    const xs = windowOutlines(cabinWindows(), 1).flatMap((o) => o.points.map((p) => p[0]));
-    const nose = b.min[0];
-    s.cabinFrom ??= round((xs.length ? Math.min(...xs) - s.margin - 2 : nose + b.size[0] * 0.25) - nose, 1);
-    s.cabinTo ??= round((xs.length ? Math.max(...xs) + s.margin + 2 : nose + b.size[0] * 0.8) - nose, 1);
+    const xs = pts.map((p) => p[0]);
+    s.cabinFrom = round((made?.cabin.from ?? (xs.length ? Math.min(...xs) - s.margin - s.wall : nose + b.size[0] * 0.25)) - nose, 1);
+    s.cabinTo = round((made?.cabin.to ?? (xs.length ? Math.max(...xs) + s.margin + s.wall : nose + b.size[0] * 0.8)) - nose, 1);
   }
   return s as FilledBuck;
 }
 // The windows the one-piece insert is for: not the lights, nor glass on the outside.
 function cabinWindows() {
-  return allWindows().filter((w) => !w.lens && !(windowState(w) === 'open' && glassOf(w) !== 'inside'));
+  return allWindows().filter((w) => !w.lens && windowState(w) === 'open' && glassOf(w) === 'inside');
 }
 function setBuckSetting(key: string, value: unknown) {
-  commit(() => (project!.buck = { ...buckSettings(), [key]: value }), false);
+  // (only what is set by hand is kept: the rest follows the windows; the trim line and the cabin go in pairs)
+  const s = buckSettings();
+  const pair = key.startsWith('trim') ? { trimFront: s.trimFront, trimRear: s.trimRear } : key.startsWith('cabin') ? { cabinFrom: s.cabinFrom, cabinTo: s.cabinTo } : {};
+  commit(() => (project!.buck = { ...(project!.buck ?? {}), ...pair, [key]: value }), false);
+}
+
+function resetBuckPair(pair: 'trim' | 'cabin') {
+  const { [`${pair}${pair === 'trim' ? 'Front' : 'From'}`]: _a, [`${pair}${pair === 'trim' ? 'Rear' : 'To'}`]: _b, ...rest } = (project!.buck ?? {}) as Record<string, unknown>;
+  commit(() => (project!.buck = rest), false);
+}
+/** What to look at on the insert's buck: the same list in the panel and in the Final check. */
+function buckWarnings(i: BuckInfo): string[] {
+  const { shut, small } = i.goesIn, dented = i.windows.filter((w) => w.clear < 0.93).map((w) => w.name).join(', ');
+  return [
+    ...i.warnings,
+    ...(shut > 0.05 ? [`The insert does not go in from below: the body is shut under ${Math.round(shut * 100)}% of it. Open the floor, or make a buck per window`] : []),
+    ...(small.length ? [`${small.length} small thing${small.length === 1 ? ' stands' : 's stand'} in the insert's way, such as a post: cut the formed sheet out there`] : []),
+    ...(dented ? [`Something in the car stands right behind ${dented}, such as a mirror or a sun visor. The sheet gets a dent there: take it off the body first for clear glass`] : []),
+  ];
 }
 
 // The last buck made: kept until the body or the settings change.
 const buck: { result: BuckAnswer | null; key: string | null; busy: boolean; error: string | null } = { result: null, key: null, busy: false, error: null };
-const buckKey = () => JSON.stringify([buildToken, buckSettings()]);
+const buckKey = () => JSON.stringify([buildToken, project!.buck ?? null, hollowWall() ?? 1, lensSettings().clearance]);
 async function makeBuckNow() {
-  const s = buckSettings();
+  const s = buckSettings(), key = buckKey();
   buck.busy = true;
   buck.error = null;
   renderPanel();
   try {
     const nose = result!.stats.bounds.min[0];
-    const opts = { wall: s.wall, sheet: s.sheet, allowance: s.allowance, margin: s.margin, skirt: s.skirt, plinth: s.plinth, draft: s.draft, guide: s.guide } as BuckRequest;
-    opts.trim = { front: s.trimFront, rear: s.trimRear };
-    opts.cabin = { from: nose + s.cabinFrom, to: nose + s.cabinTo };
-    Object.assign(opts, { span: s.span, mode: s.mode, marks: s.marks, raise: s.raise, grooveWidth: s.grooveWidth, grooveDepth: s.grooveDepth, clearance: lensSettings().clearance });
+    const opts = { wall: s.wall, sheet: s.sheet, allowance: s.allowance, margin: s.margin, skirt: s.skirt, plinth: s.plinth, draft: s.draft, guide: s.guide, formerW: s.formerW, formerL: s.formerL } as BuckRequest;
+    if (Number.isFinite(project!.buck?.trimFront)) opts.trim = { front: s.trimFront, rear: s.trimRear };
+    if (Number.isFinite(project!.buck?.cabinFrom)) opts.cabin = { from: nose + s.cabinFrom, to: nose + s.cabinTo };
+    Object.assign(opts, { mode: s.mode, clearance: lensSettings().clearance });
     Object.assign(opts, { upright: s.upright !== false, step: s.step });
     if (s.plate) opts.plate = { thick: s.plateThick, border: s.plateBorder, gap: s.plateGap, hole: s.plateHole, formerW: s.formerW, formerL: s.formerL };
     const out = await call('buck', { opts });
     buck.result = out;
-    buck.key = buckKey();
+    buck.key = key;
   } catch (e) {
     buck.error = (e as Error).message;
     buck.result = null;
@@ -6079,10 +6072,6 @@ function drawBuck(show: boolean, other: Mesh | null = null) {
     const zAt = (x: number) => s.trimFront + ((s.trimRear - s.trimFront) * (x - b.min[0])) / b.size[0];
     for (const x of [b.min[0] + s.cabinFrom, b.min[0] + s.cabinTo])
       viewport.segment({ x, y: b.min[1], z: zAt(x) }, { x, y: b.max[1], z: zAt(x) }, 0x3ddc84);
-    if (r?.info) {
-      for (const p of r.info.changed) viewport.marker({ x: p[0], y: p[1], z: p[2] }, 0xe5484d);
-      for (const p of r.info.short) viewport.marker({ x: p[0], y: p[1], z: p[2] }, 0xf2b705);
-    }
     buckMarks = true;
   } else if (buckMarks) {
     viewport.clearOverlay();
@@ -6100,29 +6089,12 @@ function panelBuck() {
   const each = s.mode === 'each';
   const own = wins.filter((w) => windowState(w) === 'open' && (glassOf(w) !== 'inside' || (each && !w.lens)));
   const gname = (w: CarWindow) => GLASS_NAMES.find((g) => g[0] === glassOf(w))![1].toLowerCase();
-  const marks = [['line', 'Line', 'A fine raised line along each outline'], ['raised', 'Raised', 'Each window stands proud, with a sharp edge: the formed sheet has a step to trim along'], ['groove', 'Groove', 'A V-groove along each outline, for the knife']];
-  const cabinFields = each
-    ? ''
-    : `<div class="f">Windows on the buck<span class="seg">${marks.map(([k, n, t]) => `<button data-act="buck-marks" data-v="${k}" class="${s.marks === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
-      ${s.marks === 'raised' ? `<div class="g2">${f('raise', 'Raised by')}</div><span class="hint">Up to the body wall: the more, the further the glass reaches into the opening, towards flush.</span>` : ''}
-      ${s.marks === 'groove' ? `<div class="g2">${f('grooveWidth', 'Groove width')}${f('grooveDepth', 'Groove depth')}</div>` : ''}</div>`;
-  const markName = (marks.find(([k]) => k === s.marks)?.[1] ?? s.marks ?? '').toLowerCase();
+  const forward = r?.info?.windows.filter((w) => w.forward) ?? [], behind = r?.info?.windows.filter((w) => !w.forward) ?? [];
+  const names = (list: { name: string }[]) => esc(list.map((w) => w.name).join(', '));
   return `${head('Glazing buck', 'Plugs to vac-form clear sheet over, for the windows.')}
-    ${wins.length ? '' : '<div class="hint">Draw the windows first (Windows menu): their outlines go on the buck, and the trim line follows them.</div>'}
+    ${wins.length ? '' : '<div class="hint">Find or draw the windows first (Windows menu): the buck and its trim line follow them.</div>'}
     <div class="f">Make<span class="seg">${[['cabin', 'One insert', 'One plug for the whole cabin, glued in from inside'], ['each', 'A buck per window', 'Each window its own plug and pane']].map(([k, n, t]) => `<button data-act="buck-mode" data-v="${k}" class="${(s.mode ?? 'cabin') === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
       ${own.length ? `<span class="hint">Own bucks: ${own.map((w) => `${esc(w.name)}${w.mirror ? ' (both sides)' : ''} (glass ${gname(w)})`).join(', ')}.${each ? '' : ' Glass on the outside cannot go in the one insert.'}</span>` : ''}</div>
-    ${
-      each
-        ? ''
-        : S(
-            'marks',
-            'Windows',
-            `${markName}${s.span !== false ? ' · openings spanned' : ''}`,
-            `${cabinFields}
-      <label class="chk"><input type="checkbox" data-act="buck-span" ${s.span !== false ? 'checked' : ''}>Span the model's openings</label>
-      <div class="hint" style="margin-top:-4px">Window openings the model came with get a skin across on the buck: with a window drawn round the opening it follows the glass's own curve, as the clear parts do. Turn it off for an open car, so its cockpit gets no roof.</div>`,
-          )
-    }
     ${
       each
         ? ''
@@ -6131,9 +6103,9 @@ function panelBuck() {
             'Trim line and cabin',
             `${fmtLen(s.trimFront, u, 1)} → ${fmtLen(s.trimRear, u, 1)}`,
             `<div class="f">Trim line (green on the car)<div class="g2">${f('trimFront', 'Height at the front')}${f('trimRear', 'Height at the back')}</div>
-      <span class="hint">The formed sheet is cut off here. It should run at least the glue margin below every window.</span></div>
+      <span class="hint">The formed sheet is cut off here, along the small step on the buck. Left alone, it runs the glue margin below the lowest window.</span>${Number.isFinite(project!.buck?.trimFront) ? '<div class="row"><button class="btn sm ghost" data-act="buck-auto" data-v="trim">Follow the windows again</button></div>' : ''}</div>
     <div class="f">Cabin, measured from the nose<div class="g2">${f('cabinFrom', 'From', 1)}${f('cabinTo', 'To', 1)}</div>
-      <span class="hint">Keeps the bonnet and boot off the buck when they stand above the trim line.</span></div>`,
+      <span class="hint">Keeps the bonnet and boot off the buck when they stand above the trim line.</span>${Number.isFinite(project!.buck?.cabinFrom) ? '<div class="row"><button class="btn sm ghost" data-act="buck-auto" data-v="cabin">Follow the windows again</button></div>' : ''}</div>`,
             { open: true },
           )
     }
@@ -6156,8 +6128,7 @@ function panelBuck() {
             'On one plate',
             s.plate ? '' : 'off',
             `<div class="hint">All the window bucks on one base plate for the vacuum former, packed in rows with a window and its mirrored twin side by side, and holes through the plate beside each buck for the vacuum.</div>
-      <div class="g2">${f('plateThick', 'Plate thickness')}${f('plateBorder', 'Border round the bucks', 1)}${f('plateGap', 'Space between bucks', 1)}${f('plateHole', 'Vacuum holes, across')}</div>
-      <div class="f">Your vacuum former's plate<div class="g2">${f('formerW', 'Width', 0)}${f('formerL', 'Length', 0)}</div><span class="hint">Anvil checks the plate fits, and makes the rows as long as it allows. 0: not checked.</span></div>`,
+      <div class="g2">${f('plateThick', 'Plate thickness')}${f('plateBorder', 'Border round the bucks', 1)}${f('plateGap', 'Space between bucks', 1)}${f('plateHole', 'Vacuum holes, across')}</div>`,
             { sw: { on: !!s.plate, act: 'buck-plate' } },
           )
         : ''
@@ -6166,24 +6137,25 @@ function panelBuck() {
       'sizes',
       'Sheet and sizes',
       `${fmtLen(s.sheet, u, 2)} sheet · ${fmtLen(s.margin, u, 1)} margin`,
-      `<div class="g2">${f('margin', 'Glue margin', 1)}${f('wall', 'Body wall')}${f('sheet', 'Sheet thickness')}${f('allowance', 'Fit allowance')}${f('skirt', 'Skirt below the trim', 1)}${f('plinth', 'Plinth', 1)}
-      <span class="fx">Draft${numField('bk-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div>`,
+      `<div class="g2">${f('margin', 'Glue margin', 1)}${f('wall', 'Body wall')}${f('sheet', 'Sheet thickness')}${f('allowance', 'Room to the wall')}${f('skirt', 'Skirt below the trim', 1)}${f('plinth', 'Plate', 1)}
+      <span class="fx">Skirt leans${numField('bk-draft', s.draft, '°')}</span>${own.length ? f('guide', 'Guide line height') : ''}</div>
+      <div class="f">Your vacuum former's plate<div class="g2">${f('formerW', 'Width', 0)}${f('formerL', 'Length', 0)}</div><span class="hint">Anvil checks that the bucks fit on it. 0: not checked.</span></div>`,
     )}
     ${buck.error ? `<div class="note bad">${esc(buck.error)}</div>` : ''}
     ${stale ? '<div class="note warn">The body or the settings changed since this buck was made. Make it again before exporting.</div>' : ''}
     ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line${r.windows.info.windows.some((w) => w.upright) ? `, or for ${r.windows.info.windows.filter((w) => w.upright).map((w) => esc(w.name)).join(' and ')} (standing as on the car) along the step round the glass` : ''}.${r.windows.info.plate ? `<br><span class="muted">On one plate: ${fmtLen(r.windows.info.plate.size[0], u, 1)} × ${fmtLen(r.windows.info.plate.size[1], u, 1)}, ${r.windows.info.plate.holes} vacuum hole${r.windows.info.plate.holes === 1 ? '' : 's'}${r.windows.info.plate.fits ? ', fits your former' : ''}.</span>` : ''}</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
     ${
       r?.info
-        ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)} · ${r.info.triangles.toLocaleString()} triangles · ${r.info.guides} guide line${r.info.guides === 1 ? '' : 's'}<br>
-            <span class="muted">${r.info.inside ? `Surface sheet + allowance inside the wall, measured where it is (thick or thin): about ${fmtLen(r.info.offset, u)} inside the outside.` : `Surface ${fmtLen(r.info.offset, u)} inside the body (wall + sheet + allowance).`}</span></div>
-          ${r.info.changedCount ? `<div class="note warn">The sheet could not come off as the body is shaped in ${r.info.changed.length} place${r.info.changed.length === 1 ? '' : 's'} (red on the car): the buck is filled there, by up to ${fmtLen(r.info.changedMost, u)}. Expect a small gap between the insert and the wall there; usually the shoulder below the windows or a lip round the glass.</div>` : '<div class="note">The sheet comes off everywhere without changing the shape.</div>'}
-          ${r.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}`
+        ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)}, in one piece. The sheet comes off everywhere.<br>
+            <span class="muted">Room between the formed sheet and the wall: ${fmtLen(r.info.room.median, u, 2)}. The sheet thins to about ${fmtLen(r.info.thin, u, 2)}.</span></div>
+          <div class="note">${forward.length ? `Glass forward in its opening: ${names(forward)}.` : ''}${forward.length && behind.length ? '<br>' : ''}${behind.length ? `Glass behind the wall, where the sheet could not come off otherwise: ${names(behind)}.` : ''}</div>
+          ${buckWarnings(r.info).map((w) => `<div class="note warn">${esc(w)}.</div>`).join('')}`
         : ''
     }
     <div class="row"><button class="btn primary sm" data-act="buck-make"${buck.busy ? ' disabled' : ''}>${icon('buck')}${buck.busy ? 'Making the buck…' : r ? 'Make it again' : 'Make the buck'}</button>
       ${r && !stale && r.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export insert buck</button>` : ''}${r && !stale && r.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window ${r.windows.info.plate ? 'buck plate' : 'bucks'}</button>` : ''}</div>
     ${about(
-      '<div class="hint">One insert: a single plug for the whole cabin, the formed sheet glued in from the inside. A buck per window: each window its own plug, shaped for where its glass sits (set under Windows). Made from the body before its windows are cut.</div>',
+      '<div class="hint">One insert: a single plug for the whole cabin, the formed sheet glued in from the inside. A buck per window: each window its own plug, shaped for where its glass sits (set under Windows). The insert is made from the body with its windows cut.</div>',
       '<div class="hint">Print the buck solid, in fine layers, and smooth it: layer lines show through the formed sheet.</div>',
     )}`;
 }
@@ -7662,8 +7634,8 @@ function finalRows(): FinalRow[] {
     const bk = buck.result;
     if (!bk) row('warn', 'Glazing buck', 'Not made yet.', 'buck', 'Make it');
     else if (buck.key !== buckKey()) row('warn', 'Glazing buck', 'Made before the last change: make it again.', 'buck', 'Make it');
-    else if ([...(bk.info?.warnings ?? []), ...(bk.windows?.info.warnings ?? [])].length) row('warn', 'Glazing buck', [...(bk.info?.warnings ?? []), ...(bk.windows?.info.warnings ?? [])].join('; '), 'buck', 'Look');
-    else row('ok', 'Glazing buck', bk.info ? `Ready, glue margin ${fmtLen(buckSettings().margin, u, 1)} everywhere.` : 'Ready: a buck per window.');
+    else if ([...(bk.info ? buckWarnings(bk.info) : []), ...(bk.windows?.info.warnings ?? [])].length) row('warn', 'Glazing buck', [...(bk.info ? buckWarnings(bk.info) : []), ...(bk.windows?.info.warnings ?? [])].join('; '), 'buck', 'Look');
+    else row('ok', 'Glazing buck', bk.info ? `Ready, glue margin ${fmtLen(buckSettings().margin, u, 1)}.` : 'Ready: a buck per window.');
     if (lensLights().length) {
       const lr = lensJob.result;
       if (!lr) row('warn', 'Clear parts', 'Not made yet.', 'lenses', 'Make them');
@@ -10205,11 +10177,8 @@ const actions: Record<string, Action> = {
   'buck-mode'(v: string) {
     setBuckSetting('mode', v);
   },
-  'buck-marks'(v: string) {
-    setBuckSetting('marks', v);
-  },
-  'buck-span'() {
-    setBuckSetting('span', buckSettings().span === false);
+  'buck-auto'(v: string) {
+    resetBuckPair(v as 'trim' | 'cabin');
   },
   'buck-upright'() {
     setBuckSetting('upright', buckSettings().upright === false);
@@ -10932,9 +10901,12 @@ document.addEventListener('change', (e) => {
   }
   if (f.startsWith('bk-')) {
     const key = f.slice(3);
-    const raw = Number((e.target as HTMLInputElement).value);
+    const typed = (e.target as HTMLInputElement).value.trim();
+    // Emptied: the trim line or the cabin follows the windows again.
+    if (!typed && /^(trim|cabin)/.test(key)) return resetBuckPair(key.startsWith('trim') ? 'trim' : 'cabin');
+    const raw = Number(typed);
     const v = key === 'draft' ? raw : fromUnits(raw, project!.units);
-    if (!Number.isFinite(v) || (v < 0 && !key.startsWith('trim') && !key.startsWith('cabin'))) return renderPanel();
+    if (!typed || !Number.isFinite(v) || (v < 0 && !key.startsWith('trim') && !key.startsWith('cabin'))) return renderPanel();
     return setBuckSetting(key, round(v, 3));
   }
   if (f === 'post-type') {

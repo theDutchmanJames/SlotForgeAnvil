@@ -43,5 +43,5 @@ function stopEngine() {
   client = null;
 }
 
-export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; stopEngine: typeof stopEngine };
-module.exports = { built, replayEngine, stopEngine };
+export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; stopEngine: typeof stopEngine; engineClient: typeof engine };
+module.exports = { built, replayEngine, stopEngine, engineClient: engine };

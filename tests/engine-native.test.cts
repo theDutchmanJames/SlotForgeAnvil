@@ -642,7 +642,8 @@ test('Windows cut exactly: every glass kind on a hollow box stays one closed pie
     assert.equal(st.parts, 1, kind + ': one piece');
     if (kind === 'inside') assert.ok(Math.abs(v0 - vol(r) - 16 * 8) < 6, `inside takes out the wall in the outline: ${v0 - vol(r)}`);
     if (kind === 'top') assert.ok(Math.abs(v0 - vol(r) - 13 * 5) < 6, `on top takes out the outline less the overlap: ${v0 - vol(r)}`);
-    if (kind === 'recess') assert.ok(Math.abs(v0 - vol(r) - 16 * 8 * 0.3) < 4, `recess sinks 0.3 mm: ${v0 - vol(r)}`);
+    // (sunk 0.3 mm, and as much added behind it, half a millimetre wider all round)
+    if (kind === 'recess') assert.ok(Math.abs(vol(r) - v0 - (17 * 9 - 16 * 8) * 0.3) < 1.5, `recess keeps the wall whole: ${v0 - vol(r)}`);
   }
   // The opening the box already has, with flush glass: on the lip leaves the body; widen the frame fills, rebates and cuts.
   const open = { id: 'o', name: 'Slot', points: rect(14, 24, 6, 14, -15), normal: [0, -1, 0], state: 'open', kind: 'flush', overlap: 1.5, rebate: true, thick: 1 };
@@ -653,6 +654,109 @@ test('Windows cut exactly: every glass kind on a hollow box stays one closed pie
   assert.equal(meshStats(frame).openEdges, 0);
   assert.equal(meshStats(frame).parts, 1);
   assert.ok(vol(frame) > v0, 'widening the frame adds material round the opening');
+});
+
+test('Windows: a domed screen opens in one go; its wiper goes, the mirror and the dashboard stay, tape is kept', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const ball = (r: number) => {
+    const P: number[] = [0, 0, r], T: number[] = [], n = 96, m = 48;
+    for (let i = 1; i < m; i++) for (let j = 0; j < n; j++) P.push(r * Math.sin((Math.PI * i) / m) * Math.cos((2 * Math.PI * j) / n), r * Math.sin((Math.PI * i) / m) * Math.sin((2 * Math.PI * j) / n), r * Math.cos((Math.PI * i) / m));
+    P.push(0, 0, -r);
+    const at = (i: number, j: number) => 1 + (i - 1) * n + (j % n), end = P.length / 3 - 1;
+    for (let j = 0; j < n; j++) {
+      T.push(0, at(1, j), at(1, j + 1), end, at(m - 1, j + 1), at(m - 1, j));
+      for (let i = 1; i < m - 1; i++) T.push(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1));
+    }
+    return client.solid(Float64Array.from(P), Uint32Array.from(T));
+  };
+  const block = (lo: [number, number, number], hi: [number, number, number]) => client.solid(box(lo, hi).positions, box(lo, hi).triangles);
+  // A 1 mm shell of radius 18.2: a round window 20 mm across bulges 3 mm.
+  const R = 18.2, inside = await ball(R - 1);
+  const dash = await client.intersect([await block([-20, -6, R - 5.5], [20, 6, R - 4.5]), await ball(R - 0.5)]);
+  const wiper = await client.subtract(await client.intersect([await block([-6, -0.25, 0], [4, 0.25, 30]), await ball(R + 0.6)]), [inside]);
+  const mirror = await client.subtract(await block([8, 3, R - 5], [13, 6, R + 4]), [inside]);
+  const plain = await client.union([await client.subtract(await ball(R), [inside]), dash]);
+  const whole = await client.subtract(await client.union([plain, wiper, mirror]), [await block([-20, -20, -20], [20, 20, -5])]);
+  const m = await client.mesh(whole);
+  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const z = Math.sqrt(R * R - 100), ring = Array.from({ length: 48 }, (_, i) => [10 * Math.cos((i * Math.PI) / 24), 10 * Math.sin((i * Math.PI) / 24), z]);
+  const outline = { id: 's', name: 'Screen', points: ring, normal: [0, 0, 1], state: 'open', kind: 'inside' };
+  const r = await client.step('windows', { outlines: [outline], minWall: 0.6 }, [], body);
+  const info = r.info as { cut: number; warnings: string[]; windows: { surface: string; cover: number; err: number; wall: number; blocked: number }[] };
+  assert.equal(info.cut, 1);
+  assert.equal(info.windows[0]!.surface, 'pane');
+  assert.ok(info.windows[0]!.err < 0.05 && Math.abs(info.windows[0]!.wall - 1) < 0.1 && info.windows[0]!.blocked < 0.02, JSON.stringify(info));
+  assert.ok(info.warnings.some((w) => /wiper/.test(w)), JSON.stringify(info.warnings));
+  assert.equal(meshStats(r).openEdges, 0);
+  assert.equal(meshStats(r).parts, 1);
+  const after = await client.solid(Float64Array.from(r.positions), r.indices);
+  const left = async (what: number) => (await client.info(await client.intersect([after, what]))).volume;
+  // the dashboard behind it is untouched, the wiper is gone, the mirror stands
+  const dashIn = await client.intersect([dash, inside]);
+  assert.ok(Math.abs((await left(dashIn)) - (await client.info(dashIn)).volume) < 0.05, 'the dashboard');
+  assert.ok((await left(await block([-5, -1, R - 0.9], [3, 1, R + 2]))) < 0.01, 'the wiper');
+  const top = await block([8, 3, R - 1], [13, 6, R + 4]);
+  assert.ok((await left(top)) > 0.98 * (await client.info(await client.intersect([mirror, top]))).volume, 'the mirror');
+  // Tape over a spot of the glass: that spot stays.
+  const taped = await client.step('windows', { outlines: [outline], minWall: 0.6 }, [{ at: [0, 9, Math.sqrt(R * R - 81)], r: 2 }], body);
+  assert.ok(!(taped.info as { fallback?: boolean }).fallback);
+  const kept = await client.solid(Float64Array.from(taped.positions), taped.indices);
+  const spot = await block([-0.5, 8.5, 0], [0.5, 9.5, 30]);
+  assert.ok(Math.abs((await client.info(await client.intersect([kept, spot]))).volume - (await client.info(await client.intersect([whole, spot]))).volume) < 0.02, 'under the tape');
+  // Painted: sunk 0.3 mm, the wall behind it as thick as before, one piece; an opening painted shut again.
+  const sunk = await client.step('windows', { outlines: [{ ...outline, state: 'recess' }], recess: 0.3 }, [], body);
+  const wall = (await client.query('wallspots', { positions: sunk.positions, indices: sunk.indices }, { min: 0.85 })).value as { spots: { at: number[] }[] };
+  assert.equal(meshStats(sunk).parts, 1);
+  assert.ok(!wall.spots.some((q) => Math.hypot(q.at[0]!, q.at[1]!) < 8 && q.at[2]! > 0), JSON.stringify(wall.spots));
+  const shut = await client.step('windows', { outlines: [{ ...outline, state: 'fill' }], recess: 0.3, pane: 1 }, [], { positions: r.positions, indices: r.indices });
+  assert.equal((shut.info as { filled: number }).filled, 1);
+  assert.equal(meshStats(shut).parts, 1);
+  assert.equal(meshStats(shut).openEdges, 0);
+});
+
+test('Windows on a box: a mirror on painted glass stays joined, deep paint holds, seats never go through, what comes loose is named', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const block = (lo: [number, number, number], hi: [number, number, number]) => client.solid(box(lo, hi).positions, box(lo, hi).triangles);
+  // A closed box with 0.8 mm walls; a mirror on a foot stands on the glass of its +y side.
+  const W = 0.8;
+  const hollow = await client.subtract(await block([-30, -15, 0], [30, 15, 20]), [await block([-30 + W, -15 + W, W], [30 - W, 15 - W, 20 - W])]);
+  const toMesh = async (s: number) => {
+    const m = await client.mesh(s);
+    return { positions: Float32Array.from(m.positions), indices: m.triangles };
+  };
+  const plain = await toMesh(hollow), withMirror = await toMesh(await client.union([hollow, await block([4, 14.5, 9], [6, 18, 11]), await block([3, 17, 8], [7, 19, 12])]));
+  const ring: number[][] = [];
+  const corners = [[-10, 5], [-10, 15], [10, 15], [10, 5]];
+  corners.forEach((a, i) => { const b = corners[(i + 1) % 4]!; for (let k = 0; k < 20; k++) ring.push([a[0]! + ((b[0]! - a[0]!) * k) / 20, 15, a[1]! + ((b[1]! - a[1]!) * k) / 20]); });
+  const side = { id: 's', name: 'Side', points: ring, normal: [0, 1, 0], state: 'open', kind: 'inside' };
+  type Info = { cut: number; recessed: number; warnings: string[]; loose?: { volume: number }[]; windows: { blocked?: number }[] };
+  const run = async (outline: object, params: object, body: { positions: Float32Array; indices: Uint32Array }) => {
+    const r = await client.step('windows', { outlines: [{ ...side, ...outline }], recess: 0.3, minWall: 0.6, pane: 1, ...params }, [], body);
+    return { r, info: r.info as unknown as Info, stats: meshStats(r) };
+  };
+  // Shells: the outside and the shut-in hollow are 2.
+  const painted = await run({ state: 'recess' }, {}, withMirror);
+  assert.deepEqual([painted.info.recessed, painted.stats.parts, painted.stats.openEdges, painted.info.loose], [1, 2, 0, undefined], JSON.stringify(painted.info));
+  // Sunk deeper than the wall is thick: the pane still hangs on the wall, and nothing opens up.
+  const deep = await run({ state: 'recess' }, { recess: 1 }, plain);
+  assert.deepEqual([deep.stats.parts, deep.stats.openEdges], [2, 0]);
+  // Opened: the mirror that stood on the glass alone is named, though the hollow opens up too.
+  const opened = await run({}, {}, withMirror);
+  assert.equal(opened.info.loose?.length, 1, JSON.stringify(opened.info));
+  assert.ok(opened.info.warnings.some((w) => /loose piece/.test(w)));
+  // A flush seat deeper than the wall, eased at its sharp corners: no way through beside the glass.
+  const flush = await run({ rebate: true, thick: 1, overlap: 1.5 }, { relief: 0.5 }, plain);
+  const after = await client.solid(Float64Array.from(flush.r.positions), flush.r.indices);
+  for (const [x, z] of [[-10.45, 4.55], [10.45, 4.55], [-10.45, 15.45], [10.45, 15.45]] as const) {
+    const col = await client.intersect([after, await block([x - 0.05, 10, z - 0.05], [x + 0.05, 16, z + 0.05])]);
+    assert.ok((await client.info(col)).volume > 0.004, `wall left behind the corner at ${x}, ${z}`);
+  }
+  // An outline the body has moved away from is named, and changes nothing.
+  for (const state of ['open', 'recess', 'fill']) {
+    const off = await run({ state, points: ring.map((q) => [q[0], 22, q[2]]) }, {}, plain);
+    assert.ok(off.info.warnings.some((w) => /not on the body/.test(w)), state + JSON.stringify(off.info));
+    assert.equal(off.r.indices.length, plain.indices.length);
+  }
 });
 
 test('Clear parts: made from the cut, they never run into the body, for every glass kind', { skip: !built && 'engine not built' }, async () => {
@@ -683,25 +787,6 @@ test('Clear parts: made from the cut, they never run into the body, for every gl
     assert.ok(pv > 10, kind + ': a real part: ' + pv);
     assert.ok(over < 0.01, kind + ': no part runs into the body: ' + over);
   }
-});
-
-test('Glazing buck heights: the inside of the wall, and the glass laid across an opening', { skip: !built && 'engine not built' }, async () => {
-  // A hollow box with 1 mm walls, 1.5 mm thick over x 10..20 of the roof, and an opening in the roof at x -10..0.
-  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
-  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
-  const thick = await client.solid(box([10, -14, 18.5], [20, 14, 19.5]).positions, box([10, -14, 18.5], [20, 14, 19.5]).triangles);
-  const hole = await client.solid(box([-10, -5, 18], [0, 5, 21]).positions, box([-10, -5, 18], [0, 5, 21]).triangles);
-  const m = await client.mesh(await client.subtract(await client.union([await client.subtract(outer, [inner]), thick]), [hole]));
-  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
-  const rect = [[-10, -5, 20], [-5, -5, 20], [0, -5, 20], [0, 0, 20], [0, 5, 20], [-5, 5, 20], [-10, 5, 20], [-10, 0, 20]];
-  const grid = { x0: -32, y0: -17, cell: 0.5, nx: 129, ny: 69, top: 21 };
-  const r = await client.query('buckheights', body, { grid, outlines: [{ state: 'open', points: rect, normal: [0, 0, 1] }], inside: true, wall: 1 });
-  const H = new Float32Array(r.buffers[0]);
-  const at = (x: number, y: number) => H[Math.round((x - grid.x0) / grid.cell) * grid.ny + Math.round((y - grid.y0) / grid.cell)];
-  assert.ok(Math.abs(at(-20, 0) - 19) < 1e-3, 'the inside of a 1 mm roof: ' + at(-20, 0));
-  assert.ok(Math.abs(at(15, 0) - 18.5) < 1e-3, 'the inside where the roof is thicker: ' + at(15, 0));
-  assert.ok(Math.abs(at(-5, 0) - 19) < 0.05, 'the glass across the opening, carried on as the inside of the wall: ' + at(-5, 0));
-  assert.equal(new Uint8Array(r.buffers[2])[Math.round((-5 - grid.x0) / grid.cell) * grid.ny + Math.round((0 - grid.y0) / grid.cell)], 1);
 });
 
 test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); Stepped finds its own openings', { skip: !built && 'engine not built' }, async () => {

@@ -7,7 +7,6 @@ import { classifySkins, volume, wallThickness } from './shell.ts';
 import { rayCaster } from './rays.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
-import { buckGrid, makeBuck } from './buck.ts';
 import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
 import { bounds } from './bounds.ts';
 import { windowFromEdge, windowsFromEngine } from './trace.ts';
@@ -31,10 +30,9 @@ import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
 import type { ModelCheck, Opening } from './repair.ts';
-import type { BuckParams } from './buck.ts';
+import type { BuckInfo } from './buck.ts';
 import type { SolidPreview } from './solid.ts';
 import type { SymmetryReport } from './symmetry.ts';
-import type { PostsParams } from './posts.ts';
 import type { CarWindow, WindowsParams } from './windows.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
@@ -271,41 +269,30 @@ const methods = {
     const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
     const uncut = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
     const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
-    const posts = lastSteps.find((s) => s.type === 'posts' && s.enabled) as Step<PostsParams> | undefined;
     const gp = win?.params ?? {};
     const name = (o: { window: { name: string }; mirrored?: boolean }) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
     const outside = (w: CarWindow) => windowState(w) === 'open' && glassFor(w, gp).kind !== 'inside';
     const each = (w: CarWindow) => windowState(w) === 'open' && (outside(w) || (opts.mode === 'each' && !w.lens));
     const all = win?.params.windows ?? [];
-    const cabinWins = opts.mode === 'each' ? [] : all.filter((w) => !outside(w));
-    let cabin = null;
-    // The insert: unless every window there is has its glass on the outside
-    // (with no windows at all it is made from the trim line and cabin alone).
-    if (opts.mode !== 'each' && (cabinWins.some((w) => !w.lens) || !all.some((w) => outside(w) && !w.lens))) {
-      const outlines = windowOutlines(cabinWins).map((o) => ({ name: name(o), points: o.points, normal: o.normal }));
-      // opts.plate is the window bucks' plate (makeWindowBucks): makeBuck does not read it.
-      const bo = { ...opts, outlines, posts: posts?.params.posts ?? [] } as BuckParams;
-      // With the engine: the body seen from above on every core, and across each opening
-      // the model came with the glass's own curve through its rim (the curve the clear
-      // parts follow), not a film stretched flat.
-      // It also measures the inside of the wall, so the buck follows the real wall,
-      // thick or thin, not the outside less a set wall.
-      let made: Partial<BuckParams> = {};
+    // The insert: for the open windows with their glass inside, made by the engine from
+    // the body as the windows left it.
+    const cabinWins = opts.mode === 'each' ? [] : all.filter((w) => windowState(w) === 'open' && !outside(w) && !w.lens);
+    let cabin: { mesh: Mesh; info: BuckInfo } | null = null;
+    if (cabinWins.length) {
       const engine = nativeEngine();
-      if (engine) {
-        try {
-          const { params } = windowsForEngine({ ...gp, windows: cabinWins.filter((w) => windowState(w) === 'open') });
-          const r = await engine.query('buckheights', uncut, { grid: buckGrid(uncut, bo), outlines: (params as { outlines: object[] }).outlines, inside: true, wall: bo.wall });
-          made = { heights: new Float32Array(r.buffers[0]), heightsInside: true, innerFaces: new Uint8Array(r.buffers[1]), glassCells: new Uint8Array(r.buffers[2]) };
-        } catch {
-          made = {};
-        }
-      }
-      cabin = makeBuck(uncut, { ...bo, ...made });
+      if (!engine) throw Error('The glazing buck needs the Anvil engine.');
+      const last = lastSteps.indexOf(win!);
+      const cut = (await replayNative(source, lastSteps.slice(0, last + 1), cache, ctx, engine, await nativeSteps())).mesh;
+      const outlines = windowOutlines(cabinWins, 0.4).map((o) => ({ name: name(o), points: o.points, normal: o.normal }));
+      const { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL } = opts;
+      const r = await engine.query('cabinbuck', cut, { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL, outlines });
+      cabin = { mesh: { positions: new Float32Array(r.buffers[0]), indices: new Uint32Array(r.buffers[1]) }, info: r.value as BuckInfo };
+      // (on the finished body: with its posts, mounts and arches)
+      cabin.info.goesIn = (await engine.query('buckgoesin', current!, { foot: cabin.info.foot, trim: cabin.info.trim })).value as BuckInfo['goesIn'];
     }
     const own = windowOutlines(all.filter(each), 0.25).map((o) => ({ name: name(o), points: o.points, normal: o.normal, glass: glassFor(o.window, gp) }));
     const windows = own.length ? makeWindowBucks(uncut, own, opts) : null;
-    if (!cabin && !windows) throw Error('No window to make a buck for: draw the windows first (Windows), and set them Open or Solid.');
+    if (!cabin && !windows) throw Error('No window to make a buck for: find or draw the windows first (Windows), and set them to Cut out.');
     const value = {
       positions: cabin?.mesh.positions ?? new Float32Array(0),
       indices: cabin?.mesh.indices ?? new Uint32Array(0),
