@@ -67,7 +67,7 @@ Manifold solidOfMesh(const Mesh& mesh) {
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError || m.IsEmpty()) return Manifold();
   if (m.Volume() < 0) {
@@ -110,7 +110,7 @@ Manifold levelToSolid(openvdb::FloatGrid& grid, double iso) {
   for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
   for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(q[0]), uint64_t(q[1]), uint64_t(q[2]), uint64_t(q[0]), uint64_t(q[2]), uint64_t(q[3])});
   for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(t[0]), uint64_t(t[1]), uint64_t(t[2])});
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError) return Manifold();
   if (m.Volume() < 0) {
@@ -1495,7 +1495,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   for (const auto& p : cp) gl.vertProperties.insert(gl.vertProperties.end(), {p.x(), p.y(), p.z()});
   for (const auto& t : ct) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(t[0]), uint64_t(t[1]), uint64_t(t[2])});
   for (const auto& q : cq) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(q[0]), uint64_t(q[1]), uint64_t(q[2]), uint64_t(q[0]), uint64_t(q[2]), uint64_t(q[3])});
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold cavity(gl);
   if (!cavity.IsEmpty() && cavity.Volume() < 0) {
     for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);

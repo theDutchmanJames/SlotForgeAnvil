@@ -57,7 +57,7 @@ Manifold solidOf(const std::vector<float>& pos, const std::vector<uint32_t>& idx
   gl.numProp = 3;
   gl.vertProperties.assign(pos.begin(), pos.end());
   gl.triVerts.assign(idx.begin(), idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError || m.IsEmpty()) return Manifold();
   if (m.Volume() < 0) {
@@ -89,7 +89,7 @@ Manifold levelToSolid(openvdb::FloatGrid& grid, double iso) {
   for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
   for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
   for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {t[0], t[1], t[2]});
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError) return Manifold();
   if (m.Volume() < 0) {
@@ -433,7 +433,7 @@ StepOut applyInteriorExact(const Mesh& mesh, const nlohmann::json& params, const
     gl.numProp = 3;
     gl.vertProperties.assign(fp.begin(), fp.end());
     gl.triVerts.assign(fi.begin(), fi.end());
-    gl.Merge();
+    gl = gl.Merge();  // (it hands back the joined mesh)
     Manifold fig(gl);
     // (each part on its own, then joined: helmet, torso, shoulders and wheel overlap)
     if (fig.Status() == Manifold::Error::NoError && !fig.IsEmpty()) {

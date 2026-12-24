@@ -41,7 +41,7 @@ Manifold solidOf(const std::vector<float>& pos, const std::vector<uint32_t>& idx
   gl.numProp = 3;
   gl.vertProperties.assign(pos.begin(), pos.end());
   gl.triVerts.assign(idx.begin(), idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError || m.IsEmpty()) return Manifold();
   return m;

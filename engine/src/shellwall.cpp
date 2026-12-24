@@ -1053,7 +1053,7 @@ QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params) {
     gl.numProp = 3;
     for (const auto& x : b["p"]) gl.vertProperties.push_back(x.get<double>());
     for (const auto& x : b["i"]) gl.triVerts.push_back(x.get<uint64_t>());
-    gl.Merge();
+    gl = gl.Merge();  // (it hands back the joined mesh)
     Manifold m(gl);
     if (m.Status() == Manifold::Error::NoError && !m.IsEmpty()) blocks.push_back(m);
   }

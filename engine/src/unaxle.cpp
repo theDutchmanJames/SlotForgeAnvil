@@ -173,7 +173,7 @@ StepOut applyUnaxle(const Mesh& mesh, const nlohmann::json& params, const Tape&)
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   const Manifold body(gl);
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) throw StepError("This body is not closed yet: close its holes first (Repair), then remove the axle ends.");
   const manifold::Box b = body.BoundingBox();

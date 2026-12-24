@@ -53,7 +53,7 @@ Manifold solidOf(const Mesh& mesh) {
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError || m.IsEmpty() || !(m.Volume() > 0)) return Manifold();
   return m.AsOriginal();

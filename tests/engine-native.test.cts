@@ -1462,6 +1462,19 @@ test('Arch extensions: even on both sides, one closed piece, opened behind; a bo
   await assert.rejects(client.step('archflare', { style: 'lip', arches: [{ ...arch, x: x0 + 50, out: 2 }] }, [], cut), /No clear edge/);
 });
 
+test('A body whose corners came in split is joined again before a step cuts it, not refused', { skip: !built && 'engine not built' }, async () => {
+  const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const whole = shell(), P = Array.from(whole.positions), I = Uint32Array.from(whole.indices);
+  for (let t = 0; t < I.length; t += 9) {
+    const v = I[t] * 3;
+    I[t] = P.length / 3;
+    P.push(P[v], P[v + 1], P[v + 2]);
+  }
+  const split = { positions: Float32Array.from(P), indices: I };
+  const got = await client.step('unpost', { spots: [{ at: [50, 0, 5], normal: [0, 0, 1] }] }, [], split); // (nothing there: said, not refused)
+  assert.deepEqual((got.info as { state: string[] }).state, ['none']);
+});
+
 test('Remove axle ends: found in the wheel wells, cut level with their back wall, a hollow body closed there; without them it says so', { skip: !built && 'engine not built' }, async () => {
   const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
   const make = async (b: number[][]) => {

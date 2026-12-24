@@ -41,7 +41,7 @@ using V3 = std::array<double, 3>;
 constexpr double kPi = 3.14159265358979323846;
 
 Manifold solidFrom(MeshGL64& gl) {
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError || m.IsEmpty()) return Manifold();
   if (m.Volume() < 0) {
@@ -281,7 +281,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
     gl.numProp = 3;
     gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
     gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-    gl.Merge();
+    gl = gl.Merge();  // (it hands back the joined mesh)
     body = Manifold(gl);
     if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0))
       throw StepError("The body is not one closed solid, so an arch cannot be joined to it. Use Repair \xE2\x80\xBA Make solid or Shell \xE2\x80\xBA Hollow \xE2\x80\xBA Wrap first.");

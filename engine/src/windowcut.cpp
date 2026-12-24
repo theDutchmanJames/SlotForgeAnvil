@@ -343,7 +343,7 @@ Manifold fieldSolid(const WinFrame& fr, const double lo[3], const double hi[3], 
   for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
   for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
   for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {t[0], t[1], t[2]});
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError) return Manifold();
   if (m.Volume() < 0) {
@@ -512,7 +512,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold body(gl);
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the body is not one closed solid");
   const double volume0 = body.Volume();
@@ -800,7 +800,7 @@ StepOut applyLightsExact(const Mesh& mesh, const nlohmann::json& params, const T
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold body(gl);
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
   const RayCaster cast(mesh.pos, mesh.idx);
@@ -951,7 +951,7 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold body(gl);
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
   const RayCaster cast(mesh.pos, mesh.idx);
@@ -1097,7 +1097,7 @@ StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const T
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold body(gl);
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
   const RayCaster cast(mesh.pos, mesh.idx);
@@ -1111,7 +1111,7 @@ StepOut applyMountsExact(const Mesh& mesh, const nlohmann::json& params, const T
     pg.numProp = 3;
     for (const auto& v : P["positions"]) pg.vertProperties.push_back(v.get<double>());
     for (const auto& v : P["indices"]) pg.triVerts.push_back(v.get<uint32_t>());
-    pg.Merge();
+    pg = pg.Merge();  // (it hands back the joined mesh)
     Manifold piece(pg);
     if (piece.Status() != Manifold::Error::NoError || piece.IsEmpty()) {
       warnings.push_back("Tab " + std::to_string(n) + " could not be made.");
@@ -1219,7 +1219,7 @@ QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params) {
       gl.numProp = 3;
       gl.vertProperties.assign(cut.mesh.pos.begin(), cut.mesh.pos.end());
       gl.triVerts.assign(cut.mesh.idx.begin(), cut.mesh.idx.end());
-      gl.Merge();
+      gl = gl.Merge();  // (it hands back the joined mesh)
       cutBody = Manifold(gl);
       trim = cutBody.Status() == Manifold::Error::NoError && !cutBody.IsEmpty();
     }
@@ -1492,7 +1492,7 @@ Manifold gridSolid(const std::vector<float>& val, int nx, int ny, int nz, const 
   for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
   for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
   for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {t[0], t[1], t[2]});
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold m(gl);
   if (m.Status() != Manifold::Error::NoError) return Manifold();
   if (m.Volume() < 0) {
@@ -1517,7 +1517,7 @@ Manifold bodySolid(const Mesh& mesh) {
   gl.numProp = 3;
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
-  gl.Merge();
+  gl = gl.Merge();  // (it hands back the joined mesh)
   Manifold body(gl);
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0)) return Manifold();
   return body;
@@ -1947,7 +1947,7 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const nlohmann::json& params, con
     for (const auto& q : pts) gl.vertProperties.insert(gl.vertProperties.end(), {q.x(), q.y(), q.z()});
     for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
     for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {t[0], t[1], t[2]});
-    gl.Merge();
+    gl = gl.Merge();  // (it hands back the joined mesh)
     Manifold m(gl);
     if (m.Status() != Manifold::Error::NoError) return Manifold();
     if (m.Volume() < 0) {
