@@ -39,8 +39,8 @@ export const GUIDE_STEPS: GuideStep[] = [
     tip: 'This comes before Hollow: the wheel wells are opened round your chassis’s tyres.',
   },
   {
-    id: 'arches', name: 'Arches and floor', opt: true, tools: ['arches', 'floor'],
-    todo: ['If the wheels need more room, cut the <b>Wheel arches</b> round your tyres.', 'If the body hangs too low, cut it at the <b>Floor line</b>.'],
+    id: 'arches', name: 'Arches and floor', opt: true, tools: ['arches', 'archflare', 'floor'],
+    todo: ['If the wheels need more room, cut the <b>Wheel arches</b> round your tyres.', 'If the tyres stand out past the body, cover them with <b>Arch extensions</b>. Use them after Hollow.', 'If the body hangs too low, cut it at the <b>Floor line</b>.'],
     tip: 'Do the arches and tyres already line up? Skip this step.',
   },
   {

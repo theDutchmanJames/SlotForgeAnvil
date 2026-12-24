@@ -122,6 +122,30 @@ export default [
 <p class="help-tip"><b>Tip:</b> on a body that is already a hollow shell, the wall is closed along the cut, so it prints solid between its skins.</p>`,
   },
   {
+    id: 'archflare',
+    tool: 'archflare',
+    title: 'Arch extensions',
+    note: 'Neat, even wheel arch extensions that follow the model’s own arches, joined to the body.',
+    words: 'wheel arch extension flare fender wide body rally escort mk1 mk2 group 4 bubble box rivets lip spat cover tyres',
+    related: ['arches', 'tyres', 'hollow', 'hammer'],
+    body: `<p>Use it after <b>Hollow</b>, or after <b>Repair › Make solid</b>: the body must be one closed solid. Anvil follows the real edge of each arch, so the front pair and the rear pair come out even.</p>
+<ul class="help-list">
+  <li><b>Escort Mk1 bubble</b> a full, round swell out of the wing.</li>
+  <li><b>Escort Mk2 forest</b> a slim, even band. <b>Escort Mk2 tarmac</b> a wider one, wider still at the rear.</li>
+  <li><b>Riveted</b> bolt-on over-fenders. <b>Porsche RSR</b> long, soft swells. <b>Blister</b> a flat face with a crease. <b>Group 5 box</b> square and very wide.</li>
+  <li>Choosing a design fills in its sizes, scaled to your body. They are drawn after photos, not measured on a real car: change any number.</li>
+  <li><b>Front</b> and <b>Rear</b> each have their own <b>How far out</b> and <b>Height of the band</b>. <b>Move back</b> and <b>Move up</b> shift an arch that sits slightly off.</li>
+  <li><b>Cover my tyres</b> works out how far they must stand out, from your chassis.</li>
+  <li><b>Feet</b> how much of the arch is left at the bottom of the body. <b>Shoulder</b> from a soft swell to a clear crease.</li>
+  <li><b>Left and right each their own</b> gives the left side its own <b>How far out</b>.</li>
+  <li><b>Take old flares off first</b> removes flares the model already has, down to the wing. It leaves a wing that swells by itself alone.</li>
+  <li><b>Open the arch up behind it</b> takes the old wall away behind the new arch, so the tyre has room.</li>
+  <li><b>Make the opening clear my tyres</b> also makes the opening larger where a tyre needs it.</li>
+</ul>
+<p>To change the arches later, open the tool again or click the step, change the settings and choose <b>Update arches</b>.</p>
+<p class="help-tip"><b>Tip:</b> if Anvil says it finds no clear edge, the wheel is covered or the wing is filled in. Cut the arch round your tyre first under <b>Wheel arches</b>.</p>`,
+  },
+  {
     id: 'stretch',
     tool: 'stretch',
     title: 'Stretch',

@@ -73,6 +73,11 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   }),
   stretch: (p, f) => ({ ...p, amount: L(p.amount, f), from: L(p.from, f), to: L(p.to, f) }),
   arches: (p, f) => ({ ...p, cuts: (p.cuts ?? []).map((c) => ({ ...c, x: L(c.x, f), z: L(c.z, f), r: L(c.r, f) })) }),
+  archflare: (p, f) => {
+    const q = p as unknown as Record<string, number> & { arches?: Record<string, number>[] };
+    const all = (o: Record<string, number>, keys: string[]) => Object.fromEntries(keys.filter((k) => typeof o[k] === 'number').map((k) => [k, L(o[k], f)]));
+    return { ...p, ...all(q, ['width', 'thick', 'flange', 'flangeThick', 'rivetGap']), arches: (q.arches ?? []).map((a) => ({ ...a, ...all(a, ['x', 'width', 'top', 'out', 'outLeft', 'band', 'slide', 'lift', 'tyreX', 'tyreZ', 'tyreR']) })) } as unknown as ScalableParams;
+  },
   guidecut: (p, f) => ({ ...p, x: L(p.x, f), y: L(p.y, f), r: L(p.r, f), top: L(p.top, f) }),
   posts: (p, f) => ({
     ...p,

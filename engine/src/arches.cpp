@@ -82,7 +82,7 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json&) {
   nlohmann::json arches = nlohmann::json::array();
   // For each side: the side panel's outside in each column (the least depth
   // over the lower body), and how high the opening rises from the bottom.
-  std::vector<double> rise(nx, 0);
+  std::vector<double> rise(nx, 0), past(nx, 0);  // past: the same, seen over something low standing in the opening
   for (int side = 0; side < 2; ++side)
     for (int i = 0; i < nx; ++i) {
       double outside = INFINITY;
@@ -102,7 +102,26 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json&) {
       while (k < nz && depth[side][size_t(i) * nz + k] > deep) ++k;
       (void)bottom;
       rise[i] = std::max(rise[i], k * dz);
+      if (k * dz < 0.3 * H) {
+        int m = k;
+        while (m < nz && depth[side][size_t(i) * nz + m] <= deep) ++m;
+        int e = m;
+        while (e < nz && depth[side][size_t(i) * nz + e] > deep) ++e;
+        if (e < nz && e - m >= 3 && m * dz < 0.45 * H) past[i] = std::max(past[i], e * dz);
+      }
     }
+  // An axle end modelled in the wheel well splits the opening in two: a narrow stretch, open again above it, up to about
+  // as high as the opening beside it, is part of that opening (a window above a sill is far higher or has no opening beside it).
+  for (int i = 1; i < nx - 1;) {
+    if (!(past[i] > rise[i] + 2 * dz)) { ++i; continue; }
+    int e = i;
+    double most = 0;
+    while (e < nx - 1 && past[e] > rise[e] + 2 * dz) most = std::max(most, past[e]), ++e;
+    const double l = rise[i - 1], q = rise[e];
+    if ((e - i) * dx < 0.14 * L && std::min(l, q) > 0.5 * most && std::max(l, q) < 1.5 * most && std::min(l, q) > 0.1 * H)
+      for (int j = i; j < e; ++j) rise[j] = past[j];
+    i = e;
+  }
   // Runs of columns where a profile (how high the opening reaches) rises
   // clearly above the sills, and the believable pair among them.
   const auto sillOf = [&](const std::vector<double>& prof) {

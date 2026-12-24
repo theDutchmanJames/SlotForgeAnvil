@@ -1418,6 +1418,45 @@ test('An empty body or a damaged setting is said plainly, and the engine keeps r
   assert.ok((await client.step('hollow', { method: 'field', wall: 1 }, [], body)).indices.length > 0, 'still answering');
 });
 
+test('Arch extensions: even on both sides, one closed piece, opened behind; a body without an arch is refused', { skip: !built && 'engine not built' }, async () => {
+  const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const plain = shell(); // 100 x 40 x 30, a 1 mm wall, open underneath
+  const ends = (m: typeof plain, k: number) => Array.from(m.positions).filter((_, i) => i % 3 === k);
+  const low = Math.min(...ends(plain, 2)), x0 = Math.min(...ends(plain, 0)) + 25;
+  const cut = await client.step('arches', { cuts: [{ x: x0, z: low + 3, r: 10 }], which: ['front'], fine: true }, [], plain);
+  const arch = { name: 'front', x: x0, width: 20, top: low + 13 };
+  for (const style of ['lip', 'rally', 'box', 'bubble', 'tarmac', 'rivet', 'blister']) {
+    const got = await client.step('archflare', { style, width: 4, thick: 1, flange: 1.2, rivets: true, open: true, arches: [{ ...arch, out: 2 }, { ...arch, name: 'rear', x: x0 + 50, on: false, out: 2 }] }, [], cut);
+    const info = got.info as { made: { side: string }[]; warnings: string[] };
+    assert.equal(info.made.length, 2, style);
+    assert.deepEqual(info.warnings, []);
+    const y = ends(got, 1), most = Math.max(...y), least = Math.min(...y);
+    assert.ok(Math.abs(most - Math.max(...ends(cut, 1)) - 2) < 0.15, `${style}: ${most} out`);
+    assert.ok(Math.abs(most + least - Math.max(...ends(cut, 1)) - Math.min(...ends(cut, 1))) < 0.05, `${style}: the same on both sides`);
+    // Every edge between two triangles, and the way to the tyre still open.
+    const seen = new Map<string, number>(), key = (i: number) => [0, 1, 2].map((k) => got.positions[3 * i + k]).join();
+    for (let t = 0; t < got.indices.length; t += 3)
+      for (let e = 0; e < 3; e++) {
+        const p = key(got.indices[t + e]), q = key(got.indices[t + ((e + 1) % 3)]);
+        seen.set(`${p}|${q}`, (seen.get(`${p}|${q}`) ?? 0) + 1), seen.set(`${q}|${p}`, (seen.get(`${q}|${p}`) ?? 0) - 1);
+      }
+    assert.ok([...seen.values()].every((v) => v === 0), `${style}: closed`);
+    assert.ok(!(rayCaster(got.positions, got.indices)([x0 + 0.13, most + 5, low + 9.1], [0, -1, 0]) < 8), `${style}: the opening is free`);
+  }
+  // Left its own size, moved, and both ends of the fine-tuning.
+  const own = await client.step('archflare', { style: 'bubble', foot: 1, shoulder: 1, thick: 1, open: true, arches: [{ ...arch, out: 2, outLeft: 3, band: 4, slide: 0.5, lift: 0.5 }] }, [], cut);
+  const oy = ends(own, 1), cy = ends(cut, 1);
+  assert.ok(Math.abs(Math.max(...oy) - Math.max(...cy) - 2) < 0.15 && Math.abs(Math.min(...cy) - Math.min(...oy) - 3) < 0.15, 'the left its own');
+  // A flare the body already has comes off first: the new, slimmer one stands on the wing, not on the old flare.
+  const flared = await client.step('archflare', { style: 'rally', width: 4, flange: 0, thick: 1, open: true, clear: false, arches: [{ ...arch, out: 3 }] }, [], cut);
+  const slim = { style: 'tarmac', thick: 1, open: true, arches: [{ ...arch, out: 1, band: 3 }] };
+  const off = await client.step('archflare', { ...slim, clear: true }, [], { positions: flared.positions, indices: flared.indices });
+  const over = Math.max(...ends(off, 1)) - Math.max(...cy);
+  assert.ok(over > 0.5 && over < 1.6, 'the old flare is off: ' + over);
+  await assert.rejects(client.step('archflare', { style: 'lip', arches: [{ ...arch, x: x0 + 50, out: 2 }] }, [], cut), /No clear edge/);
+});
+
 test('Remove posts: a post of the body goes, wall whole and outside untouched; a loose one is dropped; a miss is said', { skip: !built && 'engine not built' }, async () => {
   const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
   const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');

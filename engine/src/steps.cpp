@@ -225,6 +225,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
       {"unpost", applyUnpost},
+      {"archflare", applyArchFlare},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
       {"tube", applyAttach},
       {"addpart", applyAttach},

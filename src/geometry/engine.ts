@@ -639,6 +639,7 @@ const OPS: Record<string, StepOp> = {
   lights: applyLights,
   posts: applyPosts,
   unpost: needsEngine('Remove posts'),
+  archflare: needsEngine('Arch extensions'),
   windows: applyWindows,
   smooth: needsEngine('Smooth'),
   addpart: applyAddPart,

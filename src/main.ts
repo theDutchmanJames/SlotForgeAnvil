@@ -552,6 +552,10 @@ type RebuildUi = { detail: string; cell: number | null; gap: number; thin: numbe
 type HammerUi = { mode: string; side: string; radius: number; force: number; curve?: boolean; crease?: 'ridge' | 'groove'; straight?: boolean; lock?: 'free' | 'up' | 'across' };
 type StretchUi = { length: number; width: number; where: 'plain' | 'even'; widen: 'whole' | 'middle' | 'wings' };
 type ArchUi = { front: boolean; rear: boolean; gap: number; flare: number; head: number };
+/** Arch extensions, Anvil 2.0: joined to the body along the real edge of each arch. */
+type FlareStyle = 'bubble' | 'forest' | 'tarmac' | 'rivet' | 'rsr' | 'blister' | 'box';
+type FlareSet = { on: boolean; out: number; band: number; left: number; slide: number; lift: number };
+type FlareUi = { stepId: string | null; style: FlareStyle; front: FlareSet; rear: FlareSet; foot: number; shoulder: number; thick: number; apart: boolean; open: boolean; clear: boolean; tyres: boolean };
 type PostsUi = { type: string; fixed: boolean; length: number; float: number; base: number | null | undefined; keep?: number; gussets?: number };
 type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean; profile: 'v' | 'u'; width: number; shortest: number };
 type TextUi = { value: string; font: string; height: number; depth: number; mode: string; angle: number };
@@ -643,6 +647,7 @@ interface Ui {
   fit?: { wb: 'stretch' | 'scale' | 'leave'; widen: 'wings' | 'whole' | 'middle' | 'leave' };
   stretchFor?: string | null;
   archOpts?: ArchUi;
+  flareOpts?: FlareUi;
   posts?: PostsUi;
   postsFor?: string | null;
   postDraft?: PostDraft | null;
@@ -1371,7 +1376,7 @@ const MENUS: Menu[] = [
   {
     id: 'chassis',
     name: 'Chassis',
-    tools: [['chassis', 'ghost', 'Chassis', 'Fit'], ['tyres', 'tyre', 'Tyres', 'Fit'], ['clearance', 'clear', 'Clearance', 'Fit'], ['arches', 'arch', 'Wheel arches', 'Change the body'], ['stretch', 'stretch', 'Stretch', 'Change the body']],
+    tools: [['chassis', 'ghost', 'Chassis', 'Fit'], ['tyres', 'tyre', 'Tyres', 'Fit'], ['clearance', 'clear', 'Clearance', 'Fit'], ['arches', 'arch', 'Wheel arches', 'Change the body'], ['archflare', 'arch', 'Arch extensions', 'Change the body'], ['stretch', 'stretch', 'Stretch', 'Change the body']],
   },
   {
     id: 'shell',
@@ -1788,6 +1793,7 @@ function renderPanel() {
     tyres: panelTyres,
     clearance: panelClearance,
     arches: panelArches,
+    archflare: panelArchFlare,
     stretch: panelStretch,
     floor: panelFloor,
     hollow: panelHollow,
@@ -1827,7 +1833,7 @@ function renderPanel() {
   drawOpenings(panel === 'openings');
   if (panel === 'floor') floorGuide();
   drawGhost();
-  renderFitBar(['chassis', 'tyres', 'arches', 'stretch'].includes(panel));
+  renderFitBar(['chassis', 'tyres', 'arches', 'archflare', 'stretch'].includes(panel));
   // The tool's main button stays in sight at the foot of the column while the panel scrolls.
   const rows = [...el.children].filter((c) => c.classList.contains('row') && c.querySelector('.btn.primary'));
   const foot = rows.at(-1);
@@ -2464,8 +2470,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -4573,6 +4579,104 @@ function panelArches(editing?: Step<{ which?: string[] }>) {
       <div class="hint">Hammers evenly along the arch edge from behind, on both sides.</div></div>`, { open: true })}
     <div class="row"><button class="btn primary sm" data-act="arch-cut">${icon('arch')}Cut arches</button><button class="btn sm" data-act="arch-flare">${icon('hammer')}Flare arches</button></div>
     ${about('<div class="hint"><b>Cut arches.</b> Only makes the arches bigger, never smaller.</div>', '<div class="hint"><b>Flare arches.</b> The blows go into the Hammer step, so you can take them back there.</div>')}`;
+}
+
+// Arch extensions (Anvil 2.0): new arches that follow the model's own arch edges,
+// joined to the body and opened up behind. One step, before the posts.
+type FlareArch = { name: 'front' | 'rear'; on: boolean; x: number; width: number; top: number; out: number; band: number; outLeft?: number; slide?: number; lift?: number; tyreX?: number; tyreZ?: number; tyreR?: number };
+type FlareParams = { style: 'bubble' | 'tarmac' | 'rivet' | 'blister' | 'box'; design: FlareStyle; clear: boolean; flange?: number; flangeThick?: number; rivets?: boolean; rivetGap?: number; foot: number; shoulder: number; thick: number; open: boolean; arches: FlareArch[] };
+// The designs, drawn after photos of the real cars. Sizes in millimetres on a real car 3,980 long (an Escort), front and rear; about right, not measured on one.
+const FLARE_LENGTH = 3980;
+const FLARE_DESIGNS: Record<FlareStyle, { name: string; hint: string; out: [number, number]; band: [number, number]; foot: number; shoulder: number }> = {
+  bubble: { name: 'Escort Mk1 bubble', hint: 'A full, round swell out of the wing, fullest over the wheel.', out: [60, 70], band: [150, 180], foot: 34, shoulder: 50 },
+  forest: { name: 'Escort Mk2 forest', hint: 'A slim, even band round the opening.', out: [40, 55], band: [72, 95], foot: 30, shoulder: 50 },
+  tarmac: { name: 'Escort Mk2 tarmac', hint: 'A wider band for wide tyres, wider still at the rear.', out: [65, 100], band: [88, 138], foot: 30, shoulder: 50 },
+  rivet: { name: 'Riveted', hint: 'Bolt-on over-fenders with a flat edge and a row of rivets.', out: [55, 80], band: [115, 135], foot: 70, shoulder: 50 },
+  rsr: { name: 'Porsche RSR', hint: 'Long, soft swells, much wider at the rear.', out: [50, 110], band: [170, 260], foot: 40, shoulder: 10 },
+  blister: { name: 'Blister', hint: 'A flat face with a crease over the wheel, part of the wing.', out: [38, 45], band: [130, 145], foot: 60, shoulder: 50 },
+  box: { name: 'Group 5 box', hint: 'Square, flat-sided and very wide.', out: [90, 115], band: [70, 85], foot: 80, shoulder: 50 },
+};
+const flareSizes = (d: FlareStyle, L: number) => (['front', 'rear'] as const).map((_, i) => ({ out: round((FLARE_DESIGNS[d].out[i] * L) / FLARE_LENGTH, 2), band: round((FLARE_DESIGNS[d].band[i] * L) / FLARE_LENGTH, 2) }));
+const flareStep = () => project!.steps.find((s) => s.type === 'archflare' && s.enabled) as unknown as Step<FlareParams> | undefined;
+function flareOptions(): FlareUi {
+  const step = (project!.steps.find((s) => s.id === ui.editStep && s.type === 'archflare') as unknown as Step<FlareParams> | undefined) ?? flareStep();
+  if (ui.flareOpts && ui.flareOpts.stepId === (step?.id ?? null)) return ui.flareOpts;
+  if (step) {
+    const p = step.params;
+    const of = (k: string): FlareSet => {
+      const a = p.arches.find((f) => f.name === k);
+      return { on: a?.on ?? false, out: a?.out ?? 2, band: a?.band ?? 4, left: a?.outLeft ?? a?.out ?? 2, slide: a?.slide ?? 0, lift: a?.lift ?? 0 };
+    };
+    ui.flareOpts = { stepId: step.id, style: p.design ?? 'tarmac', front: of('front'), rear: of('rear'), foot: Math.round((p.foot ?? 0.33) * 100), shoulder: Math.round((p.shoulder ?? 0.5) * 100), thick: p.thick, apart: p.arches.some((f) => f.outLeft != null), open: p.open, clear: p.clear ?? false, tyres: p.arches.some((f) => f.tyreR != null) };
+  } else {
+    const [f, q] = flareSizes('tarmac', result!.stats.bounds.size[0]).map((z) => ({ ...z, on: true, left: z.out, slide: 0, lift: 0 }));
+    ui.flareOpts = { stepId: null, style: 'tarmac', front: f, rear: q, foot: FLARE_DESIGNS.tarmac.foot, shoulder: FLARE_DESIGNS.tarmac.shoulder, thick: round(hollowWall() ?? 1, 2), apart: false, open: true, clear: true, tyres: false };
+  }
+  return ui.flareOpts;
+}
+// How far an arch must stand out to cover its tyre, from the panel as it was before the step.
+function coverTyres(k: 'front' | 'rear') {
+  const c = project!.chassis, a = lookup('arches');
+  if (!c || !a) return null;
+  const made = (result!.results.find((r) => r.id === flareStep()?.id)?.info as { made?: { name: string; panel: number }[] } | undefined)?.made?.filter((m) => m.name === k);
+  const panel = made?.length ? Math.min(...made.map((m) => m.panel)) : frontRear(a)[k === 'front' ? 0 : 1]?.halfWidth;
+  return panel == null ? null : round(fitReport(c, a)[k].outer - panel + 0.3, 2);
+}
+function applyFlare() {
+  const o = flareOptions(), step = project!.steps.find((s) => s.id === o.stepId) as unknown as Step<FlareParams> | undefined;
+  const a = lookup('arches');
+  let found = step?.params.arches.map(({ name, x, width, top }) => ({ name, x, width, top }));
+  if (!found) {
+    if (!a) return;
+    const pair = frontRear(a);
+    found = (['front', 'rear'] as const).flatMap((name, i) => (pair[i] ? [{ name, x: round(pair[i].x, 3), width: round(pair[i].width, 3), top: round(pair[i].top, 3) }] : []));
+  }
+  const arches: FlareArch[] = found.map((f) => {
+    const c = o.tyres && project!.chassis ? archCircle(f.name, archOptions().gap) : null;
+    const q = o[f.name];
+    return { ...f, on: q.on, out: round(Math.max(0.2, q.out), 3), band: round(Math.max(0.5, q.band), 3), ...(o.apart ? { outLeft: round(Math.max(0.2, q.left), 3) } : {}), ...(q.slide ? { slide: round(q.slide, 3) } : {}), ...(q.lift ? { lift: round(q.lift, 3) } : {}), ...(c ? { tyreX: c.x, tyreZ: c.z, tyreR: c.r } : {}) };
+  });
+  if (!arches.some((f) => f.on)) return toast('Tick the front or the rear arches.', 'bad');
+  const real = result!.stats.bounds.size[0] / FLARE_LENGTH;
+  const params: FlareParams = { style: o.style === 'rsr' ? 'bubble' : o.style === 'forest' ? 'tarmac' : o.style, design: o.style, clear: o.clear, ...(o.style === 'rivet' ? { flange: round(22 * real, 3), flangeThick: 0.5, rivets: true, rivetGap: round(75 * real, 3) } : {}), foot: o.foot / 100, shoulder: o.shoulder / 100, thick: round(o.thick, 3), open: o.open, arches };
+  commit((): StepParams | void => {
+    if (step) return (step.params = params) as unknown as StepParams;
+    const made = { id: newId(), type: 'archflare', enabled: true, params } as unknown as Step;
+    const at = project!.steps.findIndex((s) => ['posts', 'mounts', 'interior'].includes(s.type));
+    if (at < 0) project!.steps.push(made);
+    else project!.steps.splice(at, 0, made);
+    o.stepId = made.id;
+  });
+}
+function panelArchFlare(editing?: Step<FlareParams>) {
+  const u = project!.units, o = flareOptions(), step = editing ?? flareStep();
+  const a = lookup('arches');
+  const top = head('Arch extensions', 'New arches that follow the model’s own, joined to the body.');
+  if (!step && !a) return `${top}<div class="note">Looking for the wheel arches…</div>`;
+  if (!step && !a!.arches.length) return `${top}<div class="note warn">Anvil found no wheel arches on this body. Cut them round your tyres first.</div><button class="btn sm" data-act="tool" data-v="arches">${icon('arch')}Wheel arches</button>`;
+  const has = (k: 'front' | 'rear') => (step ? step.params.arches.some((f) => f.name === k) : !!frontRear(a!)[k === 'front' ? 0 : 1]);
+  const run = step && result!.results.find((r) => r.id === step.id);
+  const n = (f: string, v: number) => numField(f, round(toUnits(v, u), 3), u);
+  const flag = (k: 'apart' | 'open' | 'clear' | 'tyres', name: string) => `<label class="chk"><input type="checkbox" data-act="flare-flag" data-v="${k}" ${o[k] ? 'checked' : ''}>${name}</label>`;
+  const slider = (k: 'foot' | 'shoulder', name: string, lo: string, hi: string, hint: string) => `<div class="f">${name}<div class="row"><small>${lo}</small><input type="range" data-field="fl-${k}" aria-label="${name}" min="0" max="100" step="5" value="${o[k]}"><small>${hi}</small></div><div class="hint">${hint}</div></div>`;
+  const pair = (k: 'front' | 'rear', name: string) => {
+    if (!has(k)) return '';
+    const q = o[k];
+    return S(k, name, q.on ? `${fmtLen(q.out, u)} out · ${fmtLen(q.band, u)} tall` : 'off', `<label class="chk"><input type="checkbox" data-act="flare-pick" data-v="${k}" ${q.on ? 'checked' : ''}>Make the ${k} arches</label>
+      ${q.on ? `<div class="g2"><span class="fx">${o.apart ? 'Out, right' : 'How far out'}${n(`fl-${k}-out`, q.out)}</span>${o.apart ? `<span class="fx">Out, left${n(`fl-${k}-left`, q.left)}</span>` : ''}<span class="fx">Height of the band${n(`fl-${k}-band`, q.band)}</span></div>
+      <div class="g2"><span class="fx">Move back (− forward)${n(`fl-${k}-slide`, q.slide)}</span><span class="fx">Move up (− down)${n(`fl-${k}-lift`, q.lift)}</span></div>` : ''}`, { open: true });
+  };
+  return `${top}
+    ${(run?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
+    ${run?.state === 'error' ? `<div class="note bad">${esc(run.error)}</div>` : ''}
+    ${S('style', 'Design', FLARE_DESIGNS[o.style].name, `<div class="f"><div class="row">${(Object.keys(FLARE_DESIGNS) as FlareStyle[]).map((k) => `<button class="btn sm${o.style === k ? '' : ' ghost'}" data-act="flare-style" data-v="${k}">${FLARE_DESIGNS[k].name}</button>`).join('')}</div>
+      <div class="hint">${FLARE_DESIGNS[o.style].hint} Choosing a design fills in its sizes, scaled to your body. They are about right, not measured on a real car: change any of them.</div></div>`, { open: true })}
+    ${pair('front', 'Front')}${pair('rear', 'Rear')}
+    ${project!.chassis ? '<div class="row"><button class="btn sm ghost" data-act="flare-cover">Cover my tyres</button></div>' : '<div class="hint">With a chassis set up, Anvil can work out how far they must stand out to cover your tyres.</div>'}
+    ${S('shape', 'Fine-tune', `feet ${o.foot}% · shoulder ${o.shoulder}%`, `${slider('foot', 'Feet', 'faded', 'full', 'How much of the arch is left at the bottom of the body.')}${slider('shoulder', 'Shoulder', 'soft', 'crease', 'How the arch leaves the wing.')}
+      <span class="fx">Thickness${n('fl-thick', o.thick)}</span>${flag('apart', 'Left and right each their own')}${flag('clear', 'Take old flares off first')}${flag('open', 'Open the arch up behind it')}${project!.chassis ? flag('tyres', 'Make the opening clear my tyres') : ''}`, { open: true })}
+    <div class="row"><button class="btn primary sm" data-act="flare-apply">${icon('arch')}${step ? 'Update arches' : 'Make the arches'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint">The body must be one closed solid: use it after Hollow, or after Repair › Make solid.</div>', '<div class="hint">Left and right get the same arch where the model is the same on both sides.</div>')}`;
 }
 
 // ------------------------------------------------------------ posts
@@ -7660,6 +7764,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     return p.axis === 'x'
       ? `${p.amount >= 0 ? 'longer' : 'shorter'} by ${fmtLen(Math.abs(p.amount), u)} between the arches${p.where === 'plain' ? ', where it is plainest' : ''}${info?.mostTo != null && info.mostFrom != null ? ` · most of it in ${fmtLen(info.mostTo - info.mostFrom, u, 1)} round x ${fmtLen((info.mostFrom + info.mostTo) / 2, u, 1)}` : ''}`
       : `${p.amount >= 0 ? 'wider' : 'narrower'} by ${fmtLen(Math.abs(p.amount), u)}${p.widen === 'middle' ? ' in the middle' : p.widen === 'wings' ? ' at the wings' : ''}`;
+  if (step.type === 'archflare') return `${FLARE_DESIGNS[(p as unknown as FlareParams).design]?.name ?? 'Arches'} · ${((info as { made?: unknown[] } | undefined)?.made ?? []).length} made${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'arches') return `${(p.which ?? []).join(' and ')} cut round the tyres${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'mounts') {
     const n = (k: string) => p.tabs.filter((t) => t.kind === k).length;
@@ -8703,7 +8808,7 @@ const actions: Record<string, Action> = {
     if (v === 'openings') ui.closeLoops = new Set();
     if (v === 'fix') ui.fixOpts = null;
     if (v === 'solid') ui.solid = null;
-    if (['chassis', 'tyres', 'clearance', 'arches', 'stretch'].includes(v) && project!.chassis) ui.look.chassis = true;
+    if (['chassis', 'tyres', 'clearance', 'arches', 'archflare', 'stretch'].includes(v) && project!.chassis) ui.look.chassis = true;
     if (v === 'select' && !['brush', 'lasso', 'connected'].includes(ui.pointer)) setPointer('brush');
     else if (v === 'hammer') setPointer('hammer');
     else if (v === 'tape') setPointer('tape');
@@ -9711,6 +9816,35 @@ const actions: Record<string, Action> = {
     o[v] = !o[v];
     renderPanel();
   },
+  'flare-pick'(v: 'front' | 'rear') {
+    const q = flareOptions()[v];
+    q.on = !q.on;
+    renderPanel();
+  },
+  'flare-style'(v: FlareStyle) {
+    const d = FLARE_DESIGNS[v];
+    if (!d) return;
+    const o = flareOptions(), [f, q] = flareSizes(v, result!.stats.bounds.size[0]);
+    Object.assign(o, { style: v, foot: d.foot, shoulder: d.shoulder });
+    Object.assign(o.front, f, { left: f.out });
+    Object.assign(o.rear, q, { left: q.out });
+    renderPanel();
+  },
+  'flare-flag'(v: 'apart' | 'open' | 'clear' | 'tyres') {
+    const o = flareOptions();
+    o[v] = !o[v];
+    if (v === 'apart' && o.apart) o.front.left = o.front.out, o.rear.left = o.rear.out;
+    renderPanel();
+  },
+  'flare-cover'() {
+    const o = flareOptions();
+    for (const k of ['front', 'rear'] as const) {
+      const need = coverTyres(k);
+      if (need != null) o[k].out = o[k].left = Math.max(0.3, need);
+    }
+    renderPanel();
+  },
+  'flare-apply': () => applyFlare(),
   'arch-cut'(v?: 'front' | 'rear') {
     const o = archOptions();
     const which = v ? [v] : (['front', 'rear'] as const).filter((k) => o[k]);
@@ -10756,6 +10890,15 @@ document.addEventListener('change', (e) => {
       if (f === 'post-keep' && v >= 0.2) o.keep = v;
       return refreshPosts();
     }
+    return renderPanel();
+  }
+  if (f.startsWith('fl-')) {
+    const v = Number((e.target as HTMLInputElement).value), o = flareOptions(), [, k, sub] = f.split('-');
+    if (!Number.isFinite(v)) return;
+    if (k === 'foot' || k === 'shoulder') o[k] = Math.min(100, Math.max(0, v));
+    else if (k === 'thick') o.thick = Math.max(0.3, fromUnits(v, project!.units));
+    else if ((k === 'front' || k === 'rear') && (sub === 'slide' || sub === 'lift')) o[k][sub] = fromUnits(v, project!.units);
+    else if ((k === 'front' || k === 'rear') && (sub === 'out' || sub === 'left' || sub === 'band') && v > 0) o[k][sub] = fromUnits(v, project!.units);
     return renderPanel();
   }
   if (f.startsWith('st-') || f.startsWith('ar-')) {
