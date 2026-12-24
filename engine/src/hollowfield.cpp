@@ -1183,6 +1183,7 @@ StepOut applyFieldHollowOn(const Mesh& mesh, const nlohmann::json& params) {
       }
       if (!back) break;
     }
+    unfoldSnapped(m, before, moved);
     for (uint8_t x : moved) snapped += x;
     onSkin = moved;
     // Edges on the outside whose middles lie off the original are split, their new

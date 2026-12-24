@@ -105,7 +105,7 @@ import type { ThemeKey } from './app-theme.ts';
 import type { Variant } from './variants.ts';
 import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
-import type { BuckRequest, OneSolid, TyreFit, TyreGap, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { BuckRequest, OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
 import type { ChassisPlacement } from './library-db.ts';
@@ -231,6 +231,7 @@ interface EngineAnswers {
   build: Build;
   check: ModelCheck;
   thickness: Float32Array;
+  wallSpots: WallSpots;
   arches: Arches;
   tyrefit: TyreFit | null;
   engineQuery: { value: unknown; numbers: Float32Array | null; bytes?: Uint8Array | null } | null;
@@ -402,7 +403,7 @@ type Glue = Partial<GlueShape> & { on?: string; count?: number; tabs: CutGlueTab
 /** The glue tabs about to be made, for the view, and their warnings. */
 type GluePreview = { pieces: TabBlock[]; warnings: string[] };
 /** The results the worker works out on request (see lookup). */
-type LookupName = 'arches' | 'check' | 'openings' | 'thickness' | 'skins' | 'solid' | 'symmetry' | 'oneSolid';
+type LookupName = 'arches' | 'check' | 'openings' | 'thickness' | 'wallSpots' | 'skins' | 'solid' | 'symmetry' | 'oneSolid';
 /** One of them: the build it is for, the value, and whether it is on its way. */
 interface Lookup<T> {
   token: number;
@@ -2472,8 +2473,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { unaxle: 'chassis', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', thicken: 'paint', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { unaxle: 'chassis', thicken: 'shell', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -2482,6 +2483,7 @@ const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
   check: { token: -1, value: null, busy: false },
   openings: { token: -1, value: null, busy: false },
   thickness: { token: -1, value: null, busy: false },
+  wallSpots: { token: -1, value: null, busy: false },
   skins: { token: -1, value: null, busy: false },
   solid: { token: -1, value: null, busy: false },
   symmetry: { token: -1, value: null, busy: false },
@@ -2492,7 +2494,7 @@ function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
   if (!l.busy && !ui.busy && result) {
     l.busy = true;
     const token = buildToken;
-    call(name)
+    call(name, (name === 'wallSpots' ? { min: PRINT_WALLS[printOf().process].min } : undefined) as WorkerArgs[K])
       .then((v) => {
         if (token !== buildToken) return;
         l.token = token;
@@ -2508,10 +2510,8 @@ function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
           renderFitBar(ui.panel === 'chassis' || ui.panel === 'tyres');
           renderStatus();
         }
-        if (name === 'thickness') {
-          applyHeat();
-          renderStatus();
-        }
+        if (name === 'thickness') applyHeat();
+        if (name === 'wallSpots') renderStatus();
       });
   }
   return null;
@@ -3478,18 +3478,52 @@ function panelPaint() {
     u = project!.units;
   paintRadius();
   if (!step)
-    return `${head('Paint thickness', 'Paint thinner or thicker areas on the wall.')}<div class="note warn">Hollow the body first: painting changes the wall that Hollow builds.</div>
+    return `${head('Paint thickness', 'Paint thinner or thicker areas on the wall.')}${thinSpotsSection()}<div class="note warn">To paint, hollow the body first: painting changes the wall that Hollow builds.</div>
       <button class="btn sm" data-act="tool" data-v="hollow">${icon('shell')}Hollow</button>`;
   const d = PRINT_WALLS[printOf().process];
   if (ui.paint!.wall == null) ui.paint!.wall = snapWall(ui.paint!.dir === 'thinner' ? d.min : step.params.wall * 1.5);
   const n = step.params.strokes?.length ?? 0;
   return `${head('Paint thickness', 'Paint on the car with the left mouse button.')}
     <span class="seg"><button data-act="paint-dir" data-v="thinner" class="${ui.paint!.dir === 'thinner' ? 'on' : ''}">Thinner</button><button data-act="paint-dir" data-v="thicker" class="${ui.paint!.dir === 'thicker' ? 'on' : ''}">Thicker</button></span>
+    ${thinSpotsSection()}
     ${S('brush', 'Brush', `${fmtLen(ui.paint!.wall!, u)} wall · ${fmtLen(paintRadius(), u, 1)} brush`, `<div class="f">Paint the wall to<div class="row">${numField('paint-wall', round(toUnits(ui.paint!.wall!, u), 3), u)}<span class="muted" style="font-size:12px">${lines(ui.paint!.wall!)}</span></div></div>
     <div class="f">Brush size<div class="row"><input type="range" data-field="paint-radius" min="1" max="${round(Math.hypot(...result!.stats.bounds.size) * 0.2, 0)}" step="0.5" value="${paintRadius()}"><span class="mono" id="paint-radius-val">${fmtLen(paintRadius(), u, 1)}</span></div></div>`)}
     <div class="row"><span class="hint">${n} painted spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="paint-clear">Clear painting</button>' : ''}</div>
     ${ui.pointer === 'paint' ? '' : '<button class="btn primary sm" data-act="pointer" data-v="paint">' + icon('brush') + 'Start painting</button>'}
     ${about('<div class="hint">Only the inside moves. Each stroke rebuilds the wall.</div>')}`;
+}
+
+// The places where the wall is thinner than the printer makes, the worst first.
+function thinSpotsSection() {
+  const w = wallStats(),
+    u = project!.units;
+  if (!w) {
+    lookup('wallSpots');
+    return S('thin', 'Thin spots', 'measuring…', '<div class="hint">Measuring the wall…</div>', { open: true });
+  }
+  if (!w.count) return S('thin', 'Thin spots', 'none', `<div class="hint">No wall under ${fmtLen(w.min, u)}, the thinnest your printer makes.</div>`, { open: true });
+  const rows = w.spots
+    .slice(0, 12)
+    .map((s, i) => `<div class="prow" data-act="thin-go" data-v="${i}"><span class="dot w"></span><span><b>${fmtLen(s.wall, u)}</b><small>${spotPlace(s)} · ${s.area < 10 ? round(s.area, 1) : Math.round(s.area)} mm²</small></span></div>`)
+    .join('');
+  return S('thin', 'Thin spots', `${w.count}, under ${fmtLen(w.min, u)}`, `<div class="plist flat">${rows}</div>
+    ${w.count > 12 ? `<div class="hint">The 12 worst of ${w.count}.</div>` : ''}
+    ${project!.steps.at(-1)?.type === 'thicken'
+      ? '<div class="hint">These are left after Thicken: you see them from both sides, like a mirror or a fin, or there is no room behind them.</div>'
+      : `<div class="row"><button class="btn sm primary" data-act="thin-fix">${icon('brush')}Thicken them all</button></div>
+    <div class="hint">To ${fmtLen(thickenTo(), u)}, on the side you do not see. The outside stays as it is.</div>`}`, { open: true });
+}
+// A little over the thinnest the printer makes, never over the wall itself unless that is thinner still.
+function thickenTo() {
+  const min = PRINT_WALLS[printOf().process].min,
+    wall = hollowStep()?.params.wall ?? min;
+  return round(Math.max(min * 1.15, Math.min(wall, min * 1.5)), 3);
+}
+function spotPlace(s: WallSpot) {
+  const b = result!.stats.bounds,
+    x = (s.at[0] - b.min[0]) / b.size[0], z = (s.at[2] - b.min[2]) / b.size[2], y = s.at[1] - (b.min[1] + b.size[1] / 2);
+  const side = Math.abs(y) < b.size[1] * 0.12 ? 'middle' : y > 0 ? 'right' : 'left';
+  return `${x < 0.25 ? 'Front' : x < 0.5 ? 'Front half' : x < 0.75 ? 'Rear half' : 'Rear'}, ${side}, ${z < 0.33 ? 'low' : z < 0.66 ? 'halfway up' : 'high'}`;
 }
 
 function paintAt(e: PointerEvent, hit = viewport.pick(e)) {
@@ -3537,10 +3571,10 @@ function applyHeat() {
 }
 
 function wallStats() {
-  if (lookups.thickness.token !== buildToken || !lookups.thickness.value) return null;
-  const v = Array.from(lookups.thickness.value).filter(Number.isFinite).sort((a, b) => a - b);
-  if (!v.length) return null;
-  return { thin: v[Math.floor(v.length * 0.02)], median: v[Math.floor(v.length / 2)] };
+  // (by surface, from the engine; measured again when the printer makes a different thinnest wall)
+  const l = lookups.wallSpots;
+  if (l.value && l.value.min !== PRINT_WALLS[printOf().process].min) l.token = -1;
+  return l.token === buildToken && l.value?.median ? l.value : null;
 }
 
 function wallStatus() {
@@ -3550,10 +3584,9 @@ function wallStatus() {
   const parts: string[] = [];
   const w = wallStats();
 
-  const min = PRINT_WALLS[p.process].min;
   let dot = 'no';
   if (w) {
-    parts.push(`<span class="sb"><span class="dot ${w.thin < min ? 'w' : 'ok'}"></span><b>Wall</b>${fmtLen(w.median, u)} · min ${fmtLen(w.thin, u)}</span>`);
+    parts.push(`<span class="sb"><span class="dot ${w.count ? 'w' : 'ok'}"></span><b>Wall</b>${fmtLen(w.median, u)}${w.count ? ` · ${w.count} thin spot${w.count === 1 ? '' : 's'}` : ''}</span>`);
   } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'not measured' : 'not hollowed'}</span>`);
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[p.material].density;
@@ -7561,10 +7594,10 @@ function finalRows(): FinalRow[] {
   const min = PRINT_WALLS[pr.process].min;
   if (!hollow) row('warn', 'Wall', 'The body is not hollowed: it will be heavy. Shell › Hollow.', 'hollow', 'Hollow');
   else if (!w) {
-    lookup('thickness');
+    lookup('wallSpots');
     row('wait', 'Wall', 'Measuring the wall…');
-  } else if (w.thin < min) row('warn', 'Wall', `The thinnest 2% is ${fmtLen(w.thin, u)}, under the ${fmtLen(min, u)} that ${pr.process === 'fdm' ? 'FDM' : 'resin'} prints well. Thickness shows where.`, 'paint', 'Show me');
-  else row('ok', 'Wall', `${fmtLen(w.median, u)}, thinnest ${fmtLen(w.thin, u)}.`);
+  } else if (w.count) row('warn', 'Wall', `${w.count} thin spot${w.count === 1 ? '' : 's'} under the ${fmtLen(min, u)} that ${pr.process === 'fdm' ? 'FDM' : 'resin'} prints well, the thinnest ${fmtLen(Math.min(...w.spots.map((s) => s.wall)), u)}. The rest is ${fmtLen(w.median, u)}.`, 'paint', 'Show me');
+  else row('ok', 'Wall', `${fmtLen(w.median, u)}, nowhere under ${fmtLen(min, u)}.`);
   // Anvil 2.0: skins crossing each other (the engine's check), hollows shut inside the
   // wall (they trap resin), and whether the body fits the printer.
   const chk = lookup('check') as { crossing?: number } | null;
@@ -7798,6 +7831,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}${info?.how === 'exact' ? ' · cut exactly' : ''}`;
   if (step.type === 'posts')
     return `${p.posts.length} × ${p.type?.name ?? 'post'}${p.length > 0 ? `, ${fmtLen(p.length, u, 1)} long` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
+  if (step.type === 'thicken') return `to ${fmtLen(p.wall, u)}, on the hidden side`;
   if (step.type === 'unaxle') return `${info?.removed ?? 0} axle end${info?.removed === 1 ? '' : 's'} gone`;
   if (step.type === 'unpost') return `${info?.removed ?? 0} post${info?.removed === 1 ? '' : 's'} gone${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'lights') return `${p.lights.length} LED${p.lights.length === 1 ? '' : 's'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
@@ -10367,6 +10401,20 @@ const actions: Record<string, Action> = {
   'paint-dir'(v: string) {
     ui.paint!.dir = v;
     renderPanel();
+  },
+  'thin-go'(v: string) {
+    const s = wallStats()?.spots[Number(v)];
+    if (!s) return;
+    viewport.clearOverlay();
+    viewport.lookAtSpot(s.at, Math.max(...s.hi.map((x, k) => x - s.lo[k]!), 6));
+    viewport.marker({ x: s.at[0], y: s.at[1], z: s.at[2] }, 0xe5484d);
+  },
+  'thin-fix'() {
+    const w = wallStats();
+    if (!w?.count) return;
+    viewport.clearOverlay();
+    // (last, so it also thickens what windows, lines and pockets made thin)
+    commit(() => project!.steps.push({ id: newId(), type: 'thicken', enabled: true, params: { min: w.min, wall: thickenTo() } } as unknown as Step));
   },
   'paint-clear'() {
     const step = hollowStep();

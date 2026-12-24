@@ -920,6 +920,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
       }
       if (!back) break;
     }
+    unfoldSnapped(m, before, moved);
     for (uint8_t x : moved) snappedN += x;
     const auto per = refineOntoSkin(m, moved, [&](const std::array<double, 3>& p, double r) { return nearT.closestPointToPoint(p, r); }, h, opt.refineFine, opt.refineRounds);
     for (size_t x : per) refinedN += x;

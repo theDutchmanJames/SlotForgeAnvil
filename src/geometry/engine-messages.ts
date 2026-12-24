@@ -23,6 +23,24 @@ export interface TyreGap {
   at: [number, number, number];
   where: string;
 }
+/** A thin spot in the wall: its size (mm²), its thinnest wall, a point in it and its box. */
+export interface WallSpot {
+  area: number;
+  wall: number;
+  at: Vec3;
+  lo: Vec3;
+  hi: Vec3;
+}
+export interface WallSpots {
+  median: number;
+  /** What the thinnest 2% of the surface stays under. */
+  thin: number;
+  count: number;
+  area: number;
+  min: number;
+  /** The worst first (at most 60). */
+  spots: WallSpot[];
+}
 export interface TyreFit {
   gaps: TyreGap[];
   front?: { diameter: number; width: number; inOut: number };
@@ -37,6 +55,8 @@ export interface WorkerArgs {
   build: { steps: Step[] };
   check: undefined;
   thickness: undefined;
+  /** The wall by its surface: its middle, its thinnest, and the spots under `min` (engine, wallthick.cpp). */
+  wallSpots: { min: number };
   arches: undefined;
   /** A question for the engine about the body as built (Anvil 2.0): its answer, and its first buffer as numbers. */
   engineQuery: { name: string; params: object };

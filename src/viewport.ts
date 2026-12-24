@@ -504,6 +504,28 @@ export class Viewport {
     this.render();
   }
 
+  /** Bring one place on the body to the middle, close enough to see `across` mm of it, from the side it is on. */
+  lookAtSpot(at: [number, number, number], across: number) {
+    if (!this.box) return;
+    const to = new THREE.Vector3(...at), centre = this.box.getCenter(new THREE.Vector3());
+    const eye = to.clone().sub(centre);
+    eye.x *= 0.5; // (a long car: more from the side than along it)
+    if (eye.lengthSq() < 1e-6) eye.set(0, 0, 1);
+    eye.normalize();
+    if (Math.abs(eye.z) > 0.98) eye.x -= 0.2;
+    this.camera.up.set(0, 0, 1);
+    const half = Math.max(across * 1.5, this.size * 0.08);
+    this.orthoHalf = half;
+    this.ortho.zoom = 1;
+    this.fitOrtho();
+    this.camera.position.copy(to).addScaledVector(eye.normalize(), this.camera === this.ortho ? this.size * 4 : half / Math.tan(THREE.MathUtils.degToRad(this.perspective.fov / 2)));
+    this.camera.lookAt(to);
+    this.makeControls();
+    this.controls.target.copy(to);
+    this.controls.update();
+    this.render();
+  }
+
   view(name: string) {
     const v = VIEWS[name];
     if (!v || !this.box) return;

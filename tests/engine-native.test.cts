@@ -579,6 +579,33 @@ test('Wall thickness map and skins: the same as Anvil 1\'s, in the engine', { sk
   assert.ok(sorted.some((x) => Math.abs(x - 2) < 0.3), JSON.stringify(sorted.slice(0, 8)));
 });
 
+test('Thin spots: the place, size and thickness of a thin patch, and none where skins only cross', { skip: !built && 'engine not built' }, async () => {
+  const solid = (lo: [number, number, number], hi: [number, number, number]) => client.solid(box(lo, hi).positions, box(lo, hi).triangles);
+  // A box with 2 mm walls; a 10 x 6 mm patch of its floor is only 0.4 mm.
+  const m = await client.mesh(await client.subtract(await solid([-20, -15, 0], [20, 15, 20]), [await solid([-18, -13, 2], [18, 13, 18]), await solid([-5, -3, 0.4], [5, 3, 3])]));
+  const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const w = (await client.query('wallspots', mesh, { min: 0.6 })).value;
+  assert.equal(w.count, 1, JSON.stringify(w));
+  assert.ok(Math.abs(w.median - 2) < 0.01 && Math.abs(w.spots[0].wall - 0.4) < 0.01 && Math.abs(w.spots[0].area - 60) < 4, JSON.stringify(w));
+  assert.ok(Math.abs(w.spots[0].at[0]) <= 5 && Math.abs(w.spots[0].at[1]) <= 3);
+  // Thicken: wall is added inside, where nobody sees it; the outside is not touched.
+  const thick = await client.step('thicken', { min: 0.6, wall: 0.8 }, [], mesh);
+  const after = (await client.query('wallspots', thick, { min: 0.6 })).value;
+  assert.equal(after.count, 0, JSON.stringify(after));
+  assert.ok(thick.info.added > 60 * 0.4 - 2 && thick.info.added < 60 * 0.4 + 6, JSON.stringify(thick.info));
+  for (let v = 0; v < thick.positions.length; v += 3) assert.ok(thick.positions[v + 2] >= -1e-4 && thick.positions[v + 2] <= 20 + 1e-4, 'nothing outside the box');
+  // A fin seen from both sides has no hidden side: it stays as it is, and that is said.
+  const fin = box([-10, -0.2, 0], [10, 0.2, 10]);
+  const left = await client.step('thicken', { min: 0.6, wall: 0.8 }, [], { positions: Float32Array.from(fin.positions), indices: Uint32Array.from(fin.triangles) });
+  assert.ok(left.info.grown === 0 && left.info.both > 150, JSON.stringify(left.info));
+  // Thinner than that for this printer: nothing to report.
+  assert.equal((await client.query('wallspots', mesh, { min: 0.3 })).value.count, 0);
+  // Two solid boxes pushed 0.2 mm into each other: skins that cross, but no thin wall.
+  const a = box([0, 0, 0], [10, 10, 10]), b = box([9.8, 1, 1], [20, 9, 9]);
+  const two = { positions: Float32Array.from([...a.positions, ...b.positions]), indices: Uint32Array.from([...a.triangles, ...[...b.triangles].map((v) => v + a.positions.length / 3)]) };
+  assert.equal((await client.query('wallspots', two, { min: 0.6 })).value.count, 0);
+});
+
 test('Windows cut exactly: every glass kind on a hollow box stays one closed piece', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
   // A box 60 x 30 x 20 with 1 mm walls, closed all round; on it an opening already there (x 14..24, z 6..14 on the -y side).

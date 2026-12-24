@@ -163,7 +163,9 @@ export const FORMAT = 'slotforge-anvil-project';
 // Version 11 is Anvil 2.0's: Make printable, the Wrap and Scan Hollows, and the settings
 // only its engine knows (an Anvil 1 would skip or misread them and export the wrong shape).
 // Version 12 is Anvil 2.2's: Arch extensions, Remove posts, Remove axle ends, and windows rounded by a radius.
-export const VERSION = 12;
+// Version 13 adds Thicken.
+export const VERSION = 13;
+const after22 = (s: Step) => s.type === 'thicken';
 const anvil22 = (s: Step) =>
   s.type === 'unpost' ||
   s.type === 'unaxle' ||
@@ -191,7 +193,7 @@ const anvil2 = (s: Step) => {
 const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
 export const fileVersion = (p: Pick<Project, 'steps'>) =>
-  p.steps.some(anvil22)
+  p.steps.some(after22) ? 13 : p.steps.some(anvil22)
     ? 12
     : p.steps.some(anvil2)
     ? 11
@@ -273,6 +275,7 @@ export const STEP_NAMES: Record<string, string> = {
   mounts: 'Tabs',
   unpost: 'Remove posts',
   unaxle: 'Remove axle ends',
+  thicken: 'Thicken',
   archflare: 'Arch extensions',
   windows: 'Windows',
   smooth: 'Smooth',

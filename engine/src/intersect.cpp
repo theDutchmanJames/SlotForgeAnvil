@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_invoke.h>
 
 namespace anvil {
 
@@ -71,12 +73,14 @@ struct Node {
 
 }  // namespace
 
-std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std::vector<uint32_t>& idx) {
+std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std::vector<uint32_t>& idx) { return crossingTriangles(pos, idx, nullptr); }
+
+std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std::vector<uint32_t>& idx, const std::vector<uint8_t>* from) {
   const uint32_t F = (uint32_t)(idx.size() / 3);
   std::vector<uint8_t> out(F);
   if (F < 2) return out;
   std::vector<std::array<float, 6>> box(F);
-  for (uint32_t f = 0; f < F; ++f) {
+  tbb::parallel_for(uint32_t(0), F, [&](uint32_t f) {
     auto& b = box[f];
     for (int k = 0; k < 3; ++k) b[k] = INFINITY, b[k + 3] = -INFINITY;
     for (int c = 0; c < 3; ++c)
@@ -84,14 +88,13 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
         const float x = pos[size_t(idx[f * 3 + c]) * 3 + k];
         b[k] = std::min(b[k], x), b[k + 3] = std::max(b[k + 3], x);
       }
-  }
+  });
   std::vector<uint32_t> order(F);
   for (uint32_t f = 0; f < F; ++f) order[f] = f;
-  std::vector<Node> nodes;
-  nodes.reserve(F / 4 + 1);
-  const auto build = [&](auto&& self, uint32_t start, uint32_t count) -> uint32_t {
-    const uint32_t id = (uint32_t)nodes.size();
-    nodes.push_back({});
+  // (a node's place follows from its count alone, so both halves can be built at once)
+  const auto sizeOf = [](auto&& self, uint32_t count) -> uint32_t { return count <= 8 ? 1 : 1 + self(self, count / 2) + self(self, count - count / 2); };
+  std::vector<Node> nodes(sizeOf(sizeOf, F));
+  const auto build = [&](auto&& self, uint32_t start, uint32_t count, uint32_t id) -> uint32_t {
     Node n{};
     for (int k = 0; k < 3; ++k) n.lo[k] = INFINITY, n.hi[k] = -INFINITY;
     for (uint32_t i = start; i < start + count; ++i)
@@ -108,14 +111,17 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
     std::nth_element(order.begin() + start, order.begin() + mid, order.begin() + start + count,
                      [&](uint32_t a, uint32_t b) { return box[a][axis] + box[a][axis + 3] < box[b][axis] + box[b][axis + 3]; });
     n.count = 0;
-    n.left = self(self, start, mid - start);
-    n.right = self(self, mid, start + count - mid);
+    n.left = id + 1, n.right = id + 1 + sizeOf(sizeOf, mid - start);
+    if (count > 20000) tbb::parallel_invoke([&] { self(self, start, mid - start, n.left); }, [&] { self(self, mid, start + count - mid, n.right); });
+    else self(self, start, mid - start, n.left), self(self, mid, start + count - mid, n.right);
     nodes[id] = n;
     return id;
   };
-  build(build, 0, F);
+  build(build, 0, F, 0);
   const auto corner = [&](uint32_t v) { return V3{pos[size_t(v) * 3], pos[size_t(v) * 3 + 1], pos[size_t(v) * 3 + 2]}; };
+  std::vector<std::atomic<uint8_t>> hit(from ? F : 0);
   tbb::parallel_for(uint32_t(0), F, [&](uint32_t f) {
+    if (from && !(*from)[f]) return;
     const auto& b = box[f];
     const uint32_t a0 = idx[f * 3], a1 = idx[f * 3 + 1], a2 = idx[f * 3 + 2];
     const V3 A[3] = {corner(a0), corner(a1), corner(a2)};
@@ -142,7 +148,8 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
           const V3 B[3] = {corner(b0), corner(b1), corner(b2)};
           if (crosses(A, B)) {
             out[f] = 1;
-            return;
+            if (!from) return;
+            hit[g].store(1, std::memory_order_relaxed);
           }
         }
       } else if (top + 2 <= 96) {
@@ -151,6 +158,7 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
       }
     }
   });
+  for (uint32_t f = 0; f < hit.size(); ++f) out[f] |= hit[f].load(std::memory_order_relaxed);
   return out;
 }
 

@@ -224,6 +224,13 @@ const methods = {
     }
     return { value: copy(w), transfer: (v: Float32Array) => [v.buffer] };
   },
+  // The wall by its surface, and where it is thinner than the printer makes.
+  async wallSpots({ min }: WorkerArgs['wallSpots']) {
+    if (!current) throw Error('No model is built yet.');
+    const engine = nativeEngine();
+    if (!engine) throw Error(`Measuring the wall needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    return (await engine.query('wallspots', current, { min })).value;
+  },
   // Chassis and Tyres: the tyres measured against the body (without its posts), in the engine; none without it.
   async tyrefit(args: WorkerArgs['tyrefit']) {
     if (!current) throw Error('No model is built yet.');

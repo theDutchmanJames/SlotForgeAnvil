@@ -194,6 +194,8 @@ StepOut applyBrushSmooth(const Mesh& mesh, const nlohmann::json& params, const T
   return applyScanSmoothNew(mesh, p, tape);
 }
 
+StepOut applyThicken(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);  // wallthick.cpp
+
 const std::map<std::string, StepFn>& engineSteps() {
   static const std::map<std::string, StepFn> steps = {
       {"delete", applyDelete},
@@ -226,6 +228,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"linecut", applyLineCutExact},
       {"unpost", applyUnpost},
       {"unaxle", applyUnaxle},
+      {"thicken", applyThicken},
       {"archflare", applyArchFlare},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
       {"tube", applyAttach},

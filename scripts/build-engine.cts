@@ -29,5 +29,22 @@ const built = [path.join(build, 'Release', exe), path.join(build, exe)].find(p =
 if (!built) throw new Error(`The engine build finished but ${exe} was not found in ${build}.`);
 const out = path.join(root, 'bin', `${process.platform}-${arch}`);
 fs.mkdirSync(out, { recursive: true });
-fs.copyFileSync(built, path.join(out, exe));
+// Windows keeps a program that is running locked against writing, but lets it be renamed:
+// an engine still in use (the app, a test) moves aside and is cleared away by a later build.
+for (const f of fs.readdirSync(build))
+  if (f.startsWith(`${exe}.old-`)) {
+    try {
+      fs.unlinkSync(path.join(build, f));
+    } catch {
+      // (still running)
+    }
+  }
+const target = path.join(out, exe);
+try {
+  fs.copyFileSync(built, target);
+} catch (e) {
+  if (process.platform !== 'win32' || !fs.existsSync(target)) throw e;
+  fs.renameSync(target, path.join(build, `${exe}.old-${process.pid}`));
+  fs.copyFileSync(built, target);
+}
 console.log(`Anvil engine: ${path.join(out, exe)}`);

@@ -107,6 +107,7 @@ export default [
     related: ['hollow', 'clearance', 'final'],
     body: `<p>Hollow the body first: painting changes the wall that Hollow builds. Only the inside moves, so the outside of the car stays as it is.</p>
 <ul class="help-list">
+  <li><b>Thin spots</b> lists the places where the wall is thinner than your printer makes, the worst first. Click one to go there. <b>Thicken them all</b> adds a <b>Thicken</b> step: wall is added on the side you do not see, and the outside stays as it is. Parts you see from both sides, like a mirror or a fin, are left as they are.</li>
   <li><b>Thinner</b> or <b>Thicker</b> which way you are painting. Thinner starts at the thinnest wall for your printer; thicker at half as much again as your wall.</li>
   <li><b>Paint the wall to</b> the wall you want under the brush.</li>
   <li><b>Brush size</b> how big each spot is.</li>

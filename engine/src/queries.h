@@ -35,6 +35,7 @@ QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
 QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params);
 /** The wall thickness at every corner, on every core (wallthick.cpp). */
 QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
+QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */
 QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: the body seen from above on the buck grid, the glass laid across the openings the model came with (windowcut.cpp). */

@@ -640,6 +640,7 @@ const OPS: Record<string, StepOp> = {
   posts: applyPosts,
   unpost: needsEngine('Remove posts'),
   unaxle: needsEngine('Remove axle ends'),
+  thicken: needsEngine('Thicken'),
   archflare: needsEngine('Arch extensions'),
   windows: applyWindows,
   smooth: needsEngine('Smooth'),
