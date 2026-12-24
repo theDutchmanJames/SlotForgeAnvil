@@ -66,7 +66,7 @@ export default [
     tool: 'tyres',
     title: 'Tyres',
     note: 'The size and place of your front and rear tyres, so Anvil can check they fit in the arches and stay inside the body.',
-    words: 'wheels tyre tire diameter width track in out stick out',
+    words: 'axle stub hub remove wheels tyre tire diameter width track in out stick out',
     related: ['chassis', 'arches', 'clearance', 'stretch'],
     body: `<p>Set up a chassis first under <b>Chassis › Chassis</b>. Each pair moves together and stays mirrored, left and right.</p>
 <ul class="help-list">
@@ -76,6 +76,7 @@ export default [
   <li><b>Height (Z)</b> set for you.</li>
   <li><b>Diameter</b> and <b>Width</b> the size of the tyre.</li>
 </ul>
+<p>Some models have their own axle ends in the wheel wells, right where your axles go. Anvil says so, with a <b>Remove axle ends</b> button: it cuts them off level with the back of the wheel well and closes the wall there. It becomes a step you can switch off.</p>
 <p>Under each pair Anvil shows the outer width across both tyres, and how far inside the body they are, or how far they stick out. It also measures each tyre against the real body: the gap, and where it is (above the tyre at the top of the arch, ahead of or behind it, or beside it at the liner). Parts of the model lying wholly inside a tyre's room, such as the model's own wheels, are left out. The line on the car and the status bar go by this measurement.</p>
 <p><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under <b>Clearance</b>: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</p>
 <p class="help-tip"><b>Tip:</b> if the tyres stick out or reach into the top of the arch, the line on the car offers a fix with one click: move them in, widen the body, fit them under the arch or cut the arch.</p>`,

@@ -159,6 +159,8 @@ const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]!);
 const icon = (id: string) => `<svg class="ico"><use href="#i-${id}"/></svg>`;
 const round = (v: unknown, d = 3) => Number(Number(v).toFixed(d));
+// The largest tyre that fits, to a tenth of a mm: rounded up it would no longer fit.
+const downTenth = (v: number) => round(Math.floor(v * 10 + 1e-6) / 10, 1);
 
 // ------------------------------------------------------------ types
 
@@ -2470,8 +2472,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { unaxle: 'chassis', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -4077,6 +4079,7 @@ function panelChassis() {
   if (!c) {
     const a = lookup('arches');
     return `${head('Chassis', 'The chassis the body goes on, shown as a blue ghost inside it. It is never exported.')}
+      ${axleNote(a)}
       ${a ? `<div class="note">Anvil found ${a.arches.length === 2 ? `both wheel arches, ${fmtLen(a.arches[1].x - a.arches[0].x, u)} apart` : a.arches.length === 1 ? 'one wheel arch' : 'no wheel arches'}.</div>` : '<div class="muted">Looking for the wheel arches…</div>'}
       <div class="row"><button class="btn primary sm" data-act="chassis-new"${a ? '' : ' disabled'}>${icon('plus')}New chassis that fits</button><button class="btn sm ghost" data-act="chassis-import" title="An .anvilchassis file from SlotForge Frame (Export for Anvil), or one shared from Anvil">${icon('open')}Load chassis from Frame</button></div>
       <div class="hint">Then type in your chassis's own numbers, or load its STL to see it inside the body.</div>
@@ -4086,6 +4089,7 @@ function panelChassis() {
   const hasStl = !!(c.stl && project!.chassisMesh);
   const parts = c.parts ?? [];
   return `${head('Chassis', 'Numbers of your chassis. The ghost and the fit check follow as you type.')}
+    ${axleNote(lookup('arches'))}
     <div class="row"><button class="btn sm ghost" data-act="chassis-import" title="An .anvilchassis file from SlotForge Frame (Export for Anvil), or one shared from Anvil">${icon('open')}Load another chassis from Frame</button></div>
     ${S('numbers', 'Chassis', `${esc(c.name)} · ${fmtLen(c.wheelbase, u, 1)}`, `<div class="f">Name<span class="num" style="width:100%"><input data-field="ch-name" type="text" value="${esc(c.name)}" style="font-family:var(--font-ui)"></span></div>
     <div class="g2">
@@ -4204,6 +4208,7 @@ function panelTyres() {
   const sum = (key: 'front' | 'rear') =>
  `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${r && r[key].stickOut > 0.05 ? ' · sticks out' : ''}`;
   return `${head('Tyres', 'Each pair moves together and stays mirrored.')}
+    ${axleNote(a)}
     ${S('front', 'Front pair', sum('front'), card('front'))}${S('rear', 'Rear pair', sum('rear'), card('rear'), { open: true })}
     <div class="muted" style="font-size:12px">Wheelbase from the two pairs: <b style="color:var(--ink)">${fmtLen(c.wheelbase, u)}</b></div>
     ${about('<div class="hint">Along is measured from the front axle, so the rear pair\'s value is the wheelbase.</div>', '<div class="hint"><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under Clearance: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</div>')}`;
@@ -4241,6 +4246,13 @@ function tightestTyre(): TyreGap | null {
 }
 const gapWords = (t: TyreGap, u: Project['units']) => (t.gap! < 0 ? `runs ${fmtLen(-t.gap!, u, 2)} into the body` : `comes within ${fmtLen(t.gap!, u, 2)} of the body`);
 
+// Axle ends that are part of the model, standing in its wheel wells right where the chassis's axles go.
+const axleArches = (a: Arches | null | undefined) => (a?.arches ?? []).filter((q) => q.axle);
+const axleNote = (a: Arches | null | undefined) =>
+  axleArches(a).length
+    ? `<div class="note warn">This model has its own axle ends in the wheel wells, right where your axles and wheels go. <button class="btn sm" data-act="unaxle">${icon('trash')}Remove axle ends</button></div>`
+    : '';
+
 // New chassis that fits: a start from the arches, then (with the engine) its
 // tyres made the largest that keep the gap from the real arches and wells,
 // and the body set the lowest above the track that still clears. One Undo.
@@ -4249,9 +4261,10 @@ async function newFittingChassis(a: Arches) {
   const gap = project!.chassis?.gap ?? 0.5;
   let measured = false;
   try {
-    const big = await call('tyrefit', { mode: 'largest', chassis: c, gap });
+    // (With the model's own axle ends in the way nothing of a real size fits: the start from the arches then.)
+    const big = axleArches(a).length ? null : await call('tyrefit', { mode: 'largest', chassis: c, gap });
     if (big?.front && big.rear) {
-      const pair = (p: { diameter: number; width: number; inOut: number }) => ({ diameter: round(p.diameter, 1), width: round(p.width, 1), inOut: round(p.inOut, 2) });
+      const pair = (p: { diameter: number; width: number; inOut: number }) => ({ diameter: downTenth(p.diameter), width: round(p.width, 1), inOut: round(p.inOut, 2) });
       c = { ...c, front: { ...c.front, ...pair(big.front) }, rear: { ...c.rear, ...pair(big.rear) } };
       const low = await call('tyrefit', { mode: 'lowest', chassis: c, gap });
       if (low?.clearance != null) c = { ...c, clearance: Math.ceil(low.clearance * 20) / 20 };
@@ -4295,6 +4308,9 @@ function renderFitBar(show: boolean) {
     if (wide)
       html = `<div><b>The ${wide} tyres stick out ${fmtLen(r[wide].stickOut, u)} on each side.</b><br><span class="muted">Body ${fmtLen((frontRear(a)[wide === 'front' ? 0 : 1]?.halfWidth ?? 0) * 2, u)} wide there · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-in" data-v="${wide}">Move tyres in ${fmtLen(r[wide].stickOut + 0.1, u, 1)}</button><button class="btn ghost sm" data-act="widen-fit">Widen the body</button></div>`;
+    else if (tight && tight.gap! < 0 && frontRear(a)[tight.tyre.startsWith('front') ? 0 : 1]?.axle)
+      html = `<div><b>The model’s own axle ends stand where your wheels go.</b><br><span class="muted">They are part of the body: take them out, then the tyres can be checked.</span></div>
+        <div class="acts"><button class="btn primary sm" data-act="unaxle">Remove axle ends</button></div>`;
     else if (tight) {
       const pair = tight.tyre.startsWith('front') ? 'front' : 'rear';
       html = `<div><b>The ${tight.tyre} tyre ${gapWords(tight, u)}, ${tight.where}.</b><br><span class="muted">Measured on the body · gap to keep ${fmtLen(clearGap(), u)}</span></div>
@@ -4651,7 +4667,7 @@ function applyFlare() {
 function panelArchFlare(editing?: Step<FlareParams>) {
   const u = project!.units, o = flareOptions(), step = editing ?? flareStep();
   const a = lookup('arches');
-  const top = head('Arch extensions', 'New arches that follow the model’s own, joined to the body.');
+  const top = head('Arch extensions', 'New arches that follow the model’s own, joined to the body.') + axleNote(a);
   if (!step && !a) return `${top}<div class="note">Looking for the wheel arches…</div>`;
   if (!step && !a!.arches.length) return `${top}<div class="note warn">Anvil found no wheel arches on this body. Cut them round your tyres first.</div><button class="btn sm" data-act="tool" data-v="arches">${icon('arch')}Wheel arches</button>`;
   const has = (k: 'front' | 'rear') => (step ? step.params.arches.some((f) => f.name === k) : !!frontRear(a!)[k === 'front' ? 0 : 1]);
@@ -7782,6 +7798,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}${info?.how === 'exact' ? ' · cut exactly' : ''}`;
   if (step.type === 'posts')
     return `${p.posts.length} × ${p.type?.name ?? 'post'}${p.length > 0 ? `, ${fmtLen(p.length, u, 1)} long` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
+  if (step.type === 'unaxle') return `${info?.removed ?? 0} axle end${info?.removed === 1 ? '' : 's'} gone`;
   if (step.type === 'unpost') return `${info?.removed ?? 0} post${info?.removed === 1 ? '' : 's'} gone${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'lights') return `${p.lights.length} LED${p.lights.length === 1 ? '' : 's'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'interior') return `tray at ${fmtLen(p.z, u, 1)}${p.driver ? ' · driver' : ''} · ${p.mount === 'joined' ? 'joined' : 'clip-in'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
@@ -9528,9 +9545,9 @@ const actions: Record<string, Action> = {
     const u = project!.units;
     const was = keys.map((k) => `${fmtLen(c[k].diameter, u, 1)} × ${fmtLen(c[k].width, u, 1)}`);
     commit(() => {
-      for (const k of keys) project!.chassis![k] = { ...project!.chassis![k], diameter: round(r[k]!.diameter, 1), width: round(r[k]!.width, 1), inOut: round(r[k]!.inOut, 2) };
+      for (const k of keys) project!.chassis![k] = { ...project!.chassis![k], diameter: downTenth(r[k]!.diameter), width: round(r[k]!.width, 1), inOut: round(r[k]!.inOut, 2) };
     }, false);
-    toast(`${keys.map((k, i) => `${k === 'front' ? 'Front' : 'Rear'} tyres ${was[i]} → ${fmtLen(round(r[k]!.diameter, 1), u, 1)} × ${fmtLen(round(r[k]!.width, 1), u, 1)}`).join('; ')}: the largest that keep ${fmtLen(clearGap(), u)} from the body.`);
+    toast(`${keys.map((k, i) => `${k === 'front' ? 'Front' : 'Rear'} tyres ${was[i]} → ${fmtLen(downTenth(r[k]!.diameter), u, 1)} × ${fmtLen(round(r[k]!.width, 1), u, 1)}`).join('; ')}: the largest that keep ${fmtLen(clearGap(), u)} from the body.`);
   },
   async 'fit-lowest'() {
     const c = project!.chassis;
@@ -10202,6 +10219,16 @@ const actions: Record<string, Action> = {
     commit(() => {
       project!.chassis = { ...c!, posts: c!.posts!.filter((_, i) => i !== k) };
       putPosts(posts.filter((q) => !onIt(q)));
+    });
+  },
+  unaxle() {
+    const found = axleArches(lookup('arches')).map((q) => ({ x: round(q.x, 3), width: round(q.width, 3), top: round(q.top, 3) }));
+    if (!found.length) return;
+    commit(() => {
+      const made = { id: newId(), type: 'unaxle', enabled: true, params: { arches: found } } as unknown as Step;
+      const at = project!.steps.findIndex((s) => ['archflare', 'posts', 'mounts', 'interior'].includes(s.type));
+      if (at < 0) project!.steps.push(made);
+      else project!.steps.splice(at, 0, made);
     });
   },
   'unpost-del'(v: string) {

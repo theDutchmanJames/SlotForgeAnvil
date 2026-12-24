@@ -87,6 +87,8 @@ export interface Arch {
   halfWidth: number;
   /** An open wheel: the axle passes through a slot under the body, and the tyre sits outside it. */
   open?: boolean;
+  /** The model has an axle end of its own standing in this wheel well (the engine's arch finder). */
+  axle?: boolean;
 }
 /** The arches found on a body (front first) and the body's bounds. */
 export interface Arches {

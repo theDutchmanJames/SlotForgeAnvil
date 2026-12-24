@@ -169,6 +169,7 @@ const anvil2 = (s: Step) => {
   return (
     s.type === 'printable' ||
     s.type === 'unpost' ||
+    s.type === 'unaxle' ||
     s.type === 'archflare' ||
     (s.type === 'windows' && list('windows').some((w) => (w.round as number) > 0)) ||
     (s.type === 'hollow' && (p.method === 'field' || p.method === 'scan')) ||
@@ -267,6 +268,7 @@ export const STEP_NAMES: Record<string, string> = {
   posts: 'Posts',
   mounts: 'Tabs',
   unpost: 'Remove posts',
+  unaxle: 'Remove axle ends',
   archflare: 'Arch extensions',
   windows: 'Windows',
   smooth: 'Smooth',

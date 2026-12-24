@@ -50,6 +50,7 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
 StepOut applyLineCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyRaiseExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyUnpost(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyUnaxle(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyAttach(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyWarp(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

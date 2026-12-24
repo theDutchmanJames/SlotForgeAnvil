@@ -1462,6 +1462,41 @@ test('Arch extensions: even on both sides, one closed piece, opened behind; a bo
   await assert.rejects(client.step('archflare', { style: 'lip', arches: [{ ...arch, x: x0 + 50, out: 2 }] }, [], cut), /No clear edge/);
 });
 
+test('Remove axle ends: found in the wheel wells, cut level with their back wall, a hollow body closed there; without them it says so', { skip: !built && 'engine not built' }, async () => {
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const make = async (b: number[][]) => {
+    const { positions, triangles } = box(b[0], b[1]);
+    return client.solid(positions, triangles);
+  };
+  // A body with four wheel wells 10 deep, solid or hollow with a 1 mm wall; an axle end 6 long and 6 thick in each.
+  const wells = (g: number, z: number) => [-25, 25].flatMap((x) => [-1, 1].map((s) => [[x - 9 - g, s > 0 ? 10 - g : -21, z], [x + 9 + g, s > 0 ? 21 : -10 + g, 12 + g]]));
+  for (const hollow of [false, true]) {
+    let body = await client.subtract(await make([[-50, -20, 0], [50, 20, 30]]), await Promise.all(wells(0, -1).map(make)));
+    if (hollow) body = await client.subtract(body, [await client.subtract(await make([[-49, -19, 1], [49, 19, 29]]), await Promise.all(wells(1, -1).map(make)))]);
+    const plain = await client.mesh(body);
+    const clean = { positions: Float32Array.from(plain.positions), indices: plain.triangles };
+    const shell = (s: number, g: number) => [-25, 25].map((x) => [[x - 3 + g, s > 0 ? (hollow ? 8.5 : 9) : -16 + g, 3 + g], [x + 3 - g, s > 0 ? 16 - g : hollow ? -8.5 : -9, 9 - g]]);
+    let full = body;
+    // (Added by taking it from the space round the body.)
+    const all = await make([[-60, -60, -60], [60, 60, 60]]);
+    let space = await client.subtract(all, [full, ...(await Promise.all([1, -1].flatMap((s) => shell(s, 0)).map(make)))]);
+    full = await client.subtract(all, [space]);
+    if (hollow) full = await client.subtract(full, await Promise.all([1, -1].flatMap((s) => shell(s, 1)).map(make)));
+    const m = await client.mesh(full), mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
+    const arches = (await client.query('arches', mesh)).value as { arches: { x: number; width: number; top: number; axle?: boolean }[] };
+    assert.deepEqual(arches.arches.map((q) => !!q.axle), [true, true], JSON.stringify(arches));
+    const got = await client.step('unaxle', { arches: arches.arches }, [], mesh);
+    assert.equal((got.info as { removed: number }).removed, 4);
+    const now = rayCaster(got.positions, got.indices);
+    for (const x of [-25, 25])
+      for (const s of [-1, 1])
+        for (const [dx, z] of [[0.1, 6.1], [2.6, 3.4], [-2.4, 8.7]]) assert.ok(Math.abs(now([x + dx, s * 40, z], [0, -s, 0]) - 30) < 0.03, `${hollow ? 'hollow' : 'solid'}: level with the wall at ${x + dx}, ${z}`);
+    const again = (await client.query('arches', { positions: got.positions, indices: got.indices })).value as typeof arches;
+    assert.ok(again.arches.every((q) => !q.axle));
+    await assert.rejects(client.step('unaxle', { arches: arches.arches }, [], clean), /No axle ends/);
+  }
+});
+
 test('Remove posts: a post of the body goes, wall whole and outside untouched; a loose one is dropped; a miss is said', { skip: !built && 'engine not built' }, async () => {
   const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
   const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');

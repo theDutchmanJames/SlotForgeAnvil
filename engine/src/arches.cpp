@@ -15,6 +15,7 @@
 #include "mesh.h"
 #include "queries.h"
 #include "rays.h"
+#include "unaxle.h"
 
 namespace anvil {
 
@@ -221,7 +222,11 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json&) {
           const double t = depth[side][size_t(i) * nz + k];
           if (std::isfinite(t)) half = std::max(half, W / 2 + 1 - t);
         }
+    AxleEnd e;
+    bool axle = false;
+    for (int side = 0; side < 2; ++side) axle = axle || findAxleEnd(cast, std::max(std::fabs(b.min[1]), std::fabs(b.max[1])), b.min[2], cx, x1 - x0, b.min[2] + r.top, side, e);
     arches.push_back({{"x", cx}, {"width", x1 - x0}, {"top", b.min[2] + r.top}, {"halfWidth", half}});
+    if (axle) arches.back()["axle"] = true;  // the model has its own axle end in the well
   }
   return {{{"arches", arches}, {"sill", sill}}, {}};
 }
