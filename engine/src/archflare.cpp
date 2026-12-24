@@ -464,16 +464,25 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
             y.push_back(v);
           }
           const size_t g = (size_t)std::lround(look / step);
+          struct Corner { size_t c; double rise, most, bend; };
+          std::vector<Corner> found;
           double sharpest = 0;
           for (size_t c = 4; c + g < y.size(); ++c) {
             const double past = (y[c] - y[c + g]) / look, rise = std::clamp(past, 0.0, 0.6);
             // A real corner: the panel comes in clearly steeper up to here than it goes on after it.
             const size_t e = std::min<size_t>(c, 4);
             const double bend = (y[c - e] - y[c]) / (e * step) - past;
-            if (bend < 0.35 || bend < sharpest) continue;
+            if (bend < 0.35) continue;
             double most = 0;
             for (size_t j = 0; j + 2 < c; ++j) most = std::max(most, y[j] - (y[c] + rise * (c - j) * step));
-            if (most > enough) at[i] = {0.3 + c * step, y[c], rise, most}, sharpest = bend;
+            if (most > enough) found.push_back({c, rise, most, bend}), sharpest = std::max(sharpest, bend);
+          }
+          // The first clear one out from the opening: further out come the body's own creases.
+          for (size_t k = 0; k < found.size(); ++k) {
+            if (found[k].bend < 0.5 * sharpest) continue;
+            while (k + 1 < found.size() && found[k + 1].c == found[k].c + 1 && found[k + 1].bend >= found[k].bend) ++k;
+            at[i] = {0.3 + found[k].c * step, y[found[k].c], found[k].rise, found[k].most};
+            break;
           }
         });
         std::vector<double> has;
@@ -540,7 +549,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
             }
           }
         });
-        const int h = std::max(3, (int)(n / 40));
+        const int h = std::max(3, (int)(n / 16));
         std::vector<double> low(n);
         for (int i = 0; i < (int)n; ++i) {
           low[i] = most[i];
@@ -744,6 +753,17 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
         // What stands out past the wing's line goes; a skin along that line closes it up to the opening.
         std::vector<std::vector<std::array<V3, 2>>> off(n), skin(n), behind(n);
         const double th = std::max(sh.thick, 0.6);
+        // The wing's real surface just past where each flare ended, evened a little.
+        std::vector<double> wing(n);
+        for (size_t i = 0; i < n; ++i) {
+          const double e = corner[i] + 0.35, at0 = level0[i] - 0.65 * slope0[i], low = foot[st[i].p[0] < q.c[0] ? 0 : 1] + 0.05;
+          const double v = s.out(st[i].p[0] + st[i].n[0] * e, std::max(low, st[i].p[1] + st[i].n[1] * e));
+          wing[i] = std::isfinite(v) && std::abs(v - at0) < 0.05 * b.size[0] ? v : at0;
+        }
+        {
+          const auto was = wing;
+          for (int i = 0; i < (int)n; ++i) wing[i] = median(std::vector<double>{was[std::max(0, i - 1)], was[i], was[std::min((int)n - 1, i + 1)]});
+        }
         for (size_t i = 0; i < n; ++i) {
           const double c = corner[i], y0 = level0[i], r0 = slope0[i];
           const auto line = [&](double d) { return y0 + r0 * (c - 0.3 - std::max(d, 0.0)); };
@@ -751,7 +771,9 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
           for (int j = 0; j <= 10; ++j) {
             const double d = c * j / 10;
             off[i].push_back({world(st[i], d, y0 + 0.25 * b.size[1]), world(st[i], d, line(d))});
-            skin[i].push_back({world(st[i], d * 1.05, line(d * 1.05) - (j == 10 ? 0.05 : 0)), world(st[i], d * 1.05, line(d * 1.05) - th)});
+            skin[i].push_back({world(st[i], d, line(d)), world(st[i], d, (j == 10 ? std::min(line(d), wing[i]) : line(d)) - th)});
+            // (its far edge ends inside the wing as it really is there, or a slit stays open between the two)
+            if (j == 10) skin[i].push_back({world(st[i], c + 0.35, wing[i] - 0.05), world(st[i], c + 0.35, std::min(line(d), wing[i]) - th)});
             // (the old flare's own inside, and the lip turned in along it)
             if (j <= 8) behind[i].push_back({world(st[i], d, line(d) - th), world(st[i], d, line(d) - th - inwards)});
           }
