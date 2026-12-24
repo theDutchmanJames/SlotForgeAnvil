@@ -303,22 +303,31 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   if (further == 1) s.open = openNow;
   none = std::max<size_t>(30, size_t((further == 1 ? 0.7 : 0.9) * inside));
   if (pts.size() >= none) {
-    // Where nothing was met the surface is held near the rim's plate, as deep in it as the glass is.
+    // Where nothing was met the surface is held near the rim's plate, as deep in it as the
+    // glass is that lies equally far from the edge (domed glass meets the plate at its rim).
     std::vector<double> sunk;
     for (const Sample& p : pts) sunk.push_back(p.z - plate[p.cell]);
     const double set = median(sunk);
+    double middle = 1e-9;
+    for (size_t c = 0; c < cells; ++c) middle = std::max(middle, -(double)edge[c]);
+    std::array<std::vector<double>, 8> ringed;
+    const auto ringOf = [&](size_t c) { return std::clamp(int(-edge[c] / middle * 8), 0, 7); };
+    for (const Sample& p : pts) ringed[ringOf(p.cell)].push_back(p.z - plate[p.cell]);
+    std::array<double, 8> sets;
+    for (int k = 0; k < 8; ++k) sets[k] = ringed[k].size() > 5 ? median(ringed[k]) : set;
     std::vector<Sample> held;
     {
       std::vector<uint8_t> has(cells, 0);
       for (const Sample& p : pts) has[p.cell] = 1;
       for (size_t c = 0; c < cells; ++c)
-        if (edge[c] <= 0 && !has[c]) held.push_back({c, (grid.x0 + (c % grid.nx) * g - s.cx) / s.R, (grid.y0 + (c / grid.nx) * g - s.cy) / s.R, plate[c] + set});
+        if (edge[c] <= 0 && !has[c]) held.push_back({c, (grid.x0 + (c % grid.nx) * g - s.cx) / s.R, (grid.y0 + (c / grid.nx) * g - s.cy) / s.R, plate[c] + sets[ringOf(c)]});
     }
     struct Fit {
       std::array<double, 15> k{};
       std::vector<Sample> pts;
       std::vector<double> r;
       double err = 0, cover = -1;
+      bool partly = false;  // sure of itself on the part that is glass
     };
     const auto fit = [&](std::vector<Sample> at) {
       Fit f;
@@ -387,7 +396,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
           for (int m = 0; m < 15; ++m) v += part.k[m] * q[m];
           on += std::fabs(p.z - v) < 0.15;
         }
-        if (part.cover > 0.9 && double(on) / close.size() > best.cover) best.k = part.k, best.err = part.err, best.cover = double(on) / close.size(), best.pts = close;
+        if (part.cover > 0.9 && double(on) / close.size() > best.cover) best.k = part.k, best.err = part.err, best.cover = double(on) / close.size(), best.pts = close, best.partly = true;
       }
     }
     if (best.cover >= 0) s.k = best.k, s.err = best.err, pts = best.pts, s.source = Surface::Pane;
@@ -399,7 +408,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
       }
       s.open = openNow;
       for (const Sample& p : pts) z[p.cell] = p.z;
-      if (s.cover < 0.85) {
+      if (s.cover < 0.85 && !best.partly) {
         // No smooth surface: the body itself, what stands off it by more than 0.6 mm left out, smoothed.
         s.relief = grid;
         std::vector<double> v(cells);
@@ -427,13 +436,21 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   }
 
   // The wall behind the glass, square to it, up to the first way out of it.
-  s.back = grid, s.front = grid;
+  s.back = grid, s.front = grid, s.foot = grid;
+  std::vector<uint8_t> foot(cells, 0);
   std::vector<double> wall(cells, 0), high(cells, 0);
   if (s.source != Surface::Rim)
     tbb::parallel_for(size_t(0), cells, [&](size_t c) {
-      if (!std::isfinite(z[c])) return;
+      if (edge[c] > 0 || hits[c].empty()) return;
       const double x = grid.x0 + (c % grid.nx) * g, y = grid.y0 + (c / grid.nx) * g, f = s.depth(x, y);
-      if (!hits[c].empty()) high[c] = f - hits[c].front();
+      high[c] = f - hits[c].front();
+      // Tall, and solid from its top through the glass: the foot of a mirror, not something hanging over.
+      if (high[c] > 1.5) {
+        const double e = hits[c].front() + 1e-3;
+        const RayCaster::Hit h = cast.firstHit(fr.at(x, y, e), fr.w);
+        foot[c] = h.face >= 0 && e + h.t > f + 0.05;
+      }
+      if (!std::isfinite(z[c])) return;
       if (std::fabs(z[c] - f) > 0.5) return;
       const V3 n = s.inward(x, y);
       const V3 d = unit({n[0] * fr.u[0] + n[1] * fr.v[0] + n[2] * fr.w[0], n[0] * fr.u[1] + n[1] * fr.v[1] + n[2] * fr.w[1], n[0] * fr.u[2] + n[1] * fr.v[2] + n[2] * fr.w[2]});
@@ -452,6 +469,12 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
         at += 1e-4;
       }
     });
+  // (under a foot there is no way through, though no glass was met there)
+  if (s.source != Surface::Rim && inside) {
+    size_t missing = 0;
+    for (size_t c = 0; c < cells; ++c) missing += edge[c] <= 0 && !std::isfinite(z[c]) && !foot[c];
+    s.open = double(missing) / inside;
+  }
   std::vector<double> walls;
   for (size_t c = 0; c < cells; ++c)
     if (wall[c] > 0) walls.push_back(wall[c]);
@@ -482,7 +505,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
     if (high[c] > 0.3 && high[c] <= 1.5 && edge[c] < -0.8) s.standing += g * g;
   }
   tall = spread(tall, 0.5);
-  s.back.v.resize(cells), s.front.v.resize(cells);
+  s.back.v.resize(cells), s.front.v.resize(cells), s.foot.v.assign(foot.begin(), foot.end());
   for (size_t c = 0; c < cells; ++c) {
     s.back.v[c] = (float)(std::clamp(std::max(deep[c], s.wall), 0.3, most) + 0.4);
     s.front.v[c] = (float)(tall[c] > 0 ? 0.4 : 1.6);

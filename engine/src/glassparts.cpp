@@ -11,6 +11,7 @@
 // get there from below; otherwise the whole window stays behind the wall, so no
 // glass gets a slope. A small step at the trim line shows where to cut; below it
 // come a leaning skirt and a flat plate with air channels.
+#include <functional>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -52,6 +53,7 @@ struct Pane {
   Polygons outline;
   double wall = 1;
   double lo[3], hi[3];  // the outline's box, in the car's axes
+  std::vector<V3> rim;    // its outline on the car
   double pad = 2;         // how far round that box its glass can lie, deep in the wall
   bool forward = true;
   double follows = 0;  // the share of its glass that can stand forward
@@ -178,6 +180,7 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
         if (q[2] < p.low) p.low = q[2], p.lowX = q[0];
       }
       p.midX = (p.lo[0] + p.hi[0]) / 2;
+      p.rim = pts;
       panes.push_back(std::move(p));
     }
   double lo[3] = {kFar, kFar, kFar}, hi[3] = {-kFar, -kFar, -kFar};
@@ -212,16 +215,20 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
     za = at - glue + slope * xa, zb = at - glue + slope * xb;
   }
   const auto trim = [&](double x) { return za + (zb - za) * (x - xa) / (xb - xa); };
-  {
-    // Set by hand: does it leave the glue edge under every window?
+  // Set by hand: do the trim line and the cabin's ends leave the glue edge round every window?
+  const auto check = [&](const std::function<double(const V3&)>& room, double enough, const char* cuts, const char* cure, const char* near_) {
     std::string cut, close;
     for (const Pane& p : panes) {
-      const double left = p.low - std::max(trim(p.lo[0]), trim(p.hi[0]));
-      if (left < 0.7 * glue - 1e-6) (left <= 0 ? cut : close) += (((left <= 0 ? cut : close).empty()) ? "" : ", ") + p.name;
+      double left = kFar;
+      for (const V3& q : p.rim) left = std::min(left, room(q));
+      if (left >= enough - 1e-6) continue;
+      std::string& at = left <= 0 ? cut : close;
+      at += (at.empty() ? "" : ", ") + p.name;
     }
-    if (!cut.empty()) warnings.push_back("The trim line cuts through " + cut + ": lower it");
-    if (!close.empty()) warnings.push_back("The trim line runs close under " + close + ": little is left to glue");
-  }
+    if (!cut.empty()) warnings.push_back(cuts + cut + cure);
+    if (!close.empty()) warnings.push_back(near_ + close + ": little is left to glue");
+  };
+  check([&](const V3& q) { return q[2] - trim(q[0]); }, 0.7 * glue, "The trim line cuts through ", ": lower it", "The trim line runs close under ");
 
   double from = kFar, to = -kFar;
   if (params.contains("cabin") && params["cabin"].is_object()) from = params["cabin"].value("from", lo[0]), to = params["cabin"].value("to", hi[0]);
@@ -229,6 +236,9 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
     for (const Pane& p : panes) from = std::min(from, p.lo[0] - glue - p.wall), to = std::max(to, p.hi[0] + glue + p.wall);
   if (to - from > 500) throw StepError("This cabin is over half a metre long. Scale the body first (Scale).");
   if (!(to > from + 2)) throw StepError("The cabin has no length: check where it starts and ends.");
+
+  if (params.contains("cabin") && params["cabin"].is_object())
+    check([&](const V3& q) { return std::min(q[0] - from, to - q[0]); }, 0.7 * glue, "The cabin ends inside ", ": make it longer", "The cabin ends close to ");
 
   // ------------------------------------------------------- the way up
   const double cell = std::clamp(num("cell", std::max(0.08, std::sqrt((to - from) * (hi[1] - lo[1]) / 4.5e5))), 0.05, 0.5);
@@ -399,6 +409,8 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
       for (int j = 0; j < 60; ++j) {
         const double x = a[0] + (b[0] - a[0]) * (i + 0.5) / 60, y = a[1] + (b[1] - a[1]) * (j + 0.5) / 60;
         if (glass::edgeDistance(w.outline, x, y) > -(R + 0.3)) continue;
+        const double carX = w.s.fr.at(x, y, w.s.depth(x, y))[0];
+        if (carX < from + R || carX > to - R) continue;  // (outside the cabin set by hand: said above)
         ++tried;
         // The buck there: a sheet and its gap in from the glass, square to it.
         const V3 n = w.s.inward(x, y), &u = w.s.fr.u, &v = w.s.fr.v, &d = w.s.fr.w;

@@ -132,30 +132,30 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
 
     if (state == "recess" || state == "fill") {
       const Polygons wide = cs.Offset(0.5, JoinType::Round).ToPolygons();
+      // What stands high on the glass (a door mirror) keeps its foot: it is not sunk there.
+      std::vector<CrossSection> feet;
+      const glass::Map& f = s.foot;
+      for (int y = 0; y < f.ny; ++y)
+        for (int x = 0; x < f.nx;) {
+          int e = x;
+          while (e < f.nx && f.v[size_t(y) * f.nx + e] > 0) ++e;
+          if (e > x) feet.push_back(CrossSection::Square({(e - x) * f.g, f.g * 1.02}).Translate({f.x0 + (x - 0.5) * f.g, f.y0 + (y - 0.51) * f.g}));
+          x = std::max(e, x + 1);
+        }
+      CrossSection sunk = cs;
+      if (!feet.empty()) sunk = cs - CrossSection::BatchBoolean(feet, OpType::Add).Offset(0.3, JoinType::Round).Simplify(0.05);
       if (open || (state == "fill" && s.open > 0.02)) {
         // A painted pane across the opening, a little in from the outside, joined all round:
         // the ring round it starts in the frame, so it holds however far the pane sinks.
         c.adds.push_back(between(wide, s, flat(std::min(recess, 0.15)), flat(recess + pane)));
-        c.subs.push_back(between(outline, s, out, flat(recess)));
+        if (sunk.Area() > 0.01) c.subs.push_back(between(sunk.ToPolygons(), s, out, flat(recess)));
         ++filled;
       } else if (state == "fill") {
         ++shut;  // (it has its glass)
         continue;
       } else {
         if (!s.solid) c.adds.push_back(between(wide, s, flat(std::min(recess, 0.15)), flat(s.wall + recess)));
-        // What stands high on the glass (a door mirror) keeps its foot: it is not sunk there.
-        std::vector<CrossSection> feet;
-        const glass::Map& f = s.front;
-        for (int y = 0; y < f.ny; ++y)
-          for (int x = 0; x < f.nx;) {
-            int e = x;
-            while (e < f.nx && f.v[size_t(y) * f.nx + e] < 1) ++e;
-            if (e > x) feet.push_back(CrossSection::Square({(e - x) * f.g, f.g * 1.02}).Translate({f.x0 + (x - 0.5) * f.g, f.y0 + (y - 0.51) * f.g}));
-            x = std::max(e, x + 1);
-          }
-        CrossSection sunk = cs;
-        if (!feet.empty()) sunk = cs - CrossSection::BatchBoolean(feet, OpType::Add).Offset(0.2, JoinType::Round).Simplify(0.05);
-        if (sunk.Area() > 0.01) c.subs.push_back(between(sunk.ToPolygons(), s, flat(-1.6), flat(recess)));
+        if (sunk.Area() > 0.01) c.subs.push_back(between(sunk.ToPolygons(), s, out, flat(recess)));
         ++recessed;
       }
       changes.push_back(std::move(c));

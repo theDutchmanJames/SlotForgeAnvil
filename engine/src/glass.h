@@ -65,6 +65,7 @@ struct Surface {
   bool solid = false;              // no wall: the body is solid here
   double standing = 0;             // mm2 of low things on the glass (wipers), inside its edge
   Map back;                        // how deep to go to be through the wall, everywhere
+  Map foot;                        // 1 where something tall stands on the glass, joined to it
   Map front;                       // how far out to start: low things go with the glass, high ones stay
   double depth(double x, double y) const;
   /** Into the body, square to the glass (never more than 30 degrees off w), in the frame's own axes. */

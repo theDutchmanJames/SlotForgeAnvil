@@ -737,6 +737,15 @@ test('Windows on a box: a mirror on painted glass stays joined, deep paint holds
   // Shells: the outside and the shut-in hollow are 2.
   const painted = await run({ state: 'recess' }, {}, withMirror);
   assert.deepEqual([painted.info.recessed, painted.stats.parts, painted.stats.openEdges, painted.info.loose], [1, 2, 0, undefined], JSON.stringify(painted.info));
+  // A mirror that stands out further than the glass is looked for, on a straight foot: joined too, painted or closed;
+  // and glass that is all there is left alone when it is closed.
+  const far = await toMesh(await client.union([hollow, await block([4, 14.5, 9], [6.5, 24, 11.5])]));
+  const farPainted = await run({ state: 'recess' }, {}, far), farClosed = await run({ state: 'fill' }, {}, far);
+  assert.deepEqual([farPainted.stats.parts, farPainted.info.loose], [2, undefined], JSON.stringify(farPainted.info));
+  assert.equal((farClosed.info as unknown as { alreadyShut: number }).alreadyShut, 1, JSON.stringify(farClosed.info));
+  // Glass under the mirror's head, clear of its foot, is sunk like the rest.
+  const paintedSolid = await client.solid(Float64Array.from(painted.r.positions), painted.r.indices);
+  assert.ok((await client.info(await client.intersect([paintedSolid, await block([3.1, 14.75, 8.2], [3.5, 15.1, 8.5])]))).volume < 0.003, 'sunk under the head');
   // Sunk deeper than the wall is thick: the pane still hangs on the wall, and nothing opens up.
   const deep = await run({ state: 'recess' }, { recess: 1 }, plain);
   assert.deepEqual([deep.stats.parts, deep.stats.openEdges], [2, 0]);

@@ -80,6 +80,8 @@ test('the cabin buck: its trim line runs a glue edge below the lowest window', {
   assert.deepEqual(info.warnings, []);
   const high = await make(await cabin(5, [sideHole]), { outlines: [side], trim: { front: 16, rear: 16 } });
   assert.match(high.info.warnings.join(), /cuts through Side/);
+  const short = await make(await cabin(5, [sideHole]), { outlines: [side], cabin: { from: 26, to: 60 } });
+  assert.match(short.info.warnings.join(), /cabin ends inside Side/);
 });
 
 test('whether the insert goes in: open below it does, a shut floor stops it, a post is named', { skip }, async () => {
