@@ -162,16 +162,18 @@ export const FORMAT = 'slotforge-anvil-project';
 // Version 10 adds Raise or sink, Chop top, Cut along a line, Add or cut a shape, Tube along a line, Detail stamps, Round an edge, and the hammer's Flatten, Crease and Move.
 // Version 11 is Anvil 2.0's: Make printable, the Wrap and Scan Hollows, and the settings
 // only its engine knows (an Anvil 1 would skip or misread them and export the wrong shape).
-export const VERSION = 11;
+// Version 12 is Anvil 2.2's: Arch extensions, Remove posts, Remove axle ends, and windows rounded by a radius.
+export const VERSION = 12;
+const anvil22 = (s: Step) =>
+  s.type === 'unpost' ||
+  s.type === 'unaxle' ||
+  s.type === 'archflare' ||
+  (s.type === 'windows' && ((s.params.windows ?? []) as { round?: number }[]).some((w) => (w.round ?? 0) > 0));
 const anvil2 = (s: Step) => {
   const p = s.params as Record<string, unknown>;
   const list = (k: string) => (Array.isArray(p[k]) ? (p[k] as Record<string, unknown>[]) : []);
   return (
     s.type === 'printable' ||
-    s.type === 'unpost' ||
-    s.type === 'unaxle' ||
-    s.type === 'archflare' ||
-    (s.type === 'windows' && list('windows').some((w) => (w.round as number) > 0)) ||
     (s.type === 'hollow' && (p.method === 'field' || p.method === 'scan')) ||
     (s.type === 'symmetrize' && p.keep === 'average') ||
     (s.type === 'stretch' && (p.where != null || p.widen != null)) ||
@@ -189,7 +191,9 @@ const anvil2 = (s: Step) => {
 const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
 export const fileVersion = (p: Pick<Project, 'steps'>) =>
-  p.steps.some(anvil2)
+  p.steps.some(anvil22)
+    ? 12
+    : p.steps.some(anvil2)
     ? 11
     : p.steps.some((s) => s.type === 'raise' || s.type === 'chop' || s.type === 'linecut' || s.type === 'addshape' || s.type === 'tube' || s.type === 'stamp' || s.type === 'round' || newHammer(s))
     ? 10
