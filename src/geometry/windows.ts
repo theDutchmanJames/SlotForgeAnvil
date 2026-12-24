@@ -11,7 +11,7 @@
 import { clip } from './arches.ts';
 import { offsetOutline } from './lenses.ts';
 import { rayCaster } from './rays.ts';
-import { mirrorPoint, sampleClosedCurve } from './curve.ts';
+import { mirrorPoint, roundedClosedCurve } from './curve.ts';
 import { applyText, refine } from './detail.ts';
 import { fillLoop } from './fill.ts';
 import { boundaryLoops, joinMeshes, pairEdges, partsOf } from './topology.ts';
@@ -54,6 +54,10 @@ export interface CarWindow extends WindowGlass {
   open?: boolean;
   /** A headlight or taillight. */
   lens?: boolean;
+  /** Its sharp corners rounded by this much (mm; none: sharp). */
+  round?: number;
+  /** Made from a ready shape: corners at the even points, the sides' middles between them, moved along with them. */
+  shape?: boolean;
 }
 /** One outline that is really there: a window, or its mirror image. */
 export interface WindowOutline {
@@ -157,7 +161,7 @@ export function windowOutlines(windows: readonly CarWindow[] = [], step = 0.4): 
   const out: WindowOutline[] = [];
   for (const w of windows) {
     if (!(w.points?.length >= 3)) continue;
-    const points = sampleClosedCurve(w.points, w.corners, step);
+    const points = roundedClosedCurve(w.points, w.corners, w.round, step);
     out.push({ window: w, mirrored: false, points, normal: w.normal });
     if (w.mirror) out.push({ window: w, mirrored: true, points: points.map(mirrorPoint).reverse(), normal: mirrorPoint(w.normal) });
   }

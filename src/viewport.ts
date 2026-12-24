@@ -845,6 +845,17 @@ export class Viewport {
     return { point: hit.point.clone(), face: hit.faceIndex!, normal };
   }
 
+  // The pointer's own ray, whether it meets the body or not (a click through an open window).
+  rayOf(event: { clientX: number; clientY: number }): { from: Vec3; dir: Vec3 } {
+    const r = this.canvas.getBoundingClientRect();
+    this.ray.setFromCamera(new THREE.Vector2(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1), this.camera);
+    const { origin, direction } = this.ray.ray;
+    // Seen without perspective the ray starts far away: from just outside the body instead.
+    const c = this.body?.geometry.boundingSphere?.center;
+    const back = c ? c.clone().sub(origin).dot(direction) - this.size * 1.5 : 0;
+    return { from: origin.clone().addScaledVector(direction, Math.max(0, back)).toArray(), dir: direction.toArray() };
+  }
+
   // Wall thickness at a picked point: shoot inwards and find the inner surface.
   thicknessAt(hit: PickHit): Thickness | null {
     const dir = hit.normal.clone().negate();

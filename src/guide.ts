@@ -50,12 +50,12 @@ export const GUIDE_STEPS: GuideStep[] = [
   },
   {
     id: 'windows', name: 'Windows and glass', opt: true, tools: ['windows', 'lights', 'buck', 'lenses'],
-    todo: ['Choose <b>Find windows</b>, or <b>Draw a window</b> and click round its outline.', 'For each one, pick what happens to it: cut out, marked or filled.', 'For moulded glass, make a <b>Glazing buck</b>, under this step at the left.'],
+    todo: ['Choose <b>Find windows</b>, or <b>Click a window</b> and click inside it.', 'A smooth body without window edges? Place a <b>Ready shape</b> and drag its corners.', 'For each one, pick what happens to it: cut out, painted, closed or only an outline.', 'For moulded glass, make a <b>Glazing buck</b>, under this step at the left.'],
     tip: 'A body you will paint all over needs no windows.',
   },
   {
-    id: 'posts', name: 'Posts', tools: ['posts', 'tabs', 'posteditor'],
-    todo: ['Pick the post type for your screws.', 'Choose <b>Generate posts from the chassis</b>, or <b>Place posts</b> and click where each one goes.'],
+    id: 'posts', name: 'Posts', tools: ['posts', 'tabs', 'posteditor', 'unpost'],
+    todo: ['Pick the post type for your screws.', 'Does the model have posts you do not want? <b>Remove posts</b>, under this step at the left.', 'Choose <b>Generate posts from the chassis</b>, or <b>Place posts</b> and click where each one goes.'],
     tip: 'The posts reach from the inside of the body down to the chassis on their own.',
   },
   {

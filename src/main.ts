@@ -62,7 +62,7 @@ import {
 import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
 import { GLASS_DEFAULTS, glassOf, pillarWarnings, windowOutlines, windowState } from './geometry/windows.ts';
-import { mirrorPoint, sampleClosedCurve } from './geometry/curve.ts';
+import { mirrorPoint, roundedClosedCurve, sampleClosedCurve } from './geometry/curve.ts';
 import { BUCK_DEFAULTS } from './geometry/buck.ts';
 import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.ts';
 import { joinMeshes } from './geometry/topology.ts';
@@ -235,6 +235,7 @@ interface EngineAnswers {
   buck: BuckAnswer;
   trace: { found: TracedWindow[] };
   growOutline: Vec3[];
+  drape: Vec3[];
   lenses: LensesResult;
   setPart: { triangles: number };
   skins: Int8Array;
@@ -469,9 +470,18 @@ interface LibEdit {
 interface WinUi {
   draft: DraftWindow | null;
   editing: string | null;
-  drag: { index: number; copy: DraftWindow; moved: boolean; x: number; y: number } | null;
+  drag: { index: number; copy: DraftWindow; moved: boolean; x: number; y: number; start?: DraftWindow } | null;
   smooth?: number[] | null;
+  /** Click a window: the engine is looking; the edges it found round the last click, nearest first; or where it found none. */
+  busy?: boolean;
+  edges?: { id: string; list: TracedWindow[]; at: number } | null;
+  none?: { at: Vec3; normal: Vec3 } | null;
+  /** The ready shape to place next. */
+  ready?: ReadyShape;
+  /** The window whose glass and corners are unfolded. */
+  more?: string | null;
 }
+type ReadyShape = 'windscreen' | 'side' | 'rear';
 type FixOpts = Record<string, unknown>;
 type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'scan' | 'classic';
 /** The Shell Hollow's panel: the wall. */
@@ -1373,7 +1383,7 @@ const MENUS: Menu[] = [
     name: 'Windows',
     tools: [['windows', 'window', 'Windows'], ['lights', 'bulb', 'LED lights']],
   },
-  { id: 'posts', name: 'Posts', tools: [['posts', 'post', 'Posts', 'Place'], ['tabs', 'tab', 'Tabs', 'Place'], ['posteditor', 'wrench', 'Post editor', 'Your own']] },
+  { id: 'posts', name: 'Posts', tools: [['posts', 'post', 'Posts', 'Place'], ['tabs', 'tab', 'Tabs', 'Place'], ['posteditor', 'wrench', 'Post editor', 'Your own'], ['unpost', 'trash', 'Remove posts', 'The model’s own']] },
   { id: 'buck', name: 'Glass', tools: [['buck', 'buck', 'Glazing buck'], ['lenses', 'bulb', 'Clear parts']] },
 ];
 
@@ -1386,7 +1396,7 @@ const RAIL: [string, [string, string, string, string, string?][]][] = [
   ['Shape', [['hammer', 'hammer', 'Hammer', 'H', 'tap or drag on the body'], ['paint', 'heat', 'Paint wall thickness', 'P', 'paint thinner or thicker'], ['line', 'line', 'Draw a window', 'N', 'click round its outline']]],
 ];
 // What the pointer does when it is not one of the rail's tools.
-const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', along: 'Measuring along the surface', thinwall: 'Finding the thinnest wall', cutneck: 'Finding the part', warpfrom: 'Picking a point to move', warpto: 'Picking where it goes', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', round: 'Rounding an edge', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
+const POINTER_NAMES: Record<string, string> = { square: 'Square eraser', rect: 'Box eraser', face: 'Face eraser', along: 'Measuring along the surface', thinwall: 'Finding the thinnest wall', cutneck: 'Finding the part', winpick: 'Clicking a window', unpost: 'Clicking a post to remove', winshape: 'Placing a window shape', warpfrom: 'Picking a point to move', warpto: 'Picking where it goes', post: 'Placing posts', tab: 'Placing tabs', tape: 'Masking tape', cutplace: 'Placing a cut', cutline: 'Drawing a cut line', shapeplace: 'Placing a shape', tubeline: 'Drawing a tube', stampplace: 'Placing a stamp', round: 'Rounding an edge', bpwheel: 'Marking the picture', bppull: 'Pull to the picture' };
 const pointerName = (p: string) => RAIL.flatMap(([, t]) => t).find(([id]) => id === p)?.[2] ?? POINTER_NAMES[p] ?? p;
 
 function renderAll() {
@@ -1786,6 +1796,7 @@ function renderPanel() {
     posts: panelPosts,
     tabs: panelTabs,
     posteditor: panelPostEditor,
+    unpost: panelUnpost,
     windows: panelWindows,
     buck: panelBuck,
     lenses: panelLenses,
@@ -2453,8 +2464,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -4833,6 +4844,48 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
     ${about('<div class="hint">Click on the body to place one; with Mirror on, the other side gets one too.</div>')}`;
 }
 
+// Remove posts (Anvil 2.0): the screw posts the model came with, clicked, gone.
+type UnpostParams = { spots: { at: Vec3; normal: Vec3; maybe?: boolean }[] };
+// Clicks go to the last step, so each is on the body as that step finds it.
+const unpostStep = () => {
+  const last = project!.steps.filter((s) => s.enabled).at(-1);
+  return (last?.type === 'unpost' ? last : null) as Step<UnpostParams> | null;
+};
+function unpostClick(hit: PickHit) {
+  const [x, y] = hit.point.toArray();
+  const mine = postsStep();
+  const t = mine?.params.type?.outer ?? 5;
+  if (mine?.params.posts?.some((p) => Math.hypot(p.x - x, p.y - y) < t / 2 + 0.5)) return toast('You placed that post in Anvil: remove it under Posts › Posts.', 'bad');
+  const r = (v: Vec3, d: number) => v.map((q) => round(q, d)) as Vec3;
+  const at = r(hit.point.toArray(), 3), normal = r(hit.normal.toArray(), 4);
+  const spots: UnpostParams['spots'] = [{ at, normal }];
+  // Its twin on the other side, when there is one.
+  if (project!.mirror && Math.abs(y) > 1.5) spots.push({ at: mirrorPoint(at), normal: mirrorPoint(normal), maybe: true });
+  setUnpost([...(unpostStep()?.params.spots ?? []), ...spots]);
+}
+function setUnpost(spots: UnpostParams['spots'], step = unpostStep()) {
+  commit((): Step[] | void => {
+    if (!spots.length && step) return (project!.steps = project!.steps.filter((s) => s.id !== step.id));
+    if (step) step.params = { ...step.params, spots };
+    else project!.steps.push({ id: newId(), type: 'unpost', enabled: true, params: { spots } } as unknown as Step);
+  });
+}
+function panelUnpost(editing?: Step<UnpostParams>) {
+  const step = editing ?? unpostStep(), u = project!.units;
+  const info = step && result!.results.find((r) => r.id === step.id);
+  const state = (info?.info as { state?: string[] } | undefined)?.state ?? [];
+  const spots = (step?.params.spots ?? []).map((s, i) => ({ s, i, is: state[i] })).filter(({ s, is }) => !s.maybe || is === 'gone');
+  const on = ui.pointer === 'unpost';
+  const x0 = result!.stats.bounds.min[0];
+  return `${head('Remove posts', 'Takes away screw posts the model came with. The wall behind them stays whole.')}
+    ${on ? '<div class="note">Click a post, on its side or its foot. The Under view shows them best.</div>' : ''}
+    ${spots.length ? S('list', 'Clicked', `${spots.length}`, `<div class="plist flat">${spots.map(({ s, i, is }) => `<div class="prow"><span><b>${is === 'gone' ? 'Post gone' : is === 'kept' ? 'Post left as it is' : 'Not a post'}</b><small>${fmtLen(s.at[0] - x0, u, 1)} behind the nose</small></span><button class="btn sm icon ghost" data-act="unpost-del" data-v="${step!.id}|${i}" title="${is === 'gone' ? 'Put this post back' : 'Take this click off the list'}">${icon(is === 'gone' ? 'undo' : 'trash')}</button></div>`).join('')}</div>`, { open: true }) : ''}
+    ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
+    ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
+    <div class="row">${on ? '<button class="btn sm" data-act="pointer" data-v="look">Done</button>' : `<button class="btn primary sm" data-act="pointer" data-v="unpost">${icon('trash')}Click a post</button>`}</div>
+    ${about(`<div class="hint">A post that is a piece of its own in the file is taken out whole. One that is part of the body is cut away up to the inside of the wall round it, and its screw hole is filled where it runs up into the wall.${project!.mirror ? ' Mirror is on: its twin on the other side goes too.' : ''}</div>`)}`;
+}
+
 function postDraft() {
   if (!ui.postDraft) {
     const t = postTypeById(postOptions().type);
@@ -5391,8 +5444,8 @@ function drawWindows(show: boolean) {
     list.push({ points: o.points, closed: true, color: { open: 0xf2b705, solid: 0x6fb6ff, fill: 0x5fd38d, recess: 0xc58cf2 }[windowState(o.window)] });
   }
   if (act) {
-    const pts = act.points.length >= 3 && !ui.win.draft ? sampleClosedCurve(act.points, act.corners, 0.4) : act.points;
-    list.push({ points: pts, closed: !ui.win.draft, color: 0xffffff, active: true, handles: act.points, corners: act.corners, first: !!ui.win.draft });
+    const pts = act.points.length >= 3 && !ui.win.draft ? roundedClosedCurve(act.points, act.corners, act.round, 0.4) : act.points;
+    list.push({ points: pts, closed: !ui.win.draft, color: 0xffffff, active: true, handles: handlesOf(act), corners: act.corners, first: !!ui.win.draft });
   }
   // Found windows not added yet: chosen ones bright, the others dim.
   for (const [i, w] of (ui.trace?.found ?? []).entries()) {
@@ -5409,6 +5462,33 @@ function drawWindows(show: boolean) {
     for (const p of doubt) viewport.marker({ x: p[0], y: p[1], z: p[2] }, 0xf2b705);
     doubtShown = doubt.length > 0;
   }
+}
+
+const WINDOW_STATES = [
+  ['open', 'Cut out', 'Cut through the wall'],
+  ['recess', 'Painted', 'Sunk a little, so painted glass gets a crisp edge'],
+  ['fill', 'Closed', 'Fills an opening the model came with'],
+  ['solid', 'Outline only', 'Nothing is cut: an outline for the glazing buck'],
+] as const;
+// Click a window: what to do, the last one's other edges, or no edge there.
+function pickTool() {
+  const { busy, none, edges } = ui.win;
+  if (none)
+    return `<div class="note">No window edge there: the body runs on smoothly. Put a ready-made window there and drag its corners to fit.</div>
+      <div class="row">${readyKinds().map(([k, n]) => `<button class="btn sm" data-act="win-ready-here" data-v="${k}">${n}</button>`).join('')}<button class="btn sm ghost" data-act="win-pick">Click again</button></div>`;
+  const more = edges && edges.list.length > 1 && allWindows().some((w) => w.id === edges.id);
+  return `<div class="note">${busy ? 'Following the window\u2019s edge\u2026' : 'Click inside a window, on its glass or through its opening. Anvil follows its edge and adds it. Then click the next one.'}</div>
+    <div class="row">${more ? `<button class="btn sm" data-act="win-edge" title="The edge found is not the right one: try the next one Anvil sees">Next edge (${edges!.at + 1} of ${edges!.list.length})</button>` : ''}<button class="btn sm" data-act="pointer" data-v="look">Done</button></div>`;
+}
+const readyKinds = () => Object.entries(READY).map(([k, r]) => [k, r.name] as const);
+function readyTool() {
+  return `<div class="f">Ready shape<span class="seg">${readyKinds().map(([k, n]) => `<button data-act="win-ready" data-v="${k}" class="${(ui.win.ready ?? 'side') === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>
+    <div class="note">Click on the body where the middle of the window goes. Then drag its corners to fit.</div><div class="row"><button class="btn sm ghost" data-act="pointer" data-v="look">Cancel</button></div>`;
+}
+// A window unfolded: where its glass sits, and how round its corners are.
+function moreRow(w: CarWindow) {
+  const u = project!.units;
+  return `${windowState(w) === 'open' ? glassRow(w) : ''}${w.corners?.some(Boolean) ? `<div class="row" style="margin:2px 0 8px"><span class="fx" title="How far its sharp corners are rounded; 0 leaves them sharp">Rounded corners${numField('win-round', round(toUnits(w.round ?? 0, u), 2), u, 'any', `data-win="${w.id}"`)}</span></div>` : ''}`;
 }
 
 function panelWindows(editing?: Step<WindowsParams>) {
@@ -5432,18 +5512,22 @@ function panelWindows(editing?: Step<WindowsParams>) {
       ${ui.win.smooth ? `<div class="note">Click the first and the last point of the stretch to smooth: the points between go, and the line runs smoothly from one to the other.${ui.win.smooth.length ? ' Now the last one.' : ''}</div>` : ''}
       <div class="row"><button class="btn sm" data-act="win-done">Done</button><button class="btn sm ghost${ui.win.smooth ? ' on' : ''}" data-act="win-smooth">Smooth a stretch</button></div>`;
   else if (ui.trace) tool = traceTool();
+  else if (ui.pointer === 'winpick') tool = pickTool();
+  else if (ui.pointer === 'winshape') tool = readyTool();
   const start = tool
     ? ''
-    : `<div class="row"><button class="btn primary sm" data-act="win-new">${icon('line')}Draw a window</button><button class="btn sm" data-act="win-trace">${icon('window')}Find windows</button></div>`;
+    : `<div class="row"><button class="btn primary sm" data-act="win-trace" title="Anvil looks for every window on the car">${icon('window')}Find windows</button><button class="btn sm" data-act="win-pick" title="Click inside a window: Anvil follows its edge">${icon('target')}Click a window</button></div>
+      <div class="f">No window in the model there?<div class="row"><button class="btn sm ghost" data-act="win-ready" title="Place a ready-made window and drag its corners to fit">Ready shape</button><button class="btn sm ghost" data-act="win-new" title="Click points round the window yourself">${icon('line')}Draw by hand</button></div></div>`;
   const rows = wins
     .map(
-      (w) => `<div class="prow${ui.win.editing === w.id ? ' cur' : ''}"><span><b>${esc(w.name)}</b><small>${w.points.length} points${w.mirror ? ' · both sides' : ''}${w.lens && windowState(w) === 'open' ? ' · lens' : ''}</small></span>
-        <span class="seg">${[['open', 'Open', 'Cut through the wall'], ['solid', 'Solid', 'Only an outline, for the buck'], ['fill', 'Close', 'Fill an opening the model came with'], ['recess', 'Recessed', 'Sink the glass a little, for a crisp painted window']].map(([k, n, t]) => `<button data-act="win-state" data-v="${w.id}|${k}" class="${windowState(w) === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
-        ${windowState(w) === 'open' ? `<button class="btn sm icon ghost${w.lens ? ' on' : ''}" data-act="win-lens" data-v="${w.id}" title="${w.lens ? 'A light (headlight or taillight). Click to make it a plain window again' : 'A light: a headlight or taillight. Glass › Clear parts makes a clear lens for it, as for every window'}">${icon('bulb')}</button>` : ''}
+      (w) => `<div class="prow winrow${ui.win.editing === w.id ? ' cur' : ''}"><span><b>${esc(w.name)}</b><small>${w.points.length} points${w.mirror ? ' · both sides' : ''}${w.lens && windowState(w) === 'open' ? ' · lens' : ''}</small></span>
+        <select data-field="win-state" data-win="${w.id}" title="What happens to it">${WINDOW_STATES.map(([k, n, t]) => `<option value="${k}" title="${t}"${windowState(w) === k ? ' selected' : ''}>${n}</option>`).join('')}</select>
+        <div class="row">${windowState(w) === 'open' ? `<button class="btn sm icon ghost${w.lens ? ' on' : ''}" data-act="win-lens" data-v="${w.id}" title="${w.lens ? 'A light (headlight or taillight). Click to make it a plain window again' : 'A light: a headlight or taillight. Glass › Clear parts makes a clear lens for it, as for every window'}">${icon('bulb')}</button>` : ''}
         <button class="btn sm icon ghost" data-act="win-mirror" data-v="${w.id}" title="${w.mirror ? 'Only this side' : 'Both sides'}">${icon('mirror')}</button>
         <button class="btn sm icon ghost" data-act="win-edit" data-v="${w.id}" title="Change the outline">${icon('line')}</button>
-        <button class="btn sm icon ghost" data-act="win-delete" data-v="${w.id}" title="Remove this window">${icon('trash')}</button></div>
-        ${windowState(w) === 'open' ? glassRow(w) : ''}`,
+        ${windowState(w) === 'open' || w.corners?.some(Boolean) ? `<button class="btn sm ghost${ui.win.more === w.id ? ' on' : ''}" data-act="win-more" data-v="${w.id}" title="${windowState(w) === 'open' ? 'Where its glass sits, and its corners' : 'Its corners'}">${windowState(w) === 'open' && glassOf(w) !== 'inside' ? 'Glass outside' : 'More'}</button>` : ''}
+        <button class="btn sm icon ghost" data-act="win-delete" data-v="${w.id}" title="Remove this window">${icon('trash')}</button></div></div>
+        ${ui.win.more === w.id ? moreRow(w) : ''}`,
     )
     .join('');
   const states = new Set(wins.map(windowState));
@@ -5456,15 +5540,15 @@ function panelWindows(editing?: Step<WindowsParams>) {
     : '';
   const sizes = [
     states.has('fill') ? `<span class="fx">Closed window's pane${numField('win-pane', round(toUnits(step!.params.pane ?? hollowWall() ?? 1, u), 2), u)}</span>` : '',
-    states.has('recess') ? `<span class="fx">Recessed windows sink${numField('win-recess', round(toUnits(step!.params.recess ?? 0.3, u), 2), u)}</span>` : '',
+    states.has('recess') ? `<span class="fx">Painted windows sink${numField('win-recess', round(toUnits(step!.params.recess ?? 0.3, u), 2), u)}</span>` : '',
   ].join('');
   const depth = step ? step.params.depth ?? cutDepth() : 0;
   const counts = ['open', 'solid', 'fill', 'recess'].map((k): [string, number] => [k, wins.filter((w) => windowState(w) === k).length]).filter(([, n]) => n);
-  const stateName: Record<string, string> = { open: 'open', solid: 'solid', fill: 'closed', recess: 'recessed' };
+  const stateName: Record<string, string> = { open: 'cut out', solid: 'outline only', fill: 'closed', recess: 'painted' };
   return `${head('Windows', 'Outlines on the body that cut, mark or fill its windows and lights.')}
-    ${hollow ? '' : '<div class="hint">Open windows cut through a shell wall. If the body is still solid, run Shell › Hollow first.</div>'}
+    ${hollow ? '' : '<div class="hint">Cut-out windows go through a shell wall. If the body is still solid, run Shell › Hollow first.</div>'}
     ${tool}
-    ${S('list', 'Windows', wins.length ? `${wins.length} · ${counts.map(([k, n]) => `${n} ${stateName[k]}`).join(', ')}` : 'none', wins.length ? `<div class="f">${wins.length} window${wins.length === 1 ? '' : 's'}<div class="plist">${rows}</div></div>` : '<div class="hint">No windows yet: draw one on the body, or let Find windows trace them.</div>')}
+    ${S('list', 'Windows', wins.length ? `${wins.length} · ${counts.map(([k, n]) => `${n} ${stateName[k]}`).join(', ')}` : 'none', wins.length ? `<div class="f">${wins.length} window${wins.length === 1 ? '' : 's'}<div class="plist">${rows}</div></div>` : '<div class="hint">No windows yet.</div>')}
     ${outside ? S('glass', 'Glass', `${fmtLen(gs.glassThick, u, 2)} · overlap ${fmtLen(gs.overlap, u, 2)}`, glassFields, { open: true }) : ''}
     ${
       step || sizes
@@ -5482,8 +5566,8 @@ function panelWindows(editing?: Step<WindowsParams>) {
     ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${start}
     ${about(
-      '<div class="hint">Each window is an outline on the body. Open: cut through the wall. Solid: only marked (for the buck). Close: a pane fills an opening the model came with (draw round the opening on its frame). Recessed: the glass sinks a little, so a painted window gets a crisp edge. Headlights and taillights: draw them here too, Open, with Lens on.</div>',
-      '<div class="hint">Draw on the outside of the body. The side and front views make it easy; with Mirror on, side windows get their twin on the other side. Find windows traces the openings, glass parts and framed panes the model has; change the outlines after.</div>',
+      '<div class="hint">Find windows looks for them all; Click a window takes the one you click. Both follow the edge the model has: an opening, a frame, a groove or a pane of its own. Where the body is smooth, place a ready shape or draw one by hand.</div>',
+      '<div class="hint">Cut out: through the wall. Painted: sunk a little, for a crisp painted edge. Closed: a pane fills an opening the model came with. Outline only: nothing is cut (for the buck). The pencil changes an outline; More has the glass and the corners.</div>',
       outside && `<div class="hint">Glass on the outside overlaps the body round the opening by the overlap, so the opening is that much smaller than the outline.${rebate ? ' A rebate is as deep as the glass plus its set-back; where the wall behind would get thinner than shown, it is thickened on the inside.' : ''}</div>`,
     )}
     ${drawing || d ? '' : ''}`;
@@ -5495,13 +5579,13 @@ function traceTool() {
   if (t.busy) return '<div class="note">Looking for the windows…</div>';
   if (t.error) return `<div class="note bad">${esc(t.error)}</div><div class="row"><button class="btn sm" data-act="win-trace-cancel">Close</button></div>`;
   const u = project!.units;
-  const kind: Record<string, string> = { opening: 'an opening in the model', part: 'a glass part', recess: 'a pane in a frame' };
+  const kind: Record<string, string> = { opening: 'an opening in the model', recess: 'a pane with an edge round it' };
   const rows = t.found
     .map(
       (w, i) => `<label class="chk"><input type="checkbox" data-field="tr-pick" data-i="${i}" ${t.chosen.has(i) ? 'checked' : ''}><span>${esc(traceName(w, i))}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · ${kind[w.kind]}${w.kind === 'recess' && w.step > 0.02 ? `, ${fmtLen(w.step, u, 2)} below its frame` : ''} · ${w.points.length} points${w.doubt.length ? ` · ${w.doubt.length} spot${w.doubt.length === 1 ? '' : 's'} to check` : ''}</span></span></label>`,
     )
     .join('');
-  return `<div class="f">Found ${t.found.length} window${t.found.length === 1 ? '' : 's'}<span class="hint">Green on the car are the ones ticked. The ones low on the body may be lights, a grille or a number plate.</span>${rows || '<div class="muted">No openings, glass parts or framed panes found: draw the windows instead.</div>'}</div>
+  return `<div class="f">Found ${t.found.length} window${t.found.length === 1 ? '' : 's'}<span class="hint">Green on the car are the ones ticked. The ones low on the body may be lights, a grille or a number plate.</span>${rows || '<div class="muted">No windows found. Place a ready shape, or draw them by hand.</div>'}</div>
     ${t.found.length ? `<div class="f">Glass for these<select data-field="tr-glass">${GLASS_NAMES.map(([k, n, ti]) => `<option value="${k}" title="${ti}"${k === t.glass ? ' selected' : ''}>${n}</option>`).join('')}</select>
       <span class="hint">Glass on the outside over an opening the model has gets an outline the overlap (${fmtLen(glassSettings().overlap, u, 2)}) larger, so it rests on the body round it.</span></div>` : ''}
     <div class="row">${t.found.length ? `<button class="btn primary sm" data-act="win-trace-add"${t.chosen.size ? '' : ' disabled'}>Add ${t.chosen.size} window${t.chosen.size === 1 ? '' : 's'}</button>` : ''}<button class="btn sm ghost" data-act="win-trace-cancel">Cancel</button></div>`;
@@ -5529,13 +5613,93 @@ function glassRow(w: CarWindow) {
     </div>`;
 }
 
+// Click a window (Anvil 2.0): the engine follows the window clicked out to its
+// edge (an opening's rim, a frame, a groove). The pointer stays, for the next one.
+async function pickWindow(e: MouseEvent) {
+  if (ui.win.busy) return;
+  const click = viewport.rayOf(e), hit = viewport.pick(e);
+  ui.win.busy = true;
+  ui.win.edges = ui.win.none = null;
+  renderPanel();
+  let list: TracedWindow[] = [];
+  try {
+    list = (await call('trace', { click })).found;
+  } catch (err) {
+    toast((err as Error).message, 'bad');
+    ui.win.busy = false;
+    return renderPanel();
+  }
+  ui.win.busy = false;
+  if (!list.length) {
+    if (hit) ui.win.none = { at: hit.point.toArray(), normal: hit.normal.toArray() };
+    else toast('No window edge there. Click inside the window, or on its glass.', 'bad');
+    return renderPanel();
+  }
+  const w = list[0]!;
+  const old = allWindows().find((o) => {
+    const c = [0, 1, 2].map((k) => o.points.reduce((s, p) => s + p[k]!, 0) / o.points.length);
+    return [1, -1].some((side) => (side > 0 || o.mirror) && Math.hypot(c[0]! - w.centre[0], c[1]! * side - w.centre[1], c[2]! - w.centre[2]) < w.size * 0.15);
+  });
+  if (old) return toast(`${old.name} is in the list already.`), renderPanel();
+  const { min, size } = result!.stats.bounds;
+  // Low on the nose or the tail: a light.
+  const light = w.centre[2] < min[2] + size[2] * 0.5 && Math.abs(w.normal[0]) > 0.6;
+  const id = newId();
+  const win = { id, name: windowName(w.normal, light), state: 'open' as const, open: true, glass: 'inside', ...(light ? { lens: true } : {}), ...fromEdge(w) } as CarWindow;
+  ui.traceDoubt[id] = w.doubt;
+  ui.traceEdges = [...(ui.traceEdges ?? []), ...w.edge];
+  ui.win.edges = { id, list, at: 0 };
+  setWindows([...allWindows(), win]);
+  toast(`${win.name} added${win.mirror ? ' on both sides' : ''}. Click the next one, or Done.`);
+}
+// A found edge as a window's outline: on both sides with Mirror on, when it keeps to one side of the car.
+const fromEdge = (w: TracedWindow) => {
+  const ys = w.points.map((p) => p[1]);
+  return { points: w.points, corners: w.corners, normals: w.points.map(() => w.normal), normal: w.normal, mirror: project!.mirror && (Math.min(...ys) > 1 || Math.max(...ys) < -1) };
+};
+
+// Ready shapes: four corners and the middles of the sides, laid on the body
+// where you click. x runs along the car (or across it), y up the window; each
+// about 1 across. A corner takes its sides' middles along; the spot in the
+// middle moves the whole window.
+const READY: Record<ReadyShape, { name: string; w: number; h: number; pts: [number, number][] }> = {
+  // w: the share of the car's width (screens) or length (side windows); h: of the car's length.
+  windscreen: { name: 'Windscreen', w: 0.72, h: 0.13, pts: [[-0.5, -0.5], [0, -0.58], [0.5, -0.5], [0.46, 0], [0.41, 0.5], [0, 0.55], [-0.41, 0.5], [-0.46, 0]] },
+  side: { name: 'Side window', w: 0.18, h: 0.085, pts: [[-0.5, -0.5], [0, -0.5], [0.5, -0.5], [0.48, 0], [0.42, 0.5], [0.06, 0.54], [-0.26, 0.46], [-0.4, 0]] },
+  rear: { name: 'Rear window', w: 0.62, h: 0.11, pts: [[-0.5, -0.5], [0, -0.55], [0.5, -0.5], [0.46, 0], [0.4, 0.5], [0, 0.55], [-0.4, 0.5], [-0.46, 0]] },
+};
+async function placeReady(at: Vec3, facing: Vec3, kind = ui.win.ready ?? 'side') {
+  const r = READY[kind], { size } = result!.stats.bounds;
+  // A screen faces straight along the car; a side window straight out of it.
+  const flat = Math.abs(facing[kind === 'side' ? 1 : 0]) < 0.15 ? (kind === 'side' ? [0, at[1] < 0 ? -1 : 1, 0.2] : [kind === 'rear' ? 1 : -1, 0, 1]) : kind === 'side' ? [0, facing[1], facing[2]] : [facing[0], 0, facing[2]];
+  const l = Math.hypot(...flat), n = flat.map((x) => x / l) as Vec3;
+  const middle: Vec3 = kind === 'side' || Math.abs(at[1]) > size[1] * 0.12 ? at : [at[0], 0, at[2]];
+  // Across: towards the tail for a side window, over the car for a screen; up, along the glass.
+  const across: Vec3 = kind === 'side' ? [1, 0, 0] : [0, 1, 0];
+  const up = [n[1]! * across[2] - n[2]! * across[1], n[2]! * across[0] - n[0]! * across[2], n[0]! * across[1] - n[1]! * across[0]];
+  const s = up[2]! < 0 ? -1 : 1;
+  const w = r.w * (kind === 'side' ? size[0] : size[1]), h = r.h * size[0];
+  const points = r.pts.map(([x, y]) => [0, 1, 2].map((k) => middle[k] + across[k] * x * w + up[k]! * s * y * h) as Vec3);
+  const laid = await call('drape', { points, normal: n });
+  const id = newId();
+  const win: CarWindow = { id, name: windowName(n), points: laid, corners: laid.map((_, i) => i % 2 === 0), normals: laid.map(() => n), normal: n, mirror: project!.mirror && kind === 'side', state: 'open', open: true, glass: 'inside', shape: true, round: round(h * 0.12, 2) };
+  ui.win.none = ui.win.edges = null;
+  ui.win.editing = id;
+  setPointer('line');
+  setWindows([...allWindows(), win]);
+  toast('Drag the corners to fit; the spot in the middle moves the whole window.');
+}
+const isReady = (w: CarWindow) => !!w.shape && w.points.length === 8;
+/** The points to drag: a ready shape's middle comes last. */
+const handlesOf = (w: CarWindow): Vec3[] => (isReady(w) ? [...w.points, [0, 1, 2].map((k) => w.points.reduce((s, p) => s + p[k]!, 0) / 8) as Vec3] : w.points);
+
 // The line tool on the body.
 const HANDLE_PX = 9;
 function handleAt(e: MouseEvent) {
   const w = activeWindow();
   if (!w) return -1;
   let best = -1, bd = HANDLE_PX;
-  w.points.forEach((p, i) => {
+  handlesOf(w).forEach((p, i) => {
     const s = viewport.screenOf(p);
     const d = Math.hypot(s.x - e.clientX, s.y - e.clientY);
     if (!s.behind && d < bd) (bd = d), (best = i);
@@ -5581,21 +5745,37 @@ function lineMove(e: PointerEvent) {
       }
     if (best) at = best;
   }
-  d.copy.points[d.index] = at.map((x) => round(x, 3)) as Vec3;
-  d.copy.normals[d.index] = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
+  if (isReady(d.copy)) {
+    // A ready shape: a corner takes the middles of its sides half the way along, the middle spot everything.
+    const was = handlesOf(d.start ??= structuredClone(d.copy));
+    const by = at.map((x, k) => x - was[d.index]![k]!);
+    d.copy.points = d.start.points.map((p, i) => {
+      const f = d.index === 8 || i === d.index ? 1 : d.index % 2 === 0 && (i === (d.index + 1) % 8 || i === (d.index + 7) % 8) ? 0.5 : 0;
+      return p.map((x, k) => round(x + by[k]! * f, 3)) as Vec3;
+    });
+  } else {
+    d.copy.points[d.index] = at.map((x) => round(x, 3)) as Vec3;
+    d.copy.normals[d.index] = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
+  }
   // Show the move straight away; the cut follows when the mouse is let go.
   const save = ui.win.draft;
   if (save) ui.win.draft = d.copy;
-  const list = [{ points: d.copy.points.length >= 3 && !save ? sampleClosedCurve(d.copy.points, d.copy.corners, 0.4) : d.copy.points, closed: !save, color: 0xffffff, active: true, handles: d.copy.points, corners: d.copy.corners, first: !!save }];
+  const list = [{ points: d.copy.points.length >= 3 && !save ? roundedClosedCurve(d.copy.points, d.copy.corners, d.copy.round, 0.4) : d.copy.points, closed: !save, color: 0xffffff, active: true, handles: handlesOf(d.copy), corners: d.copy.corners, first: !!save }];
   viewport.curves(list);
 }
 function lineUp(e: PointerEvent): void {
   const d = ui.win.drag;
   ui.win.drag = null;
   // A point that was dragged; a point only clicked counts as a click.
-  if (d?.moved) return saveEdited(d.copy);
-  const h = handleAt(e);
+  if (d?.moved) {
+    if (!isReady(d.copy)) return saveEdited(d.copy);
+    // Laid back on the body where it was moved to.
+    const w = d.copy;
+    void call('drape', { points: w.points, normal: w.normal }).then((points) => saveEdited({ ...w, points }), (err: Error) => toast(err.message, 'bad'));
+    return;
+  }
   const w = editedCopy();
+  const at8 = handleAt(e), h = w && at8 >= w.points.length ? -1 : at8;
   if (ui.win.draft) {
     if (h === 0 && w!.points.length >= 3 && !e.ctrlKey) return actions['win-finish']!() as void;
     if (h >= 0 && e.ctrlKey) {
@@ -5909,7 +6089,7 @@ function panelLenses() {
   const done = r && !stale;
   const bucks = done && r.print.plugs.indices.length;
   return `${head('Clear parts', 'Printed glass for every window and light.')}
-    ${wins.length ? '' : '<div class="hint">Draw a window or a light first: in Windows, draw its outline on the body and set it Open.</div>'}
+    ${wins.length ? '' : '<div class="hint">Draw a window or a light first: in Windows, draw its outline on the body and set it to Cut out.</div>'}
     ${wins.length ? S('for', 'Make parts for', `${chosen.length} of ${wins.length}`, `<div class="f">Make parts for<div>${list}</div></div>`) : ''}
     ${S(
       'parts',
@@ -7396,7 +7576,7 @@ function panelFinal() {
     <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export ${(printOf().format ?? 'stl').toUpperCase()}</button>${buck.result?.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export buck</button>` : ''}${buck.result?.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
 }
 
-const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
+const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', unpost: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
 
 // A step's line in the list, and when it kept what is under masking tape, that too.
 function stepDetail(step: Step, info: StepInfo | undefined) {
@@ -7493,6 +7673,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}${info?.how === 'exact' ? ' · cut exactly' : ''}`;
   if (step.type === 'posts')
     return `${p.posts.length} × ${p.type?.name ?? 'post'}${p.length > 0 ? `, ${fmtLen(p.length, u, 1)} long` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
+  if (step.type === 'unpost') return `${info?.removed ?? 0} post${info?.removed === 1 ? '' : 's'} gone${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'lights') return `${p.lights.length} LED${p.lights.length === 1 ? '' : 's'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'interior') return `tray at ${fmtLen(p.z, u, 1)}${p.driver ? ' · driver' : ''} · ${p.mount === 'joined' ? 'joined' : 'clip-in'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
@@ -8216,6 +8397,9 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
   else if (ui.pointer === 'cutneck' && hit) void findNeckAt(hit);
+  else if (ui.pointer === 'winpick') void pickWindow(e);
+  else if (ui.pointer === 'unpost' && hit) unpostClick(hit);
+  else if (ui.pointer === 'winshape' && hit) void placeReady(hit.point.toArray(), hit.normal.toArray());
   else if (ui.pointer === 'warpfrom' || ui.pointer === 'warpto') warpClick(e, hit);
   else if (ui.pointer === 'bpwheel') blueprintMark(e);
   else if (ui.pointer === 'cutline') lineCutClick(e);
@@ -8525,11 +8709,12 @@ const actions: Record<string, Action> = {
     else if (v === 'tape') setPointer('tape');
     else if (v === 'posts') setPointer('post');
     else if (v === 'posteditor') ui.postDraft = null;
+    else if (v === 'unpost') setPointer('unpost');
     else if (v === 'paint') {
       setPointer('paint');
       if (!ui.look.thickness) actions.look('thickness');
     }
-    if (!['select', 'paint', 'hammer', 'posts', 'tabs', 'tape'].includes(v) && ui.pointer !== 'look' && !['distance', 'wall', 'along', 'thinwall'].includes(ui.pointer)) setPointer('look');
+    if (!['select', 'paint', 'hammer', 'posts', 'tabs', 'tape', 'unpost'].includes(v) && ui.pointer !== 'look' && !['distance', 'wall', 'along', 'thinwall'].includes(ui.pointer)) setPointer('look');
     if (v === 'tabs' && ui.pointer !== 'tab') setPointer('look');
     if (v === 'cutoff' && !ui.cutoff.cuts.length) setPointer('cutplace');
     if ((v === 'select' || v === 'smooth') && protectActive()) lookup('skins');
@@ -9685,6 +9870,32 @@ const actions: Record<string, Action> = {
     setPointer('line');
     renderAll();
   },
+  'win-pick'() {
+    ui.win.draft = ui.win.editing = ui.win.none = ui.win.edges = ui.trace = null;
+    setPointer('winpick');
+    renderAll();
+  },
+  'win-edge'() {
+    const e = ui.win.edges;
+    if (!e) return;
+    e.at = (e.at + 1) % e.list.length;
+    const w = e.list[e.at]!;
+    ui.traceDoubt[e.id] = w.doubt;
+    setWindows(allWindows().map((x) => (x.id === e.id ? { ...x, ...fromEdge(w) } : x)));
+  },
+  'win-ready'(v?: string) {
+    ui.win.draft = ui.win.editing = ui.win.none = null;
+    if (v) ui.win.ready = v as ReadyShape;
+    setPointer('winshape');
+    renderAll();
+  },
+  'win-ready-here'(v: string) {
+    if (ui.win.none) void placeReady(ui.win.none.at, ui.win.none.normal, v as ReadyShape);
+  },
+  'win-more'(id: string) {
+    ui.win.more = ui.win.more === id ? null : id;
+    renderPanel();
+  },
   'win-finish'() {
     const d = ui.win.draft;
     if (!d || d.points.length < 3) return;
@@ -9719,7 +9930,7 @@ const actions: Record<string, Action> = {
     ui.trace = { busy: true, found: [], chosen: new Set(), glass: 'inside' };
     renderAll();
     try {
-      const r = await call('trace', { opts: {} });
+      const r = await call('trace', {});
       ui.trace = { busy: false, found: r.found, chosen: new Set(r.found.map((w, i) => (w.likely ? i : -1)).filter((i) => i >= 0)), glass: 'inside' };
     } catch (e) {
       ui.trace = { busy: false, found: [], chosen: new Set(), glass: 'inside', error: (e as Error).message };
@@ -9761,11 +9972,6 @@ const actions: Record<string, Action> = {
     ui.win.editing = null;
     setPointer('look');
     renderAll();
-  },
-  'win-state'(v: string) {
-    const [id, state] = v.split('|');
-    // `open` is kept too, for anything that only knows open or not (the buck).
-    setWindows(allWindows().map((w) => (w.id === id ? { ...w, state: state as WindowState, open: state === 'open' } : w)));
   },
   'win-lens'(id: string) {
     // A name Anvil gave follows: Windscreen becomes Headlight, and back.
@@ -9857,6 +10063,13 @@ const actions: Record<string, Action> = {
       project!.chassis = { ...c!, posts: c!.posts!.filter((_, i) => i !== k) };
       putPosts(posts.filter((q) => !onIt(q)));
     });
+  },
+  'unpost-del'(v: string) {
+    const [id, i] = v.split('|');
+    const step = project!.steps.find((s) => s.id === id) as Step<UnpostParams> | undefined;
+    if (!step) return;
+    const k = Number(i), n = step.params.spots[k + 1]?.maybe ? 2 : 1;
+    setUnpost(step.params.spots.filter((_, j) => j < k || j >= k + n), step);
   },
   'post-clear'() {
     setPosts([]);
@@ -10444,6 +10657,16 @@ document.addEventListener('change', (e) => {
     const step = windowsStep();
     if (step && v > 0) commit(() => (step.params = { ...step.params, depth: round(v, 3) }));
     return;
+  }
+  if (f === 'win-state') {
+    const { win } = (e.target as HTMLSelectElement).dataset, state = (e.target as HTMLSelectElement).value as WindowState;
+    // `open` is kept too, for anything that only knows open or not (the buck).
+    return setWindows(allWindows().map((w) => (w.id === win ? { ...w, state, open: state === 'open' } : w)));
+  }
+  if (f === 'win-round') {
+    const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
+    if (!Number.isFinite(v) || v < 0) return renderPanel();
+    return setWindowGlass((e.target as HTMLInputElement).dataset.win, { round: round(v, 3) });
   }
   if (f === 'wg-glass') return setWindowGlass((e.target as HTMLInputElement).dataset.win, { glass: (e.target as HTMLInputElement).value });
   if (f === 'tr-pick' && ui.trace) {

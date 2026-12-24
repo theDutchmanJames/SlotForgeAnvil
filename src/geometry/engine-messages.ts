@@ -5,7 +5,6 @@ import type { JoinInfo } from '../engine-native/join.ts';
 import type { MeshStats, OrientParams, StepReport } from './engine.ts';
 import type { BuckParams } from './buck.ts';
 import type { LensParams } from './lenses.ts';
-import type { TraceOptions } from './trace.ts';
 import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
@@ -44,7 +43,10 @@ export interface WorkerArgs {
   /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
   tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
   buck: { opts: BuckRequest };
-  trace: { opts: Partial<TraceOptions> };
+  /** Find windows; with `click` (its ray), only the window clicked: every edge round it, the nearest first. */
+  trace: { click?: { from: Vec3; dir: Vec3 } };
+  /** Points laid back on the outside of the body along a facing: each with its own facing there (none: nothing under it). */
+  drape: { points: Vec3[]; normal: Vec3 };
   growOutline: { points: Vec3[]; normal: Vec3; by: number };
   lenses: { opts: LensRequest };
   setPart: { id: string; bytes: ArrayBuffer };

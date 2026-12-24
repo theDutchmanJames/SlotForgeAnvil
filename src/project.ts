@@ -168,6 +168,8 @@ const anvil2 = (s: Step) => {
   const list = (k: string) => (Array.isArray(p[k]) ? (p[k] as Record<string, unknown>[]) : []);
   return (
     s.type === 'printable' ||
+    s.type === 'unpost' ||
+    (s.type === 'windows' && list('windows').some((w) => (w.round as number) > 0)) ||
     (s.type === 'hollow' && (p.method === 'field' || p.method === 'scan')) ||
     (s.type === 'symmetrize' && p.keep === 'average') ||
     (s.type === 'stretch' && (p.where != null || p.widen != null)) ||
@@ -263,6 +265,7 @@ export const STEP_NAMES: Record<string, string> = {
   guidecut: 'Guide room',
   posts: 'Posts',
   mounts: 'Tabs',
+  unpost: 'Remove posts',
   windows: 'Windows',
   smooth: 'Smooth',
   addpart: 'Add part',

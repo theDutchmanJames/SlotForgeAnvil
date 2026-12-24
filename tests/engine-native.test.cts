@@ -1417,3 +1417,35 @@ test('An empty body or a damaged setting is said plainly, and the engine keeps r
   await assert.rejects(client.step('hollow', { method: 'field', wall: null }, [], body), /missing or damaged/);
   assert.ok((await client.step('hollow', { method: 'field', wall: 1 }, [], body)).indices.length > 0, 'still answering');
 });
+
+test('Remove posts: a post of the body goes, wall whole and outside untouched; a loose one is dropped; a miss is said', { skip: !built && 'engine not built' }, async () => {
+  const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const plain = shell(); // 100 x 40 x 30, a 1 mm wall, open underneath
+  const type = { kind: 'screw', outer: 5, hole: 1.6, depth: 6, fillet: 1.2 };
+  const low = Math.min(...Array.from(plain.positions).filter((_, i) => i % 3 === 2));
+  const spots = [[30, 0], [70, 8]];
+  const made = await client.step('posts', { type, base: low + 3, gussets: 2, posts: spots.map(([x, y]) => ({ x, y })) }, [], plain);
+  assert.ok(!(made.info as { fallback?: boolean }).fallback);
+  const under = (m: typeof plain, x: number, y: number) => rayCaster(m.positions, m.indices)([x, y, low - 5], [0, 0, 1]);
+  const over = (m: typeof plain, x: number, y: number) => rayCaster(m.positions, m.indices)([x, y, low + 60], [0, 0, -1]);
+  const click = ([x, y]: number[]) => ({ at: [x + 2.5, y, low + 6], normal: [1, 0, 0] });
+  const gone = await client.step('unpost', { spots: [...spots.map(click), { at: [50, 0, low + 29], normal: [0, 0, -1] }] }, [], made);
+  const info = gone.info as { removed: number; state: string[]; warnings: string[] };
+  assert.equal(info.removed, 2);
+  assert.deepEqual(info.state, ['gone', 'gone', 'none']);
+  assert.match(info.warnings.join(), /not on a post/);
+  for (const [x, y] of spots)
+    for (const [dx, dy] of [[0.13, 0.07], [1.9, 0.21], [-2.9, 0.33], [0.11, 3.3], [6.1, 0.17], [-5.2, -0.2]]) {
+      assert.ok(Math.abs(under(gone, x + dx, y + dy) - under(plain, x + dx, y + dy)) < 0.08, `inside at ${dx},${dy}: ${under(gone, x + dx, y + dy)} for ${under(plain, x + dx, y + dy)}`);
+      assert.ok(Math.abs(over(gone, x + dx, y + dy) - over(plain, x + dx, y + dy)) < 1e-3, 'the outside stays');
+    }
+  // A post that is a piece of its own, on a body that need not be closed.
+  const b = box([40, -2, low + 2], [44, 2, low + 28]);
+  const n = plain.positions.length / 3;
+  const open = plain.indices.slice(3); // one triangle missing: not a closed solid
+  const two = { positions: Float32Array.from([...plain.positions, ...b.positions]), indices: Uint32Array.from([...open, ...Array.from(b.triangles, (i) => i + n)]) };
+  const left = await client.step('unpost', { spots: [{ at: [44, 0, low + 10], normal: [1, 0, 0] }] }, [], two);
+  assert.equal(left.indices.length, open.length);
+  await assert.rejects(client.step('unpost', { spots: [{ at: [50, 20, low + 10], normal: [0, 1, 0] }] }, [], two), /not one closed solid/);
+});

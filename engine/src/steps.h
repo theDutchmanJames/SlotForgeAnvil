@@ -49,6 +49,7 @@ StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Ta
 StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyLineCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyRaiseExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyUnpost(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyAttach(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyWarp(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyStretchNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

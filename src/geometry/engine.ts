@@ -638,6 +638,7 @@ const OPS: Record<string, StepOp> = {
   interior: applyInterior,
   lights: applyLights,
   posts: applyPosts,
+  unpost: needsEngine('Remove posts'),
   windows: applyWindows,
   smooth: needsEngine('Smooth'),
   addpart: applyAddPart,

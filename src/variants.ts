@@ -63,6 +63,7 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   bodyshape: (p, f) => ({ ...p, from: L(p.from, f), to: L(p.to, f), blend: L(p.blend, f), base: L(p.base, f) }),
   slice: (p, f) => ({ ...p, at: L(p.at, f), pivot: L(p.pivot, f) }),
   cutoff: (p, f) => ({ ...p, cuts: p.cuts!.map((c) => ({ ...c, at: P(c.at, f), w: L(c.w, f), h: L(c.h, f) })) }),
+  unpost: (p, f) => ({ ...p, spots: ((p as unknown as { spots?: { at: number[] }[] }).spots ?? []).map((s) => ({ ...s, at: P(s.at, f) })) }) as unknown as ScalableParams,
   floor: (p, f) => ({ ...p, at: L(p.at, f), blend: L(p.blend, f) }),
   hollow: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
   hammer: (p, f) => ({

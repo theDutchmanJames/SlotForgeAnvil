@@ -9,7 +9,9 @@ import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
 import { buckGrid, makeBuck } from './buck.ts';
 import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
-import { traceWindows } from './trace.ts';
+import { bounds } from './bounds.ts';
+import { windowFromEdge, windowsFromEngine } from './trace.ts';
+import type { EngineEdge, TracedWindow } from './trace.ts';
 import { cutter } from './windows.ts';
 import { glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
 import { layOut } from './lenses.ts';
@@ -34,7 +36,7 @@ import type { SolidPreview } from './solid.ts';
 import type { SymmetryReport } from './symmetry.ts';
 import type { PostsParams } from './posts.ts';
 import type { CarWindow, WindowsParams } from './windows.ts';
-import type { Mesh } from './types.ts';
+import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { BuiltShape, WorkerArgs, WorkerMethod, WorkerRequest } from './engine-messages.ts';
 export type { BuckRequest, BuiltShape, LensRequest, WorkerArgs, WorkerMethod, WorkerRequest, WorkerResponse } from './engine-messages.ts';
@@ -309,15 +311,33 @@ const methods = {
   // Find the windows, on the body as it was before it was hollowed (Hollow
   // keeps the outside as it is, and the model's own openings are clean
   // there) and before anything is cut or fitted.
-  async trace({ opts }) {
+  async trace({ click }: WorkerArgs['trace']) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => ['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior'].includes(s.type) && s.enabled);
     const before = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
-    return traceWindows(before, opts);
+    const engine = nativeEngine();
+    if (!engine) throw Error('Finding windows needs the Anvil engine. Draw the window by hand instead.');
+    if (click) {
+      const { edges } = (await engine.query('windowat', before, click)).value as { edges: EngineEdge[] };
+      return { found: edges.map((e) => windowFromEdge(e)).filter((w): w is TracedWindow => !!w) };
+    }
+    const { found } = (await engine.query('findwindows', before)).value as { found: EngineEdge[] };
+    return { found: windowsFromEngine(found, bounds(before.positions)) };
   },
   // A window outline made larger by `by` along the body (glass on the
   // outside over an opening overlaps the body round it): moved out in the
   // window's plane, then put back on the outside along its facing.
+  // A ready window shape, or one that was moved: its points back on the body.
+  drape({ points, normal }) {
+    if (!current) throw Error('No model is built yet.');
+    const cast = rayCaster(body?.positions ?? current.positions, body?.indices ?? current.indices);
+    const far = 12;
+    // Over an opening nothing is near: the points that did land tell how high the rest lie.
+    const deep = points.map((p) => cast(p.map((q, k) => q + normal[k] * far), normal.map((q) => -q)) - far);
+    const landed = deep.filter((d) => Math.abs(d) < far).sort((a, b) => a - b);
+    const mid = landed[landed.length >> 1] ?? 0;
+    return points.map((p, i) => p.map((q, k) => Math.round((q - normal[k] * (Math.abs(deep[i] - mid) < far / 2 ? deep[i] : mid)) * 1000) / 1000) as Vec3);
+  },
   growOutline({ points, normal, by }) {
     if (!current) throw Error('No model is built yet.');
     const c = cutter(points, normal, 1);

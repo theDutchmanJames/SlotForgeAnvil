@@ -32,7 +32,7 @@ export default [
     note: 'Printed glass for every window and light, made from the same outline that cuts the opening, so it fits.',
     words: 'clear parts lens lenses printed glass headlight taillight window pane clear resin filament',
     related: ['windows', 'windows-glass', 'buck', 'lights'],
-    body: `<p>Draw a window or a light first: in <b>Windows</b>, draw its outline on the body and set it <b>Open</b>. Every open window can get a clear part. Like the buck, these are made when you choose <b>Make the clear parts</b>, not as a step.</p>
+    body: `<p>Draw a window or a light first: in <b>Windows</b>, draw its outline on the body and set it to <b>Cut out</b>. Every cut-out window can get a clear part. Like the buck, these are made when you choose <b>Make the clear parts</b>, not as a step.</p>
     <ul class="help-list">
       <li><b>Make parts for</b> lists the open windows. Untick any you do not want a part for.</li>
       <li><b>Fit clearance</b> is how much smaller the part is than its opening.</li>

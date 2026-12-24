@@ -812,7 +812,7 @@ export function makeLenses(mesh: Mesh, outlines: readonly LensOutline[], opts: L
   // The wall is checked straight after.
   const o = { ...LENS_DEFAULTS, ...opts } as LensSettings;
   if (!(o.wall > 0)) throw Error('Enter the wall thickness of the body.');
-  if (!outlines.length) throw Error('Draw a window or a light first (Windows), and set it Open.');
+  if (!outlines.length) throw Error('Draw a window or a light first (Windows), and set it to Cut out.');
   const cast = rayCaster(mesh.positions, mesh.indices);
   const lenses: ArrayMesh[] = [], plugs: Mesh[] = [], carLenses: Mesh[] = [], carPlugs: Mesh[] = [], lights: LensLight[] = [], warnings: string[] = [], notes: string[] = [];
   for (const ol of outlines) {

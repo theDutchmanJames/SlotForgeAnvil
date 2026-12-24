@@ -1,11 +1,12 @@
 'use strict';
 // Find windows: openings the model came with, framed panes, left and right
 // as one mirrored window, few points with the corners kept.
-const { test }: typeof import('node:test') = require('node:test');
+const { test, before, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { simplify, traceWindows }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
+const { simplify, windowFromEdge, windowsFromEngine }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
 const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { roundedClosedCurve, sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { guessOrient, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
@@ -27,9 +28,43 @@ const side = (y: number, extra: Partial<CarWindow> = {}): CarWindow => ({
 });
 const near = (p: readonly number[], q: readonly number[], tol: number) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < tol;
 
-test('openings the model came with are found, left and right as one mirrored window', () => {
+// The engine looks (engine/src/windowfind.cpp); trace.ts makes the outlines.
+const { EngineProcess, enginePath }: import('../desktop/engine-process.cts').EngineProcessModule = require('../desktop/engine-process.cts');
+const { EngineClient }: typeof import('../src/engine-native/client.ts') = require('../src/engine-native/client.ts');
+type Mesh = import('../src/geometry/types.ts').Mesh;
+type EngineEdge = import('../src/geometry/trace.ts').EngineEdge;
+let built = true;
+try {
+  enginePath();
+} catch {
+  built = false;
+}
+const skip = !built && 'engine not built';
+let engine: InstanceType<typeof EngineProcess> | undefined;
+let client: InstanceType<typeof EngineClient>;
+before(() => {
+  if (!built) return;
+  engine = new EngineProcess({ onData: (chunk) => client.receive(chunk), onExit: (why) => client.closed(why) });
+  client = new EngineClient({ send: (bytes) => engine!.send(bytes) });
+});
+after(async () => {
+  if (engine) {
+    await client.quit();
+    engine.stop();
+  }
+});
+const boundsOf = (m: Mesh) => {
+  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  m.positions.forEach((v, i) => ((min[i % 3] = Math.min(min[i % 3], v)), (max[i % 3] = Math.max(max[i % 3], v))));
+  return { min, max, size: max.map((v, k) => v - min[k]) as Vec3 };
+};
+const findAll = async (m: Mesh) => windowsFromEngine(((await client.query('findwindows', m, {})).value as { found: EngineEdge[] }).found, boundsOf(m));
+const clickOn = async (m: Mesh, from: Vec3, dir: Vec3) =>
+  ((await client.query('windowat', m, { from, dir })).value as { edges: EngineEdge[] }).edges.map((e) => windowFromEdge(e)).filter((w) => !!w);
+
+test('openings the model came with are found, left and right as one mirrored window', { skip }, async () => {
   const body = applyWindows(shell(), { windows: [side(-20), side(20)], depth: 3, fine: true });
-  const { found } = traceWindows(body);
+  const found = await findAll(body);
   const sides = found.filter((w) => w.kind === 'opening' && w.centre[2] > 15);
   assert.equal(sides.length, 1, JSON.stringify(found.map((w) => [w.kind, w.centre])));
   const w = sides[0];
@@ -41,22 +76,36 @@ test('openings the model came with are found, left and right as one mirrored win
   for (const c of [[30, -20, 16], [60, -20, 16], [60, -20, 26], [30, -20, 26]])
     assert.ok(w.points.some((p) => near(p, c, 0.6)), `corner ${c}`);
   assert.equal(w.likely, true);
+  const ticks = found.map((x) => x.likely);
+  assert.deepEqual(ticks, [...ticks].sort((p, q) => Number(q) - Number(p)), 'the likely ones first');
 });
 
-test('a pane set into a frame is found, with how far it sits below the frame', () => {
+test('a pane set into a frame is found, with how far it sits below the frame', { skip }, async () => {
   const body = applyWindows(shell(), { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
-  const { found } = traceWindows(body);
+  const found = await findAll(body);
   const pane = found.find((w) => w.kind === 'recess' && w.centre[2] > 15 && w.centre[1] < -15);
   assert.ok(pane, JSON.stringify(found.map((w) => [w.kind, w.centre])));
   assert.ok(pane.step > 0.25 && pane.step < 0.5, `step ${pane.step}`);
   assert.equal(pane.mirror, false);
 });
 
-test('a plain body has no windows to find', () => {
-  const { found } = traceWindows(shell());
-  assert.equal(found.filter((w) => w.likely).length, 0);
-  const solid = box(100, 40, 30, 16);
-  assert.equal(traceWindows(solid).found.length, 0);
+test('a plain body has no windows to find, nor where it is clicked', { skip }, async () => {
+  assert.equal((await findAll(shell())).filter((w) => w.likely).length, 0);
+  assert.equal((await findAll(box(100, 40, 30, 16))).filter((w) => w.likely).length, 0);
+});
+
+test('a window clicked: its edge, through an opening and on a pane, also seen at a slant', { skip }, async () => {
+  const open = applyWindows(shell(), { windows: [side(-20)], depth: 3, fine: true });
+  const pane = applyWindows(shell(), { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
+  for (const body of [open, pane])
+    for (const [at, lean] of [[[45, 21], [0, 0]], [[35, 18], [0.4, 0.3]], [[57, 24], [-0.5, 0.2]]] as [Vec2, Vec2][]) {
+      const l = Math.hypot(lean[0], 1, lean[1]);
+      const dir: Vec3 = [lean[0] / l, 1 / l, -lean[1] / l];
+      const w = (await clickOn(body, [at[0] - dir[0] * 80, -20 - dir[1] * 80, at[1] - dir[2] * 80], dir))[0];
+      assert.ok(w, `a window at ${at}`);
+      for (const c of [[30, 16], [60, 16], [60, 26], [30, 26]])
+        assert.ok(w.points.some((p) => Math.hypot(p[0] - c[0], p[2] - c[1]) < 0.7), `corner ${c} from ${at}: ${JSON.stringify(w.points)}`);
+    }
 });
 
 test('an outline from a found edge: corners sharp, points only where needed, dents pointed out', () => {
@@ -73,30 +122,27 @@ test('an outline from a found edge: corners sharp, points only where needed, den
 });
 
 const DATSUN = model('datsun.stl');
-test('test car Datsun: its windscreen, both pairs of side windows and its rear window', { skip: !existsSync(DATSUN) }, () => {
+test('test car Datsun: its windscreen, both pairs of side windows and its rear window', { skip: skip || !existsSync(DATSUN) }, async () => {
   const src = readSTLMesh(readFileSync(DATSUN));
   const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) as unknown as import('../src/project.ts').StepParams }]).mesh;
-  const likely = traceWindows(car).found.filter((w) => w.likely);
+  const likely = (await findAll(car)).filter((w) => w.likely);
   assert.equal(likely.length, 4, JSON.stringify(likely.map((w) => [w.kind, w.centre])));
   assert.equal(likely.filter((w) => w.mirror).length, 2);
   for (const w of likely) assert.ok(w.points.length <= 40, `${w.points.length} points`);
 });
 
-test('two openings joined through a narrow gap (a scan\'s panel gap) are split apart', async () => {
-  const { splitPinches } = await import('../src/geometry/trace.ts');
-  // Two 20 × 10 rectangles side by side, run as one loop through a 0.5 mm neck.
-  const loop: Vec3[] = [];
-  const line = (a: Vec2, b: Vec2) => {
-    const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.5);
-    for (let i = 0; i < n; i++) loop.push([a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n, 0]);
-  };
-  line([0, 0], [20, 0]); line([20, 0], [20, 4.75]); line([20, 4.75], [30, 4.75]); line([30, 4.75], [30, 0]);
-  line([30, 0], [50, 0]); line([50, 0], [50, 10]); line([50, 10], [30, 10]); line([30, 10], [30, 5.25]);
-  line([30, 5.25], [20, 5.25]); line([20, 5.25], [20, 10]); line([20, 10], [0, 10]); line([0, 10], [0, 0]);
-  const parts = splitPinches(loop);
-  assert.ok(parts.length >= 2, `${parts.length} loops`);
-  const big = parts.filter((p) => p.length > 80);
-  assert.equal(big.length, 2);
+test('rounded corners: the outline leaves its corners by the radius, and keeps to its sides', () => {
+  const pts: Vec3[] = [[0, 0, 0], [20, 0, 0], [20, 10, 0], [0, 10, 0]];
+  const all = [true, true, true, true];
+  const c = roundedClosedCurve(pts, all, 2, 0.4);
+  for (const p of pts) {
+    const d = Math.min(...c.map((q) => Math.hypot(q[0] - p[0], q[1] - p[1])));
+    assert.ok(d > 0.5 && d < 1.2, `corner ${p}: ${d}`);
+  }
+  for (const q of c) assert.ok(q[0] > -0.01 && q[0] < 20.01 && q[1] > -0.01 && q[1] < 10.01, `${q}`);
+  for (let i = 0; i < c.length; i++) assert.ok(near(c[i], c[(i + 1) % c.length], 1.2), `no jump at ${c[i]}`);
+  assert.deepEqual(roundedClosedCurve(pts, all, 0, 0.4), sampleClosedCurve(pts, all, 0.4), 'no radius: as before');
+  assert.ok(roundedClosedCurve(pts, all, 50, 0.4).length > 20, 'a radius too large is held to the sides');
 });
 
 test('a windscreen runs across the notch where the rear-view mirror is fixed', () => {

@@ -496,6 +496,8 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
   }
   return m;
 }
+/** finishSolid, for the other steps that cut solids (unpost.cpp). */
+Mesh finishedSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before) { return finishSolid(body, crumbs, regions, before); }
 
 StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };

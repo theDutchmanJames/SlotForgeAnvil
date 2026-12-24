@@ -5,43 +5,44 @@ export default [
     id: 'windows',
     tool: 'windows',
     title: 'Windows',
-    note: 'Draw an outline round each window on the body, or let Anvil find them. Then choose whether each one is cut open, only marked, closed or recessed.',
-    words: 'window windscreen windshield glass opening cut outline line draw find trace pillar headlight taillight lens',
+    note: 'Click a window and Anvil follows its edge, or let it find them all. Then choose whether each one is cut out, painted, closed or only an outline.',
+    words: 'window windscreen windshield glass opening cut outline line draw find trace click shape corner round pillar headlight taillight lens',
     related: ['windows-glass', 'hollow', 'buck', 'lenses'],
-    body: `<p>Do Windows after <b>Shell › Hollow</b>: an open window is cut through the finished wall. All your windows go into one <b>Windows</b> step, which sits after Hollow and before the posts. You can change it or switch it off in the <b>Steps</b> list.</p>
-    <h4>Drawing a window</h4>
-    <ol class="help-howto">
-      <li>Choose <b>Draw a window</b>.</li>
-      <li>Click points round the window on the outside of the body. The line runs smoothly through them.</li>
-      <li>Click the green first point, press Enter or choose <b>Close the outline</b> to finish it.</li>
-    </ol>
+    body: `<p>Do Windows after <b>Shell › Hollow</b>: a cut-out window is cut through the finished wall. All your windows go into one <b>Windows</b> step, which sits after Hollow and before the posts. You can change it or switch it off in the <b>Steps</b> list.</p>
+    <h4>The model has its windows: click them</h4>
     <ul class="help-list">
-      <li><b>Ctrl-click</b> to place a point as a sharp corner, or Ctrl-click a point already there to make it one.</li>
-      <li><b>Drag</b> a point to move it.</li>
+      <li><b>Find windows</b> looks for them all: openings the model came with, and panes with a frame, a step or a groove round them. Left and right become one window on both sides. The ticked ones show green on the car; ones low on the body may be lights, a grille or a number plate. <b>Glass for these</b> sets where their glass sits, and <b>Add</b> puts the ticked ones in.</li>
+      <li><b>Click a window</b> takes the one you click. Click inside it, on its glass or through its opening: Anvil follows its edge and adds it. Then click the next one, or <b>Done</b>.</li>
+      <li><b>Next edge</b>: a window often has more than one edge, such as the glass and the frame round it. This tries the next one.</li>
+    </ul>
+    <h4>The body is smooth there: a ready shape</h4>
+    <ol class="help-howto">
+      <li>Choose <b>Ready shape</b>, then <b>Windscreen</b>, <b>Side window</b> or <b>Rear window</b>.</li>
+      <li>Click on the body where the middle of the window goes. The shape lies down on the body.</li>
+      <li>Drag its four corners to fit; the sides follow. Drag the spot in the middle to move all of it. <b>Done</b> stops.</li>
+    </ol>
+    <h4>Drawing by hand</h4>
+    <ul class="help-list">
+      <li>Choose <b>Draw by hand</b> and click points round the window on the outside of the body. The line runs smoothly through them. Click the green first point, press Enter or choose <b>Close the outline</b> to finish it.</li>
+      <li><b>Ctrl-click</b> to place a point as a sharp corner, or Ctrl-click a point already there to make it one. <b>Drag</b> a point to move it.</li>
       <li><b>Backspace</b> takes the last point back, and <b>Esc</b> stops.</li>
     </ul>
-    <p>The side and front views make drawing easy. With Mirror on, a side window drawn on one side gets its twin on the other. Anvil names each window by where it faces, such as Windscreen, Side window or Rear window.</p>
-    <h4>Find windows</h4>
-    <ul class="help-list">
-      <li><b>Find windows</b> traces the windows the model already has: openings it came with, glass that is a part of its own, and panes set into a frame. Left and right side windows become one window on both sides.</li>
-      <li>Anvil ticks the ones it takes for windows, and the ticked ones show green on the car. The ones low on the body may be lights, a grille or a number plate: tick or untick them as you like.</li>
-      <li><b>Glass for these</b> sets where the glass sits for every window you add from this list.</li>
-      <li><b>Add</b> puts the ticked ones in. Change any outline afterwards with its pencil.</li>
-    </ul>
+    <p>The side and front views make this easy. With Mirror on, a side window made on one side gets its twin on the other. Anvil names each window by where it faces, such as Windscreen, Side window or Rear window.</p>
     <h4>Each window in the list</h4>
     <ul class="help-list">
-      <li><b>Open</b> cuts it through the wall.</li>
-      <li><b>Solid</b> only marks the outline, for the glazing buck. Nothing is cut.</li>
-      <li><b>Close</b> fills an opening the model came with by a pane. Draw round the opening on its frame. Set its thickness under <b>Closed window's pane</b>.</li>
-      <li><b>Recessed</b> sinks the glass a little, so a painted window gets a crisp edge. Set how far under <b>Recessed windows sink</b>.</li>
-      <li><b>The bulb button</b> (open windows only) marks it as a light, a headlight or taillight. <b>Glass › Clear parts</b> makes a clear lens for it.</li>
+      <li><b>Cut out</b> cuts it through the wall.</li>
+      <li><b>Painted</b> sinks the glass a little, so a painted window gets a crisp edge. Set how far under <b>Painted windows sink</b>.</li>
+      <li><b>Closed</b> fills an opening the model came with by a pane. Set its thickness under <b>Closed window's pane</b>.</li>
+      <li><b>Outline only</b> marks the outline for the glazing buck. Nothing is cut.</li>
+      <li><b>More</b> unfolds where its glass sits and <b>Rounded corners</b>: how far its sharp corners are rounded.</li>
+      <li><b>The bulb button</b> (cut-out windows only) marks it as a light, a headlight or taillight. <b>Glass › Clear parts</b> makes a clear lens for it.</li>
       <li><b>The mirror button</b> switches between both sides and this side only.</li>
       <li><b>The pencil</b> changes the outline, and <b>the bin</b> removes the window.</li>
     </ul>
     <h4>Changing an outline</h4>
     <ul class="help-list">
       <li><b>Drag</b> a point to move it, <b>Shift-click</b> on the body to add one (<b>Ctrl-Shift-click</b> adds a corner), <b>Ctrl-click</b> a point for a corner, <b>Alt-click</b> to remove one.</li>
-      <li>On a window Find windows traced, a dragged point snaps to the edge that was found. Hold Shift while dragging to place it freely.</li>
+      <li>On a window Anvil traced, a dragged point snaps to the edge that was found. Hold Shift while dragging to place it freely.</li>
       <li><b>Yellow spots</b> are where the outline bends in sharply, which a window seldom does. Check them.</li>
       <li><b>Smooth a stretch</b>: click the first and the last point of a stretch, and the points between go.</li>
       <li><b>Done</b> stops changing it.</li>
@@ -56,10 +57,10 @@ export default [
   {
     id: 'windows-glass',
     title: 'Where the glass sits',
-    note: 'For each open window you choose where its glass goes: behind the wall, flush in a rebate, on top, or set into a stepped seat.',
+    note: 'For each cut-out window you choose where its glass goes: behind the wall, flush in a rebate, on top, or set into a stepped seat.',
     words: 'glass glazing rebate flush inside outside on top set in press fit set back thickness overlap pane clear sheet',
     related: ['windows', 'lenses', 'buck'],
-    body: `<p>Each <b>Open</b> window in <b>Windows</b> has its own glass row under its name. What you choose here shapes the opening, the clear parts and the glazing buck.</p>
+    body: `<p>Each <b>Cut out</b> window in <b>Windows</b> has its glass under <b>More</b>. What you choose here shapes the opening, the clear parts and the glazing buck.</p>
     <ul class="help-list">
       <li><b>Inside</b> puts the glass behind the wall, glued in from inside. The opening is the outline.</li>
       <li><b>Outside, flush</b> puts the glass in a rebate on the outside, its face level with the body.</li>

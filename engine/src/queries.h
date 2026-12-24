@@ -44,4 +44,8 @@ QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params);
 /** Shell's step 1, native (shelloutside.cpp): kind and side per face. */
 QueryOut shellOutsideQuery(const Mesh& mesh, const nlohmann::json& params);
 
+/** Windows: the edge of the window a click is in, and every window of the car (windowfind.cpp). */
+QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params);
+QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params);
+
 }  // namespace anvil

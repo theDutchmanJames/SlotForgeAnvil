@@ -224,6 +224,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"smooth", applyBrushSmooth},  // Anvil 2.0: the brush Smooth, with Smooth scan's smoother  // Anvil 2.0: Make printable (Rebuild, on a fine grid, the outside put back)
       {"cutoff", applyCutoffExact},
       {"linecut", applyLineCutExact},
+      {"unpost", applyUnpost},
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
       {"tube", applyAttach},
       {"addpart", applyAttach},

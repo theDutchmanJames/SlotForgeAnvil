@@ -47,6 +47,28 @@ export default [
     <p class="help-tip"><b>Tip:</b> Anvil will not put two tabs on top of each other: click a little further along the wall for the next one.</p>`,
   },
   {
+    id: 'unpost',
+    tool: 'unpost',
+    title: 'Remove posts',
+    note: 'Takes away screw posts your model came with: click a post and it is gone, with the wall behind it left whole.',
+    words: 'remove delete screw post pillar pilar column mount stl came with unwanted own model take off cut away',
+    related: ['posts', 'select', 'hollow'],
+    body: `<p>Some models come with their own screw posts. If you mount the body another way, take them off here.</p>
+    <ol class="help-howto">
+      <li>Choose <b>Posts › Remove posts</b>. The Under view shows the posts best.</li>
+      <li>Click a post, on its side or its foot. With Mirror on, its twin on the other side goes too.</li>
+      <li>Click the next one, or <b>Done</b>.</li>
+    </ol>
+    <ul class="help-list">
+      <li>A post that is a piece of its own in the file is taken out whole.</li>
+      <li>A post that is part of the body is cut away up to the inside of the wall round it, with its flare and gussets. Its screw hole is filled where it runs up into the wall. The outside does not change.</li>
+      <li><b>Clicked</b> lists your clicks. The arrow puts a post back.</li>
+      <li>It becomes a <b>Remove posts</b> step in the <b>Steps</b> list, which you can switch off.</li>
+    </ul>
+    <p>Posts that are part of the body need a body that is one closed solid. If Anvil says it is not, use <b>Repair › Make solid</b> or <b>Shell › Hollow › Wrap</b> first.</p>
+    <p class="help-tip"><b>Tip:</b> posts you placed in Anvil come off under <b>Posts › Posts</b>.</p>`,
+  },
+  {
     id: 'ho',
     title: '1:64 (HO) bodies',
     note: 'Make a body for a 1:64 T-Jet or AFX chassis: scale it to 1:64, set its wheelbase to your chassis, and give it T-Jet posts or AFX mounts.',
