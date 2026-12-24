@@ -34,7 +34,7 @@ export default [
       <li><b>Painted</b> sinks the glass a little, so a painted window gets a crisp edge. Set how far under <b>Painted windows sink</b>.</li>
       <li><b>Closed</b> fills an opening the model came with by a pane. Set its thickness under <b>Closed window's pane</b>.</li>
       <li><b>Outline only</b> keeps the outline. Nothing is cut.</li>
-      <li><b>More</b> unfolds where its glass sits and <b>Rounded corners</b>: how far its sharp corners are rounded.</li>
+      <li><b>More</b> unfolds where its glass sits and <b>Rounded corners</b>: how far its sharp corners are rounded. A found window has its own rounding at each corner; a number here sets them all.</li>
       <li><b>The bulb button</b> (cut-out windows only) marks it as a light, a headlight or taillight. <b>Glass › Clear parts</b> makes a clear lens for it.</li>
       <li><b>The mirror button</b> switches between both sides and this side only.</li>
       <li><b>The pencil</b> changes the outline, and <b>the bin</b> removes the window.</li>
@@ -42,8 +42,9 @@ export default [
     <h4>Changing an outline</h4>
     <ul class="help-list">
       <li><b>Drag</b> a point to move it, <b>Shift-click</b> on the body to add one (<b>Ctrl-Shift-click</b> adds a corner), <b>Ctrl-click</b> a point for a corner, <b>Alt-click</b> to remove one.</li>
-      <li>On a window Anvil traced, a dragged point snaps to the edge that was found. Hold Shift while dragging to place it freely.</li>
-      <li><b>Yellow spots</b> are where the outline bends in sharply, which a window seldom does. Check them.</li>
+      <li>On a window Anvil found and on a ready shape, a corner takes its two sides along, and the spot in the middle moves the whole window. Once you add or remove a point, or change a corner, each point moves by itself.</li>
+      <li>On a window Anvil traced, a dragged point snaps to the edge that was found; a rounded corner does not, for its point lies outside the glass. Hold Shift while dragging to place it freely.</li>
+      <li><b>Yellow spots</b> are where the model's own edge runs elsewhere than the outline: something in the way, such as a wiper or a mirror, or a wrong edge. Check them.</li>
       <li><b>Smooth a stretch</b>: click the first and the last point of a stretch, and the points between go.</li>
       <li><b>Done</b> stops changing it.</li>
     </ul>

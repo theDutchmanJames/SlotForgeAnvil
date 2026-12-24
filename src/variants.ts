@@ -48,7 +48,7 @@ export type ScalableParams = {
   dollies?: { at?: Point; radius?: number }[];
   posts?: { x?: number; y?: number; base?: number; length?: number }[];
   tabs?: { x?: number }[];
-  windows?: { points?: Point[] }[];
+  windows?: { points?: Point[]; round?: number; rounds?: number[] }[];
   place?: { x?: number; y?: number; z?: number; scale?: number };
   lights?: { at?: Point }[];
   texts?: { at?: Point }[];
@@ -88,7 +88,7 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
     posts: (p.posts ?? []).map((q) => ({ ...q, x: L(q.x, f), y: L(q.y, f), base: L(q.base, f), length: L(q.length, f) })),
   }),
   mounts: (p, f) => ({ ...p, base: L(p.base, f), edge: L(p.edge, f), catchZ: L(p.catchZ, f), ground: L(p.ground, f), tabs: (p.tabs ?? []).map((t) => ({ ...t, x: L(t.x, f) })) }),
-  windows: (p, f) => ({ ...p, windows: (p.windows ?? []).map((w) => ({ ...w, points: (w.points ?? []).map((q) => P(q, f)) })) }),
+  windows: (p, f) => ({ ...p, windows: (p.windows ?? []).map((w) => ({ ...w, points: (w.points ?? []).map((q) => P(q, f)), ...(w.round ? { round: L(w.round, f) } : {}), ...(w.rounds ? { rounds: w.rounds.map((r) => L(r, f)) } : {}) })) }),
   smooth: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
   addpart: (p, f) => ({ ...p, place: { ...p.place, x: L(p.place?.x ?? 0, f), y: L(p.place?.y ?? 0, f), z: L(p.place?.z ?? 0, f), scale: L(p.place?.scale ?? 1, f) } }),
   rebuild: (p, f) => ({ ...p, cell: L(p.cell, f) }),

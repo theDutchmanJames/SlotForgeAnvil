@@ -24,6 +24,7 @@
 #include <tbb/parallel_for.h>
 
 #include "mesh.h"
+#include "outline.h"
 #include "queries.h"
 #include "rays.h"
 
@@ -507,7 +508,9 @@ nlohmann::json tell(const Edge& e) {
   nlohmann::json loop = nlohmann::json::array();
   const auto r4 = [](double x) { return std::round(x * 1e4) / 1e4; };
   for (const Vec3& q : e.loop) loop.push_back({r4(q[0]), r4(q[1]), r4(q[2])});
-  return {{"kind", e.opening ? "opening" : "pane"}, {"loop", loop}, {"normal", {r4(e.normal[0]), r4(e.normal[1]), r4(e.normal[2])}},
+  // (a windscreen or a rear window sits across the car's middle and faces along it)
+  const bool centred = std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span);
+  return {{"clean", tellOutline(cleanOutline(e.loop, e.normal, centred))}, {"kind", e.opening ? "opening" : "pane"}, {"loop", loop}, {"normal", {r4(e.normal[0]), r4(e.normal[1]), r4(e.normal[2])}},
           {"centre", {r4(e.centre[0]), r4(e.centre[1]), r4(e.centre[2])}}, {"area", e.area}, {"step", e.step}, {"off", e.off}, {"size", e.span * 2}};
 }
 
@@ -555,6 +558,15 @@ QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
     if (!edges.empty()) break;
   }
   q.value = {{"edges", edges}, {"at", {at[0], at[1], at[2]}}, {"met", hit.face >= 0}};
+  return q;
+}
+
+QueryOut cleanEdge(const Mesh&, const nlohmann::json& params) {
+  QueryOut q;
+  std::vector<Vec3> loop;
+  for (const auto& p : params["loop"]) loop.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()});
+  const auto& n = params["normal"];
+  q.value = tellOutline(cleanOutline(loop, {n[0].get<double>(), n[1].get<double>(), n[2].get<double>()}, params.value("centred", false)));
   return q;
 }
 
@@ -647,7 +659,9 @@ QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params) {
     else if (f.opening && !o->opening) *o = std::move(f);
   }
   nlohmann::json list = nlohmann::json::array();
-  for (const Edge& e : found) list.push_back(tell(e));
+  std::vector<nlohmann::json> told(found.size());
+  tbb::parallel_for(size_t(0), found.size(), [&](size_t k) { told[k] = tell(found[k]); });
+  for (auto& t : told) list.push_back(std::move(t));
   q.value = {{"found", list}, {"tried", tries.size()}};
   return q;
 }

@@ -56,7 +56,9 @@ export interface CarWindow extends WindowGlass {
   lens?: boolean;
   /** Its sharp corners rounded by this much (mm; none: sharp). */
   round?: number;
-  /** Made from a ready shape: corners at the even points, the sides' middles between them, moved along with them. */
+  /** Per point its own rounding instead (a found window's). */
+  rounds?: number[];
+  /** Corners at the even points, the sides' middles between them, moved along with them (a found window, a ready shape). */
   shape?: boolean;
 }
 /** One outline that is really there: a window, or its mirror image. */
@@ -161,7 +163,7 @@ export function windowOutlines(windows: readonly CarWindow[] = [], step = 0.4): 
   const out: WindowOutline[] = [];
   for (const w of windows) {
     if (!(w.points?.length >= 3)) continue;
-    const points = roundedClosedCurve(w.points, w.corners, w.round, step);
+    const points = roundedClosedCurve(w.points, w.corners, w.rounds ?? w.round, step);
     out.push({ window: w, mirrored: false, points, normal: w.normal });
     if (w.mirror) out.push({ window: w, mirrored: true, points: points.map(mirrorPoint).reverse(), normal: mirrorPoint(w.normal) });
   }

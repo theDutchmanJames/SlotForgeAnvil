@@ -62,7 +62,7 @@ import {
 import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
 import { GLASS_DEFAULTS, glassOf, pillarWarnings, windowOutlines, windowState } from './geometry/windows.ts';
-import { mirrorPoint, roundedClosedCurve, sampleClosedCurve } from './geometry/curve.ts';
+import { mirrorPoint, roundedClosedCurve } from './geometry/curve.ts';
 import { BUCK_DEFAULTS } from './geometry/buck.ts';
 import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.ts';
 import { joinMeshes } from './geometry/topology.ts';
@@ -5580,14 +5580,15 @@ function drawWindows(show: boolean) {
     list.push({ points: o.points, closed: true, color: { open: 0xf2b705, solid: 0x6fb6ff, fill: 0x5fd38d, recess: 0xc58cf2 }[windowState(o.window)] });
   }
   if (act) {
-    const pts = act.points.length >= 3 && !ui.win.draft ? roundedClosedCurve(act.points, act.corners, act.round, 0.4) : act.points;
+    const pts = act.points.length >= 3 && !ui.win.draft ? roundedClosedCurve(act.points, act.corners, act.rounds ?? act.round, 0.4) : act.points;
     list.push({ points: pts, closed: !ui.win.draft, color: 0xffffff, active: true, handles: handlesOf(act), corners: act.corners, first: !!ui.win.draft });
   }
   // Found windows not added yet: chosen ones bright, the others dim.
   for (const [i, w] of (ui.trace?.found ?? []).entries()) {
     const color = ui.trace!.chosen.has(i) ? 0x3ddc84 : 0x56606b;
-    list.push({ points: sampleClosedCurve(w.points, w.corners, 0.4), closed: true, color });
-    if (w.mirror) list.push({ points: sampleClosedCurve(w.points.map(mirrorPoint).reverse(), [...w.corners].reverse(), 0.4), closed: true, color });
+    const pts = roundedClosedCurve(w.points, w.corners, w.rounds, 0.4);
+    list.push({ points: pts, closed: true, color });
+    if (w.mirror) list.push({ points: pts.map(mirrorPoint).reverse(), closed: true, color });
   }
   viewport.curves(list);
   windowsShown = true;
@@ -5624,7 +5625,7 @@ function readyTool() {
 // A window unfolded: where its glass sits, and how round its corners are.
 function moreRow(w: CarWindow) {
   const u = project!.units;
-  return `${windowState(w) === 'open' ? glassRow(w) : ''}${w.corners?.some(Boolean) ? `<div class="row" style="margin:2px 0 8px"><span class="fx" title="How far its sharp corners are rounded; 0 leaves them sharp">Rounded corners${numField('win-round', round(toUnits(w.round ?? 0, u), 2), u, 'any', `data-win="${w.id}"`)}</span></div>` : ''}`;
+  return `${windowState(w) === 'open' ? glassRow(w) : ''}${w.corners?.some(Boolean) ? `<div class="row" style="margin:2px 0 8px"><span class="fx" title="How far its sharp corners are rounded; 0 leaves them sharp">Rounded corners${numField('win-round', w.rounds?.some((r) => r > 0) ? '' : round(toUnits(w.round ?? 0, u), 2), u, 'any', `data-win="${w.id}" placeholder="as found"`)}</span></div>` : ''}`;
 }
 
 function panelWindows(editing?: Step<WindowsParams>) {
@@ -5644,7 +5645,7 @@ function panelWindows(editing?: Step<WindowsParams>) {
     tool = `<div class="note">Click points round the window on the body; the line runs smoothly through them. Click the green first point (or Enter) to close it.<br><span class="muted">Ctrl-click to place a sharp corner, or Ctrl-click a point to make it one · drag a point to move it · Backspace takes the last one back · Esc stops.</span></div>
       <div class="row"><button class="btn primary sm" data-act="win-finish"${d.points.length >= 3 ? '' : ' disabled'}>Close the outline</button><button class="btn sm ghost" data-act="win-cancel">Cancel</button><span class="hint">${d.points.length} point${d.points.length === 1 ? '' : 's'}</span></div>`;
   else if (ui.win.editing && activeWindow())
-    tool = `<div class="note">Changing <b>${esc(activeWindow()!.name)}</b>: drag a point to move it, Shift-click on the body to add one (Ctrl-Shift for a corner), Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow()!.id] ?? []).length ? ' <b>Yellow spots</b>: the outline bends in sharply there, which a window seldom does: check them.' : ''}</div>
+    tool = `<div class="note">Changing <b>${esc(activeWindow()!.name)}</b>: drag a point to move it${isReady(activeWindow()!) ? ' (a corner takes its sides along, the middle spot the whole window)' : ''}, Shift-click on the body to add one (Ctrl-Shift for a corner), Ctrl-click a point for a corner, Alt-click to remove it.${ui.traceEdges ? ' A dragged point snaps to the edge that was found; hold Shift while dragging to place it freely.' : ''}${(ui.traceDoubt[activeWindow()!.id] ?? []).length ? ' <b>Yellow spots</b>: the edge in the model runs elsewhere than the outline there: something in the way, such as a wiper, or a wrong edge. Check them.' : ''}</div>
       ${ui.win.smooth ? `<div class="note">Click the first and the last point of the stretch to smooth: the points between go, and the line runs smoothly from one to the other.${ui.win.smooth.length ? ' Now the last one.' : ''}</div>` : ''}
       <div class="row"><button class="btn sm" data-act="win-done">Done</button><button class="btn sm ghost${ui.win.smooth ? ' on' : ''}" data-act="win-smooth">Smooth a stretch</button></div>`;
   else if (ui.trace) tool = traceTool();
@@ -5772,9 +5773,16 @@ async function pickWindow(e: MouseEvent) {
     return renderPanel();
   }
   const w = list[0]!;
+  // (the middles of the drawn outlines: a few points lie unevenly)
+  const middle = (o: Pick<CarWindow, 'points' | 'corners' | 'round' | 'rounds'>) => {
+    const c = roundedClosedCurve(o.points, o.corners, o.rounds ?? o.round, 0.5);
+    return [0, 1, 2].map((k) => c.reduce((s, p) => s + p[k]!, 0) / c.length);
+  };
+  const at = middle(w);
   const old = allWindows().find((o) => {
-    const c = [0, 1, 2].map((k) => o.points.reduce((s, p) => s + p[k]!, 0) / o.points.length);
-    return [1, -1].some((side) => (side > 0 || o.mirror) && Math.hypot(c[0]! - w.centre[0], c[1]! * side - w.centre[1], c[2]! - w.centre[2]) < w.size * 0.15);
+    if (o.points.length < 3) return false;
+    const c = middle(o);
+    return [1, -1].some((side) => (side > 0 || o.mirror) && Math.hypot(c[0]! - at[0]!, c[1]! * side - at[1]!, c[2]! - at[2]!) < w.size * 0.15);
   });
   if (old) return toast(`${old.name} is in the list already.`), renderPanel();
   const { min, size } = result!.stats.bounds;
@@ -5791,7 +5799,7 @@ async function pickWindow(e: MouseEvent) {
 // A found edge as a window's outline: on both sides with Mirror on, when it keeps to one side of the car.
 const fromEdge = (w: TracedWindow) => {
   const ys = w.points.map((p) => p[1]);
-  return { points: w.points, corners: w.corners, normals: w.points.map(() => w.normal), normal: w.normal, mirror: project!.mirror && (Math.min(...ys) > 1 || Math.max(...ys) < -1) };
+  return { points: w.points, corners: w.corners, rounds: w.rounds, shape: true, normals: w.points.map(() => w.normal), normal: w.normal, mirror: project!.mirror && (Math.min(...ys) > 1 || Math.max(...ys) < -1) };
 };
 
 // Ready shapes: four corners and the middles of the sides, laid on the body
@@ -5825,9 +5833,10 @@ async function placeReady(at: Vec3, facing: Vec3, kind = ui.win.ready ?? 'side')
   setWindows([...allWindows(), win]);
   toast('Drag the corners to fit; the spot in the middle moves the whole window.');
 }
-const isReady = (w: CarWindow) => !!w.shape && w.points.length === 8;
-/** The points to drag: a ready shape's middle comes last. */
-const handlesOf = (w: CarWindow): Vec3[] => (isReady(w) ? [...w.points, [0, 1, 2].map((k) => w.points.reduce((s, p) => s + p[k]!, 0) / 8) as Vec3] : w.points);
+/** Corners with their sides' middles between them: a found window or a ready shape. */
+const isReady = (w: CarWindow) => !!w.shape && w.points.length >= 6 && w.points.length % 2 === 0 && w.points.every((_, i) => !!w.corners?.[i] === (i % 2 === 0));
+/** The points to drag: such a shape's own middle comes last. */
+const handlesOf = (w: CarWindow): Vec3[] => (isReady(w) ? [...w.points, [0, 1, 2].map((k) => w.points.reduce((s, p) => s + p[k]!, 0) / w.points.length) as Vec3] : w.points);
 
 // The line tool on the body.
 const HANDLE_PX = 9;
@@ -5845,7 +5854,7 @@ function handleAt(e: MouseEvent) {
 // Changing a window that is already in the step: work on a copy, then save it.
 function editedCopy(): DraftWindow | null {
   const w = activeWindow();
-  return w && { ...w, points: w.points.map((p) => p.slice() as Vec3), corners: [...(w.corners ?? w.points.map(() => false))], normals: (w.normals ?? w.points.map(() => w.normal)).map((n) => n.slice() as Vec3) };
+  return w && { ...w, points: w.points.map((p) => p.slice() as Vec3), corners: [...(w.corners ?? w.points.map(() => false))], ...(w.rounds ? { rounds: [...w.rounds] } : {}), normals: (w.normals ?? w.points.map(() => w.normal)).map((n) => n.slice() as Vec3) };
 }
 function saveEdited(w: DraftWindow) {
   w.normal = meanNormal(w.normals);
@@ -5867,12 +5876,23 @@ function lineDown(e: PointerEvent) {
 function lineMove(e: PointerEvent) {
   const d = ui.win.drag;
   if (!d || (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4)) return;
-  const hit = viewport.pick(e);
-  if (!hit) return;
+  // The spot in the middle may lie over a hole: it moves in the window's own plane.
+  const whole = isReady(d.copy) && d.index === d.copy.points.length;
+  const hit = whole ? null : viewport.pick(e);
+  let at: number[];
+  if (whole) {
+    const from = handlesOf(d.start ??= structuredClone(d.copy))[d.index]!, ray = viewport.rayOf(e), n = d.copy.normal;
+    const by = ray.dir[0] * n[0] + ray.dir[1] * n[1] + ray.dir[2] * n[2];
+    if (Math.abs(by) < 0.05) return;
+    const t = ((from[0] - ray.from[0]) * n[0] + (from[1] - ray.from[1]) * n[1] + (from[2] - ray.from[2]) * n[2]) / by;
+    at = ray.from.map((x, k) => x + ray.dir[k]! * t);
+  } else {
+    if (!hit) return;
+    at = hit.point.toArray();
+  }
   d.moved = true;
-  let at: number[] = hit.point.toArray();
-  // Onto the edge Find windows found, when it is close (Shift: free).
-  if (ui.traceEdges && !e.shiftKey) {
+  // Onto the edge Find windows found, when it is close (Shift: free). A rounded corner's point lies outside it.
+  if (ui.traceEdges && !e.shiftKey && !whole && !(d.copy.corners[d.index] && (d.copy.rounds?.[d.index] ?? d.copy.round ?? 0) > 0)) {
     let best: Vec3 | null = null, bd = Math.max(1, result!.stats.bounds.size[0] * 0.006);
     for (const edge of ui.traceEdges)
       for (const q of edge) {
@@ -5885,18 +5905,19 @@ function lineMove(e: PointerEvent) {
     // A ready shape: a corner takes the middles of its sides half the way along, the middle spot everything.
     const was = handlesOf(d.start ??= structuredClone(d.copy));
     const by = at.map((x, k) => x - was[d.index]![k]!);
+    const n = d.start.points.length;
     d.copy.points = d.start.points.map((p, i) => {
-      const f = d.index === 8 || i === d.index ? 1 : d.index % 2 === 0 && (i === (d.index + 1) % 8 || i === (d.index + 7) % 8) ? 0.5 : 0;
+      const f = d.index === n || i === d.index ? 1 : d.index % 2 === 0 && (i === (d.index + 1) % n || i === (d.index + n - 1) % n) ? 0.5 : 0;
       return p.map((x, k) => round(x + by[k]! * f, 3)) as Vec3;
     });
   } else {
     d.copy.points[d.index] = at.map((x) => round(x, 3)) as Vec3;
-    d.copy.normals[d.index] = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
+    d.copy.normals[d.index] = hit!.normal.toArray().map((x) => round(x, 4)) as Vec3;
   }
   // Show the move straight away; the cut follows when the mouse is let go.
   const save = ui.win.draft;
   if (save) ui.win.draft = d.copy;
-  const list = [{ points: d.copy.points.length >= 3 && !save ? roundedClosedCurve(d.copy.points, d.copy.corners, d.copy.round, 0.4) : d.copy.points, closed: !save, color: 0xffffff, active: true, handles: handlesOf(d.copy), corners: d.copy.corners, first: !!save }];
+  const list = [{ points: d.copy.points.length >= 3 && !save ? roundedClosedCurve(d.copy.points, d.copy.corners, d.copy.rounds ?? d.copy.round, 0.4) : d.copy.points, closed: !save, color: 0xffffff, active: true, handles: handlesOf(d.copy), corners: d.copy.corners, first: !!save }];
   viewport.curves(list);
 }
 function lineUp(e: PointerEvent): void {
@@ -5905,9 +5926,14 @@ function lineUp(e: PointerEvent): void {
   // A point that was dragged; a point only clicked counts as a click.
   if (d?.moved) {
     if (!isReady(d.copy)) return saveEdited(d.copy);
-    // Laid back on the body where it was moved to.
-    const w = d.copy;
-    void call('drape', { points: w.points, normal: w.normal }).then((points) => saveEdited({ ...w, points }), (err: Error) => toast(err.message, 'bad'));
+    // What moved is laid back on the body; the rest stays as it was.
+    const w = d.copy, was = d.start!.points, all = d.index === w.points.length;
+    const lay = (laid: Vec3[]) => w.points.map((p, i): Vec3 => {
+      if (p.every((x, k) => x === was[i]![k])) return p;
+      const q = laid[i]!, deep = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+      return all || deep < 1.5 ? q : p; // (a middle can lie over a hole or a step beside the frame)
+    });
+    void call('drape', { points: w.points, normal: w.normal }).then((laid) => saveEdited({ ...w, points: lay(laid) }), (err: Error) => toast(err.message, 'bad'));
     return;
   }
   const w = editedCopy();
@@ -5944,6 +5970,8 @@ function lineUp(e: PointerEvent): void {
     w.points = keep(w.points);
     w.corners = keep(w.corners);
     w.normals = keep(w.normals);
+    if (w.rounds) w.rounds = keep(w.rounds);
+    w.shape = false;
     return saveEdited(w);
   }
   if (h >= 0 && e.altKey) {
@@ -5951,26 +5979,33 @@ function lineUp(e: PointerEvent): void {
     w.points.splice(h, 1);
     w.corners.splice(h, 1);
     w.normals.splice(h, 1);
+    w.rounds?.splice(h, 1);
+    w.shape = false;
     return saveEdited(w);
   }
   if (h >= 0 && e.ctrlKey) {
     w.corners[h] = !w.corners[h];
+    w.shape = false;
     return saveEdited(w);
   }
   if (e.shiftKey) {
     const hit = viewport.pick(e);
     if (!hit) return;
     const p = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
-    // In the side whose middle is nearest.
+    // In the stretch it lies nearest to.
     let best = 0, bd = Infinity;
     for (let i = 0; i < w.points.length; i++) {
       const a = w.points[i], b = w.points[(i + 1) % w.points.length];
-      const dd = Math.hypot((a[0] + b[0]) / 2 - p[0], (a[1] + b[1]) / 2 - p[1], (a[2] + b[2]) / 2 - p[2]);
+      const ab = [0, 1, 2].map((k) => b[k]! - a[k]!), l = ab[0]! ** 2 + ab[1]! ** 2 + ab[2]! ** 2;
+      const t = l > 0 ? Math.max(0, Math.min(1, ab.reduce((s, x, k) => s + x * (p[k]! - a[k]!), 0) / l)) : 0;
+      const dd = Math.hypot(a[0] + ab[0]! * t - p[0], a[1] + ab[1]! * t - p[1], a[2] + ab[2]! * t - p[2]);
       if (dd < bd) (bd = dd), (best = i);
     }
     w.points.splice(best + 1, 0, p);
     w.corners.splice(best + 1, 0, e.ctrlKey); // Ctrl held as well: a sharp corner
     w.normals.splice(best + 1, 0, hit.normal.toArray().map((x) => round(x, 4)) as Vec3);
+    w.rounds?.splice(best + 1, 0, 0);
+    w.shape = false;
     saveEdited(w);
   }
 }
@@ -10112,16 +10147,27 @@ const actions: Record<string, Action> = {
     const edges: Vec3[][] = [];
     for (const i of [...t.chosen].sort((x, y) => x - y)) {
       const w = t.found[i]!;
-      let points = w.points, corners = w.corners;
+      let points = w.points, corners = w.corners, rounds = w.rounds;
       // Glass on the outside over an opening: the outline the overlap larger.
       if (w.kind === 'opening' && t.glass !== 'inside') {
         points = await call('growOutline', { points: w.points, normal: w.normal, by: gs.overlap });
         corners = w.corners.slice(0, points.length);
+        // Round corners grow with it, so the outline keeps the same distance there; sharp ones stay sharp.
+        rounds = rounds.map((r, k) => {
+          if (!(r > 0)) return r;
+          const n = w.points.length, c = w.points[k]!;
+          const [a, b] = [w.points[(k + n - 1) % n]!, w.points[(k + 1) % n]!].map((p) => {
+            const v = p.map((x, j) => x - c[j]!), l = Math.hypot(...v) || 1;
+            return v.map((x) => x / l);
+          });
+          const half = Math.acos(Math.max(-1, Math.min(1, a!.reduce((s, x, j) => s + x * b![j]!, 0)))) / 2;
+          return round(r + gs.overlap / Math.max(0.2, Math.tan(half)), 2);
+        });
       }
       const name = traceName(w, i);
       const light = /^(Headlight|Taillight)/.test(name);
       const id = newId();
-      added.push({ id, name, points, corners, normals: points.map(() => w.normal), normal: w.normal, mirror: w.mirror, state: 'open', open: true, glass: t.glass, ...(light ? { lens: true } : {}) });
+      added.push({ id, name, points, corners, rounds, shape: true, normals: points.map(() => w.normal), normal: w.normal, mirror: w.mirror, state: 'open', open: true, glass: t.glass, ...(light ? { lens: true } : {}) });
       ui.traceDoubt[id] = w.doubt;
       edges.push(...w.edge);
     }
@@ -10848,9 +10894,10 @@ document.addEventListener('change', (e) => {
     return setWindows(allWindows().map((w) => (w.id === win ? { ...w, state, open: state === 'open' } : w)));
   }
   if (f === 'win-round') {
+    if (!(e.target as HTMLInputElement).value.trim()) return renderPanel(); // (empty: as found)
     const v = fromUnits(Number((e.target as HTMLInputElement).value), project!.units);
     if (!Number.isFinite(v) || v < 0) return renderPanel();
-    return setWindowGlass((e.target as HTMLInputElement).dataset.win, { round: round(v, 3) });
+    return setWindowGlass((e.target as HTMLInputElement).dataset.win, { round: round(v, 3), rounds: undefined });
   }
   if (f === 'wg-glass') return setWindowGlass((e.target as HTMLInputElement).dataset.win, { glass: (e.target as HTMLInputElement).value });
   if (f === 'tr-pick' && ui.trace) {

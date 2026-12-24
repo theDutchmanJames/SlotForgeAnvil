@@ -185,6 +185,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"neck", findPart},
       {"windowat", windowAt},  // Anvil 2.0 (windowfind.cpp)
       {"findwindows", findWindows},
+      {"cleanoutline", cleanEdge},
       {"along", alongSurface},  // Anvil 2.0 (windowcut.cpp)
       {"tyrefit", tyreFit},  // Anvil 2.0 (tyrefit.cpp)
       {"panelgrooves", panelGroovesQuery},  // Anvil 2.0 (windowcut.cpp)

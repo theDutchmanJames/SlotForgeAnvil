@@ -4,7 +4,7 @@
 const { test, before, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { simplify, windowFromEdge, windowsFromEngine }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
+const { windowFromEdge, windowsFromEngine }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
 const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { roundedClosedCurve, sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
@@ -28,7 +28,7 @@ const side = (y: number, extra: Partial<CarWindow> = {}): CarWindow => ({
 });
 const near = (p: readonly number[], q: readonly number[], tol: number) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < tol;
 
-// The engine looks (engine/src/windowfind.cpp); trace.ts makes the outlines.
+// The engine looks (engine/src/windowfind.cpp); and cleans the outlines (outline.cpp).
 const { EngineProcess, enginePath }: import('../desktop/engine-process.cts').EngineProcessModule = require('../desktop/engine-process.cts');
 const { EngineClient }: typeof import('../src/engine-native/client.ts') = require('../src/engine-native/client.ts');
 type Mesh = import('../src/geometry/types.ts').Mesh;
@@ -108,17 +108,95 @@ test('a window clicked: its edge, through an opening and on a pane, also seen at
     }
 });
 
-test('an outline from a found edge: corners sharp, points only where needed, dents pointed out', () => {
+// A traced edge: along these points, or along a curve given as many points.
+const along = (pts: readonly Vec2[], step = 0.25): Vec3[] =>
+  pts.flatMap((a, i) => {
+    const b = pts[(i + 1) % pts.length]!, n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+    return Array.from({ length: n }, (_, k): Vec3 => [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n, 0]);
+  });
+type Clean = EngineEdge['clean'];
+const TINY = { positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: new Uint32Array([0, 1, 2]) };
+const clean = async (loop: Vec3[], centred = false, normal: Vec3 = [0, 0, 1]) => (await client.query('cleanoutline', TINY, { loop, normal, centred })).value as Clean;
+const drawn = (c: Clean) => roundedClosedCurve(c.points, c.points.map((_, i) => i % 2 === 0), c.rounds, 0.2);
+const off = (curve: Vec3[], p: readonly number[]) => Math.min(...curve.map((q) => Math.hypot(q[0] - p[0]!, q[1] - p[1]!)));
+const crosses = (c: Vec3[]) => {
+  const s = (a: Vec3, b: Vec3, p: Vec3) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+  return c.some((a, i) => c.some((p, j) => {
+    if (j < i + 2 || (i === 0 && j === c.length - 1)) return false;
+    const b = c[i + 1]!, q = c[(j + 1) % c.length]!;
+    return s(a, b, p) * s(a, b, q) < 0 && s(p, q, a) * s(p, q, b) < 0;
+  }));
+};
+// A rectangle with its corners rounded by r.
+const rounded = (w: number, h: number, r: number): Vec2[] =>
+  ([[w - r, r, -90], [w - r, h - r, 0], [r, h - r, 90], [r, r, 180]] as const).flatMap(([x, y, a]) =>
+    Array.from({ length: 13 }, (_, k): Vec2 => [x + r * Math.cos(((a + k * 7.5) * Math.PI) / 180), y + r * Math.sin(((a + k * 7.5) * Math.PI) / 180)]));
+
+test('an outline from a found edge: a few sides, corners kept, dents left out and pointed out', { skip }, async () => {
   // A 20 × 10 rectangle with a small dent in its top edge.
-  const loop: Vec3[] = [];
-  for (let x = 0; x < 20; x += 0.25) loop.push([x, 0, 0]);
-  for (let y = 0; y < 10; y += 0.25) loop.push([20, y, 0]);
-  for (let x = 20; x > 0; x -= 0.25) loop.push([x, 10 - (Math.abs(x - 10) < 1 ? 1 - Math.abs(x - 10) : 0), 0]);
-  for (let y = 10; y > 0; y -= 0.25) loop.push([0, y, 0]);
-  const s = simplify(loop, [0, 0, 1], 0.3)!;
-  assert.ok(s.corners.filter(Boolean).length >= 4);
-  assert.ok(s.points.length < 30, `${s.points.length} points`);
-  assert.ok(s.doubt.some((p) => Math.abs(p[0] - 10) < 1.5 && p[1] > 8), `dent at the top: ${JSON.stringify(s.doubt)}`);
+  const c = await clean(along([[0, 0], [20, 0], [20, 10], [11.5, 10], [10, 8.5], [8.5, 10], [0, 10]]));
+  assert.equal(c.points.length, 8, JSON.stringify(c));
+  for (const k of [[0, 0, 0], [20, 0, 0], [20, 10, 0], [0, 10, 0]]) assert.ok(c.points.some((p) => near(p, k, 0.1)), `corner ${k}: ${JSON.stringify(c.points)}`);
+  assert.ok(c.doubt.some((p) => Math.abs(p[0] - 10) < 1.5 && p[1] > 8), `dent at the top: ${JSON.stringify(c.doubt)}`);
+});
+
+test("an outline's corners: their rounding within 0.2 mm", { skip }, async () => {
+  for (const r of [0, 1, 2, 3]) {
+    const c = await clean(along(rounded(24, 12, Math.max(r, 0.001))));
+    assert.equal(c.points.length, 8, `radius ${r}: ${c.points.length} points`);
+    for (let i = 0; i < 8; i += 2) assert.ok(Math.abs(c.rounds[i]! - r) < 0.2, `radius ${r}: ${c.rounds}`);
+    assert.ok(c.sure);
+  }
+});
+
+test('an outline runs straight past a wiper, without a step or a wave', { skip }, async () => {
+  // 40 × 18, its bottom gently bowed (0.8 mm), with a wiper lying in it over a third of the width.
+  const bottom = (x: number) => 0.8 - 0.8 * (1 - ((x - 20) / 20) ** 2);
+  const pts: Vec2[] = [];
+  for (let x = 0; x <= 40; x += 0.5) pts.push([x, x > 9 && x < 22 ? 2.2 : bottom(x)]);
+  pts.push([37, 18], [3, 18]);
+  const c = await clean(along(pts));
+  assert.equal(c.points.length, 8, JSON.stringify(c.points));
+  const curve = drawn(c);
+  for (let x = 1; x < 40; x += 1) assert.ok(off(curve, [x, bottom(x)]) < 0.3, `at ${x}: ${off(curve, [x, bottom(x)])}`);
+});
+
+test('a pointed window with a round tip gets no spike', { skip }, async () => {
+  // A triangle, 20 long, its tip rounded by 1 mm.
+  const half = Math.atan2(5, 20), tip = 20 - 1 / Math.sin(half);
+  const pts: Vec2[] = [[0, 5]];
+  pts.push([0, -5]);
+  for (let a = half - Math.PI / 2; a <= Math.PI / 2 - half + 1e-9; a += (Math.PI - 2 * half) / 12) pts.push([tip + Math.cos(a), Math.sin(a)]);
+  const c = await clean(along(pts));
+  assert.equal(c.points.length, 6, JSON.stringify(c.points));
+  const far = Math.max(...drawn(c).map((p) => p[0]));
+  assert.ok(Math.abs(far - tip - 1) < 0.25, `reaches ${far}, not ${tip + 1}`);
+});
+
+test('an outline of a slim window keeps its short ends', { skip }, async () => {
+  const c = await clean(along([[0, 0], [40, 0], [40, 3], [0, 3]]));
+  assert.equal(c.points.length, 8, JSON.stringify(c.points));
+});
+
+test('an outline never crosses itself, whatever the edge', { skip }, async () => {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let k = 0; k < 25; k++) {
+    const pts = Array.from({ length: 14 }, (_, i): Vec2 => {
+      const a = (i / 14) * 2 * Math.PI, r = 5 + 9 * rnd();
+      return [r * 1.6 * Math.cos(a), r * Math.sin(a)];
+    });
+    const c = await clean(along(pts));
+    if (c.points.length) assert.ok(!crosses(drawn(c)), `edge ${k}: ${JSON.stringify(c.points)}`);
+  }
+});
+
+test("a windscreen takes its cleaner half for both sides", { skip }, async () => {
+  // Across the car (y), its right bottom corner lost behind something.
+  const loop = along([[-20, 0], [6, 0], [8, 4], [19, 5], [17, 15], [-17, 15]]).map(([x, y]): Vec3 => [0, x, y]);
+  const c = await clean(loop, true, [-1, 0, 0]);
+  assert.equal(c.points.length, 8, JSON.stringify(c.points));
+  for (const k of [[0, -20, 0], [0, 20, 0], [0, 17, 15], [0, -17, 15]]) assert.ok(c.points.some((p) => near(p, k, 0.3)), `corner ${k}: ${JSON.stringify(c.points)}`);
 });
 
 const DATSUN = model('datsun.stl');
@@ -128,7 +206,7 @@ test('test car Datsun: its windscreen, both pairs of side windows and its rear w
   const likely = (await findAll(car)).filter((w) => w.likely);
   assert.equal(likely.length, 4, JSON.stringify(likely.map((w) => [w.kind, w.centre])));
   assert.equal(likely.filter((w) => w.mirror).length, 2);
-  for (const w of likely) assert.ok(w.points.length <= 40, `${w.points.length} points`);
+  for (const w of likely) assert.ok(w.points.length <= 12 && w.sure, `${w.points.length} points`);
 });
 
 test('rounded corners: the outline leaves its corners by the radius, and keeps to its sides', () => {
@@ -137,15 +215,21 @@ test('rounded corners: the outline leaves its corners by the radius, and keeps t
   const c = roundedClosedCurve(pts, all, 2, 0.4);
   for (const p of pts) {
     const d = Math.min(...c.map((q) => Math.hypot(q[0] - p[0], q[1] - p[1])));
-    assert.ok(d > 0.5 && d < 1.2, `corner ${p}: ${d}`);
+    assert.ok(Math.abs(d - 0.83) < 0.1, `corner ${p}: ${d}`);
   }
   for (const q of c) assert.ok(q[0] > -0.01 && q[0] < 20.01 && q[1] > -0.01 && q[1] < 10.01, `${q}`);
   for (let i = 0; i < c.length; i++) assert.ok(near(c[i], c[(i + 1) % c.length], 1.2), `no jump at ${c[i]}`);
   assert.deepEqual(roundedClosedCurve(pts, all, 0, 0.4), sampleClosedCurve(pts, all, 0.4), 'no radius: as before');
-  assert.ok(roundedClosedCurve(pts, all, 50, 0.4).length > 20, 'a radius too large is held to the sides');
+  const large = roundedClosedCurve(pts, all, 50, 0.4);
+  assert.ok(large.length > 20 && !crosses(large), 'a radius too large is held to the sides');
 });
 
-test('a windscreen runs across the notch where the rear-view mirror is fixed', () => {
+test('a side between two corners is one bend, through its middle', () => {
+  const c = sampleClosedCurve([[0, 0, 0], [10, 2, 0], [20, 0, 0], [10, -9, 0]], [true, false, true, true], 0.4);
+  for (const [x, y] of c.filter((p) => p[1] >= 0)) assert.ok(Math.abs(y - 2 * (1 - ((x - 10) / 10) ** 2)) < 1e-6, `${x}, ${y}`);
+});
+
+test('a windscreen runs across the notch where the rear-view mirror is fixed', { skip }, async () => {
   // 60 × 30, facing up, with a 12 mm wide, 6 mm deep notch in the middle of its top edge.
   const loop: Vec3[] = [];
   const line = (a: Vec2, b: Vec2) => {
@@ -154,7 +238,8 @@ test('a windscreen runs across the notch where the rear-view mirror is fixed', (
   };
   line([0, 0], [60, 0]); line([60, 0], [60, 30]); line([60, 30], [36, 30]); line([36, 30], [33, 24]);
   line([33, 24], [27, 24]); line([27, 24], [24, 30]); line([24, 30], [0, 30]); line([0, 30], [0, 0]);
-  const s = simplify(loop, [0, 0, 1], 0.3)!;
-  assert.ok(s.points.every((p) => !(p[0] > 25 && p[0] < 35 && p[1] < 29)), `no point down in the notch: ${JSON.stringify(s.points)}`);
-  assert.ok(s.doubt.some((p) => Math.abs(p[0] - 30) < 4 && p[1] > 28), 'the bridged notch is pointed out');
+  const s = await clean(loop);
+  assert.equal(s.points.length, 8, JSON.stringify(s.points));
+  assert.ok(s.points.every((p) => !(p[0] > 25 && p[0] < 35 && p[1] > 1 && p[1] < 29.8)), `no point down in the notch: ${JSON.stringify(s.points)}`);
+  assert.ok(s.doubt.some((p) => Math.abs(p[0] - 30) < 4 && p[1] > 23), 'the bridged notch is pointed out');
 });
