@@ -533,7 +533,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       // No further than the wing's shoulder: where the panel turns over to its top, an arch would stand off it like a fin.
       {
         std::vector<double> most(n);
-        const double look = std::max(0.8, 0.012 * b.size[0]), least = std::max(0.3 * band, std::min(band, sh.flange + sh.thick + 0.3));
+        const double look = std::max(0.8, 0.012 * b.size[0]), least = std::max(0.3 * band, std::min(band, sh.thick + 0.3));
         tbb::parallel_for(size_t(0), n, [&](size_t i) {
           most[i] = st[i].w;
           if (st[i].n[1] < 0.2) return;  // the feet: beside the arch, not over it
@@ -568,6 +568,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       // The cross-section: across the arch from its lip (0) to its foot on the panel (1).
       struct Knot { double t, f; bool onFlange; };
       const double sharp = std::clamp(num(params, "shoulder", 0.5), 0.0, 1.0);  // 0: a soft swell, 1: a clear crease
+      const auto flangeOf = [&](double w) { return std::min(sh.flange, 0.4 * w); };  // (narrower with the arch)
       const auto section = [&](double w) {
         std::vector<Knot> k;
         if (sh.style == "bubble") {
@@ -585,10 +586,11 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
           for (int i = 1; i <= 24; ++i) { const double v = i / 24.0, g = std::pow(v, 0.62 * std::pow(1.9, sharp)); k.push_back({0.55 + 0.45 * v, 1 - g * g * (3 - 2 * g), false}); }
         } else if (sh.style == "rivet") {
           // A thin lip, a hollow sweep down to a step, and a flat flange lying on the panel.
-          const double e = 1 - sh.flange / w;
-          k.push_back({0, 0.96, false}), k.push_back({0.03 * e, 1, false}), k.push_back({0.1 * e, 0.97, false});
-          for (int i = 1; i <= 22; ++i) { const double u = i / 22.0; k.push_back({e * (0.1 + 0.9 * u), 0.97 * std::pow(1 - u, 1.15 + 1.1 * sharp), false}); }
-          if (sh.flange > 0) k.push_back({e + 0.5 * (1 - e), 0, true}), k.push_back({1, 0, true});
+          const double e = 1 - flangeOf(w) / w;
+          const double l1 = std::min(0.2 * e, std::max(0.03 * e, 0.1 / w)), l2 = std::min(0.35 * e, std::max(0.1 * e, 0.3 / w));
+          k.push_back({0, 0.96, false}), k.push_back({l1, 1, false}), k.push_back({l2, 0.97, false});
+          for (int i = 1; i <= 22; ++i) { const double u = i / 22.0; k.push_back({l2 + (e - l2) * u, 0.97 * std::pow(1 - u, 1.15 + 1.1 * sharp), false}); }
+          if (sh.flange > 0) for (int i = 1; i <= 8; ++i) k.push_back({e + (1 - e) * i / 8, 0, true});
         } else if (sh.style == "lip") {
           for (int i = 0; i <= 24; ++i) { const double t = i / 24.0, v = 1 - t; k.push_back({t, v * v * (3 - 2 * v), false}); }
         } else if (sh.style == "box") {
@@ -596,7 +598,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
           for (int i = 0; i <= 10; ++i) k.push_back({(1 - bevel) * i / 10, 1, false});
           k.push_back({1 - bevel * 0.5, 0.86, false}), k.push_back({1 - bevel * 0.12, 0.55, false}), k.push_back({1, 0, false});
         } else {
-          const double e = 1 - sh.flange / w;
+          const double e = 1 - flangeOf(w) / w;
           for (int i = 0; i <= 24; ++i) {
             const double u = std::sin(kPi / 2 * i / 24);  // (closer together where it turns down)
             k.push_back({e * u, std::pow(std::max(0.0, 1 - std::pow(u, 2.6)), 1 / 2.6), false});
@@ -657,6 +659,42 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
           }
           for (size_t i = 0; i < n; ++i) even[i][j] = w[i];
         });
+      }
+      // What the flange lies on: the evened panel, brought up gently where the real one stands a little proud of it, so
+      // facets and trim lines do not print through; and its thickness measured square to the panel, not sideways.
+      std::vector<std::vector<double>> bed = even;
+      if (sh.flange > 0) {
+        const int h = std::max(3, (int)std::lround(0.8 / (st.back().s / (n - 1))));
+        tbb::parallel_for(size_t(0), K, [&](size_t j) {
+          std::vector<double> v(n), w(n);
+          for (int i = 0; i < (int)n; ++i) {
+            for (int g = -h; g <= h; ++g) { const size_t a = std::clamp(i + g, 0, (int)n - 1); w[i] = std::max(w[i], std::clamp(panel[a][j] - even[a][j], 0.0, 0.4)); }
+          }
+          for (int round = 0; round < 2; ++round) {
+            v = w;
+            for (int i = 0; i < (int)n; ++i) {
+              double sum = 0;
+              for (int g = -h; g <= h; ++g) sum += v[std::clamp(i + g, 0, (int)n - 1)];
+              w[i] = sum / (2 * h + 1);
+            }
+          }
+          for (size_t i = 0; i < n; ++i) bed[i][j] += w[i];
+        });
+        std::vector<std::vector<double>> square(n, std::vector<double>(K, 1));
+        for (size_t i = 0; i < n; ++i) {
+          const auto k = section(st[i].w);
+          for (size_t j = 0; j < K; ++j) {
+            const size_t a = j < 3 ? 0 : j - 3, c = std::min(K - 1, j + 3);
+            const double d = (k[c].t - k[a].t) * st[i].w, g = d > 1e-6 ? (even[i][c] - even[i][a]) / d : 0;
+            square[i][j] = std::min(2.5, std::sqrt(1 + g * g));
+          }
+        }
+        for (size_t i = 0; i < n; ++i)
+          for (size_t j = 0; j < K; ++j) {
+            double sum = 0;
+            for (int g = -h; g <= h; ++g) sum += square[std::clamp((int)i + g, 0, (int)n - 1)][j];
+            bed[i][j] += sh.flangeThick * sum / (2 * h + 1);
+          }
       }
       // The face: an even distance out from the panel at the edge, evened out along the arch.
       std::vector<double> face(n);
@@ -731,12 +769,16 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
         std::vector<double> y(K);
         for (size_t j = 0; j < K; ++j) {
           y[j] = even[i][j] + (face[i] - even[i][j]) * k[j].f;
-          if (sh.flange > 0) y[j] = std::max(y[j], panel[i][j] + sh.flangeThick);
+          if (sh.flange > 0) {
+            // (the sweep runs into the flange without a step)
+            const double soft = 0.2, t = std::max(0.0, soft - std::abs(y[j] - bed[i][j])) / soft;
+            y[j] = std::max(y[j], bed[i][j]) + (k[j].onFlange ? 0 : t * t * soft / 4);
+          }
           else if (k[j].f == 0) y[j] = panel[i][j] - 0.03;
           flare[i].push_back({world(st[i], k[j].t * st[i].w, y[j]), world(st[i], k[j].t * st[i].w, std::min(panel[i][j], y[j]) - sink)});
         }
         // The room: through the opening, and behind the arch up to `thick` from its outside.
-        const double lo = panel[i][0] - (roofed ? 0 : inwards), stop = st[i].w - sh.flange - sh.thick;
+        const double lo = panel[i][0] - (roofed ? 0 : inwards), stop = st[i].w - flangeOf(st[i].w) - sh.thick;
         room[i].push_back({world(st[i], -inside, face[i] + 1), world(st[i], -inside, lo)});
         room[i].push_back({world(st[i], -0.01, face[i] + 1), world(st[i], -0.01, lo)});
         for (int j = 0; j <= 16; ++j) {
@@ -805,7 +847,9 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
         for (int c = 0; c <= count; ++c) {
           const double t = 1.5 + L * c / count;
           const size_t i = std::min(n - 1, (size_t)std::lround(t / st.back().s * (n - 1)));
-          const V3 at = world(st[i], st[i].w - sh.flange * 0.48, panel[i][K - 2] + sh.flangeThick - 0.35 * rr);
+          const double fl = flangeOf(st[i].w);
+          if (fl < 1.6 * rr) continue;  // (no room for one where the arch is narrow)
+          const V3 at = world(st[i], st[i].w - fl * 0.48, bed[i][sh.style == "rivet" ? K - 5 : K - 2] - 0.35 * rr);
           if (at[2] - rr < foot[at[0] < q.c[0] ? 0 : 1] + 0.1) continue;
           heads.push_back(Manifold::Sphere(rr, manifold::CircularQuality{20}).Translate({at[0], at[1], at[2]}));
         }
