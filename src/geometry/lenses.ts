@@ -21,6 +21,7 @@
 //
 // Each is made in the light's own frame (see cutter): x, y across the
 // opening, h out of the car (along -d). Car frame: X along, Y across, Z up.
+import { bounds } from './bounds.ts';
 import { tube } from './buck.ts';
 import { onePlate } from './buckplate.ts';
 import { fillLoop } from './fill.ts';
@@ -53,6 +54,9 @@ export interface LensParams extends Partial<LensOptions> {
   step?: number;
   /** Upright window bucks: how wide the sunk band round the glass is (3). */
   band?: number;
+  /** Window bucks: the vacuum former's plate, to check each buck against (0: not checked). */
+  formerW?: number;
+  formerL?: number;
   /** Window bucks: put them all on one plate (see PLATE_DEFAULTS). */
   plate?: Partial<PlateOptions> | null;
 }
@@ -555,6 +559,57 @@ export function surfaceRuns(poly: Poly, height: Height, ok: (x: number, y: numbe
   return runs;
 }
 
+// Seen from above, the edge round a flat rear window reaches over the pillar into the
+// opening beside it: there the rays fall through to the floor or a wheel arch, which is
+// no outside. So the surface is followed out from the glass, and past a drop it is no
+// place for the glass. Where a wall goes down along most of that drop it is the car's own
+// side (2: the ball still keeps clear of it); otherwise it is an opening and is left out
+// of the map. 1: on the outside, joined to the glass.
+function dropFallen(f: LightFrame, H: Float32Array, nx: number, ny: number, X: (i: number) => number, Y: (j: number) => number, wall: number): Uint8Array {
+  const { c, toCar, cast } = f, step = 2 * wall + 1, cell = X(1) - X(0);
+  const seen = new Uint8Array(nx * ny), todo: number[] = [];
+  const around = (q: number, go: (t: number, di: number, dj: number) => void) => {
+    const i = Math.floor(q / ny), j = q % ny;
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = i + di, b = j + dj, t = a * ny + b;
+      if (a >= 0 && b >= 0 && a < nx && b < ny && !seen[t] && H[t] > -Infinity) go(t, di, dj);
+    }
+  };
+  for (let i = 0; i < nx; i++)
+    for (let j = 0; j < ny; j++) {
+      const q = i * ny + j;
+      if (H[q] > -Infinity && c.inside2d(X(i), Y(j)) > 0) (seen[q] = 1), todo.push(q);
+    }
+  // The drops met on the way: the low place, and whether there is a wall just under the high one.
+  const drops = new Map<number, boolean>();
+  while (todo.length) {
+    const q = todo.pop()!;
+    around(q, (t, di, dj) => {
+      if (H[q] - H[t] <= step) {
+        seen[t] = 1;
+        todo.push(t);
+      } else if (!drops.has(t)) {
+        const back = [0, 1, 2].map((k) => -di * c.u[k] - dj * c.v[k]);
+        drops.set(t, cast(toCar(X(Math.floor(t / ny)), Y(t % ny), H[q] - step + 0.5), back) < 2 * cell);
+      }
+    });
+  }
+  for (const first of drops.keys()) {
+    if (seen[first]) continue;
+    const place = [first];
+    let walled = 0, met = 0;
+    seen[first] = 3;
+    for (let k = 0; k < place.length; k++) {
+      const d = drops.get(place[k]);
+      if (d !== undefined) met++, (walled += d ? 1 : 0);
+      around(place[k], (t) => ((seen[t] = 3), place.push(t)));
+    }
+    if (walled * 2 >= met) for (const q of place) seen[q] = 2;
+  }
+  for (let q = 0; q < H.length; q++) if (!seen[q] || seen[q] === 3) H[q] = -Infinity;
+  return seen;
+}
+
 // The lens buck, in the light's frame (standing on its plinth).
 // spec (a window's own buck, see windowBuck): r, how far in the buck's
 // surface is; grow, how far past the outline it reaches; trim, the line
@@ -583,13 +638,14 @@ function lensBuck(f: LightFrame, o: LensSettings, spec: BuckSpec | null = null):
       const h = outside(X(i), Y(j));
       H[i * ny + j] = Number.isFinite(h) ? h : -Infinity;
     }
+  const reached = dropFallen(f, H, nx, ny, X, Y, o.wall);
   // The lens: the opening and its glue margin (1); the sunk band round it (2).
   const inLens = new Uint8Array(nx * ny);
   const dist = distance2d(c.poly);
   for (let i = 0; i < nx; i++)
     for (let j = 0; j < ny; j++) {
       const d = dist(X(i), Y(j));
-      inLens[i * ny + j] = d > -grow ? 1 : band > 0 && d > -(grow + band) ? 2 : 0;
+      inLens[i * ny + j] = reached[i * ny + j] === 2 ? 0 : d > -grow ? 1 : band > 0 && d > -(grow + band) ? 2 : 0;
     }
   // Moved in by r: the deepest a ball of radius r sits under the surface.
   const R = Math.ceil(r / cell);
@@ -751,6 +807,10 @@ export function makeWindowBucks(mesh: Mesh, outlines: readonly LensOutline[], op
       warnings.push(`${ol.name}: ${b.error}, so it has no buck`);
       continue;
     }
+    if (!o.plate) {
+      const w = tooLarge(b.mesh, o.formerW, o.formerL);
+      if (w) warnings.push(`${ol.name}: its buck is ${w}, too large for your vacuum former's plate`);
+    }
     if (b.missed > 0.02) warnings.push(`${ol.name}: ${Math.round(b.missed * 100)}% of the buck's edge is off the body; the buck is filled there`);
     print.push(b.mesh);
     car.push(onCar(f, b.mesh));
@@ -760,6 +820,13 @@ export function makeWindowBucks(mesh: Mesh, outlines: readonly LensOutline[], op
   const plate = o.plate && print.length ? onePlate(print.map(standing), o.plate) : null;
   if (plate) warnings.push(...plate.info.warnings);
   return { car: join(car), print: plate?.mesh ?? layOut(print, o.gap) ?? EMPTY(), info: { windows, warnings, plate: plate?.info ?? null } };
+}
+
+// The size of a buck that does not fit the vacuum former's plate either way round ('' when it fits, or no plate is given).
+function tooLarge(m: Mesh, formerW = 0, formerL = 0): string {
+  const { min, max } = bounds(m.positions), x = max[0] - min[0], y = max[1] - min[1];
+  const fits = (a: number, b: number) => !(formerL > 0 && a > formerL) && !(formerW > 0 && b > formerW);
+  return fits(x, y) || fits(y, x) ? '' : `${Math.ceil(x)} by ${Math.ceil(y)} mm`;
 }
 
 // A piece moved to stand on z = 0, its middle on x = y = 0.

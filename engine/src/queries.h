@@ -47,9 +47,8 @@ QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params);
 /** Shell's step 1, native (shelloutside.cpp): kind and side per face. */
 QueryOut shellOutsideQuery(const Mesh& mesh, const nlohmann::json& params);
 
-/** Windows: the edge of the window a click is in, and every window of the car (windowfind.cpp). */
+/** Windows: the edge of the window a click is in (windowfind.cpp); every window of the car: windowSet (masteropen.h). */
 QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params);
-QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params);
 // params: {loop, normal, centred}: a traced edge as a clean outline (outline.cpp).
 QueryOut cleanEdge(const Mesh& mesh, const nlohmann::json& params);
 

@@ -1,4 +1,5 @@
-// Master Hollow: the openings of a car body, found by themselves (masteropen.cpp).
+// The openings of a car body, found by themselves: the windows for every panel, and the Master Hollow's
+// arches and lower edge (masteropen.cpp).
 #pragma once
 #include <array>
 #include <cstdint>
@@ -8,6 +9,7 @@
 
 #include "mesh.h"
 #include "queries.h"
+#include "windowfind.h"
 
 namespace anvil {
 
@@ -72,9 +74,14 @@ struct MasterOpenings {
 };
 
 /** The nose points to -x, z is up. params: openWindows, openArches, windowsOff [], archesOff [], windowsOn [], archesOn []
- *  (unsure ones to open all the same), edgeAt, strip (a strip in a window slimmer than this goes with the glass; absent: 0.9 on a car of 128 mm), log. Nothing here depends on the wall. */
+ *  (unsure ones to open all the same), edgeAt, strip (a strip in a window slimmer than this goes with the glass; absent: 0.7 on a car of 128 mm), log. Nothing here depends on the wall. */
 MasterOpenings masterOpenings(const Mesh& mesh, const nlohmann::json& params);
 /** "masteropenings": the same for the panel. */
 QueryOut masterOpeningsQuery(const Mesh& mesh, const nlohmann::json& params);
+/** "windowset": every window of the car for the Windows panel, by the same finder. params: least (the smallest other shape, mm), strip (as above).
+ *  windows [an edge as tellEdge gives it, with id, role, side, name, sure, why, twin, slope], openCar, missing, notes, others [edges with a role]. */
+QueryOut windowSet(const Mesh& mesh, const nlohmann::json& params);
+/** One edge from a click: its role, name, side and slope by the same rule (and its id when it was found before). */
+nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e);
 
 }  // namespace anvil

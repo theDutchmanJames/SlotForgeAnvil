@@ -155,7 +155,61 @@ double Surface::raw(double x, double y) const {
   }
   double s = pa[0] + pa[1] * a + pa[2] * b;
   for (size_t i = 0; i < px.size(); ++i) s += pw[i] * plateOf((a - px[i]) * (a - px[i]) + (b - py[i]) * (b - py[i]));
+  if (bowed) {
+    double qx = x, qy = y;
+    const double in = std::clamp(-nearest(outline, x, y, qx, qy) / 1.5, 0.0, 1.0);
+    if (in > 0) {
+      const auto p = powers(a, b);
+      double out = 0;
+      for (int i = 0; i < 15; ++i) out += bow[i] * p[i];
+      s += in * in * (3 - 2 * in) * std::clamp(out, -0.35 * R, 0.35 * R);
+    }
+  }
   return s;
+}
+
+void Surface::follow(const std::vector<V3>& spots) {
+  if (source != Rim || spots.size() < 40) return;
+  struct Spot { std::array<double, 15> p; double z, in; };
+  std::vector<Spot> at;
+  std::vector<double> edge;
+  bowed = false;
+  double most = 0;
+  for (const V3& q : spots) {
+    const vec2 f = fr.flat(q);
+    double qx, qy;
+    const double in = -nearest(outline, f.x, f.y, qx = f.x, qy = f.y);
+    if (in < 0.6) continue;
+    at.push_back({powers((f.x - cx) / R, (f.y - cy) / R), fr.depth(q) - raw(f.x, f.y), in});
+    most = std::max(most, in);
+  }
+  if (at.size() < 40) return;
+  // The glass lay a little deeper than the rim: only its bend counts.
+  for (const Spot& q : at)
+    if (q.in < 0.6 + 0.2 * most) edge.push_back(q.z);
+  const double sunk = median(edge);
+  std::vector<double> w(at.size(), 1), r(at.size());
+  for (int round = 0; round < 12; ++round) {
+    std::vector<double> M(225, 0), b(15, 0);
+    for (size_t i = 0; i < at.size(); ++i)
+      for (int m = 0; m < 15; ++m) {
+        b[m] += w[i] * at[i].p[m] * (at[i].z - sunk);
+        for (int n = 0; n < 15; ++n) M[m * 15 + n] += w[i] * at[i].p[m] * at[i].p[n];
+      }
+    for (int m = 0; m < 15; ++m) M[m * 16] += 1e-6 * at.size();
+    if (!solve(M, b, 15)) return;
+    for (size_t i = 0; i < at.size(); ++i) {
+      double v = 0;
+      for (int m = 0; m < 15; ++m) v += b[m] * at[i].p[m];
+      r[i] = std::fabs(at[i].z - sunk - v);
+    }
+    const double c = std::max(0.15, 4 * median(r));
+    for (size_t i = 0; i < at.size(); ++i) w[i] = r[i] < c ? (1 - (r[i] / c) * (r[i] / c)) * (1 - (r[i] / c) * (r[i] / c)) : 0;
+    std::copy(b.begin(), b.end(), bow.begin());
+  }
+  size_t on = 0;
+  for (const double d : r) on += d < 0.15;
+  bowed = on > 0.7 * at.size();  // (no smooth glass there: the rim alone tells)
 }
 
 // Past half a millimetre outside the outline the surface runs straight on: a

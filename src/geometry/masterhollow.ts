@@ -26,6 +26,8 @@ export interface MasterParams {
   edgeAt: number | null;
   /** 0: deep pockets in the outside stay as the model has them; else they get a floor this far down (which changes the outside there). */
   pockets: number;
+  /** The slimmest strip between two panes that stays standing; left out: as the engine does it. */
+  strip?: number | null;
   /** Found openings the user unticked, and unsure ones he ticked (by id). */
   windowsOff: string[];
   archesOff: string[];
@@ -80,6 +82,8 @@ export interface MasterMeasures {
   own: Partial<Record<MasterSize, number>>;
   edge: 'flat' | 'keep';
   pockets: number;
+  /** The slimmest strip between two panes that stays (none: as usual). */
+  strip?: number | null;
 }
 /** The panel's choices for one car. ticks: only where the user chose otherwise than Anvil would. */
 export interface MasterChoices extends MasterMeasures {
@@ -128,6 +132,7 @@ export function masterParams(c: MasterChoices, rest: { chassis: ShellChassis | n
     archesOn: ids('arches', true),
     chassis: rest.chassis,
     strokes: rest.strokes,
+    ...(c.strip != null ? { strip: c.strip } : {}),
     ...(rest.detail ? { detail: rest.detail } : {}),
   };
 }
@@ -142,6 +147,7 @@ export function masterChoices(p: Partial<MasterParams> & { wall: number }): Mast
     openArches: p.openArches !== false,
     edgeAt: p.edgeAt ?? null,
     pockets: p.pockets ?? 0,
+    strip: p.strip ?? null,
     ticks: { windows: {}, arches: {} },
   };
   for (const k of MASTER_SIZES) if (p[k] != null) setMasterSize(c, k, p[k]);
@@ -152,7 +158,7 @@ export function masterChoices(p: Partial<MasterParams> & { wall: number }): Mast
   return c;
 }
 
-export const sameMeasures = (a: MasterMeasures, b: MasterMeasures) => same(a.wall, b.wall) && a.edge === b.edge && same(a.pockets, b.pockets) && MASTER_SIZES.every((k) => same(masterSize(a, k), masterSize(b, k)));
+export const sameMeasures = (a: MasterMeasures, b: MasterMeasures) => same(a.wall, b.wall) && a.edge === b.edge && same(a.pockets, b.pockets) && same(a.strip ?? -1, b.strip ?? -1) && MASTER_SIZES.every((k) => same(masterSize(a, k), masterSize(b, k)));
 
 /** Measurements read back from the library: null when they are damaged. */
 export function readMeasures(d: unknown): MasterMeasures | null {
@@ -161,7 +167,7 @@ export function readMeasures(d: unknown): MasterMeasures | null {
   if (!q || typeof q !== 'object' || !good(q.wall)) return null;
   const own: MasterMeasures['own'] = {};
   for (const k of MASTER_SIZES) if (good(q.own?.[k])) own[k] = q.own[k];
-  return { wall: q.wall, own, edge: q.edge === 'keep' ? 'keep' : 'flat', pockets: good(q.pockets) ? q.pockets : 0 };
+  return { wall: q.wall, own, edge: q.edge === 'keep' ? 'keep' : 'flat', pockets: good(q.pockets) ? q.pockets : 0, ...(q.strip === 0 || good(q.strip) ? { strip: q.strip } : {}) };
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

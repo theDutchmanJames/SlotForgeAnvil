@@ -46,8 +46,8 @@ export interface BuckInfo {
   ratio: number;
   /** The sheet's thickness once formed, on average. */
   thin: number;
-  /** Each window: whether its glass stands forward in its opening. */
-  windows: { name: string; forward: boolean; follows: number; clear: number; wall: number }[];
+  /** Each window: whether its glass stands forward in its opening. dent: where something small of the body pushes a forward one in (mm, mm²). */
+  windows: { name: string; forward: boolean; follows: number; clear: number; wall: number; dent?: { deep: number; area: number; at: Vec3 } | null }[];
   /** The outline of the insert at the trim line. */
   foot: [number, number][];
   /** Whether it goes in from below: the share shut off, and the small things (posts) in its way. */

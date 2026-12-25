@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <utility>
 
 #include "mesh.h"
 
@@ -106,37 +109,46 @@ RayCaster::Hit RayCaster::firstHit(const Vec3& o, const Vec3& d) const {
   // so a triangle the ray meets is never left out.
   double inv[3];
   for (int k = 0; k < 3; ++k) inv[k] = 1.0 / d[k];
-  uint32_t stack[128];
-  int top = 0;
-  stack[top++] = 0;
-  while (top) {
-    const Node& n = nodes_[stack[--top]];
-    double t0 = 0, t1 = best.t;
-    bool miss = false;
-    for (int k = 0; k < 3 && !miss; ++k) {
+  // Where the ray goes into a box; infinity when it does not meet it.
+  const auto into = [&](const Node& n) {
+    double t0 = 0, t1 = std::numeric_limits<double>::infinity();
+    for (int k = 0; k < 3; ++k) {
       const double pad = 1e-6 * (std::fabs(n.lo[k]) + std::fabs(n.hi[k]) + 1);
       const double lo = n.lo[k] - pad, hi = n.hi[k] + pad;
       if (d[k] == 0) {
-        if (o[k] < lo || o[k] > hi) miss = true;
+        if (o[k] < lo || o[k] > hi) return std::numeric_limits<double>::infinity();
         continue;
       }
       double a = (lo - o[k]) * inv[k], b = (hi - o[k]) * inv[k];
       if (a > b) std::swap(a, b);
       t0 = std::max(t0, a);
       t1 = std::min(t1, b * (1 + 1e-9) + 1e-12);
-      if (t0 > t1) miss = true;
+      if (t0 > t1) return std::numeric_limits<double>::infinity();
     }
-    if (miss) continue;
+    return t0;
+  };
+  // The nearer box first: what lies behind the first surface is then hardly looked at.
+  struct Todo { uint32_t node; double t; } stack[128];
+  int top = 0;
+  uint32_t place = 0;  // of the hit triangle in order_: of two at the same distance the first one there counts
+  const double from = into(nodes_[0]);
+  if (std::isfinite(from)) stack[top++] = {0, from};
+  while (top) {
+    const Todo now = stack[--top];
+    if (now.t > best.t) continue;
+    const Node& n = nodes_[now.node];
     if (n.count) {
       for (uint32_t i = n.start; i < n.start + n.count; ++i) {
         const double t = triangle(order_[i], o, d);
-        if (t < best.t) best.t = t, best.face = (int)order_[i];
+        if (t < best.t || (t == best.t && best.face >= 0 && i < place)) best.t = t, best.face = (int)order_[i], place = i;
       }
-    } else {
-      if (top + 2 > 128) throw std::runtime_error("ray tree too deep");
-      stack[top++] = n.right;
-      stack[top++] = n.left;
+      continue;
     }
+    if (top + 2 > 128) throw std::runtime_error("ray tree too deep");
+    const Todo l{n.left, into(nodes_[n.left])}, r{n.right, into(nodes_[n.right])};
+    const Todo &near_ = r.t < l.t ? r : l, &far_ = r.t < l.t ? l : r;
+    if (far_.t <= best.t && std::isfinite(far_.t)) stack[top++] = far_;
+    if (near_.t <= best.t && std::isfinite(near_.t)) stack[top++] = near_;
   }
   return best;
 }

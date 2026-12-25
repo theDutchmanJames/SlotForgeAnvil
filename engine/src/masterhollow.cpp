@@ -1232,6 +1232,16 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
   Pieces skin;
   int levelled = 0;
   Floors floors;
+  // Behind a window that is a hole there is nothing to close or to thicken: a floor or backing
+  // there would hang in the opening, out of the cut's reach.
+  std::vector<Manifold> free;
+  for (const auto& W : found.windows)
+    if (W.open && W.wanted) {
+      MasterWindow deep;
+      deep.poly = W.poly, deep.o = W.o, deep.u = W.u, deep.v = W.v, deep.d = W.d, deep.out = W.out, deep.grow = W.grow, deep.in = W.in + 12 * w;
+      const Manifold block = windowBlock(deep);
+      if (!block.IsEmpty()) free.push_back(block);
+    }
   if (!shell) {
     const double h = gridOf(car, s.h, w, 2 * w).h;
     if (h > 0.8 * w) throw StepError("This model is too large for a wall this thin. Scale it to the size you print first.");
@@ -1247,7 +1257,18 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
     lap("pockets");
     if (levelled) {
       keep("pockets", floors.mesh);
-      whole = whole + solidOf(floors.mesh), car.model = meshOf(whole);
+      Manifold floor = solidOf(floors.mesh);
+      if (!free.empty()) {
+        // (Of a floor that mostly lies there, the rest would hang loose at the opening's edge: it goes whole.)
+        const Manifold open = Manifold::BatchBoolean(free, manifold::OpType::Add);
+        std::vector<Manifold> stay;
+        for (const Manifold& one : floor.Decompose()) {
+          const Manifold rest = one - open;
+          if (rest.Volume() > 0.6 * one.Volume()) stay.push_back(rest);
+        }
+        floor = Manifold::BatchBoolean(stay, manifold::OpType::Add);
+      }
+      whole = whole + floor, car.model = meshOf(whole), floors.mesh = meshOf(floor);
       skin = outerSkin(car, s, sheets, &skin, &floors.mesh);
       lap("skin again");
     }
@@ -1308,6 +1329,7 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
   if (!back.IsEmpty()) {
     std::vector<Manifold> off = archBlocks;
     off.insert(off.end(), footBlocks.begin(), footBlocks.end());
+    off.insert(off.end(), free.begin(), free.end());
     for (const auto& H : found.edge.hanging) {  // (nor round a pipe that sticks out: it stays as the model has it)
       const double x0 = H.lo[0] + (H.hi[0] > car.mid[0] ? 1.2 * w : -w), x1 = H.hi[0] + (H.hi[0] > car.mid[0] ? w : -1.2 * w);
       if (x1 > x0) off.push_back(Manifold::Cube({x1 - x0, H.hi[1] - H.lo[1] + 2 * w, H.hi[2] - H.lo[2] + 4 * w}).Translate({x0, H.lo[1] - w, H.lo[2] - w}));

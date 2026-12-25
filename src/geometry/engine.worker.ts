@@ -8,11 +8,10 @@ import { rayCaster } from './rays.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
 import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
-import { bounds } from './bounds.ts';
-import { windowFromEdge, windowsFromEngine } from './trace.ts';
-import type { EngineEdge, TracedWindow } from './trace.ts';
+import { windowFromEdge, windowsFromSet } from './trace.ts';
+import type { EngineEdge, TracedWindow, WindowSet } from './trace.ts';
 import { cutter } from './windows.ts';
-import { glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
+import { glassCurve, glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
 import { layOut } from './lenses.ts';
 const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
 import type { LensesResult } from './lenses.ts';
@@ -108,6 +107,12 @@ const ready = (async () => {
     // Without it, only the stepped Hollow is missing: it says so when it is used.
   }
 })();
+
+// The body before it was hollowed and before anything was cut or fitted, as Find windows looks at it.
+async function wholeBody(): Promise<Mesh> {
+  const at = lastSteps!.findIndex((s) => ['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior'].includes(s.type) && s.enabled);
+  return at < 0 ? current! : (await replayNative(source!, lastSteps!.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+}
 
 const methods = {
   // A preview of steps not yet committed: replayed with a cache of its own, so
@@ -283,9 +288,13 @@ const methods = {
       if (!engine) throw Error('The glazing buck needs the Anvil engine.');
       const last = lastSteps.findIndex((s) => s.id === win!.id);
       const cut = (await replayNative(source, lastSteps.slice(0, last + 1), cache, ctx, engine, await nativeSteps())).mesh;
-      const outlines = windowOutlines(cabinWins, 0.4).map((o) => ({ name: name(o), points: o.points, normal: o.normal }));
+      // (The Master Hollow cuts the model's glass out: its curve is read from the body as it was before.)
+      const whole = await wholeBody(), glass = rayCaster(whole.positions, whole.indices);
+      const outlines = windowOutlines(cabinWins, 0.4).map((o) => ({ name: name(o), points: o.points, normal: o.normal, curve: glassCurve(glass, o.points, o.normal) }));
       const { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL } = opts;
-      const r = await engine.query('cabinbuck', cut, { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL, outlines });
+      // (the other windows cut out: their glass is made another way, so they are no opening forgotten)
+      const elsewhere = windowOutlines(all.filter((w) => windowState(w) === 'open' && !cabinWins.includes(w)), 1).map((o) => o.points);
+      const r = await engine.query('cabinbuck', cut, { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL, outlines, elsewhere });
       cabin = { mesh: { positions: new Float32Array(r.buffers[0]), indices: new Uint32Array(r.buffers[1]) }, info: r.value as BuckInfo };
       // (on the finished body: with its posts, mounts and arches)
       cabin.info.goesIn = (await engine.query('buckgoesin', current!, { foot: cabin.info.foot, trim: cabin.info.trim })).value as BuckInfo['goesIn'];
@@ -305,18 +314,16 @@ const methods = {
   // Find the windows, on the body as it was before it was hollowed (Hollow
   // keeps the outside as it is, and the model's own openings are clean
   // there) and before anything is cut or fitted.
-  async trace({ click }: WorkerArgs['trace']) {
+  async trace({ click, strip }: WorkerArgs['trace']) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
-    const at = lastSteps.findIndex((s) => ['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior'].includes(s.type) && s.enabled);
-    const before = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+    const before = await wholeBody();
     const engine = nativeEngine();
     if (!engine) throw Error('Finding windows needs the Anvil engine. Draw the window by hand instead.');
     if (click) {
       const { edges } = (await engine.query('windowat', before, click)).value as { edges: EngineEdge[] };
-      return { found: edges.map((e) => windowFromEdge(e)).filter((w): w is TracedWindow => !!w) };
+      return { clicked: edges.map((e) => windowFromEdge(e)).filter((w): w is TracedWindow => !!w) };
     }
-    const { found } = (await engine.query('findwindows', before)).value as { found: EngineEdge[] };
-    return { found: windowsFromEngine(found, bounds(before.positions)) };
+    return { set: windowsFromSet((await engine.query('windowset', before, strip == null ? {} : { strip })).value as WindowSet) };
   },
   // A window outline made larger by `by` along the body (glass on the
   // outside over an opening overlaps the body round it): moved out in the

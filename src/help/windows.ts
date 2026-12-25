@@ -11,7 +11,15 @@ export default [
     body: `<p>Do Windows after <b>Shell › Hollow</b>: a cut-out window is cut through the finished wall. All your windows go into one <b>Windows</b> step, which sits after Hollow and before the posts. You can change it or switch it off in the <b>Steps</b> list.</p>
     <h4>The model has its windows: click them</h4>
     <ul class="help-list">
-      <li><b>Find windows</b> looks for them all: openings the model came with, and panes with a frame, a step or a groove round them. Left and right become one window on both sides. The ticked ones show green on the car; ones low on the body may be lights, a grille or a number plate. <b>Glass for these</b> sets where their glass sits, and <b>Add</b> puts the ticked ones in.</li>
+      <li><b>Find windows</b> looks for them all: openings the model came with, and panes with a frame, a step or a groove round them. It names each one, and left and right become one window on both sides. <b>Glass for these</b> sets where their glass sits, and <b>Add</b> puts the ticked ones in.
+        <ul class="help-list">
+          <li><b>Ticked</b>, green on the car: Anvil is sure of these.</li>
+          <li><b>Not sure</b>, orange on the car: the line says why, such as a rear window that lies almost flat. Tick it if it is a window.</li>
+          <li><b>Not found</b>: a window the car should have, but Anvil did not see. Choose <b>Click it</b>, then click its glass on the car.</li>
+          <li><b>Open car</b>: it has no roof, so side windows and a rear window are not expected. Add a windscreen if it has one.</li>
+          <li><b>More</b> shows the other shapes it saw, such as lamps, grilles and number plates. You can tick those too. They count as lamps do: each gets a clear part of its own, and they are no part of the cabin's glass.</li>
+          <li><b>Slimmest strip that stays</b>, under More: two panes of glass with a slimmer strip between them become one window, and the strip goes with the glass. Windows that are holes in the model already stay apart. Leave it empty to let Anvil choose. Set it lower to keep a thin strip.</li>
+        </ul></li>
       <li><b>Click a window</b> takes the one you click. Click inside it, on its glass or through its opening: Anvil follows its edge and adds it. Then click the next one, or <b>Done</b>.</li>
       <li><b>Next edge</b>: a window often has more than one edge, such as the glass and the frame round it. This tries the next one.</li>
     </ul>
@@ -27,7 +35,7 @@ export default [
       <li><b>Ctrl-click</b> to place a point as a sharp corner, or Ctrl-click a point already there to make it one. <b>Drag</b> a point to move it.</li>
       <li><b>Backspace</b> takes the last point back, and <b>Esc</b> stops.</li>
     </ul>
-    <p>The side and front views make this easy. With Mirror on, a side window made on one side gets its twin on the other. Anvil names each window by where it faces, such as Windscreen, Side window or Rear window.</p>
+    <p>The side and front views make this easy. With Mirror on, a side window made on one side gets its twin on the other. Anvil names the window by where it is and where it faces, such as Windscreen, Side window or Rear window.</p>
     <h4>Each window in the list</h4>
     <ul class="help-list">
       <li><b>Cut out</b> cuts it through the wall.</li>

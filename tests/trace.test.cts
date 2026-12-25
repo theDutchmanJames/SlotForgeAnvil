@@ -4,7 +4,7 @@
 const { test, before, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { windowFromEdge, windowsFromEngine }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
+const { windowFromEdge, windowsFromSet }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
 const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { roundedClosedCurve, sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
@@ -33,6 +33,8 @@ const { EngineProcess, enginePath }: import('../desktop/engine-process.cts').Eng
 const { EngineClient }: typeof import('../src/engine-native/client.ts') = require('../src/engine-native/client.ts');
 type Mesh = import('../src/geometry/types.ts').Mesh;
 type EngineEdge = import('../src/geometry/trace.ts').EngineEdge;
+type EngineWindow = import('../src/geometry/trace.ts').EngineWindow;
+type WindowSet = import('../src/geometry/trace.ts').WindowSet;
 let built = true;
 try {
   enginePath();
@@ -53,12 +55,8 @@ after(async () => {
     engine.stop();
   }
 });
-const boundsOf = (m: Mesh) => {
-  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
-  m.positions.forEach((v, i) => ((min[i % 3] = Math.min(min[i % 3], v)), (max[i % 3] = Math.max(max[i % 3], v))));
-  return { min, max, size: max.map((v, k) => v - min[k]) as Vec3 };
-};
-const findAll = async (m: Mesh) => windowsFromEngine(((await client.query('findwindows', m, {})).value as { found: EngineEdge[] }).found, boundsOf(m));
+const windowSet = async (m: Mesh) => (await client.query('windowset', m, {})).value as WindowSet;
+const findAll = async (m: Mesh) => windowsFromSet(await windowSet(m)).windows;
 const clickOn = async (m: Mesh, from: Vec3, dir: Vec3) =>
   ((await client.query('windowat', m, { from, dir })).value as { edges: EngineEdge[] }).edges.map((e) => windowFromEdge(e)).filter((w) => !!w);
 
@@ -75,23 +73,23 @@ test('openings the model came with are found, left and right as one mirrored win
   assert.ok(w.points.length <= 16, `few points: ${w.points.length}`);
   for (const c of [[30, -20, 16], [60, -20, 16], [60, -20, 26], [30, -20, 26]])
     assert.ok(w.points.some((p) => near(p, c, 0.6)), `corner ${c}`);
-  assert.equal(w.likely, true);
-  const ticks = found.map((x) => x.likely);
-  assert.deepEqual(ticks, [...ticks].sort((p, q) => Number(q) - Number(p)), 'the likely ones first');
+  assert.equal(w.role, 'side');
+  assert.match(w.name, /side window/i);
 });
 
 test('a pane set into a frame is found, with how far it sits below the frame', { skip }, async () => {
   const body = applyWindows(shell(), { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
-  const found = await findAll(body);
-  const pane = found.find((w) => w.kind === 'recess' && w.centre[2] > 15 && w.centre[1] < -15);
+  const set = await windowSet(body);
+  const found = [...set.windows, ...set.others];
+  const pane = found.find((w) => w.kind === 'pane' && w.centre[2] > 15 && w.centre[1] < -15);
   assert.ok(pane, JSON.stringify(found.map((w) => [w.kind, w.centre])));
   assert.ok(pane.step > 0.25 && pane.step < 0.5, `step ${pane.step}`);
-  assert.equal(pane.mirror, false);
+  assert.ok(!pane.twin, 'one side only');
 });
 
 test('a plain body has no windows to find, nor where it is clicked', { skip }, async () => {
-  assert.equal((await findAll(shell())).filter((w) => w.likely).length, 0);
-  assert.equal((await findAll(box(100, 40, 30, 16))).filter((w) => w.likely).length, 0);
+  assert.equal((await findAll(shell())).filter((w) => w.sure).length, 0);
+  assert.equal((await findAll(box(100, 40, 30, 16))).filter((w) => w.sure).length, 0);
 });
 
 test('a window clicked: its edge, through an opening and on a pane, also seen at a slant', { skip }, async () => {
@@ -203,10 +201,10 @@ const DATSUN = model('datsun.stl');
 test('test car Datsun: its windscreen, both pairs of side windows and its rear window', { skip: skip || !existsSync(DATSUN) }, async () => {
   const src = readSTLMesh(readFileSync(DATSUN));
   const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) as unknown as import('../src/project.ts').StepParams }]).mesh;
-  const likely = (await findAll(car)).filter((w) => w.likely);
-  assert.equal(likely.length, 4, JSON.stringify(likely.map((w) => [w.kind, w.centre])));
-  assert.equal(likely.filter((w) => w.mirror).length, 2);
-  for (const w of likely) assert.ok(w.points.length <= 12 && w.sure, `${w.points.length} points`);
+  const sure = (await findAll(car)).filter((w) => w.sure);
+  assert.deepEqual(sure.map((w) => w.name).sort(), ['Front side window', 'Rear side window', 'Rear window', 'Windscreen']);
+  assert.equal(sure.filter((w) => w.mirror).length, 2);
+  for (const w of sure) assert.ok(w.points.length <= 12, `${w.points.length} points`);
 });
 
 test('rounded corners: the outline leaves its corners by the radius, and keeps to its sides', () => {
@@ -242,4 +240,31 @@ test('a windscreen runs across the notch where the rear-view mirror is fixed', {
   assert.equal(s.points.length, 8, JSON.stringify(s.points));
   assert.ok(s.points.every((p) => !(p[0] > 25 && p[0] < 35 && p[1] > 1 && p[1] < 29.8)), `no point down in the notch: ${JSON.stringify(s.points)}`);
   assert.ok(s.doubt.some((p) => Math.abs(p[0] - 30) < 4 && p[1] > 23), 'the bridged notch is pointed out');
+});
+
+// A made-up answer of the engine: a square window of 10 by 10 at (x, y, z).
+const made = (id: string, role: EngineWindow['role'], x: number, y: number, more: Partial<EngineWindow> = {}): EngineWindow => {
+  const points = ([[-5, -5], [0, -5], [5, -5], [5, 0], [5, 5], [0, 5], [-5, 5], [-5, 0]] as Vec2[]).map(([a, b]): Vec3 => [x + a, y, 20 + b]);
+  return { id, role, name: id, side: y < 0 ? 'left' : y > 0 ? 'right' : 'centre', sure: true, slope: 60, kind: 'pane', loop: points, normal: [0, Math.sign(y), 0], centre: [x, y, 20], area: 100, step: 0.1, size: 14, clean: { points, rounds: points.map(() => 0), doubt: [], within: 0.1, sure: true }, ...more };
+};
+const answer = (windows: EngineWindow[], more: Partial<WindowSet> = {}): WindowSet => ({ windows, openCar: false, missing: [], notes: [], others: [], ...more });
+
+test("the engine's pairs are one window, the left one kept, as sure as the least sure side", () => {
+  const { windows } = windowsFromSet(answer([made('r', 'side', 0, 20, { twin: 'l', name: 'Front side window' }), made('l', 'side', 0, -20, { twin: 'r', name: 'Front side window', sure: false, why: 'It may be a vent.' }), made('one', 'side', 30, 20)]));
+  assert.deepEqual(windows.map((w) => [w.name, w.mirror, w.sure, w.centre[1]]), [['Front side window', true, false, -20], ['one', false, true, 20]]);
+  assert.equal(windows[0]!.why, 'It may be a vent.');
+  assert.equal(windows[0]!.edge.length, 2);
+});
+
+test('a window without an outline is told by name, a missing place too; lamps keep apart', () => {
+  const none = { points: [], rounds: [], doubt: [], within: 9, sure: false };
+  const r = windowsFromSet(answer([made('Rear window', 'rear', 30, 0, { clean: none }), made('Windscreen', 'windscreen', -30, 0)], { missing: ['side'], others: [made('', 'headlamp', -45, 15), made('', 'headlamp', -45, -15), made('', 'other', 45, 0, { clean: none })] }));
+  assert.deepEqual([r.windows.map((w) => w.name), r.lost, r.missing, r.others.map((w) => [w.name, w.mirror, w.centre[1]])], [['Windscreen'], ['Rear window'], ['side'], [['Headlight', true, -15]]]);
+});
+
+test('of a pair, the side with an outline serves both', () => {
+  const none = { points: [], rounds: [], doubt: [], within: 9, sure: false };
+  const { windows, lost } = windowsFromSet(answer([made('l', 'side', 0, -20, { twin: 'r', clean: none }), made('r', 'side', 0, 20, { twin: 'l' })]));
+  assert.equal(lost.length, 0);
+  assert.ok(windows[0]!.mirror && windows[0]!.points.every((p) => p[1] === -20));
 });

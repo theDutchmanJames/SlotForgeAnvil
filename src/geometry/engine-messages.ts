@@ -65,8 +65,8 @@ export interface WorkerArgs {
   /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
   tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
   buck: { opts: BuckRequest };
-  /** Find windows; with `click` (its ray), only the window clicked: every edge round it, the nearest first. */
-  trace: { click?: { from: Vec3; dir: Vec3 } };
+  /** Find windows (strip: the slimmest strip between two panes that stays); with `click` (its ray), only the window clicked: every edge round it, the nearest first. */
+  trace: { click?: { from: Vec3; dir: Vec3 }; strip?: number | null };
   /** Points laid back on the outside of the body along a facing: each with its own facing there (none: nothing under it). */
   drape: { points: Vec3[]; normal: Vec3 };
   growOutline: { points: Vec3[]; normal: Vec3; by: number };

@@ -39,7 +39,7 @@ test('only what differs from Anvil\'s own choice is sent: sure ones unticked, un
 test('a step read back into the panel makes the same step again', () => {
   const c = masterChoices({ wall: 1.2 });
   setMasterSize(c, 'round', 1.5);
-  Object.assign(c, { edgeAt: 4.2, pockets: 0.6, openArches: false });
+  Object.assign(c, { edgeAt: 4.2, pockets: 0.6, openArches: false, strip: 0.5 });
   c.ticks.windows = { rear: false, 'side2-': true };
   const p = masterParams(c, { ...rest, detail: 0.15 });
   assert.deepEqual(masterParams(masterChoices(p), { ...rest, detail: p.detail }), p);
@@ -64,6 +64,15 @@ test('measurements are saved under a name, replaced under the same name, and del
   assert.throws(() => saveHollowSet(db, 'usual', { wall: 1, own: {}, edge: 'flat', pockets: 0 }), /another name/);
   deleteHollowSet(db, id);
   assert.deepEqual(listHollowSets(db), []);
+  // The slimmest strip belongs to them, 0 (every strip stays) too; left out it is as usual.
+  for (const strip of [0.8, 0]) {
+    saveHollowSet(db, 'Strip', { wall: 1, own: {}, edge: 'flat', pockets: 0, strip });
+    const saved = listHollowSets(db)[0]!;
+    assert.equal(saved.strip, strip);
+    assert.ok(!sameMeasures(saved, { wall: 1, own: {}, edge: 'flat', pockets: 0 }));
+    assert.ok(sameMeasures(saved, { wall: 1, own: {}, edge: 'flat', pockets: 0, strip }));
+  }
+  assert.ok(sameMeasures({ wall: 1, own: {}, edge: 'flat', pockets: 0, strip: null }, { wall: 1, own: {}, edge: 'flat', pockets: 0 }));
   assert.equal(readMeasures({ wall: 'x' }), null);
   assert.deepEqual(readMeasures({ wall: 1, own: { roof: -1, sill: 2 } }), { wall: 1, own: { sill: 2 }, edge: 'flat', pockets: 0 });
 });

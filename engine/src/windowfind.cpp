@@ -27,6 +27,8 @@
 #include "outline.h"
 #include "queries.h"
 #include "rays.h"
+#include "masteropen.h"
+#include "windowfind.h"
 
 namespace anvil {
 namespace {
@@ -357,15 +359,7 @@ std::vector<std::array<double, 2>> outlineOf(const Picture& p, const std::vector
   return best;
 }
 
-struct Edge {
-  std::vector<Vec3> loop;
-  Vec3 normal{0, 0, 0}, centre{0, 0, 0}, seed{0, 0, 0};
-  double off = 0;    // the most the edge strays from its own plane
-  double span = 0;   // half its longest side
-  double step = 0;   // how far the pane sits below what is round it
-  double area = 0;
-  bool opening = false;
-};
+using Edge = WindowEdge;
 
 // The edge on the body: each point at the depth of the skin just outside it.
 bool edgeOf(const Picture& p, const Region& r, Edge& e) {
@@ -467,27 +461,31 @@ struct Car {
   Vec3 lo{INFINITY, INFINITY, INFINITY}, hi{-INFINITY, -INFINITY, -INFINITY};
   double diag = 0;
   double side = 0;  // the car's side view, a box (mm2)
+  double top = 0;   // the same from above
 };
 Car carOf(const Mesh& m) {
   Car c;
   for (size_t i = 0; i < m.pos.size(); ++i) c.lo[i % 3] = std::min(c.lo[i % 3], (double)m.pos[i]), c.hi[i % 3] = std::max(c.hi[i % 3], (double)m.pos[i]);
   const Vec3 s = along(c.hi, c.lo, -1);
-  c.diag = std::sqrt(dot(s, s)), c.side = s[0] * s[2];
+  c.diag = std::sqrt(dot(s, s)), c.side = s[0] * s[2], c.top = s[0] * s[1];
   return c;
 }
 
 // The second look: square to the edge found, finer, from just outside its plane.
-// Gives the edges there, the nearest first (only that one unless `all`).
-std::vector<Edge> refine(const Mesh& mesh, const RayCaster& cast, const Car& car, Edge e, bool all, int pixels = 480) {
+// Gives the edges there, the nearest first (only that one unless `all`). most: the largest it may be (mm2).
+std::vector<Edge> refine(const Mesh& mesh, const RayCaster& cast, double most, Edge e, bool all, int pixels = 480) {
   std::vector<Edge> out;
   for (int round = 0; round < 2; ++round) {
     const double half = e.span * 1.15 + 3, g = std::clamp(2.5 * half / pixels, 0.06, 0.4);
     // From outside whatever bulges between the edges, not from beyond a wing or a mirror.
     const double start = -(e.off + 0.25 * e.span + 1.5);
     const Vec3 inwards{-e.normal[0], -e.normal[1], -e.normal[2]};
-    const Picture p = look(mesh, cast, e.seed, inwards, half * 1.25, half * 1.25, g, start);
+    // (the roomiest spot of a long pane may lie near its one end: the other end is in the picture too)
+    double reach = half * 1.25;
+    for (const Vec3& q : e.loop) { const Vec3 d = along(q, e.seed, -1); reach = std::max(reach, std::sqrt(dot(d, d)) + 3); }
+    const Picture p = look(mesh, cast, e.seed, inwards, reach, reach, g, start);
     const size_t seed = p.at((p.nx - 1) / 2, (p.ny - 1) / 2);
-    const auto regions = regionsAt(p, seed, car.side * 0.3, all);
+    const auto regions = regionsAt(p, seed, most, all);
     std::vector<Edge> found;
     for (const Region& r : regions) {
       Edge x;
@@ -495,23 +493,13 @@ std::vector<Edge> refine(const Mesh& mesh, const RayCaster& cast, const Car& car
       found.push_back(std::move(x));
       if (!all) break;
     }
-      if (found.empty()) return out;
+    if (found.empty()) return out;
     const double turned = dot(found[0].normal, e.normal);
     out = std::move(found);
     if (turned > 0.995) break;
     e = out[0];
   }
   return out;
-}
-
-nlohmann::json tell(const Edge& e) {
-  nlohmann::json loop = nlohmann::json::array();
-  const auto r4 = [](double x) { return std::round(x * 1e4) / 1e4; };
-  for (const Vec3& q : e.loop) loop.push_back({r4(q[0]), r4(q[1]), r4(q[2])});
-  // (a windscreen or a rear window sits across the car's middle and faces along it)
-  const bool centred = std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span);
-  return {{"clean", tellOutline(cleanOutline(e.loop, e.normal, centred))}, {"kind", e.opening ? "opening" : "pane"}, {"loop", loop}, {"normal", {r4(e.normal[0]), r4(e.normal[1]), r4(e.normal[2])}},
-          {"centre", {r4(e.centre[0]), r4(e.centre[1]), r4(e.centre[2])}}, {"area", e.area}, {"step", e.step}, {"off", e.off}, {"size", e.span * 2}};
 }
 
 bool insideOf(const Edge& e, const Vec3& q) {
@@ -529,6 +517,35 @@ bool insideOf(const Edge& e, const Vec3& q) {
 
 }  // namespace
 
+nlohmann::json tellEdge(const WindowEdge& e, int centred) {
+  nlohmann::json loop = nlohmann::json::array();
+  const auto r4 = [](double x) { return std::round(x * 1e4) / 1e4; };
+  for (const Vec3& q : e.loop) loop.push_back({r4(q[0]), r4(q[1]), r4(q[2])});
+  // (a windscreen or a rear window sits across the car's middle and faces along it)
+  const bool across = centred >= 0 ? centred > 0 : std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span);
+  return {{"clean", tellOutline(cleanOutline(e.loop, e.normal, across))}, {"kind", e.opening ? "opening" : "pane"}, {"loop", loop}, {"normal", {r4(e.normal[0]), r4(e.normal[1]), r4(e.normal[2])}},
+          {"centre", {r4(e.centre[0]), r4(e.centre[1]), r4(e.centre[2])}}, {"area", e.area}, {"step", e.step}, {"off", e.off}, {"size", e.span * 2}};
+}
+
+std::vector<WindowEdge> edgesAt(const Mesh& mesh, const RayCaster& cast, const Vec3& at, const Vec3& dir, double back, int pixels) {
+  const Car car = carOf(mesh);
+  std::vector<Edge> edges;
+  // Close by first (finer), then wider. The last look is for long glass that lies all but flat: a rear window
+  // running down a long tail takes up more of the car than anything at its side can.
+  for (const double part : {0.16, 0.36, 0.7}) {
+    const double most = part < 0.5 ? car.side * 0.3 : std::max(car.side * 0.3, car.top * 0.4);
+    const double half = car.diag * part, g = std::clamp(2 * half / pixels, 0.08, 0.6);
+    const Picture p = look(mesh, cast, at, dir, half, half, g, -std::min(back, car.diag));
+    for (const Region& r : regionsAt(p, p.at((p.nx - 1) / 2, (p.ny - 1) / 2), most)) {
+      Edge e;
+      if (!edgeOf(p, r, e)) continue;
+      edges = refine(mesh, cast, most, e, true, pixels == 500 ? 480 : pixels);
+      if (!edges.empty()) return edges;
+    }
+  }
+  return edges;
+}
+
 // Windows, Click a window. from, dir: the click's ray. Gives the edges found
 // round it (edges[0] the nearest), or none with the spot clicked.
 QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
@@ -543,19 +560,18 @@ QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
   const double t = hit.face >= 0 ? hit.t : dot(along(mid, from, -1), dir);
   const Vec3 at = along(from, dir, t);
   nlohmann::json edges = nlohmann::json::array();
-  // Close by first (finer), then wider.
-  for (const double part : {0.16, 0.36}) {
-    const double half = car.diag * part, g = std::clamp(2 * half / 500, 0.08, 0.35);
-    const Picture p = look(mesh, cast, at, dir, half, half, g, -std::min(t, car.diag));
-    const auto regions = regionsAt(p, p.at((p.nx - 1) / 2, (p.ny - 1) / 2), car.side * 0.3);
-    for (const Region& r : regions) {
-      Edge e;
-      if (!edgeOf(p, r, e)) continue;
-      const auto fine = refine(mesh, cast, car, e, true);
-      for (const Edge& f : fine) edges.push_back(tell(f));
-      if (!edges.empty()) break;
+  const std::vector<Edge> met = edgesAt(mesh, cast, at, dir, t);
+  // The window as the finder of the whole car has it comes first; what else has an edge there follows.
+  const nlohmann::json own = windowUnder(mesh, cast, from, dir, hit.face >= 0 ? hit.t : INFINITY, met);
+  if (own.is_object()) edges.push_back(own);
+  for (const Edge& e : met) {
+    if (own.is_object()) {
+      const double area = own["area"].get<double>();
+      const Vec3 off = along(e.centre, v3(own["centre"]), -1);
+      if (std::min(area, e.area) > 0.8 * std::max(area, e.area) && std::sqrt(dot(off, off)) < 0.15 * e.span) continue;
     }
-    if (!edges.empty()) break;
+    edges.push_back(tellEdge(e));
+    edges.back().update(placeOf(mesh, cast, e));
   }
   q.value = {{"edges", edges}, {"at", {at[0], at[1], at[2]}}, {"met", hit.face >= 0}};
   return q;
@@ -570,16 +586,16 @@ QueryOut cleanEdge(const Mesh&, const nlohmann::json& params) {
   return q;
 }
 
-// Windows, Find windows: the car looked at from round it, every opening and
+// The whole car (masteropen.cpp picks the windows): looked at from round it, every opening and
 // every ringed pane taken as if it was clicked.
-QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params) {
-  QueryOut q;
-  const RayCaster cast(mesh.pos, mesh.idx);
+std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, double least, EdgeKind kind) {
   const Car car = carOf(mesh);
-  const double least = params.value("least", 4.0), height = car.hi[2] - car.lo[2];
+  const double height = car.hi[2] - car.lo[2];
   const Vec3 mid{(car.lo[0] + car.hi[0]) / 2, (car.lo[1] + car.hi[1]) / 2, (car.lo[2] + car.hi[2]) / 2};
   const double up20 = 0.36, up45 = 1.0;
-  const std::vector<Vec3> dirs{{0, 1, 0}, {0, -1, 0}, {0, 1, -0.45}, {0, -1, -0.45}, {1, 0, -up45}, {-1, 0, -up45}, {1, 0, -up20}, {-1, 0, -up20}, {0, 0, -1}};
+  std::vector<Vec3> dirs{{0, 1, 0}, {0, -1, 0}, {0, 1, -0.45}, {0, -1, -0.45}, {1, 0, -up45}, {-1, 0, -up45}, {1, 0, -up20}, {-1, 0, -up20}, {0, 0, -1}};
+  // (Seen at a slant the walls of a deep hole run on into the skin: holes that lie flat are looked at from above, too.)
+  if (kind == EdgeKind::openings) for (const Vec3& d : {Vec3{0.45, 0, -1}, Vec3{-0.45, 0, -1}, Vec3{-0.18, 0, -1}}) dirs.push_back(d);
   // Every candidate, from every side, roughly.
   struct Rough { Edge e; double square; };
   std::vector<std::vector<Rough>> byView(dirs.size());
@@ -588,7 +604,7 @@ QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params) {
     const Picture p = look(mesh, cast, mid, dirs[w], half, half, g, -half * 1.1);
     const Patches parts = partsOf(p);
     const auto open = openingsOf(p, parts);
-    const auto room = distanceTo(creasesOf(p, parts), p.nx, p.ny);
+    const auto room = kind == EdgeKind::openings ? std::vector<float>() : distanceTo(creasesOf(p, parts), p.nx, p.ny);
     const auto keep = [&](const Region& r) {
       if (r.in.empty() || !r.contained || r.area < least * least * 0.5 || r.area > car.side * 0.3) return false;
       Edge e;
@@ -598,7 +614,7 @@ QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params) {
       if (sq > 0.3) byView[w].push_back({std::move(e), sq});
       return true;
     };
-    {
+    if (kind != EdgeKind::panes) {
       std::vector<uint8_t> skin(open.size());
       for (size_t k = 0; k < open.size(); ++k) skin[k] = !open[k];
       const auto in = distanceTo(skin, p.nx, p.ny);
@@ -644,7 +660,7 @@ QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params) {
     if (std::none_of(tries.begin(), tries.end(), [&](const Edge& e) { return e.opening == r.e.opening && same(e, r.e); })) tries.push_back(std::move(r.e));
   // The second look at each, on every core.
   std::vector<std::vector<Edge>> fine(tries.size());
-  tbb::parallel_for(size_t(0), tries.size(), [&](size_t k) { fine[k] = refine(mesh, cast, car, tries[k], false, 280); });
+  tbb::parallel_for(size_t(0), tries.size(), [&](size_t k) { fine[k] = refine(mesh, cast, car.side * 0.3, tries[k], false, kind == EdgeKind::panes ? 200 : 280); });
   std::vector<Edge> found;
   for (size_t k = 0; k < tries.size(); ++k) {
     if (fine[k].empty()) continue;
@@ -658,12 +674,7 @@ QueryOut findWindows(const Mesh& mesh, const nlohmann::json& params) {
     if (o == found.end()) found.push_back(std::move(f));
     else if (f.opening && !o->opening) *o = std::move(f);
   }
-  nlohmann::json list = nlohmann::json::array();
-  std::vector<nlohmann::json> told(found.size());
-  tbb::parallel_for(size_t(0), found.size(), [&](size_t k) { told[k] = tell(found[k]); });
-  for (auto& t : told) list.push_back(std::move(t));
-  q.value = {{"found", list}, {"tried", tries.size()}};
-  return q;
+  return found;
 }
 
 }  // namespace anvil

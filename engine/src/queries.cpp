@@ -185,7 +185,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"slicebest", sliceBest},  // Anvil 2.0 (cuts.cpp)
       {"neck", findPart},
       {"windowat", windowAt},  // Anvil 2.0 (windowfind.cpp)
-      {"findwindows", findWindows},
+      {"windowset", windowSet},  // the car's windows, for the Windows panel (masteropen.cpp)
       {"masteropenings", masterOpeningsQuery},  // Master Hollow's windows, arches and lower edge (masteropen.cpp)
       {"cleanoutline", cleanEdge},
       {"along", alongSurface},  // Anvil 2.0 (windowcut.cpp)

@@ -1,23 +1,30 @@
-// Master Hollow: the windows, the wheel arches and the lower edge of a car
-// body, found by themselves (Anvil 2.0).
+// The windows of a car body, found by themselves, for the Windows panel and the
+// Master Hollow alike; and the Master Hollow's wheel arches and lower edge
+// (Anvil 2.0).
 //
 // The body is looked at with rays, as depth pictures (as in windowfind.cpp),
 // in a size of its own: every car 128 mm long, whatever its scale, so the
 // lengths below mean the same on every model.
-//   Panes: seen from the sides, the front and the back, smooth patches end at
-//     creases and steps. A patch is a pane when it lies in the cabin, faces the
-//     right way and sits behind the skin all round it: a roof or a bonnet
-//     stands proud of its gaps, glass lies in a frame.
-//   Holes: Find windows (windowfind.cpp) finds them; they are traced here.
+//   Panes: seen from the sides, the front, the back and above, smooth patches
+//     end at creases and steps. A patch is a pane when it lies in the cabin and
+//     sits behind the skin all round it: a roof or a bonnet stands proud of its
+//     gaps, glass lies in a frame.
+//   Holes: the edges of windowfind.cpp; they are traced here.
 //   Every window is then looked at square to its own frame, finer, from just
 //     outside it, so a mirror does not hide it. The outline is the car's own
 //     edge; where something lies over it (a wiper, an inside mirror) the clean
 //     outline of whole sides (outline.cpp) bridges it.
+//   Which window it is, the car's roof tells (placeIt), not how steep the glass
+//     is: a rear window may lie all but flat, or low in an engine's deck.
+//   A screen, a rear window or sides not found so get a second look from many
+//     spots (lookAgain).
 //   Arches: from their middle outwards, up to where the skin begins.
-//   A window that is not surely one is told as such and not opened.
+//   A window that is not surely one is told as such, with why, and not opened;
+//     a place that stays empty is told too.
 #include "masteropen.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -31,10 +38,13 @@
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_for_each.h>
+#include <tbb/parallel_invoke.h>
 
 #include "outline.h"
 #include "queries.h"
 #include "rays.h"
+#include "windowfind.h"
 
 #undef near
 #undef far
@@ -46,6 +56,9 @@ using V2 = std::array<double, 2>;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr float kMiss = 1e6f;
 constexpr double kLong = 128;  // every car is worked on at this length (mm)
+constexpr double kSlim = 2.65; // a car longer than this many times its body is wide counts as that long: its width tells its scale then
+constexpr double kMost = 3;   // ... but never as longer than this many times kLong
+constexpr double kStrip = 0.7; // a strip between two panes slimmer than this goes with the glass (mm, at that length)
 
 double dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 Vec3 cross(const Vec3& a, const Vec3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
@@ -326,6 +339,25 @@ bool insideOf(const std::vector<V2>& l, double x, double y) {
     if ((l[i][1] > y) != (l[j][1] > y) && x < (l[j][0] - l[i][0]) * (y - l[i][1]) / (l[j][1] - l[i][1]) + l[i][0]) in = !in;
   return in;
 }
+// The line stretched round some points.
+std::vector<V2> hullOf(std::vector<V2> q) {
+  std::sort(q.begin(), q.end());
+  std::vector<V2> h;
+  for (int way = 0; way < 2; ++way) {
+    const size_t from = h.size();
+    for (const V2& c : q) {
+      while (h.size() > from + 1) {
+        const V2 &a = h[h.size() - 2], &b = h.back();
+        if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0) break;
+        h.pop_back();
+      }
+      h.push_back(c);
+    }
+    h.pop_back();
+    std::reverse(q.begin(), q.end());
+  }
+  return h;
+}
 Mask maskOf(const std::vector<V2>& l, int nx, int ny) {
   Mask m(size_t(nx) * ny, 0);
   tbb::parallel_for(0, ny, [&](int j) {
@@ -405,10 +437,44 @@ struct Car {
   double L = kLong, W = 0, H = 0, roof = 0;
   Vec3 back(const Vec3& p) const { return {p[0] / k + t[0], p[1] / k + t[1], p[2] / k + t[2]}; }
 };
+// How wide the body is, without what stands out in a few places only (mirrors): cut across at 60 places along it. (Its
+// corners alone would not do: long flat sides have none, and a slim strip along its middle may have all of them.)
+double bodyWidth(const Mesh& m, const Bounds& b) {
+  const double my = (b.min[1] + b.max[1]) / 2, low = b.min[2] + 0.3 * b.size[2], each = std::max(1e-9, b.size[0]) / 60;
+  std::vector<double> at(60, 0), wide;
+  for (size_t f = 0; f + 2 < m.idx.size(); f += 3) {
+    std::array<Vec3, 3> p;
+    for (int k = 0; k < 3; ++k)
+      for (int e = 0; e < 3; ++e) p[k][e] = m.pos[size_t(m.idx[f + k]) * 3 + e];
+    const double x0 = std::min({p[0][0], p[1][0], p[2][0]}), x1 = std::max({p[0][0], p[1][0], p[2][0]});
+    if (std::max({p[0][2], p[1][2], p[2][2]}) <= low) continue;
+    for (int i = std::max(0, int((x0 - b.min[0]) / each - 0.5)); i < 60; ++i) {
+      const double x = b.min[0] + (i + 0.5) * each;
+      if (x > x1) break;
+      if (x < x0) continue;
+      std::array<Vec3, 3> q;
+      int n = 0;
+      for (int k = 0; k < 3 && n < 2; ++k) {
+        const Vec3 &u = p[k], &v = p[(k + 1) % 3];
+        if ((u[0] < x) == (v[0] < x)) continue;
+        q[n++] = along(u, along(v, u, -1), (x - u[0]) / (v[0] - u[0]));
+      }
+      if (n < 2 || std::max(q[0][2], q[1][2]) <= low) continue;
+      for (int k = 0; k < 2; ++k)
+        if (q[k][2] < low) q[k] = along(q[k], along(q[1 - k], q[k], -1), (low - q[k][2]) / (q[1 - k][2] - q[k][2]));
+      at[i] = std::max({at[i], std::fabs(q[0][1] - my), std::fabs(q[1][1] - my)});
+    }
+  }
+  for (const double w : at)
+    if (w > 0) wide.push_back(w);
+  return wide.empty() ? b.size[1] : 2 * middle(wide);
+}
 Car carOf(const Mesh& m) {
   Car c;
   const Bounds b = boundsOf(m.pos);
-  c.k = kLong / std::max(1e-9, b.size[0]);
+  // (No longer than kMost times that: the pictures grow with it, and a slim part would fill the memory.)
+  c.k = kLong / std::max({1e-9, std::min(b.size[0], kSlim * bodyWidth(m, b)), b.size[0] / kMost});
+  c.L = b.size[0] * c.k;
   const double my = (b.min[1] + b.max[1]) / 2;
   // (One mirror more on one side does not move the car's middle.)
   c.t = {(b.min[0] + b.max[0]) / 2, std::fabs(my) < 0.04 * b.size[1] ? 0 : my, b.min[2]};
@@ -468,40 +534,174 @@ std::vector<uint8_t> wheelsOf(const Mesh& m) {
   return out;
 }
 
+// ---------------------------------------------------------------- the cabin
+
+/** The car's top along its middle, and the roof in it. In the units of the mesh, heights from its lowest point. */
+struct Cabin {
+  Vec3 lo{}, mid{};
+  double L = 0, H = 0;
+  double half = 0;      // half the body's width, without its mirrors
+  double top = 0;       // the highest that is wide enough for a roof
+  double x0 = 0, x1 = 0;  // from where to where it is all but that high
+  double shoulder = 0;  // how high the body is along its sides
+  bool roof = false;    // that top is a roof: long, and well above the sides
+  std::vector<double> z;  // the top along the car, evenly
+  double highest(double a, double b) const {
+    double m = 0;
+    for (size_t i = 0; i < z.size(); ++i) {
+      const double x = lo[0] + (i + 0.5) * L / z.size();
+      if (x > a && x < b) m = std::max(m, z[i]);
+    }
+    return m;
+  }
+};
+Cabin cabinOf(const Mesh& mesh, const RayCaster& cast) {
+  Cabin c;
+  const Bounds b = boundsOf(mesh.pos);
+  c.lo = {b.min[0], b.min[1], b.min[2]}, c.L = b.size[0], c.H = b.size[2];
+  c.mid = {b.min[0] + b.size[0] / 2, b.min[1] + b.size[1] / 2, b.min[2]};
+  if (std::fabs(c.mid[1]) < 0.04 * b.size[1]) c.mid[1] = 0;
+  const int nx = 200, ny = 61;
+  std::vector<double> h(size_t(nx) * ny, 0);
+  const double reach = b.size[1] / 2;
+  const auto Y = [&](int j) { return (j - ny / 2) * reach / (ny / 2); };
+  tbb::parallel_for(0, nx, [&](int i) {
+    for (int j = 0; j < ny; ++j) {
+      const double t = cast.first({b.min[0] + (i + 0.5) * c.L / nx, c.mid[1] + Y(j), b.max[2] + 0.01 * c.H}, {0, 0, -1});
+      if (std::isfinite(t)) h[size_t(i) * ny + j] = 1.01 * c.H - t;
+    }
+  });
+  std::vector<double> wide;
+  for (int i = 0; i < nx; ++i) {
+    double w = 0;
+    for (int j = 0; j < ny; ++j)
+      if (h[size_t(i) * ny + j] > 0.3 * c.H) w = std::max(w, std::fabs(Y(j)));
+    if (w > 0) wide.push_back(w);
+  }
+  c.half = wide.empty() ? reach : middle(wide);
+  std::vector<double> sides;
+  c.z.assign(nx, 0);
+  for (int i = 0; i < nx; ++i) {
+    std::vector<double> in, out;
+    for (int j = 0; j < ny; ++j) {
+      const double y = std::fabs(Y(j)) / c.half, v = h[size_t(i) * ny + j];
+      if (y < 0.4) in.push_back(v);
+      if (y > 0.82 && y < 0.98) out.push_back(v);
+    }
+    c.z[i] = middle(in, 0.25);
+    if (!out.empty()) sides.push_back(middle(out));
+  }
+  c.shoulder = sides.empty() ? 0 : middle(sides, 0.9);
+  size_t at = 1;
+  std::vector<double> even(c.z);
+  for (int i = 1; i + 1 < nx; ++i) even[i] = middle({c.z[i - 1], c.z[i], c.z[i + 1]});
+  at = std::max_element(even.begin(), even.end()) - even.begin();
+  c.top = even[at];
+  size_t a = at, e = at;
+  while (a > 0 && even[a - 1] > c.top - 0.08 * c.H) --a;
+  while (e + 1 < even.size() && even[e + 1] > c.top - 0.08 * c.H) ++e;
+  c.x0 = b.min[0] + a * c.L / nx, c.x1 = b.min[0] + (e + 1) * c.L / nx;
+  // (as long as a quarter of the car's width: a screen's own frame standing up alone is no roof)
+  c.roof = c.x1 - c.x0 > 0.5 * c.half && c.top > 1.12 * c.shoulder;
+  return c;
+}
+
+/** Where an edge is on the car. kind: s a side, f the windscreen, b the rear window, r in the roof, o a cockpit, 0 no place for a window. */
+struct Place {
+  char kind = 0;
+  std::string why;
+  double front = 0; // where it starts along the car
+  double wide = 0;  // across the car, as a part of the body's width
+};
+// What tells a flat rear window from a sunroof is the roof: it goes on behind a sunroof, and it has come down
+// behind a rear window, however flat that is.
+Place placeIt(const Cabin& c, const std::vector<Vec3>& loop, const Vec3& n) {
+  Place p;
+  Vec3 lo{kInf, kInf, kInf}, hi{-kInf, -kInf, -kInf};
+  for (const Vec3& q : loop)
+    for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], q[k]), hi[k] = std::max(hi[k], q[k]);
+  p.front = lo[0];
+  p.wide = (hi[1] - lo[1]) / std::max(1e-9, 2 * c.half);
+  if (std::fabs(n[1]) > 0.6 && n[2] > -0.15 && n[2] < 0.75) { p.kind = 's'; return p; }
+  if (std::fabs(n[1]) > 0.3 || n[2] < -0.15) return p;
+  if (n[2] < 0.93 && std::fabs(n[0]) > 0.12) { p.kind = n[0] < 0 ? 'f' : 'b'; return p; }
+  // Lying flat: the heights at its two ends, and of the car past them.
+  const double x = (lo[0] + hi[0]) / 2, part = 0.12 * (hi[0] - lo[0]);
+  double zf = 0, zb = 0;
+  int nf = 0, nb = 0;
+  for (const Vec3& q : loop) {
+    if (q[0] < lo[0] + part) zf += q[2] - c.lo[2], ++nf;
+    if (q[0] > hi[0] - part) zb += q[2] - c.lo[2], ++nb;
+  }
+  zf /= std::max(1, nf), zb /= std::max(1, nb);
+  if (!c.roof) {
+    const double area = (hi[0] - lo[0]) * (hi[1] - lo[1]);
+    p.kind = n[2] > 0.93 && area > 0.04 * c.L * 2 * c.half ? 'o' : n[0] < -0.12 ? 'f' : n[0] > 0.12 ? 'b' : 'r';
+    return p;
+  }
+  const double s = 0.01 * std::min(c.L, 6 * c.half);
+  const double before = c.top - std::max(c.highest(lo[0] - 4 * s, lo[0] - s), zf), after = c.top - std::max(c.highest(hi[0] + s, hi[0] + 4 * s), zb);
+  const double low = 0.05 * c.H, sure = 0.1 * c.H;
+  if (before < low && after < low) { p.kind = 'r'; return p; }
+  const bool back = after > before && x > (c.x0 + c.x1) / 2, front = before > after && x < (c.x0 + c.x1) / 2;
+  p.kind = back ? 'b' : front ? 'f' : x > (c.x0 + c.x1) / 2 ? 'b' : 'f';
+  if (!back && !front) p.why = "It lies flat, and the car does not fall away from the roof there.";
+  else if (std::max(before, after) < sure) p.why = "It lies flat and almost as high as the roof, so it may be a sunroof.";
+  return p;
+}
+
+/** A screen's own middle where the car stands a little askew: turned back about the vertical, and moved so that its middle is at y = 0. */
+struct Askew {
+  double turn = 0, off = 0;
+  bool any() const { return turn != 0 || off != 0; }
+  Vec3 facing(const Vec3& n, double way = 1) const {
+    const double c = std::cos(turn), s = way * std::sin(turn);
+    return {c * n[0] + s * n[1], c * n[1] - s * n[0], n[2]};
+  }
+  Vec3 straight(const Vec3& p) const { Vec3 q = facing(p); q[1] -= off; return q; }
+  Vec3 back(const Vec3& p) const { return facing({p[0], p[1] + off, p[2]}, -1); }
+};
+
 /** A window as it is being found, all in the working size. */
 struct Found {
   Vec3 n{}, c{};             // its facing (out of the car) and middle
   bool open = false;
   std::vector<Vec3> seeds;   // spots on the pane or in the hole
+  std::vector<Vec3> fence;   // a pane that runs on smoothly into the skin somewhere: the line round it to stay by
   // After the second look:
   Picture p;                 // (without its pixels)
   std::vector<V2> poly;      // mm in the picture
   std::vector<double> pane, frame;
   double zMin = 0, zMax = 0; // the depths of pane and frame
   double area = 0;
+  double step = 0;           // how far the pane lies below the skin round it, in the middle of all
   double sunk = 0;           // the part of the edge where the skin outside stands proud of it
+  double groove = 0;         // the part of the edge where only a groove parts it from the skin: level just inside of it
   double within = 0;         // how well a few clean sides follow the edge
   double bridged = 0;        // the part of the edge that was bridged
   double lowZ = 0, highZ = 0;
   bool partner = false;
+  Askew askew;
   double joined = 0;         // how wide the strip was that parted it in two
-  char kind = 's';           // s side, f front, b back
+  char kind = 's';           // s side, f front, b back, r roof; c: across the middle, not placed yet
+  bool flush = false;        // left early: it lies level with the skin round it
+  bool half = false;         // one of the two halves of a screen in two parts
   std::vector<Vec3> ring;    // the skin round it: x, y in the picture and depth
+  bool alone = false;        // a side window in every way, but the other side of the car has none
   std::string why;
   double score = 0;
 };
 
-// Which kind of window faces this way: s, f, b or 0 for none.
+// Whether what faces this way can be at a side (s) or across the middle (c); 0: neither.
 char kindOf(const Vec3& n) {
   if (std::fabs(n[1]) > 0.6 && n[2] > -0.15 && n[2] < 0.75) return 's';
-  if (std::fabs(n[1]) < 0.3 && n[2] > 0.0 && n[2] < 0.985) return n[0] < -0.12 ? 'f' : n[0] > 0.12 ? 'b' : 0;
-  return 0;
+  return std::fabs(n[1]) < 0.3 && n[2] > -0.15 ? 'c' : 0;
 }
 
 // The first look: smooth patches in the cabin that may be panes.
 std::vector<Found> paneCandidates(const Car& car, const RayCaster& cast) {
   struct View { Vec3 d; char kind; };
-  const std::vector<View> views{{{0, 1, -0.33}, 's'}, {{0, -1, -0.33}, 's'}, {{0.75, 0, -0.6}, 'f'}, {{0.5, 0, -0.87}, 'f'}, {{-0.5, 0, -0.87}, 'b'}, {{-0.85, 0, -0.52}, 'b'}};
+  const std::vector<View> views{{{0, 1, -0.33}, 's'}, {{0, -1, -0.33}, 's'}, {{0.75, 0, -0.6}, 'c'}, {{0.5, 0, -0.87}, 'c'}, {{-0.5, 0, -0.87}, 'c'}, {{-0.85, 0, -0.52}, 'c'}, {{-0.13, 0, -0.99}, 'c'}};
   std::vector<std::vector<Found>> by(views.size());
   tbb::parallel_for(size_t(0), views.size(), [&](size_t w) {
     const Frame f = frameOf(views[w].d);
@@ -540,7 +740,7 @@ std::vector<Found> paneCandidates(const Car& car, const RayCaster& cast) {
       Found c;
       c.n = unit(s.n);
       for (int e = 0; e < 3; ++e) c.c[e] = s.c[e] / s.px.size();
-      if (s.rim || kindOf(c.n) != views[w].kind || c.c[2] < 0.5 * car.roof || s.low < 0.36 * car.roof || s.high < 0.7 * car.roof) continue;
+      if (s.rim || kindOf(c.n) != views[w].kind || c.c[2] < 0.5 * car.roof || s.low < 0.36 * car.roof || s.high < 0.6 * car.roof) continue;
       // Spots well inside it.
       Mask m(l.of.size(), 0);
       for (const size_t k : s.px) m[k] = 1;
@@ -572,38 +772,27 @@ std::vector<Found> paneCandidates(const Car& car, const RayCaster& cast) {
   return all;
 }
 
-// The holes Find windows sees.
-std::vector<Found> holeCandidates(const Car& car) {
+// An edge found with rays (windowfind.cpp), for a closer look.
+Found foundOf(const WindowEdge& e) {
+  Found c;
+  c.open = e.opening, c.n = e.normal, c.c = e.centre, c.kind = kindOf(e.normal), c.area = e.area;
+  // The loop's spots, drawn towards its middle.
+  for (const double part : {0.6, 0.35})
+    for (size_t i = 0; i < 80 && (part > 0.5 || !e.opening); ++i) c.seeds.push_back(along(e.centre, along(e.loop[i * e.loop.size() / 80], e.centre, -1), part));
+  c.ring = e.loop;
+  return c;
+}
+std::vector<Found> holeCandidates(const Car& car, const RayCaster& cast) {
   std::vector<Found> all;
-  const QueryOut q = findWindows(car.mesh, nlohmann::json::object());
-  for (const auto& w : q.value["found"]) {
-    if (w["kind"] != "opening") continue;
-    Found c;
-    c.open = true;
-    for (int e = 0; e < 3; ++e) c.n[e] = w["normal"][e], c.c[e] = w["centre"][e];
-    c.kind = kindOf(c.n);
-    if (!c.kind) {
-      if (c.n[2] < 0.9) continue;
-      c.kind = c.n[0] <= 0 ? 'f' : 'b';
-    }
-    if (c.c[2] < 0.45 * car.roof) continue;
-    // The loop's spots, drawn towards its middle: in the hole.
-    const auto& loop = w["loop"];
-    for (size_t i = 0; i < 80; ++i) {
-      const auto& a = loop[i * loop.size() / 80];
-      Vec3 s;
-      for (int e = 0; e < 3; ++e) s[e] = c.c[e] + 0.6 * (a[e].get<double>() - c.c[e]);
-      c.seeds.push_back(s);
-    }
-    c.area = w["area"];
-    for (const auto& a : loop) c.ring.push_back({a[0], a[1], a[2]});
-    all.push_back(std::move(c));
-  }
+  for (const WindowEdge& e : findEdges(car.mesh, cast, 4, EdgeKind::openings))
+    if (kindOf(e.normal) && e.centre[2] >= 0.45 * car.roof) all.push_back(foundOf(e));
   return all;
 }
 
 // The second look: square to the frame, from just outside it. False when there is no edge all round.
-bool trace(const Car& car, const RayCaster& cast, Found& f) {
+// brief: a pane that lies flush with the skin round it (a roof, a bonnet) is left as soon as that shows: f.flush.
+// twin: the same window on the other side of the car, where nothing lies over it: its edge is bridged no further than that one goes.
+bool trace(const Car& car, const RayCaster& cast, Found& f, bool brief = false, const Found* twin = nullptr) {
   Bend skin;
   bool bent = false;
   Mask m, raw;
@@ -620,7 +809,7 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
   for (int round = 0; round < 3; ++round) {
     const Frame fr = frameOf({-n[0], -n[1], -n[2]});
     p = Picture{};
-    p.u = fr.u, p.v = fr.v, p.d = fr.d, p.g = round ? g : 0.1;
+    p.u = fr.u, p.v = fr.v, p.d = fr.d, p.g = round > 1 ? g : 0.1;
     p.nx = int(2 * half[0] / p.g) + 1, p.ny = int(2 * half[1] / p.g) + 1;
     p.o = along(along(c, p.u, -half[0]), p.v, -half[1]);
     const double before = round ? 1.2 : 5;
@@ -646,7 +835,15 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
         const Mask by = grown(maskOf(line, p.nx, p.ny), p.nx, p.ny, 1 / p.g);
         for (size_t k = 0; k < ok.size(); ++k) ok[k] = ok[k] && by[k];
       }
-    } else ok = smoothOf(p, 13, 0.06);
+    } else {
+      ok = smoothOf(p, 13, 0.06);
+      if (!f.fence.empty()) {
+        std::vector<V2> line;
+        for (const Vec3& s : f.fence) { const Vec3 q = along(s, p.o, -1); line.push_back({dot(q, p.u) / p.g, dot(q, p.v) / p.g}); }
+        const Mask by = grown(maskOf(line, p.nx, p.ny), p.nx, p.ny, 0.3 / p.g);
+        for (size_t k = 0; k < ok.size(); ++k) ok[k] = ok[k] && by[k];
+      }
+    }
     const Labels l = labelsOf(ok, p.nx, p.ny);
     // The patches most of whose seeds hit them.
     std::vector<int> hits(l.size.size(), 0);
@@ -678,6 +875,23 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
     for (const Vec3& s : q)
       if (std::fabs(s[2] - skin.at(s[0], s[1])) < 1.5) f.ring.push_back(s);
     if (f.ring.size() < q.size() / 2) return false;
+    if (!round) {
+      double low = kInf, high = -kInf;
+      for (const Vec3& s : f.ring) { const double z = p.point(s[0], s[1], s[2])[2]; low = std::min(low, z), high = std::max(high, z); }
+      if (high < 0.55 * car.roof || low < 0.33 * car.roof) return false;  // (a door, a bumper)
+    }
+    if (round == 1 && brief && !f.open) {
+      Mask no(m.size());
+      for (size_t k = 0; k < m.size(); ++k) no[k] = !m[k];
+      const auto in = distanceTo(no, p.nx, p.ny);
+      size_t all = 0, deep = 0;
+      for (int j = 0; j < p.ny; ++j)
+        for (int i = 0; i < p.nx; ++i) {
+          const size_t k = p.at(i, j);
+          if (raw[k] && in[k] * p.g < 0.6 && p.z[k] < kMiss) ++all, deep += p.z[k] - skin.at(i * p.g, j * p.g) > 0.05;
+        }
+      if (deep < 0.3 * all) { f.flush = true; return false; }
+    }
     if (round == 2) break;
     // The next look: square to the ring's own plane, round the region's middle.
     std::array<std::array<double, 4>, 3> a{};
@@ -723,8 +937,31 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
   f.n = {-p.d[0], -p.d[1], -p.d[2]}, f.c = c;
 
   // A screen is the same on both sides of the car's middle: what lies over it on one side only is told by the other.
-  if (f.kind != 's' && std::fabs(f.n[1]) < 0.03 && std::fabs(p.u[1]) > 0.99) {
-    const double turn = -2 * p.o[1] / (p.u[1] * p.g);  // pixel i mirrors to turn - i
+  f.askew = {};
+  if (f.kind != 's' && std::fabs(f.n[1]) < 0.06 && std::fabs(p.u[1]) > 0.99) {
+    double turn = -2 * p.o[1] / (p.u[1] * p.g);  // pixel i mirrors to turn - i
+    // On a car that stands askew the screen's own middle lies beside the car's: where its two sides are most alike.
+    if (std::fabs(p.u[0]) > 0.004 || std::fabs(p.o[1] + p.u[1] * p.g * p.nx / 2) > 0.3) {
+      const auto unlike = [&](double t) {
+        size_t n = 0;
+        for (int j = 0; j < p.ny; j += 4)
+          for (int i = 0; i < p.nx; i += 2) {
+            const int q = int(std::lround(t - i));
+            n += m[p.at(i, j)] != (p.has(q, j) && m[p.at(q, j)]);
+          }
+        return n;
+      };
+      const double from = turn, usual = double(unlike(from));
+      double least = usual;
+      for (double s = -7 / p.g; s <= 7 / p.g; s += 1)
+        if (const double n = double(unlike(from + s)); n < least) least = n, turn = from + s;
+      if (least > 0.7 * usual) turn = from;
+      if (turn != from) {
+        const double w = p.u[1] > 0 ? 1 : -1;
+        f.askew.turn = std::atan2(-w * p.u[0], w * p.u[1]);
+        f.askew.off = f.askew.facing(p.point(turn / 2 * p.g, p.ny / 2 * p.g, 0))[1];
+      }
+    }
     Mask both = m;
     size_t all = 0, more = 0;
     for (int j = 0; j < p.ny; ++j)
@@ -756,8 +993,10 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
   {
     std::vector<Vec3> loop;
     for (const V2& q : evenly(edge, 0.1 / p.g)) loop.push_back(p.point(q[0] * p.g, q[1] * p.g, skin.at(q[0] * p.g, q[1] * p.g)));
-    const bool centred = f.kind != 's' && std::fabs(f.n[1]) < 0.12 && std::fabs(f.c[1]) < 1.5;
-    const CleanOutline o = cleanOutline(loop, f.n, centred);
+    const bool centred = f.kind != 's' && std::fabs(f.n[1]) < 0.12 && std::fabs(f.askew.straight(f.c)[1]) < 1.5;
+    for (Vec3& s : loop) s = f.askew.straight(s);
+    CleanOutline o = cleanOutline(loop, f.askew.facing(f.n), centred);
+    for (Vec3& s : o.points) s = f.askew.back(s);
     f.within = o.within;
     if (o.points.size() >= 6) {
       // Its line: every side as the bend through its middle, corners as the traced edge has them (they are left out below).
@@ -774,6 +1013,24 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
       const Mask whole = maskOf(line, p.nx, p.ny);
       Mask more(m.size());
       for (size_t k = 0; k < m.size(); ++k) more[k] = whole[k] && !m[k];
+      if (twin)
+        for (size_t k = 0; k < m.size(); ++k) {
+          if (!more[k]) continue;
+          const double x = double(k % p.nx) * p.g, y = double(k / p.nx) * p.g;
+          Vec3 q = p.point(x, y, skin.at(x, y));
+          q[1] = -q[1];
+          q = along(q, twin->p.o, -1);
+          more[k] = insideOf(twin->poly, dot(q, twin->p.u), dot(q, twin->p.v));
+        }
+      // Beside a hole, past a line stretched round it, what lies level with the skin is the body itself. (Inside that line it bites
+      // into the hole: the foot of a mirror.)
+      if (f.open) {
+        const std::vector<V2> round = hullOf(edge);
+        for (size_t k = 0; k < m.size(); ++k) {
+          const double x = double(k % p.nx), y = double(k / p.nx);
+          if (more[k] && std::fabs(p.z[k] - skin.at(x * p.g, y * p.g)) < 0.3 && !insideOf(round, x, y)) more[k] = 0;
+        }
+      }
       // Only real bites: thicker than half a millimetre, and not the rounding of a corner.
       const Mask core = shrunk(more, p.nx, p.ny, 0.3 / p.g);
       const Labels l = labelsOf(more, p.nx, p.ny);
@@ -807,7 +1064,7 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
   // The depth of the pane at each point of the edge: a small plane through the pane beside it, read at the point; and of the skin outside.
   const size_t N = f.poly.size();
   f.pane.assign(N, NAN), f.frame.assign(N, NAN);
-  std::vector<double> proud(N, NAN);
+  std::vector<double> proud(N, NAN), level(N, NAN);
   const Mask pane = shrunk(raw, p.nx, p.ny, 2);
   tbb::parallel_for(size_t(0), N, [&](size_t i) {
     const V2 &a = f.poly[(i + N - 1) % N], &b = f.poly[(i + 1) % N], &q = f.poly[i];
@@ -839,11 +1096,28 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
     if (n > 8 && solve<3>(s, h)) f.pane[i] = std::clamp(h[0], low - 0.15, top + 0.15);
     if (skinZ.size() > 2) f.frame[i] = middle(skinZ);
     if (high.size() > 2 && std::isfinite(f.pane[i])) proud[i] = f.pane[i] - middle(high, 0.1);
+    // The pane a little further in, run on to the edge: a lid with a groove round it is level with the skin there.
+    if (!f.open && std::isfinite(f.pane[i]) && std::isfinite(f.frame[i])) {
+      double sx = 0, sz = 0, sxx = 0, sxz = 0;
+      int c = 0;
+      for (double in = 1.1; in < 2.6; in += p.g) {
+        const int a2 = int(std::lround((q[0] - in * out[0]) / p.g)), b2 = int(std::lround((q[1] - in * out[1]) / p.g));
+        if (!p.has(a2, b2) || !pane[p.at(a2, b2)]) continue;
+        const double z = p.z[p.at(a2, b2)] - skin.at(a2 * p.g, b2 * p.g);
+        sx += in, sz += z, sxx += in * in, sxz += in * z, ++c;
+      }
+      const double d = c * sxx - sx * sx;
+      if (c > 15 && d > 0) level[i] = f.pane[i] - f.frame[i] > 0.15 && (sz * sxx - sx * sxz) / d < 0.3 * (f.pane[i] - f.frame[i]) ? 1 : 0;
+    }
   });
   int seen = 0, sunk = 0;
   for (const double x : proud)
     if (std::isfinite(x)) ++seen, sunk += x > 0.05;
   f.sunk = seen > int(N) / 3 ? double(sunk) / seen : 0;
+  int asked = 0, grooved = 0;
+  for (const double x : level)
+    if (std::isfinite(x)) ++asked, grooved += x > 0;
+  f.groove = asked > int(N) / 3 ? double(grooved) / asked : 0;
   // Gaps filled from both sides, short dips towards the viewer (a wiper on the pane) closed, then evened out.
   const auto even = [&](std::vector<double>& z, bool dips) {
     std::vector<size_t> known;
@@ -879,6 +1153,12 @@ bool trace(const Car& car, const RayCaster& cast, Found& f) {
   };
   if (!even(f.frame, false)) return false;
   if (f.open || !even(f.pane, true)) f.pane = f.frame;
+  f.step = 0;
+  if (!f.open) {
+    std::vector<double> step(N);
+    for (size_t i = 0; i < N; ++i) step[i] = f.pane[i] - f.frame[i];
+    f.step = middle(step);
+  }
   f.zMin = kInf, f.zMax = -kInf;
   for (const auto* v : {&f.pane, &f.frame})
     for (const double z : *v) f.zMin = std::min(f.zMin, z), f.zMax = std::max(f.zMax, z);
@@ -994,6 +1274,7 @@ bool listed(const nlohmann::json& p, const char* key, const std::string& id) {
 // too narrow to stand as a post: left in, it would break off. Gives its width, or 0 for two windows.
 double onePane(const RayCaster& cast, const Found& a, const Found& b, double least_) {
   if (a.open || b.open || a.kind != b.kind || dot(a.n, b.n) < 0.985) return 0;
+  const double reach = std::max(1.2, 1.5 * least_);
   std::vector<double> gap, proud;
   double len = 0;
   std::vector<Vec3> q;
@@ -1007,7 +1288,7 @@ double onePane(const RayCaster& cast, const Found& a, const Found& b, double lea
       const double d = std::sqrt(dot(e, e));
       if (d < least) least = d, at = k;
     }
-    if (least > 1.2) continue;
+    if (least > reach) continue;
     len += 0.25, gap.push_back(least);
     double most = -kInf;
     for (int k = 1; k < 8; ++k) {
@@ -1021,69 +1302,266 @@ double onePane(const RayCaster& cast, const Found& a, const Found& b, double lea
   return len > 0.7 * tall && !proud.empty() && (middle(proud) < 0.12 || middle(gap) < least_) ? middle(gap) : 0;
 }
 
-std::vector<Found> findAll(const Car& car, const RayCaster& cast, double least, nlohmann::json* log) {
+/** The windows of a car, and what is to be told about them. */
+struct Windows {
+  std::vector<Found> list;
+  bool openCar = false;
+  std::vector<std::string> missing, notes;
+};
+
+std::vector<Vec3> loopOf(const Found& f) {
+  std::vector<Vec3> l;
+  for (size_t i = 0; i < f.poly.size(); ++i) l.push_back(f.p.point(f.poly[i][0], f.poly[i][1], f.frame[i]));
+  return l;
+}
+
+// What a traced one is, by where it lies: false when it can be no window at all. Sets its kind, and why it is doubtful.
+bool judge(const Car& car, const Cabin& cabin, Found& f) {
+  const Place at = placeIt(cabin, loopOf(f), f.n);
+  // (what was seen across the middle and turned out a side is a part of one, found better from there)
+  if (!at.kind || at.kind == 'o' || (at.kind == 's') != (f.kind == 's')) { f.kind = at.kind == 'o' ? 'o' : 0; return false; }
+  f.kind = at.kind, f.why = at.why;
+  const double R = car.roof;
+  if (f.area < 12 || f.lowZ < 0.4 * R || f.highZ < (f.kind == 'b' ? 0.6 : f.kind == 'r' ? 0.85 : 0.72) * R) return false;
+  if (f.kind != 's') {
+    if (f.area < 60) return false;
+    // Off the middle: the half of a screen in two parts, if the other half is there too (findAll).
+    f.half = std::fabs(f.c[1]) > 2 + 0.05 * std::fabs(f.c[0]);
+    if (!f.half && std::fabs(f.n[1]) > 0.12) return false;
+  }
+  // (A wide one with a clean edge is glass even where its frame is level with it for a bit.)
+  // (A lid with a wide groove round it looks sunk at its very edge, and is level with the body just inside of that.)
+  if (f.groove > 0.5) f.sunk = 0;
+  const bool deep = f.open || f.sunk >= 0.9 || (f.kind != 's' && f.sunk >= 0.8 && at.wide > 0.5 && f.within > 0.8);
+  // (What stands proud of the body is a slat, a scoop or a panel, no glass.)
+  if (!f.open && f.sunk < 0.3 && f.step < -0.6) return false;
+  if (f.kind == 'r') {
+    if (!f.open && f.sunk < 0.6) return false;  // (the roof itself, a panel in it)
+    f.why = "It lies in the roof, so it may be a sunroof.";
+  } else if (f.kind == 'b' && f.highZ < 0.75 * R && !deep) {
+    return false;  // (the boot lid)
+  } else if (!f.open && f.sunk < 0.6) f.why = "It lies flush with the body round it, so it may be a panel.";
+  else if (!deep) f.why = "Its frame does not go all the way round it.";
+  else if (f.within < 0.6) f.why = "Its edge is ragged.";
+  else if (!f.open && f.step > 2.5) f.why = "It lies much deeper than the body round it, so it may be a hollow.";
+  // (Glass low in an engine's deck starts close behind the cabin.)
+  else if (f.kind == 'b' && f.highZ < 0.75 * R && (f.highZ < 0.66 * R || at.wide < 0.4 || at.front > cabin.x1 + 0.12 * 6 * cabin.half)) f.why = "It lies low behind the roof, so it may be a cover or a vent of the engine.";
+  else if (f.kind != 's' && !f.half && at.wide < 0.35) f.why = f.kind == 'f' ? "It is narrow for a windscreen." : "It is narrow for a rear window.";
+  f.score = (f.open ? 2 : f.sunk) + 0.2 * f.within + (f.why.empty() ? 1 : 0);
+  return true;
+}
+
+// An empty place gets a second look: many spots where that window would be, each looked at square to the skin there, as if
+// it was clicked. The shape most of them agree on is taken, when it can be such a window.
+std::vector<Found> lookAgain(const Car& car, const RayCaster& cast, const Cabin& cabin, char kind, nlohmann::json* log) {
+  struct Spot { Vec3 at, out; double back; };
+  std::vector<Spot> spots;
+  size_t usual = SIZE_MAX;
+  const auto add = [&](const Vec3& from, const Vec3& d) {
+    const auto h = cast.firstHit(from, d);
+    if (h.face < 0 || !std::isfinite(h.t)) return;
+    const Vec3 at = along(from, d, h.t);
+    if (at[2] < 0.5 * car.roof) return;
+    Vec3 n = faceFrame(car.mesh.pos, car.mesh.idx, uint32_t(h.face)).normal;
+    if (dot(n, d) > 0) n = {-n[0], -n[1], -n[2]};
+    if (kindOf(n) != (kind == 's' ? 's' : 'c')) n = unit(kind == 's' ? Vec3{0, -d[1], 0.4} : Vec3{-d[0], 0, 1});
+    // (from outside the skin when it is the floor of a hole, but from under a wing)
+    const double up = cast.first(along(at, n, 0.2), n);
+    spots.push_back({at, n, std::clamp(up - 0.3, 1.0, 16.0)});
+  };
+  const double mid = (cabin.x0 + cabin.x1) / 2, end = kind == 'b' ? car.L / 2 : -car.L / 2;
+  if (kind == 's') {
+    for (int i = 0; i < 9; ++i)
+      for (const double z : {0.7, 0.8})
+        for (const double s : {-1.0, 1.0}) add({cabin.x0 - 0.05 * car.L + i * (cabin.x1 - cabin.x0 + 0.1 * car.L) / 8, s * (car.W / 2 + 1), z * car.roof}, {0, -s, 0});
+  } else {
+    for (int i = 0; i < 14; ++i) add({mid + (i + 0.5) / 14 * 0.9 * (end - mid), (i % 3 - 1) * 0.25 * cabin.half, car.H + 1}, {0, 0, -1});
+    for (int i = 0; i < 8; ++i) add({end + (end > 0 ? 1 : -1), (i % 3 - 1) * 0.25 * cabin.half, (0.58 + 0.045 * i) * car.roof}, {end > 0 ? -1.0 : 1.0, 0, 0});
+    // (A small upright one in the wall behind the cabin takes few of those: these are for it alone.)
+    usual = spots.size();
+    for (int i = 0; i < 6 && kind == 'b'; ++i) add({end + 1, (i % 3 - 1) * 0.15 * cabin.half, (0.76 + 0.03 * i) * car.roof}, {-1, 0, 0});
+  }
+  // Every edge round a spot that such a window can have: the pane's own, and that of the wall it lies in.
+  std::vector<std::vector<WindowEdge>> by(spots.size());
+  tbb::parallel_for(size_t(0), spots.size(), [&](size_t i) {
+    const Vec3 in{-spots[i].out[0], -spots[i].out[1], -spots[i].out[2]};
+    for (WindowEdge& e : edgesAt(car.mesh, cast, spots[i].at, in, spots[i].back, 300)) {
+      const Place at = placeIt(cabin, e.loop, e.normal);
+      double low = kInf, high = -kInf;
+      for (const Vec3& q : e.loop) low = std::min(low, q[2]), high = std::max(high, q[2]);
+      if (at.kind != kind || low < 0.4 * car.roof || high < (kind == 'b' ? 0.6 : 0.72) * car.roof) continue;
+      const bool upright = kind == 'b' && e.normal[2] < 0.8;
+      if (i >= usual && !upright) continue;
+      if (kind == 's' ? e.area < 30 : at.wide < (upright ? 0.3 : 0.45) || std::fabs(e.centre[1]) > 2 + 0.05 * std::fabs(e.centre[0])) continue;
+      by[i].push_back(std::move(e));
+      if (!upright || by[i].size() == 3) break;
+    }
+  });
+  std::vector<WindowEdge> got;
+  int said = 0;
+  for (auto& l : by) {
+    said += !l.empty();
+    for (WindowEdge& e : l) got.push_back(std::move(e));
+  }
+  // The same shape: as large, and at the same place.
+  struct Vote { size_t first; int n; };
+  std::vector<Vote> votes;
+  for (size_t i = 0; i < got.size(); ++i) {
+    const auto o = std::find_if(votes.begin(), votes.end(), [&](const Vote& v) {
+      const WindowEdge& a = got[v.first];
+      const Vec3 d = along(a.centre, got[i].centre, -1);
+      return std::min(a.area, got[i].area) > 0.75 * std::max(a.area, got[i].area) && std::sqrt(dot(d, d)) < 0.25 * a.span;
+    });
+    if (o == votes.end()) votes.push_back({i, 1});
+    else ++o->n;
+  }
+  std::stable_sort(votes.begin(), votes.end(), [](const Vote& a, const Vote& b) { return a.n > b.n; });
+  if (log)
+    for (const Vote& v : votes) log->push_back({{"votes", v.n}, {"of", spots.size()}, {"open", got[v.first].opening}, {"at", got[v.first].centre}, {"mm2", got[v.first].area}});
+  std::vector<Found> out;
+  int tries = 0;
+  for (const Vote& v : votes) {
+    // (across the middle there is one: the first that is glass without a doubt, else the one most like it)
+    if (v.n < 3 || (kind != 's' && !out.empty() && (out[0].score > 2 || ++tries > 3))) break;
+    Found f = foundOf(got[v.first]);
+    bool traced = trace(car, cast, f);
+    if (!traced && !f.open) f = foundOf(got[v.first]), f.fence = got[v.first].loop, traced = trace(car, cast, f);
+    // (A bare wall behind the cabin stands proud of what is round it: no glass.)
+    const bool may = traced && judge(car, cabin, f) && f.kind == kind && (f.open || f.step > -0.3);
+    if (log) log->push_back({{"tried", traced}, {"kind", std::string(1, f.kind ? f.kind : '0')}, {"c", f.c}, {"n", f.n}, {"area", f.area}, {"sunk", f.sunk}, {"groove", f.groove}, {"step", f.step}, {"within", f.within}, {"low", f.lowZ / car.roof}, {"high", f.highZ / car.roof}, {"why", f.why}, {"may", may}});
+    if (!may) continue;
+    if (f.why.empty() && kind != 's' && v.n * 2 < said) f.why = "Its edge is hard to tell from what is round it.";
+    if (kind == 's' || out.empty()) out.push_back(std::move(f));
+    else if (f.score > out[0].score + 0.3) out[0] = std::move(f);
+  }
+  return out;
+}
+
+Windows findAll(const Car& car, const RayCaster& cast, double least, nlohmann::json* log) {
+  Windows w;
+  auto last = std::chrono::steady_clock::now();
+  const auto lap = [&](const char* what) {
+    const auto t = std::chrono::steady_clock::now();
+    if (log) log->push_back({{"took", what}, {"s", std::chrono::duration<double>(t - last).count()}});
+    last = t;
+  };
+  const Cabin cabin = cabinOf(car.mesh, cast);
+  lap("cabin");
   std::vector<Found> list, holes;
   std::vector<uint8_t> good, goodHoles;
   tbb::parallel_for(0, 2, [&](int k) {
     std::vector<Found>& l = k ? holes : list;
     std::vector<uint8_t>& g = k ? goodHoles : good;
-    l = k ? holeCandidates(car) : paneCandidates(car, cast);
+    l = k ? holeCandidates(car, cast) : paneCandidates(car, cast);
+    if (!k) lap("panes");
     g.assign(l.size(), 0);
-    tbb::parallel_for(size_t(0), l.size(), [&](size_t i) { g[i] = trace(car, cast, l[i]); });
+    tbb::parallel_for(size_t(0), l.size(), [&](size_t i) {
+      Found f = l[i];
+      g[i] = trace(car, cast, f, true);
+      if (!g[i] && f.flush) l[i].flush = true;  // (as it was, for a look at it after all)
+      else l[i] = std::move(f);
+    });
   });
+  lap("holes and second looks");
   for (Found& h : holes) list.push_back(std::move(h));
   good.insert(good.end(), goodHoles.begin(), goodHoles.end());
-  if (log)
-    for (size_t k = 0; k < list.size(); ++k) {
-      const Found& f = list[k];
-      log->push_back({{"ok", bool(good[k])}, {"open", f.open}, {"kind", std::string(1, f.kind)}, {"c", f.c}, {"n", f.n}, {"area", f.area}, {"sunk", f.sunk}, {"within", f.within}, {"bridged", f.bridged}, {"low", f.lowZ / car.roof}, {"high", f.highZ / car.roof}});
-    }
   // What can be a window at all: in the cabin, up under the roof, and across the middle unless it is at a side.
   std::vector<Found> all;
-  for (size_t k = 0; k < list.size(); ++k) {
+  if (log) log->push_back({{"cabin", {{"roof", cabin.roof}, {"top", cabin.top}, {"x0", cabin.x0}, {"x1", cabin.x1}, {"half", cabin.half}, {"shoulder", cabin.shoulder}, {"H", car.H}, {"R", car.roof}, {"L", car.L}, {"W", car.W}}}});
+  const auto take = [&](size_t k) {
     Found& f = list[k];
-    if (!good[k] || f.highZ < 0.72 * car.roof || f.lowZ < 0.4 * car.roof || f.area < 12) continue;
-    if (f.open ? f.kind != kindOf(f.n) && f.n[2] < 0.97 : f.kind != kindOf(f.n)) continue;
-    if (f.kind != 's' && (std::fabs(f.c[1]) > 2 || std::fabs(f.n[1]) > 0.1 || f.area < 60)) continue;
-    if (!f.open && f.sunk < 0.6) f.why = "It lies flush with the body round it, so it may be a panel.";
-    else if (!f.open && f.sunk < 0.9) f.why = "Its frame does not go all the way round it.";
-    else if (f.within < 0.6) f.why = "Its edge is ragged.";
-    else if (f.kind != 's' && f.n[2] > 0.975) f.why = "It lies flat, as a cockpit or a sunroof does.";
-    f.score = (f.open ? 2 : f.sunk) + 0.2 * f.within + (f.why.empty() ? 1 : 0);
-    all.push_back(std::move(f));
-  }
+    const bool may = good[k] && judge(car, cabin, f);
+    if (good[k] && f.kind == 'o' && f.open) w.openCar = true;
+    if (log) log->push_back({{"traced", bool(good[k])}, {"may", may}, {"open", f.open}, {"kind", std::string(1, f.kind ? f.kind : '0')}, {"c", f.c}, {"n", f.n}, {"area", f.area}, {"sunk", f.sunk}, {"groove", f.groove}, {"step", f.step}, {"within", f.within}, {"bridged", f.bridged}, {"low", f.lowZ / car.roof}, {"high", f.highZ / car.roof}, {"why", f.why}});
+    if (may) all.push_back(std::move(f));
+  };
+  for (size_t k = 0; k < list.size(); ++k)
+    if (!list[k].flush) take(k);
+  // Panes level with the skin: only where nothing better was found, for they are panels most of the time.
+  const auto sure = [&](char k, double y) { return std::any_of(all.begin(), all.end(), [&](const Found& f) { return f.kind == k && f.why.empty() && f.c[1] * y >= 0; }); };
+  const bool ends = sure('f', 0) && sure('b', 0), left = sure('s', -1), right = sure('s', 1);
+  std::vector<size_t> flush;
+  for (size_t k = 0; k < list.size(); ++k)
+    if (list[k].flush && (list[k].kind != 's' ? !ends : list[k].c[1] < 0 ? !left : !right)) flush.push_back(k);
+  tbb::parallel_for(size_t(0), flush.size(), [&](size_t i) { good[flush[i]] = trace(car, cast, list[flush[i]]); });
+  for (const size_t k : flush) take(k);
   // The same one found twice: the better one stays.
   std::stable_sort(all.begin(), all.end(), [](const Found& a, const Found& b) { return a.score > b.score; });
   std::vector<Found> keep;
   for (Found& f : all)
     if (std::none_of(keep.begin(), keep.end(), [&](const Found& k) { return overlap(k, f) > 0.3; })) keep.push_back(std::move(f));
   // Panes with only a line between them.
-  for (size_t i = 0; i < keep.size(); ++i)
-    for (size_t j = i + 1; j < keep.size(); ++j) {
-      if (!keep[i].why.empty() || !keep[j].why.empty()) continue;
-      const double strip = onePane(cast, keep[i], keep[j], least);
-      if (!(strip > 0)) continue;
-      Found f = keep[i];
-      f.n = unit(along(f.n, keep[j].n, 1));
-      f.c = along(along({0, 0, 0}, keep[i].c, 0.5), keep[j].c, 0.5);
-      f.seeds.insert(f.seeds.end(), keep[j].seeds.begin(), keep[j].seeds.end());
-      f.ring.clear();
-      if (!trace(car, cast, f) || f.sunk < 0.9 || f.area < 0.95 * (keep[i].area + keep[j].area)) continue;
-      f.joined = std::max({strip, keep[i].joined, keep[j].joined});
-      keep[i] = std::move(f);
-      keep.erase(keep.begin() + j);
-      j = i;
-    }
-  // One at each side; a screen and a rear window by themselves.
+  std::vector<std::vector<Found>> parts(3);  // (left, right, across: each by itself, at the same time)
+  for (Found& f : keep) parts[f.kind != 's' ? 2 : f.c[1] < 0 ? 0 : 1].push_back(std::move(f));
+  tbb::parallel_for_each(parts, [&](std::vector<Found>& l) {
+    for (size_t i = 0; i < l.size(); ++i)
+      for (size_t j = i + 1; j < l.size(); ++j) {
+        if (!l[i].why.empty() || !l[j].why.empty()) continue;
+        const double strip = onePane(cast, l[i], l[j], least);
+        if (!(strip > 0)) continue;
+        Found f = l[i];
+        f.n = unit(along(f.n, l[j].n, 1));
+        f.c = along(along({0, 0, 0}, l[i].c, 0.5), l[j].c, 0.5);
+        f.seeds.insert(f.seeds.end(), l[j].seeds.begin(), l[j].seeds.end());
+        f.ring.clear();
+        if (!trace(car, cast, f) || f.sunk < 0.9 || f.area < 0.95 * (l[i].area + l[j].area)) continue;
+        f.half = f.kind != 's' && std::fabs(f.c[1]) > 2 + 0.05 * std::fabs(f.c[0]);
+        f.joined = std::max({strip, l[i].joined, l[j].joined});
+        l[i] = std::move(f);
+        l.erase(l.begin() + j);
+        j = i;
+      }
+  });
+  keep.clear();
+  for (auto& l : parts)
+    for (Found& f : l) keep.push_back(std::move(f));
+  lap("one pane");
+  // One at each side; a screen and a rear window by themselves, or in two halves. (A car set down a little askew: the further from its middle, the more.)
   const auto mirrored = [&](const Found& a, const Found& b) {
     const Vec3 d{a.c[0] - b.c[0], a.c[1] + b.c[1], a.c[2] - b.c[2]};
-    return a.n[1] * b.n[1] < 0 && std::sqrt(dot(d, d)) < 2.5 && std::min(a.area, b.area) > 0.7 * std::max(a.area, b.area);
+    return a.kind == b.kind && a.c[1] * b.c[1] < 0 && std::sqrt(dot(d, d)) < 3 + 0.08 * std::fabs(a.c[0]) && std::min(a.area, b.area) > 0.7 * std::max(a.area, b.area);
   };
+  const auto pair = [&] {
+    for (Found& a : keep) {
+      a.partner = false;
+      if (a.kind != 's' && !a.half) continue;
+      for (const Found& b : keep) a.partner = a.partner || (&a != &b && (b.kind == 's' || b.half) && mirrored(a, b));
+    }
+    keep.erase(std::remove_if(keep.begin(), keep.end(), [](const Found& f) { return f.half && !f.partner; }), keep.end());
+  };
+  pair();
+  // Bridged at one side only: the other side tells how far.
+  tbb::parallel_for(size_t(0), keep.size(), [&, was = keep](size_t i) {
+    if (keep[i].kind != 's' || keep[i].bridged < 0.02) return;
+    for (const Found& b : was) {
+      if (b.kind != 's' || b.bridged > 0.3 * keep[i].bridged || !mirrored(was[i], b)) continue;
+      Found f = was[i];
+      f.ring.clear(), f.bridged = 0;
+      if (trace(car, cast, f, false, &b)) keep[i] = std::move(f);
+      break;
+    }
+  });
+  if (w.openCar) {
+    w.notes.push_back("This is an open car: it has no roof, and its cockpit is not counted as a window.");
+    // What is left on such a car (a low screen) is told, never taken for granted. Its panels are not.
+    keep.erase(std::remove_if(keep.begin(), keep.end(), [](const Found& f) { return !f.why.empty(); }), keep.end());
+    for (Found& f : keep) f.why = "This car has no roof, so it may be something else.";
+  } else {
+    for (const char k : {'f', 'b', 's'}) {
+      if (std::any_of(keep.begin(), keep.end(), [&](const Found& f) { return f.kind == k && f.why.empty(); })) continue;
+      if (k == 's' && std::any_of(keep.begin(), keep.end(), [&](const Found& f) { return f.kind == k; })) continue;
+      for (Found& f : lookAgain(car, cast, cabin, k, log)) {
+        if (log) log->push_back({{"again", std::string(1, k)}, {"c", f.c}, {"n", f.n}, {"area", f.area}, {"sunk", f.sunk}, {"within", f.within}, {"why", f.why}});
+        // A sure one takes the place of doubtful ones there; else what the first look says stays.
+        if (f.why.empty()) keep.erase(std::remove_if(keep.begin(), keep.end(), [&](const Found& o) { return !o.why.empty() && overlap(o, f) > 0.3; }), keep.end());
+        if (std::none_of(keep.begin(), keep.end(), [&](const Found& o) { return overlap(o, f) > 0.3; })) keep.push_back(std::move(f));
+      }
+    }
+    pair();
+    lap("again");
+  }
   for (Found& a : keep)
-    for (const Found& b : keep)
-      if (&a != &b && a.kind == 's' && b.kind == 's' && mirrored(a, b)) a.partner = true;
-  for (Found& a : keep)
-    if (a.why.empty() && a.kind == 's' && !a.partner) a.why = "It was found on one side of the car only.";
+    if (a.why.empty() && a.kind == 's' && !a.partner) a.alone = true, a.why = "It was found on one side of the car only.";
   // A car has windows all round. One kind alone is more likely something else.
   int kinds = 0;
   for (const char k : {'s', 'f', 'b'}) kinds += std::any_of(keep.begin(), keep.end(), [&](const Found& f) { return f.kind == k && f.why.empty(); });
@@ -1091,14 +1569,68 @@ std::vector<Found> findAll(const Car& car, const RayCaster& cast, double least, 
     for (Found& a : keep)
       if (a.why.empty()) a.why = "No other windows were found to go with it.";
   // Doubtful ones are told where nothing better was found.
-  std::vector<Found> out;
   for (Found& f : keep) {
-    if (!f.why.empty()) {
+    if (!f.why.empty() && !f.alone) {
       const bool better = std::any_of(keep.begin(), keep.end(), [&](const Found& k) { return k.kind == f.kind && k.why.empty() && k.c[1] * f.c[1] >= (f.kind == 's' ? 0 : -kInf); });
       if (better && !(f.kind == 's' && f.open)) continue;
-      if (f.within < 0.5 || (f.kind != 's' && !f.open && f.area < 150) || (f.kind == 's' && !f.open && (!f.partner || f.area < 40))) continue;
+      if (f.within < (f.kind == 's' ? 0.5 : 0.3) || (f.kind != 's' && !f.open && f.area < 150) || (f.kind == 's' && !f.open && (!f.partner || f.area < 40))) continue;
     }
-    out.push_back(std::move(f));
+    w.list.push_back(std::move(f));
+  }
+  if (!w.openCar)
+    for (const char k : {'f', 'b', 's'})
+      if (std::none_of(w.list.begin(), w.list.end(), [&](const Found& f) { return f.kind == k; })) w.missing.push_back(k == 'f' ? "windscreen" : k == 'b' ? "rear" : "side");
+  return w;
+}
+
+/** A window's names: id for the Master Hollow, name and role for every panel. One rule for all. */
+struct Named {
+  std::string id, name, role, side;  // side: left, right, centre
+  int twin = -1;                     // the same window on the other side
+};
+std::string sideName(int no, int of) {
+  return of < 2 ? "Side window" : no == 1 ? "Front side window" : no == 2 ? "Rear side window" : "Side window " + std::to_string(no);
+}
+// Sorts them as well: the screen, the rear window, the sides from the front to the back, the roof.
+std::vector<Named> namesOf(std::vector<Found>& windows) {
+  std::stable_sort(windows.begin(), windows.end(), [](const Found& a, const Found& b) {
+    const auto rank = [](const Found& f) { return f.kind == 'f' ? 0 : f.kind == 'b' ? 1 : f.kind == 'r' ? 4 : f.c[1] < 0 ? 2 : 3; };
+    return rank(a) != rank(b) ? rank(a) < rank(b) : a.c[0] < b.c[0];
+  });
+  std::vector<Named> out(windows.size());
+  // The windows of both sides are counted together, so side2- is the one across from side2+.
+  std::vector<int> number(windows.size(), 0);
+  std::vector<size_t> sides;
+  for (size_t i = 0; i < windows.size(); ++i)
+    if (windows[i].kind == 's') sides.push_back(i);
+  std::stable_sort(sides.begin(), sides.end(), [&](size_t a, size_t b) { return windows[a].c[0] < windows[b].c[0]; });
+  int all = 0;
+  for (size_t k = 0; k < sides.size(); ++k) {
+    const Found& f = windows[sides[k]];
+    if (number[sides[k]]) continue;
+    number[sides[k]] = ++all;
+    for (size_t e = k + 1; e < sides.size(); ++e) {
+      const Found& h = windows[sides[e]];
+      if (number[sides[e]] || h.c[1] * f.c[1] > 0 || std::fabs(h.c[0] - f.c[0]) > 4 || std::fabs(h.c[2] - f.c[2]) > 4) continue;
+      number[sides[e]] = all;
+      out[sides[k]].twin = int(sides[e]), out[sides[e]].twin = int(sides[k]);
+      break;
+    }
+  }
+  std::unordered_map<std::string, int> count;
+  for (size_t i = 0; i < windows.size(); ++i) {
+    const Found& f = windows[i];
+    Named& n = out[i];
+    const bool flank = f.kind == 's' || f.half;
+    n.side = !flank ? "centre" : f.c[1] < 0 ? "left" : "right";
+    const std::string base = f.kind == 'f' ? "screen" : f.kind == 'b' ? "rear" : f.kind == 'r' ? "roof" : "side", tail = !flank ? "" : f.c[1] < 0 ? "-" : "+";
+    const int no = f.kind == 's' ? number[i] : ++count[base + tail];
+    n.id = base + (f.kind == 's' || no > 1 ? std::to_string(no) : "") + tail;
+    n.role = f.kind == 'f' ? "windscreen" : f.kind == 'b' ? "rear" : f.kind == 'r' ? "roof" : "side";
+    n.name = f.kind == 'f' ? "Windscreen" : f.kind == 'b' ? "Rear window" : f.kind == 'r' ? "Roof window" : sideName(no, all);
+    if (f.half)
+      for (size_t k = 0; k < windows.size(); ++k)
+        if (k != i && windows[k].kind == f.kind && windows[k].half && windows[k].c[1] * f.c[1] < 0) n.twin = int(k);
   }
   return out;
 }
@@ -1422,10 +1954,9 @@ double roofOf(const Car& car, const RayCaster& cast) {
 // it, on the same model: looking again would cost as long as the rest of the finding.
 struct Seen {
   uint64_t key = 0;
-  double strip = 0, edge = NAN;
+  double roof = 0, edge = NAN;
   nlohmann::json rough;
   Low low;
-  std::vector<Found> windows;
   std::vector<Pair> pairs;  // the arches, for that edge
 };
 std::mutex seenLock;
@@ -1443,37 +1974,147 @@ uint64_t keyOf(const Mesh& m) {
   return k;
 }
 
+// The windows of the model last looked at, for everything that asks for them: the Windows panel, the Master Hollow's
+// panel and its step come after each other on the same model, and must be told the same.
+struct SeenWindows {
+  uint64_t key = 0, given = 0;  // without its own wheels, and as it came
+  double strip = 0;
+  Car car;                      // (without its mesh)
+  Windows windows;
+};
+SeenWindows seenWindows;
+
+Windows windowsOf(const Car& car, const RayCaster& cast, uint64_t key, uint64_t given, double strip, nlohmann::json* log) {
+  if (!log) {
+    const std::lock_guard<std::mutex> hold(seenLock);
+    if (seenWindows.key == key && seenWindows.strip == strip) return seenWindows.windows;
+  }
+  Windows w = findAll(car, cast, strip, log);
+  const std::lock_guard<std::mutex> hold(seenLock);
+  seenWindows.key = key, seenWindows.given = given, seenWindows.strip = strip, seenWindows.windows = w;
+  Car& c = seenWindows.car;
+  c.k = car.k, c.t = car.t, c.L = car.L, c.W = car.W, c.H = car.H, c.roof = car.roof;
+  return w;
+}
+
+// Wheels are looked past: they hide the arches and stand below the lower edge. The model without them; empty when it has none.
+Mesh bareOf(const Mesh& given, std::vector<uint8_t>& wheels) {
+  Mesh bare;
+  wheels = wheelsOf(given);
+  if (std::find(wheels.begin(), wheels.end(), 1) == wheels.end()) {
+    wheels.clear();
+    return bare;
+  }
+  std::vector<uint32_t> to(given.pos.size() / 3, UINT32_MAX);
+  for (size_t i = 0; i < given.idx.size(); ++i) {
+    if (wheels[i / 3]) continue;
+    const uint32_t v = given.idx[i];
+    if (to[v] == UINT32_MAX) {
+      to[v] = uint32_t(bare.pos.size() / 3);
+      for (int k = 0; k < 3; ++k) bare.pos.push_back(given.pos[size_t(v) * 3 + k]);
+    }
+    bare.idx.push_back(to[v]);
+  }
+  return bare;
+}
+
+double stripOf(const Car& car, const nlohmann::json& params) {
+  return params.is_object() && params.contains("strip") && params["strip"].is_number() ? std::clamp(params["strip"].get<double>() * car.k, 0.0, 5.0) : kStrip;
+}
+void notCarLike(const Car& car, const char* what) {
+  // (the pictures grow with its width and height beside its length: a part lying the wrong way would fill the memory)
+  if (car.W > 3.5 * car.L || car.H > 3.5 * car.L) throw StepError(std::string("This body is much wider or higher than it is long, so it is no whole car with its nose to the front. Turn it first") + what);
+}
+
+// Lamps and whatever else has an edge: headlamp, taillamp or other. c: in the units of the edge.
+const char* otherRole(const Cabin& c, const Vec3& n, const Vec3& at, double span) {
+  const double x = (at[0] - c.mid[0]) / c.L, y = std::fabs(at[1] - c.mid[1]) / c.half, z = (at[2] - c.lo[2]) / c.H;
+  if (y < 0.3 || z < 0.2 || z > 0.8 || span > 0.35 * c.half) return "other";
+  if (x < -0.32 && n[0] < -0.35) return "headlamp";
+  return x > 0.36 && n[0] > 0.5 ? "taillamp" : "other";
+}
+double slopeOf(const Vec3& n) { return std::round(std::acos(std::clamp(std::fabs(n[2]), 0.0, 1.0)) * 1800 / 3.141592653589793) / 10; }
+
+// How much of the smaller of two edges the other covers, seen along a's facing.
+double shared(const WindowEdge& a, const std::vector<Vec3>& b, double areaB) {
+  const Frame f = frameOf({-a.normal[0], -a.normal[1], -a.normal[2]});
+  const auto flat = [&](const std::vector<Vec3>& l) {
+    std::vector<V2> o;
+    for (size_t i = 0; i < l.size(); i += std::max<size_t>(1, l.size() / 150)) o.push_back({dot(l[i], f.u), dot(l[i], f.v)});
+    return o;
+  };
+  double za = 0, zb = 0;
+  for (const Vec3& q : a.loop) za += dot(q, f.d) / a.loop.size();
+  for (const Vec3& q : b) zb += dot(q, f.d) / b.size();
+  if (std::fabs(za - zb) > 6) return 0;
+  const auto p = flat(a.loop), q = flat(b);
+  double x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
+  for (const V2& s : p) x0 = std::min(x0, s[0]), x1 = std::max(x1, s[0]), y0 = std::min(y0, s[1]), y1 = std::max(y1, s[1]);
+  const double g = std::max(x1 - x0, y1 - y0) / 50;
+  double both = 0;
+  for (double y = y0 + g / 2; y < y1; y += g)
+    for (double x = x0 + g / 2; x < x1; x += g) both += insideOf(p, x, y) && insideOf(q, x, y) ? g * g : 0;
+  return both / std::max(1e-9, std::min(a.area, areaB));
+}
+
+/** An edge at the working size as the page wants it, in the model's own mm. longest: an edge longer than this (mm) is
+ *  cleaned as if it was that long, so more roughly: the time grows with the square of it. */
+nlohmann::json toldBack(const Car& car, WindowEdge e, bool centred, const Askew& askew = {}, double longest = kInf) {
+  const Vec3 n = e.normal;
+  double length = 0;
+  for (size_t i = 0; i < e.loop.size(); ++i) { const Vec3 d = along(e.loop[(i + 1) % e.loop.size()], e.loop[i], -1); length += std::sqrt(dot(d, d)); }
+  const double s = std::min(1.0, longest / std::max(1e-9, length));
+  const auto sized = [&](const Vec3& p) { return along({0, 0, 0}, p, s); };
+  for (Vec3& p : e.loop) p = sized(askew.straight(p));
+  e.normal = askew.facing(n), e.centre = sized(askew.straight(e.centre));
+  e.step *= s, e.off *= s, e.span *= s;
+  nlohmann::json j = tellEdge(e, centred);
+  if (askew.any()) j["normal"] = n;
+  const double small = 1 / car.k / s;
+  const auto point = [&](nlohmann::json& p) { p = car.back(askew.back(along({0, 0, 0}, {p[0].get<double>(), p[1].get<double>(), p[2].get<double>()}, 1 / s))); };
+  for (auto& p : j["loop"]) point(p);
+  for (auto& p : j["clean"]["points"]) point(p);
+  for (auto& p : j["clean"]["doubt"]) point(p);
+  for (auto& r : j["clean"]["rounds"]) r = r.get<double>() * small;
+  point(j["centre"]);
+  for (const char* k : {"step", "off", "size"}) j[k] = j[k].get<double>() * small;
+  j["area"] = e.area / (car.k * car.k);
+  j["slope"] = slopeOf(e.normal);
+  return j;
+}
+
+std::string joinedNote(const std::string& name, const Found& f, const Car& car) {
+  char wide[16];
+  std::snprintf(wide, sizeof wide, "%.1f", f.joined / (car.k > 20 || car.k < 0.05 ? 1 : car.k));
+  return name + ": the strip across it is " + wide + " mm wide, too slim to stand by itself, so it goes with the glass.";
+}
+
+WindowEdge edgeOf(const Found& f) {
+  WindowEdge e;
+  e.loop = loopOf(f), e.normal = f.n, e.centre = f.c, e.area = f.area, e.opening = f.open;
+  e.step = f.step;
+  for (const Vec3& q : e.loop) {
+    const Vec3 a = along(q, f.c, -1);
+    const double h = dot(a, f.n);
+    e.off = std::max(e.off, std::fabs(h)), e.span = std::max(e.span, std::sqrt(std::max(0.0, dot(a, a) - h * h)));
+  }
+  return e;
+}
+
 }  // namespace
 
 MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
   MasterOpenings out;
   if (given.idx.empty()) return out;
-  // Wheels are looked past: they hide the arches and stand below the lower edge.
-  Mesh bare;
-  out.wheels = wheelsOf(given);
-  if (std::find(out.wheels.begin(), out.wheels.end(), 1) != out.wheels.end()) {
-    std::vector<uint32_t> to(given.pos.size() / 3, UINT32_MAX);
-    for (size_t i = 0; i < given.idx.size(); ++i) {
-      if (out.wheels[i / 3]) continue;
-      const uint32_t v = given.idx[i];
-      if (to[v] == UINT32_MAX) {
-        to[v] = uint32_t(bare.pos.size() / 3);
-        for (int k = 0; k < 3; ++k) bare.pos.push_back(given.pos[size_t(v) * 3 + k]);
-      }
-      bare.idx.push_back(to[v]);
-    }
-    out.notes.push_back("The model has wheels of its own. The arches and the lower edge were found as if they were off.");
-  } else {
-    out.wheels.clear();
-  }
+  const Mesh bare = bareOf(given, out.wheels);
+  if (!out.wheels.empty()) out.notes.push_back("The model has wheels of its own. The arches and the lower edge were found as if they were off.");
   const Mesh& mesh = bare.idx.empty() ? given : bare;
   Car car = carOf(mesh);
-  // (the pictures below grow with its width and height beside its length: a part lying the wrong way would fill the memory)
-  if (car.W > 3.5 * car.L || car.H > 3.5 * car.L) throw StepError("This body is much wider or higher than it is long, so it is no whole car with its nose to the front. Turn it first, or use another Hollow.");
+  notCarLike(car, ", or use another Hollow.");
   const double small = 1 / car.k;  // a length back in the model's size
   const auto flag = [&](const char* key) { return !params.is_object() || !params.contains(key) || !params[key].is_boolean() || params[key].get<bool>(); };
   // (Not from the wall: the windows keep their ids whatever the wall is.)
-  const double strip = params.is_object() && params.contains("strip") && params["strip"].is_number() ? params["strip"].get<double>() * car.k : 0.9;
+  const double strip = stripOf(car, params);
   const bool log = params.is_object() && params.value("log", false);
   nlohmann::json told = nlohmann::json::array();
 
@@ -1481,7 +2122,7 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
   Seen now;
   {
     const std::lock_guard<std::mutex> hold(seenLock);
-    if (!log && seen.key == key && seen.strip == strip) now = seen;
+    if (!log && seen.key == key) now = seen;
   }
   const bool known = now.key == key;
   std::unique_ptr<RayCaster> rays;
@@ -1489,7 +2130,7 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
     if (!rays) rays = std::make_unique<RayCaster>(car.mesh.pos, car.mesh.idx);
     return *rays;
   };
-  if (!known) car.roof = roofOf(car, cast());
+  car.roof = known ? now.roof : now.roof = roofOf(car, cast());
 
   // Arches and the lower edge: they need each other, so the edge comes first, from where the arches roughly are.
   if (!known) now.rough = findArchesNew(car.mesh, nlohmann::json::object()).value["arches"];
@@ -1505,19 +2146,31 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
   for (const V2& p : low.own) out.edge.own.push_back({p[0] / car.k + car.t[0], p[1] / car.k + car.t[2]});
   for (const MasterHanging& h : low.hanging) out.edge.hanging.push_back({car.back(h.lo), car.back(h.hi)});
 
-  if (!known || now.edge != edge) {
-    const RayCaster& c = cast();
-    now.pairs.assign(rough.size(), Pair());
-    tbb::parallel_for(size_t(0), rough.size() + (known ? 0 : 1), [&](size_t i) {
-      if (i == rough.size()) now.windows = findAll(car, c, strip, log ? &told : nullptr);
-      else now.pairs[i] = archPair(car, c, rough[i]["x"], rough[i]["width"], rough[i]["top"], edge);
-    });
-    now.key = key, now.strip = strip, now.edge = edge;
-    const std::lock_guard<std::mutex> hold(seenLock);
-    seen = now;
+  Windows windows;
+  {
+    // (the ray tree is only built when something is to be looked at)
+    bool have = false;
+    if (!log) {
+      const std::lock_guard<std::mutex> hold(seenLock);
+      if (seenWindows.key == key && seenWindows.strip == strip) windows = seenWindows.windows, have = true;
+    }
+    const bool arches = !known || now.edge != edge;
+    if (arches) now.pairs.assign(rough.size(), Pair());
+    if (arches || !have) {
+      const RayCaster& c = cast();
+      const uint64_t whole = out.wheels.empty() ? key : keyOf(given);
+      tbb::parallel_for(size_t(0), rough.size() + 1, [&](size_t i) {
+        if (i < rough.size()) { if (arches) now.pairs[i] = archPair(car, c, rough[i]["x"], rough[i]["width"], rough[i]["top"], edge); }
+        else if (!have) windows = windowsOf(car, c, key, whole, strip, log ? &told : nullptr);
+      });
+    }
+    if (arches) {
+      now.key = key, now.edge = edge;
+      const std::lock_guard<std::mutex> hold(seenLock);
+      seen = now;
+    }
   }
   const std::vector<Pair>& pairs = now.pairs;
-  std::vector<Found> windows = now.windows;
   if (rough.empty()) out.notes.push_back("No wheel arches were found.");
   if (rough.size() == 1) out.notes.push_back("Only one pair of wheel arches was found.");
   for (size_t i = 0; i < pairs.size(); ++i) {
@@ -1552,39 +2205,14 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
   }
 
   // Windows: the screen, the rear window, the sides from the front to the back.
-  std::stable_sort(windows.begin(), windows.end(), [](const Found& a, const Found& b) {
-    const auto rank = [](const Found& f) { return f.kind == 'f' ? 0 : f.kind == 'b' ? 1 : f.c[1] < 0 ? 2 : 3; };
-    return rank(a) != rank(b) ? rank(a) < rank(b) : a.c[0] < b.c[0];
-  });
-  // The windows of both sides are counted together, so side2- is the one across from side2+.
-  std::vector<int> number(windows.size(), 0);
-  {
-    std::vector<size_t> sides;
-    for (size_t i = 0; i < windows.size(); ++i)
-      if (windows[i].kind == 's') sides.push_back(i);
-    std::stable_sort(sides.begin(), sides.end(), [&](size_t a, size_t b) { return windows[a].c[0] < windows[b].c[0]; });
-    int no = 0;
-    for (size_t k = 0; k < sides.size(); ++k) {
-      const Found& f = windows[sides[k]];
-      if (number[sides[k]]) continue;
-      number[sides[k]] = ++no;
-      for (size_t e = k + 1; e < sides.size(); ++e) {
-        const Found& h = windows[sides[e]];
-        if (number[sides[e]] || h.c[1] * f.c[1] > 0 || std::fabs(h.c[0] - f.c[0]) > 4 || std::fabs(h.c[2] - f.c[2]) > 4) continue;
-        number[sides[e]] = no;
-        break;
-      }
-    }
-  }
-  std::unordered_map<std::string, int> count;
-  for (size_t at = 0; at < windows.size(); ++at) {
-    const Found& f = windows[at];
+  std::vector<Found>& list = windows.list;
+  const std::vector<Named> names = namesOf(list);
+  for (size_t at = 0; at < list.size(); ++at) {
+    const Found& f = list[at];
     MasterWindow w;
-    const std::string base = f.kind == 'f' ? "screen" : f.kind == 'b' ? "rear" : "side", tail = f.kind == 's' ? (f.c[1] < 0 ? "-" : "+") : "";
-    const int no = f.kind == 's' ? number[at] : ++count[base];
-    w.id = base + (f.kind == 's' || no > 1 ? std::to_string(no) : "") + tail;
-    w.name = f.kind == 'f' ? "Windscreen" : f.kind == 'b' ? "Rear window" : "Side window " + std::to_string(no) + (f.c[1] < 0 ? ", left" : ", right");
-    w.side = f.kind == 'f' ? "front" : f.kind == 'b' ? "back" : f.c[1] < 0 ? "left" : "right";
+    w.id = names[at].id;
+    w.name = names[at].name + (names[at].side == "centre" ? "" : ", " + names[at].side);
+    w.side = f.kind == 'f' ? "front" : f.kind == 'b' ? "back" : f.kind == 'r' ? "top" : names[at].side;
     w.open = f.open, w.why = f.why, w.sure = f.why.empty();
     w.wanted = flag("openWindows") && !listed(params, "windowsOff", w.id) && (w.sure || listed(params, "windowsOn", w.id));
     w.o = car.back(f.p.o), w.u = f.p.u, w.v = f.p.v, w.d = f.p.d;
@@ -1596,15 +2224,172 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
     if (f.open) w.sheet = sheetOver(f.poly, f.ring, 0.3, [&](double x, double y, double z) { return car.back(f.p.point(x, y, z)); }, f.n);
     out.windows.push_back(std::move(w));
   }
-  for (size_t i = 0; i < windows.size(); ++i)
-    if (windows[i].joined > 0.3) {
-      char wide[16];
-      std::snprintf(wide, sizeof wide, "%.1f", windows[i].joined * (car.k > 20 || car.k < 0.05 ? 1 : small));
-      out.notes.push_back(out.windows[i].name + ": the strip across it is " + wide + " mm wide, too slim to stand by itself, so it goes with the glass.");
-    }
-  if (windows.empty()) out.notes.push_back("No windows were found.");
+  for (size_t i = 0; i < list.size(); ++i)
+    if (list[i].joined > 0.3) out.notes.push_back(joinedNote(out.windows[i].name, list[i], car));
+  if (!list.empty())
+    for (const std::string& k : windows.missing)
+      out.notes.push_back(k == "side" ? "No side windows were found. If the car has them, cut them afterwards with Windows." : std::string("No ") + (k == "rear" ? "rear window" : "windscreen") + " was found. If the car has one, cut it afterwards with Windows.");
+  if (list.empty()) out.notes.push_back(windows.openCar ? windows.notes[0] : "No windows were found.");
   if (log) out.log = std::move(told);
   return out;
+}
+
+QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
+  QueryOut q;
+  nlohmann::json list = nlohmann::json::array(), rest = nlohmann::json::array(), told = nlohmann::json::array();
+  if (given.idx.empty()) {
+    q.value = {{"windows", list}, {"openCar", false}, {"missing", list}, {"notes", list}, {"others", rest}};
+    return q;
+  }
+  std::vector<uint8_t> wheels;
+  const Mesh bare = bareOf(given, wheels);
+  const Mesh& mesh = bare.idx.empty() ? given : bare;
+  Car car = carOf(mesh);
+  notCarLike(car, ".");
+  const RayCaster cast(car.mesh.pos, car.mesh.idx);
+  car.roof = roofOf(car, cast);
+  const bool log = params.is_object() && params.value("log", false);
+  const double least = params.is_object() && params.contains("least") && params["least"].is_number() ? params["least"].get<double>() * car.k : 4.0;
+  const uint64_t key = keyOf(mesh), whole = wheels.empty() ? key : keyOf(given);
+  const auto from = std::chrono::steady_clock::now();
+  const auto lap = [&](const char* what) {
+    if (log) told.push_back({{"till", what}, {"s", std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count()}});
+  };
+  Windows w;
+  std::vector<WindowEdge> panes;
+  std::vector<nlohmann::json> also;
+  tbb::parallel_invoke([&] { w = windowsOf(car, cast, key, whole, stripOf(car, params), log ? &told : nullptr); }, [&] {
+    // Everything else with an edge, each shape once: the larger look at it first.
+    std::vector<WindowEdge> found = findEdges(car.mesh, cast, least, EdgeKind::panes);
+    std::stable_sort(found.begin(), found.end(), [](const WindowEdge& a, const WindowEdge& b) { return a.area > b.area; });
+    for (WindowEdge& e : found)
+      if (std::none_of(panes.begin(), panes.end(), [&](const WindowEdge& o) { return dot(o.normal, e.normal) > 0.7 && e.area > 0.3 * o.area && shared(e, o.loop, o.area) > 0.6; })) panes.push_back(std::move(e));
+    const Cabin cabin = cabinOf(car.mesh, cast);
+    also.resize(panes.size());
+    tbb::parallel_for(size_t(0), also.size(), [&](size_t i) {
+      const WindowEdge& e = panes[i];
+      also[i] = toldBack(car, e, std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span), {}, 90);
+      also[i]["role"] = otherRole(cabin, e.normal, e.centre, e.span);
+    });
+  });
+  lap("found");
+  const std::vector<Named> names = namesOf(w.list);
+  std::vector<nlohmann::json> out(w.list.size());
+  tbb::parallel_for(size_t(0), out.size(), [&](size_t i) {
+    const Found& f = w.list[i];
+    nlohmann::json& j = out[i];
+    j = toldBack(car, edgeOf(f), f.kind != 's' && !f.half, f.askew);
+    j["id"] = names[i].id, j["role"] = names[i].role, j["side"] = names[i].side, j["name"] = names[i].name, j["sure"] = f.why.empty();
+    if (!f.why.empty()) j["why"] = f.why;
+    if (names[i].twin >= 0) j["twin"] = names[names[i].twin].id;
+  });
+  lap("windows told");
+  for (size_t i = 0; i < panes.size(); ++i)
+    if (std::none_of(w.list.begin(), w.list.end(), [&](const Found& f) { return dot(f.n, panes[i].normal) > 0.5 && shared(panes[i], loopOf(f), f.area) > 0.6; })) rest.push_back(std::move(also[i]));
+  for (size_t i = 0; i < w.list.size(); ++i)
+    if (w.list[i].joined > 0.3 && names[i].side != "right") w.notes.push_back(joinedNote(names[i].name, w.list[i], car));
+  if (w.list.empty() && !w.openCar) w.notes.push_back("No window lines were found on this car.");
+  q.value = {{"windows", out}, {"openCar", w.openCar}, {"missing", w.missing}, {"notes", w.notes}, {"others", rest}};
+  lap("told");
+  if (log) q.value["log"] = told;
+  return q;
+}
+
+nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e) {
+  const Cabin cabin = cabinOf(mesh, cast);
+  const Place at = placeIt(cabin, e.loop, e.normal);
+  const uint64_t key = keyOf(mesh);
+  nlohmann::json j = {{"slope", slopeOf(e.normal)}};
+  const double y = e.centre[1] - cabin.mid[1];
+  j["side"] = std::fabs(y) < 0.1 * cabin.half ? "centre" : y < 0 ? "left" : "right";
+  {
+    // One that was found already keeps its name.
+    const std::lock_guard<std::mutex> hold(seenLock);
+    if (seenWindows.given == key) {
+      const Car& car = seenWindows.car;
+      std::vector<Found> list = seenWindows.windows.list;
+      const std::vector<Named> names = namesOf(list);
+      for (size_t i = 0; i < list.size(); ++i) {
+        const Vec3 d = along(car.back(list[i].c), e.centre, -1);
+        const double area = list[i].area / (car.k * car.k);
+        if (std::sqrt(dot(d, d)) < 0.35 * e.span && dot(list[i].n, e.normal) > 0.8 && std::min(area, e.area) > 0.5 * std::max(area, e.area)) {
+          j["id"] = names[i].id, j["role"] = names[i].role, j["name"] = names[i].name;
+          return j;
+        }
+      }
+    }
+  }
+  const double low = e.centre[2] - cabin.lo[2], width = 2 * e.span / cabin.half;
+  const char kind = low < 0.5 * cabin.H || width < 0.2 ? 0 : at.kind;
+  const char* other = otherRole(cabin, e.normal, e.centre, e.span);
+  const bool lamp = std::string(other) != "other";
+  j["role"] = lamp ? other : kind == 's' ? "side" : kind == 'f' ? "windscreen" : kind == 'b' ? "rear" : kind == 'r' ? "roof" : "other";
+  j["name"] = lamp ? (other[0] == 'h' ? "Headlight" : "Taillight") : kind == 's' ? "Side window" : kind == 'f' ? "Windscreen" : kind == 'b' ? "Rear window" : kind == 'r' ? "Roof window" : "Window";
+  return j;
+}
+
+nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges) {
+  // How far away the ray goes through a window; infinity when it goes past it.
+  const auto through = [&](const Car& car, const Found& f) {
+    const double down = dot(dir, f.n);
+    if (down > -0.05) return kInf;
+    const double t = dot(along(car.back(f.c), from, -1), f.n) / down;
+    // (a bent pane bulges out of its plane; what lies much nearer hides it)
+    if (t < 0 || t > met + (f.zMax - f.zMin + 3) / car.k) return kInf;
+    const Vec3 q = along(along(from, dir, t), car.back(f.p.o), -1);
+    return insideOf(f.poly, dot(q, f.p.u) * car.k, dot(q, f.p.v) * car.k) ? t : kInf;
+  };
+  const auto tell = [](const Car& car, const Found& f) { return toldBack(car, edgeOf(f), f.kind != 's' && !f.half, f.askew); };
+  const uint64_t key = keyOf(mesh);
+  Car car;
+  std::vector<Found> list;
+  {
+    const std::lock_guard<std::mutex> hold(seenLock);
+    if (seenWindows.given == key) {
+      const Car& c = seenWindows.car;
+      car.k = c.k, car.t = c.t, list = seenWindows.windows.list;
+    }
+  }
+  const std::vector<Named> names = namesOf(list);
+  double least = kInf;
+  size_t at = 0;
+  for (size_t i = 0; i < list.size(); ++i)
+    if (const double t = list[i].why.empty() ? through(car, list[i]) : kInf; t < least) least = t, at = i;
+  if (std::isfinite(least)) {
+    nlohmann::json j = tell(car, list[at]);
+    j["id"] = names[at].id, j["role"] = names[at].role, j["side"] = names[at].side, j["name"] = names[at].name;
+    return j;
+  }
+  car = carOf(mesh);
+  if (car.W > 3.5 * car.L || car.H > 3.5 * car.L) return nullptr;
+  const RayCaster rays(car.mesh.pos, car.mesh.idx);
+  car.roof = roofOf(car, rays);
+  const Cabin cabin = cabinOf(car.mesh, rays);
+  const auto sure = [&](Found& f) { return f.kind && trace(car, rays, f) && judge(car, cabin, f) && f.why.empty() && std::isfinite(through(car, f)); };
+  const auto told = [&](const Found& f) {
+    WindowEdge own = edgeOf(f);
+    for (Vec3& q : own.loop) q = car.back(q);
+    own.centre = car.back(own.centre), own.span /= car.k, own.area /= car.k * car.k;
+    nlohmann::json j = tell(car, f);
+    j.update(placeOf(mesh, cast, own));
+    return j;
+  };
+  for (size_t i = 0; i < std::min<size_t>(2, edges.size()); ++i) {
+    WindowEdge e = edges[i];
+    for (Vec3& q : e.loop) q = along({0, 0, 0}, along(q, car.t, -1), car.k);
+    e.centre = along({0, 0, 0}, along(e.centre, car.t, -1), car.k), e.area *= car.k * car.k;
+    if (Found f = foundOf(e); sure(f)) return told(f);
+  }
+  // Through an open window the click meets the floor or a seat, which may have an edge of its own, or it goes out at the
+  // other side: the car's holes are looked for, and the first one it goes through is taken.
+  if (edges.empty() && std::isfinite(met)) return nullptr;
+  std::vector<Found> holes = holeCandidates(car, rays);
+  std::vector<double> far_(holes.size(), kInf);
+  tbb::parallel_for(size_t(0), holes.size(), [&](size_t i) {
+    if (dot(holes[i].n, dir) < 0 && sure(holes[i])) far_[i] = through(car, holes[i]);
+  });
+  const size_t first = std::min_element(far_.begin(), far_.end()) - far_.begin();
+  return first < holes.size() && std::isfinite(far_[first]) ? told(holes[first]) : nlohmann::json(nullptr);
 }
 
 QueryOut masterOpeningsQuery(const Mesh& mesh, const nlohmann::json& params) {

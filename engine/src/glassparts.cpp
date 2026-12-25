@@ -11,10 +11,12 @@
 // get there from below; otherwise the whole window stays behind the wall, so no
 // glass gets a slope. A small step at the trim line shows where to cut; below it
 // come a leaning skirt and a flat plate with air channels.
-#include <functional>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <functional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,8 @@
 
 #include "bvh.h"
 #include "glass.h"
+#include "intersect.h"
+#include "masterheal.h"
 #include "mesh.h"
 #include "queries.h"
 #include "rays.h"
@@ -58,8 +62,8 @@ struct Pane {
   bool forward = true;
   double follows = 0;  // the share of its glass that can stand forward
   double clear = 1;    // the share with nothing in the car (a mirror, a sun visor) right behind it
-  double low = 0;      // the lowest point of the outline, and where along the car
-  double lowX = 0, midX = 0;
+  double midX = 0;     // the middle of its outline, along the car
+  nlohmann::json dent; // where something small of the body pushes its glass in: deep, area, at
 };
 
 // The glass's depth (and how square the wall is behind it) on a fine table: asked for every cell of the map.
@@ -133,6 +137,95 @@ CrossSection filled(const CrossSection& c) {
   return CrossSection(outer);
 }
 
+// The body's openings that no window was drawn for, said in words: the buck knows no glass there.
+// Seen from inside, looking straight up from the trim line and from lower down (a flat rear
+// window can lie in a deck below that line): sky with body all round it.
+std::vector<std::string> undrawn(const RayCaster& cast, const std::vector<Pane>& panes, const nlohmann::json& params, const std::function<double(double)>& trim, const double lo[3], const double hi[3]) {
+  if (panes.empty()) return {};
+  const double wide = hi[1] - lo[1], g = std::max(0.3, wide / 120);
+  const int nx = int((hi[0] - lo[0]) / g) + 5, ny = int(wide / g) + 5;
+  const double x0 = lo[0] - 2 * g, y0 = lo[1] - 2 * g;
+  std::vector<uint8_t> known(size_t(nx) * ny, 0), found(known.size(), 0);
+  // The windows, seen from above, and those whose glass is made another way.
+  std::vector<Polygons> drawn;
+  for (const Pane& p : panes) {
+    SimplePolygon r;
+    for (const V3& q : p.rim) r.push_back({q[0], q[1]});
+    drawn.push_back(glass::ccw(r));
+  }
+  if (params.contains("elsewhere"))
+    for (const auto& w : params["elsewhere"]) {
+      SimplePolygon r;
+      for (const auto& q : w) r.push_back({q[0].get<double>(), q[1].get<double>()});
+      if (r.size() > 2) drawn.push_back(glass::ccw(r));
+    }
+  tbb::parallel_for(size_t(0), known.size(), [&](size_t c) {
+    const double x = x0 + (c % nx) * g, y = y0 + (c / nx) * g;
+    for (const Polygons& r : drawn)
+      if (glass::edgeDistance(r, x, y) < 2 * g) known[c] = 1;
+  });
+  const auto around = [&](size_t c, const std::function<void(size_t)>& go) {
+    const int i = int(c % nx), j = int(c / nx);
+    if (i > 0) go(c - 1);
+    if (j > 0) go(c - nx);
+    if (i + 1 < nx) go(c + 1);
+    if (j + 1 < ny) go(c + nx);
+  };
+  std::vector<uint8_t> above;  // the same from the height before
+  for (double down = 0; down < wide; down += wide / 15) {
+    if (std::min(trim(lo[0]), trim(hi[0])) - down < lo[2] + 1 && down > 0) break;
+    std::vector<uint8_t> sky(known.size(), 0);
+    tbb::parallel_for(size_t(0), sky.size(), [&](size_t c) {
+      const double x = x0 + (c % nx) * g;
+      sky[c] = !known[c] && cast.firstHit({x, y0 + (c / nx) * g, trim(x) - down}, {0, 0, 1}).face < 0;
+    });
+    // (what joins up with the open air round the car is no opening)
+    std::vector<size_t> todo;
+    const auto take = [&](size_t c) {
+      if (sky[c]) sky[c] = 0, todo.push_back(c);
+    };
+    for (int i = 0; i < nx; ++i) take(i), take(size_t(ny - 1) * nx + i);
+    for (int j = 0; j < ny; ++j) take(size_t(j) * nx), take(size_t(j) * nx + nx - 1);
+    while (!todo.empty()) {
+      const size_t c = todo.back();
+      todo.pop_back();
+      around(c, take);
+    }
+    // (at two heights: a dished boot lid is sky from just above it, but not from under it)
+    if (!above.empty())
+      for (size_t c = 0; c < sky.size(); ++c) found[c] |= sky[c] && above[c];
+    above.swap(sky);
+  }
+  std::vector<std::string> said;
+  double front = kFar, back = -kFar;
+  for (const Pane& p : panes) front = std::min(front, p.midX), back = std::max(back, p.midX);
+  std::vector<uint8_t> seen(found.size(), 0);
+  for (size_t s = 0; s < found.size(); ++s) {
+    if (!found[s] || seen[s]) continue;
+    std::vector<size_t> all{s};
+    seen[s] = 1;
+    for (size_t k = 0; k < all.size(); ++k) around(all[k], [&](size_t c) {
+        if (found[c] && !seen[c]) seen[c] = 1, all.push_back(c);
+      });
+    // (only what is wide enough to be a window: no slits)
+    size_t core = 0;
+    double x = 0, y = 0;
+    for (const size_t c : all) {
+      const int i = int(c % nx), j = int(c / nx);
+      x += x0 + i * g, y += y0 + j * g;
+      if (i < 2 || j < 2 || i > nx - 3 || j > ny - 3) continue;
+      core += found[c - 2] && found[c + 2] && found[c - size_t(2) * nx] && found[c + size_t(2) * nx];
+    }
+    x /= all.size(), y /= all.size();
+    if (core * g * g < wide * wide / 300) continue;
+    const double side = y - (lo[1] + hi[1]) / 2;
+    const std::string where = std::fabs(side) > wide / 4 ? (side < 0 ? "in the left side" : "in the right side") : x > back ? "behind the last window" : x < front ? "in front of the first window" : "in the top";
+    const std::string text = "There is an opening " + where + " that is not in your windows. If it is a window, add it under Windows: this buck has no glass for it";
+    if (std::find(said.begin(), said.end(), text) == said.end()) said.push_back(text);
+  }
+  return said;
+}
+
 Manifold solidOfMesh(const Mesh& mesh) {
   MeshGL64 gl;
   gl.numProp = 3;
@@ -173,12 +266,14 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
       p.outline = glass::oneRing(CrossSection(glass::ccw(ring))).ToPolygons();
       if (p.outline.empty()) continue;
       p.s = glass::fitGlass(mesh, cast, fr, pts, p.outline);
-      for (int k = 0; k < 3; ++k) p.lo[k] = kFar, p.hi[k] = -kFar;
-      p.low = kFar;
-      for (const V3& q : pts) {
-        for (int k = 0; k < 3; ++k) p.lo[k] = std::min(p.lo[k], q[k]), p.hi[k] = std::max(p.hi[k], q[k]);
-        if (q[2] < p.low) p.low = q[2], p.lowX = q[0];
+      if (w.contains("curve") && w["curve"].is_array()) {
+        std::vector<V3> glassWas;
+        for (const auto& q : w["curve"]) glassWas.push_back({q[0].get<double>(), q[1].get<double>(), q[2].get<double>()});
+        p.s.follow(glassWas);
       }
+      for (int k = 0; k < 3; ++k) p.lo[k] = kFar, p.hi[k] = -kFar;
+      for (const V3& q : pts)
+        for (int k = 0; k < 3; ++k) p.lo[k] = std::min(p.lo[k], q[k]), p.hi[k] = std::max(p.hi[k], q[k]);
       p.midX = (p.lo[0] + p.hi[0]) / 2;
       p.rim = pts;
       panes.push_back(std::move(p));
@@ -203,16 +298,32 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
     za = params["trim"].value("front", 0.0), zb = params["trim"].value("rear", 0.0);
   } else {
     if (panes.empty()) throw StepError("No window to make a buck for: find the windows first.");
-    const double mid = (lo[0] + hi[0]) / 2;
-    const Pane *f = nullptr, *r = nullptr;
-    for (const Pane& p : panes) (p.midX < mid ? f : r) = !(p.midX < mid ? f : r) || p.low < (p.midX < mid ? f : r)->low ? &p : (p.midX < mid ? f : r);
-    if (!f) f = r;
-    if (!r) r = f;
-    const double slope = std::fabs(r->lowX - f->lowX) > 5 ? std::clamp((r->low - f->low) / (r->lowX - f->lowX), -0.15, 0.15) : 0;
-    double at = kFar;  // the line's height at x = 0, under every window
-    for (const Pane& p : panes)
-      for (const double x : {p.lo[0], p.hi[0]}) at = std::min(at, p.low - slope * x);
-    za = at - glue + slope * xa, zb = at - glue + slope * xb;
+    // Under every edge point, and as high as it goes: the buck stands on a flat plate, so what
+    // counts most is the line's low end. It may slope a little when that costs no height; with
+    // windows at one end only it lies level.
+    double x0 = kFar, x1 = -kFar;
+    bool front = false, back = false;
+    for (const Pane& p : panes) x0 = std::min(x0, p.lo[0]), x1 = std::max(x1, p.hi[0]), (p.midX < (lo[0] + hi[0]) / 2 ? front : back) = true;
+    const double mid = (x0 + x1) / 2;
+    const auto under = [&](double slope) {
+      double z = kFar;
+      for (const Pane& p : panes)
+        for (const V3& q : p.rim) z = std::min(z, q[2] - slope * (q[0] - mid));
+      return z;  // its height in the middle of the windows
+    };
+    double slope = 0;
+    if (front && back) {
+      double a = -0.15, b = 0.15;
+      for (int k = 0; k < 40; ++k) {
+        const double c = a + (b - a) / 3, d = b - (b - a) / 3;
+        const auto worth = [&](double s) { return under(s) - 0.75 * std::fabs(s) * (x1 - x0) / 2; };
+        const bool up = worth(c) < worth(d);
+        (up ? a : b) = up ? c : d;
+      }
+      slope = (a + b) / 2;
+    }
+    const double at = under(slope) - glue;
+    za = at + slope * (xa - mid), zb = at + slope * (xb - mid);
   }
   const auto trim = [&](double x) { return za + (zb - za) * (x - xa) / (xb - xa); };
   // Set by hand: do the trim line and the cabin's ends leave the glue edge round every window?
@@ -241,7 +352,9 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
     check([&](const V3& q) { return std::min(q[0] - from, to - q[0]); }, 0.7 * glue, "The cabin ends inside ", ": make it longer", "The cabin ends close to ");
 
   // ------------------------------------------------------- the way up
-  const double cell = std::clamp(num("cell", std::max(0.08, std::sqrt((to - from) * (hi[1] - lo[1]) / 4.5e5))), 0.05, 0.5);
+  // (a long cabin gets more cells, not much coarser ones, or the sheet comes too close at an opening's edge)
+  const double ground = (to - from) * (hi[1] - lo[1]);
+  const double cell = std::clamp(num("cell", std::max({0.08, std::min(0.12, std::sqrt(ground / 4.5e5)), std::sqrt(ground / 1e6)})), 0.05, 0.5);
   const double x0 = from - R - 2 * cell, y0 = lo[1] - cell;
   const int nx = (int)std::ceil((to + R - x0) / cell) + 3, ny = (int)std::ceil((hi[1] - y0) / cell) + 3;
   const size_t N = size_t(nx) * ny;
@@ -272,6 +385,8 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
     for (size_t c = 0; c < N; ++c) blocked += first[c] < -1e8, sky += first[c] > 1e8;
     if (blocked > 0.9 * (N - sky)) throw StepError("The body is solid at the trim line. Hollow the body first.");
   }
+
+  for (const std::string& w : undrawn(cast, panes, params, trim, lo, hi)) warnings.push_back(w);
 
   lap("rays");
   // Each window's glass over the map: forward in its opening, or behind the wall.
@@ -469,6 +584,56 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
     });
   }
 
+  // Something small of the body in a window's opening (a splinter, a post) dents the sheet there, though nearly all of
+  // the glass stands where it should: told, with how deep and where.
+  for (Pane& w : panes) {
+    if (!w.forward) continue;
+    double a[2] = {kFar, kFar}, b[2] = {-kFar, -kFar};
+    for (const SimplePolygon& r : w.outline)
+      for (const vec2& q : r) a[0] = std::min(a[0], q.x), a[1] = std::min(a[1], q.y), b[0] = std::max(b[0], q.x), b[1] = std::max(b[1], q.y);
+    const double g = std::max(0.3, std::sqrt((b[0] - a[0]) * (b[1] - a[1]) / 4e4));
+    const int mx = int((b[0] - a[0]) / g) + 1, my = int((b[1] - a[1]) / g) + 1;
+    std::vector<float> deep(size_t(mx) * my, 0);
+    tbb::parallel_for(size_t(0), deep.size(), [&](size_t c) {
+      const double x = a[0] + (c % mx + 0.5) * g, y = a[1] + (c / mx + 0.5) * g;
+      if (glass::edgeDistance(w.outline, x, y) > -(R + 0.4)) return;
+      const V3 n = w.s.inward(x, y), top = w.s.fr.at(x, y, w.s.depth(x, y)), &u = w.s.fr.u, &v = w.s.fr.v, &d = w.s.fr.w;
+      if (top[0] < from + R || top[0] > to - R) return;
+      for (double t = 0.2 + R; t < 12; t += 0.1) {
+        V3 p = top;
+        for (int k = 0; k < 3; ++k) p[k] += t * (n[0] * u[k] + n[1] * v[k] + n[2] * d[k]);
+        const int ci = int(std::lround((p[0] - x0) / cell)), cj = int(std::lround((p[1] - y0) / cell));
+        if (ci < 0 || cj < 0 || ci >= nx || cj >= ny || p[2] < trim(p[0])) return;  // (below the trim line there is no glass)
+        const size_t q = size_t(cj) * nx + ci;
+        if (h[q] >= p[2] - 0.05) { deep[c] = float(t - 0.2 - R); return; }
+      }
+    });
+    std::vector<size_t> todo;
+    std::vector<uint8_t> seen(deep.size(), 0);
+    double worst = 0;
+    for (size_t s = 0; s < deep.size(); ++s) {
+      if (seen[s] || deep[s] < 0.8f) continue;
+      size_t n = 0, at = s;
+      seen[s] = 1, todo.assign(1, s);
+      while (!todo.empty()) {
+        const size_t q = todo.back();
+        todo.pop_back(), ++n;
+        if (deep[q] > deep[at]) at = q;
+        const int i = int(q % mx), j = int(q / mx);
+        const auto go = [&](size_t t) { if (!seen[t] && deep[t] >= 0.8f) seen[t] = 1, todo.push_back(t); };
+        if (i > 0) go(q - 1);
+        if (i + 1 < mx) go(q + 1);
+        if (j > 0) go(q - mx);
+        if (j + 1 < my) go(q + mx);
+      }
+      if (n * g * g < 3 || deep[at] < 2 || deep[at] <= worst) continue;  // (less is only the round-off at the rim)
+      worst = deep[at];
+      const double x = a[0] + (at % mx + 0.5) * g, y = a[1] + (at / mx + 0.5) * g;
+      const V3 p = w.s.fr.at(x, y, w.s.depth(x, y));
+      w.dent = {{"deep", worst}, {"area", n * g * g}, {"at", {p[0], p[1], p[2]}}};
+    }
+  }
+
   lap("roll");
 
   // ------------------------------------------------------- the footprint
@@ -592,7 +757,8 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
   const manifold::Rect rb = rim.Bounds();
   double px = rb.max.x - rb.min.x + 2 * border, py = rb.max.y - rb.min.y + 2 * border;
   const double fl = num("formerL", 0), fw = num("formerW", 0);
-  if ((fl > 0 && px > fl) || (fw > 0 && py > fw)) warnings.push_back("The buck is larger than your former's bed");
+  // (it may lie either way round)
+  if (((fl > 0 && px > fl) || (fw > 0 && py > fw)) && ((fl > 0 && py > fl) || (fw > 0 && px > fw))) warnings.push_back("The buck is " + std::to_string((int)std::ceil(px)) + " by " + std::to_string((int)std::ceil(py)) + " mm: too large for your vacuum former's plate. A buck per window is smaller");
   if (fl > 0 && px < fl && params.value("fill", false)) px = fl;
   if (fw > 0 && py < fw && params.value("fill", false)) py = fw;
   const vec2 mid{(rb.min.x + rb.max.x) / 2, (rb.min.y + rb.max.y) / 2};
@@ -630,46 +796,93 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
   parts.push_back(floor);
   // An arrow on the plate points to the front of the car.
   parts.push_back(Manifold::Extrude(Polygons{{{mid.x - px / 2 + 0.8, mid.y}, {mid.x - px / 2 + 3.4, mid.y - 2.2}, {mid.x - px / 2 + 3.4, mid.y + 2.2}}}, 0.9).Translate({0, 0, base - 0.1}));
-  Manifold buck = Manifold::BatchBoolean(parts, OpType::Add).Simplify(0.003);
+  const Manifold joined = Manifold::BatchBoolean(parts, OpType::Add);
+  Manifold buck = joined;
   if (buck.Status() != Manifold::Error::NoError || buck.IsEmpty()) throw StepError("The buck could not be made here. Move the trim line a little and try again.");
-  {
-    // Specks at the trim line, no part of the plug.
-    const std::vector<Manifold> pieces = buck.Decompose();
-    if (pieces.size() > 1) buck = *std::max_element(pieces.begin(), pieces.end(), [](const Manifold& a, const Manifold& b) { return a.Volume() < b.Volume(); });
-  }
+  std::vector<float> pos;
+  std::vector<uint32_t> idx;
+  // Fewer triangles; a little less so when that makes two cross in the thin step at the trim line.
+  size_t least = SIZE_MAX;
+  for (const double fine : {0.003, 0.001, 0.002, 0.0005}) {
+    const Manifold before = buck;
+    std::vector<float> pos0 = std::move(pos);
+    std::vector<uint32_t> idx0 = std::move(idx);
+    buck = joined.Simplify(fine);
+    {
+      // Specks at the trim line, no part of the plug.
+      const std::vector<Manifold> pieces = buck.Decompose();
+      if (pieces.size() > 1) buck = *std::max_element(pieces.begin(), pieces.end(), [](const Manifold& a, const Manifold& b) { return a.Volume() < b.Volume(); });
+    }
 
+    const MeshGL64 g = buck.GetMeshGL64();
+    pos.assign(g.NumVert() * 3, 0);
+    for (size_t v = 0; v < g.NumVert(); ++v)
+      for (int k = 0; k < 3; ++k) pos[v * 3 + k] = (float)g.vertProperties[v * g.numProp + k];
+    idx.assign(g.triVerts.begin(), g.triVerts.end());
+    {
+      // Specks of air shut in by the joins are no part of it.
+      std::vector<uint32_t> up2(g.NumVert());
+      for (size_t v = 0; v < up2.size(); ++v) up2[v] = (uint32_t)v;
+      const auto root = [&](uint32_t v) {
+        while (up2[v] != v) v = up2[v] = up2[up2[v]];
+        return v;
+      };
+      for (size_t t = 0; t < idx.size(); t += 3) up2[root(idx[t])] = root(idx[t + 1]), up2[root(idx[t + 1])] = root(idx[t + 2]);
+      std::vector<uint32_t> count(up2.size(), 0);
+      for (size_t t = 0; t < idx.size(); t += 3) ++count[root(idx[t])];
+      const uint32_t main = uint32_t(std::max_element(count.begin(), count.end()) - count.begin());
+      std::vector<uint32_t> keep, place(up2.size(), UINT32_MAX);
+      std::vector<float> kept;
+      for (size_t t = 0; t < idx.size(); t += 3) {
+        if (root(idx[t]) != main) continue;
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t v = idx[t + k];
+          if (place[v] == UINT32_MAX) place[v] = uint32_t(kept.size() / 3), kept.insert(kept.end(), {pos[size_t(v) * 3], pos[size_t(v) * 3 + 1], pos[size_t(v) * 3 + 2]});
+          keep.push_back(place[v]);
+        }
+      }
+      pos.swap(kept), idx.swap(keep);
+    }
+    const auto crossed = [](const Mesh& m) {
+      const std::vector<uint8_t> wrong = crossingTriangles(m.pos, m.idx);
+      std::vector<uint32_t> faces;
+      for (size_t f = 0; f < wrong.size(); ++f)
+        if (wrong[f]) faces.push_back(uint32_t(f));
+      return faces;
+    };
+    Mesh made;
+    made.pos = std::move(pos), made.idx = std::move(idx);
+    std::vector<uint32_t> faces = crossed(made);
+    // The last hairlines: single corners there, moved or joined by a hundredth.
+    for (int turn = 0; turn < 3 && !faces.empty(); ++turn) {
+      master::Trouble trouble = master::troubleOf(made);
+      if (trouble.crossing > 60) break;  // (many: large flat triangles lying on each other, which takes minutes this way)
+      trouble.faces.insert(trouble.faces.end(), faces.begin(), faces.end());
+      Mesh trial = made;
+      master::untangle(trial, trouble, 0.02);
+      std::vector<uint32_t> now = crossed(trial);
+      if (now.size() >= faces.size()) break;
+      made = std::move(trial), faces = std::move(now);
+    }
+    // What is left lies flat on its neighbour but for the rounding: a nudge of a thousandth or less parts them.
+    std::mt19937 dice(7);
+    for (int turn = 0; turn < 12 && !faces.empty(); ++turn) {
+      Mesh trial = made;
+      const double by = turn % 3 == 0 ? 5e-4 : turn % 3 == 1 ? 5e-5 : 1e-3;
+      for (const uint32_t f : faces)
+        for (int k = 0; k < 9; ++k) trial.pos[size_t(made.idx[size_t(f) * 3 + k / 3]) * 3 + k % 3] += float((double(dice()) / 2147483648.0 - 1) * by);
+      std::vector<uint32_t> now = crossed(trial);
+      if (now.size() < faces.size()) made = std::move(trial), faces = std::move(now);
+    }
+    pos = std::move(made.pos), idx = std::move(made.idx);
+    const size_t bad = faces.size();
+    if (bad < least) least = bad;
+    else buck = before, pos = std::move(pos0), idx = std::move(idx0);  // (no better: the one before stays)
+    if (!least) break;
+  }
   lap("join");
 
   // ------------------------------------------------------- what came out
-  const MeshGL64 g = buck.GetMeshGL64();
-  std::vector<float> pos(g.NumVert() * 3);
-  for (size_t v = 0; v < g.NumVert(); ++v)
-    for (int k = 0; k < 3; ++k) pos[v * 3 + k] = (float)g.vertProperties[v * g.numProp + k];
-  std::vector<uint32_t> idx(g.triVerts.begin(), g.triVerts.end());
-  {
-    // Specks of air shut in by the joins are no part of it.
-    std::vector<uint32_t> up2(g.NumVert());
-    for (size_t v = 0; v < up2.size(); ++v) up2[v] = (uint32_t)v;
-    const auto root = [&](uint32_t v) {
-      while (up2[v] != v) v = up2[v] = up2[up2[v]];
-      return v;
-    };
-    for (size_t t = 0; t < idx.size(); t += 3) up2[root(idx[t])] = root(idx[t + 1]), up2[root(idx[t + 1])] = root(idx[t + 2]);
-    std::vector<uint32_t> count(up2.size(), 0);
-    for (size_t t = 0; t < idx.size(); t += 3) ++count[root(idx[t])];
-    const uint32_t main = uint32_t(std::max_element(count.begin(), count.end()) - count.begin());
-    std::vector<uint32_t> keep, place(up2.size(), UINT32_MAX);
-    std::vector<float> kept;
-    for (size_t t = 0; t < idx.size(); t += 3) {
-      if (root(idx[t]) != main) continue;
-      for (int k = 0; k < 3; ++k) {
-        const uint32_t v = idx[t + k];
-        if (place[v] == UINT32_MAX) place[v] = uint32_t(kept.size() / 3), kept.insert(kept.end(), {pos[size_t(v) * 3], pos[size_t(v) * 3 + 1], pos[size_t(v) * 3 + 2]});
-        keep.push_back(place[v]);
-      }
-    }
-    pos.swap(kept), idx.swap(keep);
-  }
   // How close the formed sheet comes to the wall: from the buck, less the sheet. (Not
   // where glass stands forward: there the window itself is open.)
   std::vector<double> room;
@@ -705,7 +918,7 @@ QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params) {
   if (ratio > 1) warnings.push_back("This cabin is taller than it is wide: the sheet may get very thin");
   lap("measure");
   nlohmann::json windows = nlohmann::json::array();
-  for (const Pane& w : panes) windows.push_back({{"name", w.name}, {"forward", w.forward}, {"follows", w.follows}, {"clear", w.clear}, {"wall", w.wall}});
+  for (const Pane& w : panes) windows.push_back({{"name", w.name}, {"forward", w.forward}, {"follows", w.follows}, {"clear", w.clear}, {"wall", w.wall}, {"dent", w.dent}});
   // By area, the sheet over the plug against the sheet it started as: how thin it gets.
   const double thin = sheet * foot.Area() / std::max(1.0, top.SurfaceArea() - foot.Area());
   nlohmann::json outline = nlohmann::json::array();

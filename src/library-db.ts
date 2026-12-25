@@ -189,13 +189,13 @@ export function listHollowSets(db: Database): HollowSet[] {
   });
 }
 // Saved again under a name that is there already, it replaces that one.
-export function saveHollowSet(db: Database, name: string, { wall, own, edge, pockets }: MasterMeasures) {
+export function saveHollowSet(db: Database, name: string, { wall, own, edge, pockets, strip }: MasterMeasures) {
   const n = name.trim().replace(/\s+/g, ' ');
   if (!n) throw Error('Give the settings a name.');
   if (n.toLowerCase() === 'usual') throw Error('Usual is the name of the settings Anvil starts with. Choose another name.');
   if (n.length > 60) throw Error('That name is too long.');
   const id = listHollowSets(db).find((s) => s.name.toLowerCase() === n.toLowerCase())?.id ?? `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-  db.run('INSERT OR REPLACE INTO hollow_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify({ wall, own, edge, pockets }), Date.now()]);
+  db.run('INSERT OR REPLACE INTO hollow_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify({ wall, own, edge, pockets, ...(strip != null ? { strip } : {}) }), Date.now()]);
   return id;
 }
 export function deleteHollowSet(db: Database, id: string) {

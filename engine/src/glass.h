@@ -56,6 +56,8 @@ struct Surface {
   std::array<double, 15> k{};      // Pane: 4th degree in (x - cx) / R, (y - cy) / R
   std::vector<double> px, py, pw;  // Rim: the thin plate's points and weights
   std::array<double, 3> pa{};
+  std::array<double, 15> bow{};    // Rim: how much the glass that was there bulges out of that plate, 4th degree as k
+  bool bowed = false;
   Map relief;                      // Measured
   double cover = 0;                // the share of the glass within 0.15 mm of the surface
   double err = 0;                  // the middle miss, mm
@@ -68,6 +70,8 @@ struct Surface {
   Map foot;                        // 1 where something tall stands on the glass, joined to it
   Map front;                       // how far out to start: low things go with the glass, high ones stay
   double depth(double x, double y) const;
+  /** Rim: follow the curve of the glass that was in the opening, from spots on it. It keeps to the rim at the edge. */
+  void follow(const std::vector<V3>& spots);
   /** Into the body, square to the glass (never more than 30 degrees off w), in the frame's own axes. */
   V3 inward(double x, double y) const;
 

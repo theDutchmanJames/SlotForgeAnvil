@@ -119,7 +119,8 @@ import type { SolidPreview } from './geometry/solid.ts';
 import type { SymmetryReport, SymmetrySide } from './geometry/symmetry.ts';
 import type { BuckInfo } from './geometry/buck.ts';
 import type { LensesResult, WindowBucksResult } from './geometry/lenses.ts';
-import type { TracedWindow } from './geometry/trace.ts';
+import { PLACE_NAMES, isLamp } from './geometry/trace.ts';
+import type { FoundWindows, TracedWindow } from './geometry/trace.ts';
 import type { CarWindow, WindowsParams, WindowState } from './geometry/windows.ts';
 import type { Cut, CutGlue, CutGlueTab, CutoffParams, CutoffPreview, SplitOptions } from './geometry/cutoff.ts';
 import type { ClearanceHit } from './geometry/clearance.ts';
@@ -241,7 +242,7 @@ interface EngineAnswers {
   tyrefit: TyreFit | null;
   engineQuery: { value: unknown; numbers: Float32Array | null; bytes?: Uint8Array | null } | null;
   buck: BuckAnswer;
-  trace: { found: TracedWindow[] };
+  trace: { clicked?: TracedWindow[]; set?: FoundWindows };
   growOutline: Vec3[];
   drape: Vec3[];
   lenses: LensesResult;
@@ -280,8 +281,20 @@ type DraftWindow = CarWindow & { corners: boolean[]; normals: Vec3[] };
 /** Find windows: what it found, which are ticked, the glass for them, and how the search went. */
 interface TraceState {
   busy: boolean;
+  /** The car's windows, and the other shapes with an edge (lamps, grilles, plates), folded away. */
   found: TracedWindow[];
-  chosen: Set<number>;
+  others: TracedWindow[];
+  chosen: Set<TracedWindow>;
+  /** Windows to click on the car: not found, or seen without a clear edge; and the one being clicked now. */
+  asks: { name: string; why: string }[];
+  /** The ones clicked so: kept when Anvil looks again. */
+  clicked: TracedWindow[];
+  ask?: string | null;
+  /** The last click for it met no edge. */
+  noEdge?: boolean;
+  openCar?: boolean;
+  notes: string[];
+  more: boolean;
   glass: string;
   error?: string;
 }
@@ -462,10 +475,12 @@ interface WinUi {
   smooth?: number[] | null;
   /** Click a window: the engine is looking; the edges it found round the last click, nearest first; or where it found none. */
   busy?: boolean;
-  edges?: { id: string; list: TracedWindow[]; at: number } | null;
+  edges?: { id: string; list: TracedWindow[]; at: number; name: string } | null;
   none?: { at: Vec3; normal: Vec3 } | null;
   /** The ready shape to place next. */
   ready?: ReadyShape;
+  /** The names windows had before they were marked as a light. */
+  was?: Record<string, string>;
   /** The window whose glass and corners are unfolded. */
   more?: string | null;
 }
@@ -592,6 +607,8 @@ interface Ui {
   busy: boolean;
   win: WinUi;
   trace: TraceState | null;
+  /** The slimmest strip between two panes that stays standing (mm; null: as usual, undefined: as the Master Hollow has it). */
+  strip?: number | null;
   traceEdges: Vec3[][] | null;
   traceDoubt: Record<string, Vec3[]>;
   partsDrop?: Set<number> | null;
@@ -1145,6 +1162,7 @@ function resetTools(panel: string) {
   ui.closeLoops = new Set();
   ui.win = { draft: null, editing: null, drag: null };
   ui.trace = null;
+  ui.strip = undefined;
   ui.traceEdges = null;
   ui.traceDoubt = {};
   buck.result = buck.error = null;
@@ -3181,7 +3199,7 @@ function masterFound(): MasterOpenings | null {
   const source = project!.source;
   if (!sourceNo.has(source)) sourceNo.set(source, ++sourcesSeen), (m.now = '');
   if (m.token !== buildToken || m.step !== ui.editStep || !m.now) {
-    m.now = JSON.stringify([sourceNo.get(source), chassis, steps.filter((s) => s.enabled).map((s) => [s.type, s.params])]);
+    m.now = JSON.stringify([sourceNo.get(source), chassis, masterOptions().strip, steps.filter((s) => s.enabled).map((s) => [s.type, s.params])]);
     m.token = buildToken;
     m.step = ui.editStep;
   }
@@ -3189,7 +3207,7 @@ function masterFound(): MasterOpenings | null {
   if (!m.busy) {
     const key = m.now;
     m.busy = true;
-    call('masterOpenings', { steps, params: { chassis, wall: masterOptions().wall } })
+    call('masterOpenings', { steps, params: { chassis, wall: masterOptions().wall, ...(masterOptions().strip != null ? { strip: masterOptions().strip } : {}) } })
       .then((v) => {
         if (!v || !Array.isArray(v.windows) || !Array.isArray(v.arches)) throw Error('The engine gave no answer about the openings.');
         Object.assign(m, { key, value: v, error: null });
@@ -3241,6 +3259,11 @@ function masterSetList(): HollowSet[] {
 /** The saved settings the panel shows now: 'usual', a saved one's id, or '' for others. */
 const masterSetNow = (o: MasterUi) => (sameMeasures(o, masterStart()) ? 'usual' : masterSetList().find((s) => sameMeasures(o, s))?.id ?? '');
 
+// The engine's name of an opening, with its side when there is one on both.
+const sideName = (x: { id: string; name?: string; side?: string | number }) => {
+  const name = x.name ?? x.id;
+  return (x.side === 'left' || x.side === 'right') && !/left|right/i.test(name) ? `${name}, ${x.side}` : name;
+};
 function masterOpeningList(o: MasterUi) {
   const found = masterFound();
   if (!found)
@@ -3252,7 +3275,7 @@ function masterOpeningList(o: MasterUi) {
     const rows = found[kind]
       .map((x) => {
         const small = x.sure === false ? x.why || 'Anvil is not sure this is an opening.' : kind === 'windows' ? (x.kind === 'closed' ? 'has glass, which is cut out' : 'already a hole in the model') : '';
-        return `<label class="prow"><input type="checkbox" data-act="ms-tick" data-v="${kind}|${esc(x.id)}" ${isTicked(o, kind, x) ? 'checked' : ''}><i class="sw-dot" style="background:${isTicked(o, kind, x) ? color : 'var(--faint)'}"></i><span><b>${esc(x.name)}</b>${small ? `<small>${esc(small)}</small>` : ''}</span></label>`;
+        return `<label class="prow"><input type="checkbox" data-act="ms-tick" data-v="${kind}|${esc(x.id)}" ${isTicked(o, kind, x) ? 'checked' : ''}><i class="sw-dot" style="background:${isTicked(o, kind, x) ? color : 'var(--faint)'}"></i><span><b>${esc(sideName(x))}</b>${small ? `<small>${esc(small)}</small>` : ''}</span></label>`;
       })
       .join('');
     return `<label class="chk"><input type="checkbox" data-act="${act}" ${on ? 'checked' : ''}>${label}</label>
@@ -3276,7 +3299,7 @@ function panelMaster(editing?: Step) {
   const found = masterFind.key === masterFind.now ? masterFind.value : null;
   const chosen = (kind: 'windows' | 'arches', on: boolean) => (on ? (found?.[kind] ?? []).filter((x) => isTicked(o, kind, x)).length : 0);
   const low = found?.edge?.lowest ?? 0;
-  const own = MASTER_SIZES.filter((k) => o.own[k] != null).length + (o.edge === 'flat' && o.edgeAt != null ? 1 : 0) + (o.pockets ? 1 : 0);
+  const own = MASTER_SIZES.filter((k) => o.own[k] != null).length + (o.edge === 'flat' && o.edgeAt != null ? 1 : 0) + (o.pockets ? 1 : 0) + (o.strip != null ? 1 : 0);
   // (Only a thin shell's wheel wells are made round the chassis's tyres.)
   const stale = !!step && !!info?.shell && !sameChassis(step.params.chassis, shellChassis());
   const set = masterSetNow(o);
@@ -3287,6 +3310,7 @@ function panelMaster(editing?: Step) {
     <div class="hint">${o.edge === 'keep' ? 'The lower edge keeps the shape the car has.' : o.edgeAt != null ? `Cut level at your own height, ${fmtLen(o.edgeAt - low, u)} above the lowest point of the car.` : found?.edge ? `Cut level at the height Anvil found, ${fmtLen(found.edge.z - low, u)} above the lowest point of the car.` : 'Cut level, at the height Anvil finds.'}</div>`;
   const more = `<div class="g2">${MASTER_SIZES.map((k) => `<span class="fx" title="${MASTER_TEXT[k][1]}">${MASTER_TEXT[k][0]}${numField(`ms-${k}`, round(toUnits(masterSize(o, k), u), 3), u)}</span>`).join('')}</div>
     <div class="hint">These follow the wall until you set your own. <b>Pillars</b> is their depth inwards: from outside they stay as slim as the car has them. <b>Roundness inside</b> is the radius of a ball that fits everywhere inside.</div>
+    <div class="f"><span class="fx" title="${STRIP_TEXT}">Slimmest strip between windows${numField('ms-strip', o.strip == null ? '' : round(toUnits(o.strip, u), 3), u, 'any', 'placeholder="usual" min="0"')}</span></div>
     ${masterSize(o, 'least') < min ? `<div class="note warn" style="font-weight:400">A thinnest spot under ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}
     ${o.edge === 'flat' ? `<label class="chk"><input type="checkbox" data-act="ms-edgeown" ${o.edgeAt != null ? 'checked' : ''} ${found?.edge || o.edgeAt != null ? '' : 'disabled'}>Own height for the lower edge</label>
       ${o.edgeAt != null ? `<div class="f">Lower edge at<div class="row">${numField('ms-edgeat', round(toUnits(o.edgeAt - low, u), 3), u)}<span class="muted">above the lowest point of the car</span></div></div>` : ''}` : ''}
@@ -3312,7 +3336,7 @@ function panelMaster(editing?: Step) {
       ${info.thinnest != null && info.thinnest < min ? `<div class="note warn" style="font-weight:400">The thinnest place is under ${fmtLen(min, u)}. Paint thickness lists the thin spots and can thicken them from the inside.</div>` : ''}
       ${info.deepPockets && !o.pockets ? `<div class="note" style="font-weight:400">${info.deepPockets === 1 ? 'One small deep pocket in the outside stands' : `${info.deepPockets} small deep pockets in the outside stand`} as ${info.deepPockets === 1 ? 'a bump' : 'bumps'} inside. With a floor in them the inside is smooth there; seen from outside they are less deep.<div class="row" style="margin-top:6px"><button class="btn sm" data-act="ms-floors">Give them a floor</button></div></div>` : ''}
       ${info.crossings ? `<div class="note warn" style="font-weight:400">${info.crossings.toLocaleString()} places where the surface runs through itself. Look at them in Repair › Check.</div>` : ''}
-      ${failed.map((x) => `<div class="hint"><b>${esc(x.name ?? x.id)}</b> was not opened${x.why ? `: ${esc(x.why)}` : '.'}</div>`).join('')}
+      ${failed.map((x) => `<div class="hint"><b>${esc(sideName(x))}</b> was not opened${x.why ? `: ${esc(x.why)}` : '.'}</div>`).join('')}
       ${(info.notes ?? []).map((n) => `<div class="hint">${esc(n)}</div>`).join('')}
       ${info.thinnestAt ? '<div class="row"><button class="btn sm" data-act="ms-thinnest">Show the thinnest place</button></div>' : ''}`;
   }
@@ -5749,12 +5773,17 @@ function setWindowGlass(id: string | undefined, change: Partial<CarWindow>) {
   });
 }
 
-// light: a headlight or taillight (a window with a lens), named by its end.
-function windowName(normal: Vec3, light = false, except: string | null = null) {
-  const [x, y, z] = normal;
-  const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
-  const base = light ? (x < 0 ? 'Headlight' : 'Taillight') : ay >= ax && ay >= az ? 'Side window' : az >= ax ? (x < 0 ? 'Windscreen' : 'Rear window') : x < 0 ? 'Windscreen' : 'Rear window';
-  const taken = new Set(allWindows().filter((w) => w.id !== except).map((w) => w.name));
+// The engine names the windows it finds. These are for the ones it did not: drawn by hand, or marked as a light.
+function drawnName(w: Pick<CarWindow, 'points' | 'normal'>, light = false) {
+  const { min, size } = result!.stats.bounds;
+  const front = w.points.reduce((s, p) => s + p[0], 0) / Math.max(1, w.points.length) < min[0] + size[0] / 2;
+  const [x, y, z] = w.normal!;
+  if (light) return front ? 'Headlight' : 'Taillight';
+  return Math.abs(y) >= Math.max(Math.abs(x), Math.abs(z)) ? 'Side window' : front ? 'Windscreen' : 'Rear window';
+}
+// The name, numbered when the list has it already.
+function freeName(base: string, except: string | null = null, more: readonly CarWindow[] = []) {
+  const taken = new Set([...allWindows(), ...more].filter((w) => w.id !== except).map((w) => w.name));
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
 }
@@ -5770,6 +5799,8 @@ function activeWindow(): CarWindow | null {
   return ui.win.editing ? allWindows().find((w) => w.id === ui.win.editing) ?? null : null;
 }
 
+// Found windows on the car and in the list: ticked, not sure, and the rest.
+const TRACE_COLORS = { on: 0x3ddc84, unsure: 0xff8a1e, off: 0x56606b };
 let windowsShown = false,
   doubtShown = false;
 function drawWindows(show: boolean) {
@@ -5788,9 +5819,10 @@ function drawWindows(show: boolean) {
     const pts = act.points.length >= 3 && !ui.win.draft ? roundedClosedCurve(act.points, act.corners, act.rounds ?? act.round, 0.4) : act.points;
     list.push({ points: pts, closed: !ui.win.draft, color: 0xffffff, active: true, handles: handlesOf(act), corners: act.corners, first: !!ui.win.draft });
   }
-  // Found windows not added yet: chosen ones bright, the others dim.
-  for (const [i, w] of (ui.trace?.found ?? []).entries()) {
-    const color = ui.trace!.chosen.has(i) ? 0x3ddc84 : 0x56606b;
+  // Found windows not added yet: ticked ones green, not sure ones orange, the others dim.
+  const t = ui.trace;
+  for (const w of t ? [...t.found, ...t.others.filter((x) => t.more || t.chosen.has(x))] : []) {
+    const color = TRACE_COLORS[t!.chosen.has(w) ? 'on' : w.sure ? 'off' : 'unsure'];
     const pts = roundedClosedCurve(w.points, w.corners, w.rounds, 0.4);
     list.push({ points: pts, closed: true, color });
     if (w.mirror) list.push({ points: pts.map(mirrorPoint).reverse(), closed: true, color });
@@ -5915,33 +5947,65 @@ function panelWindows(editing?: Step<WindowsParams>) {
     ${drawing || d ? '' : ''}`;
 }
 
-// What Find windows found: each to add or not, and the glass for them all.
+// What Find windows found: each to add or not, what to click, and the glass for them all.
 function traceTool() {
   const t = ui.trace!;
   if (t.busy) return '<div class="note">Looking for the windows…</div>';
   if (t.error) return `<div class="note bad">${esc(t.error)}</div><div class="row"><button class="btn sm" data-act="win-trace-cancel">Close</button></div>`;
   const u = project!.units;
-  const kind: Record<string, string> = { opening: 'an opening in the model', recess: 'a pane with an edge round it' };
-  const rows = t.found
+  const listed = listedWindows();
+  const row = (w: TracedWindow, i: number, list: 'found' | 'others') => {
+    const on = t.chosen.has(w), old = listed(w);
+    const small = [
+      w.mirror ? 'both sides' : '',
+      old ? `in your list already, as ${old.name}` : !w.sure ? `not sure. ${w.why ?? ''}` : w.kind === 'opening' ? 'already a hole in the model' : list === 'found' ? 'a pane in the model' : 'closed',
+      w.doubt.length && !old ? `${w.doubt.length} spot${w.doubt.length === 1 ? '' : 's'} to check` : '',
+    ].filter(Boolean).map((x) => x.replace(/[. ]+$/, ''));
+    const color = `#${TRACE_COLORS[on ? 'on' : w.sure ? 'off' : 'unsure'].toString(16).padStart(6, '0')}`;
+    return `<label class="prow"><input type="checkbox" data-field="tr-pick" data-list="${list}" data-i="${i}" ${on ? 'checked' : ''} ${old ? 'disabled' : ''}><i class="sw-dot" style="background:${color}"></i><span><b>${esc(w.name)}</b><small>${esc(small.join(' · '))}</small></span></label>`;
+  };
+  // (Esc puts the pointer down: then nothing is being clicked.)
+  const ask = ui.pointer === 'winpick' ? t.ask : null;
+  const asks = t.asks
     .map(
-      (w, i) => `<label class="chk"><input type="checkbox" data-field="tr-pick" data-i="${i}" ${t.chosen.has(i) ? 'checked' : ''}><span>${esc(traceName(w, i))}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · ${kind[w.kind]}${w.kind === 'recess' && w.step > 0.02 ? `, ${fmtLen(w.step, u, 2)} below its frame` : ''} · ${w.points.length} points${w.doubt.length ? ` · ${w.doubt.length} spot${w.doubt.length === 1 ? '' : 's'} to check` : ''}</span></span></label>`,
+      (a) => `<div class="prow" style="cursor:default"><span style="flex:1"><b>${esc(a.name)}</b><small>${ask === a.name ? (t.noEdge ? 'No window edge there. Click inside its glass again.' : 'Now click its glass on the car.') : esc(a.why)}</small></span>
+        ${ask === a.name ? '<button class="btn sm ghost" data-act="win-ask" data-v="">Stop</button>' : `<button class="btn sm" data-act="win-ask" data-v="${esc(a.name)}">Click it</button>`}</div>`,
     )
     .join('');
-  return `<div class="f">Found ${t.found.length} window${t.found.length === 1 ? '' : 's'}<span class="hint">Green on the car are the ones ticked. The ones low on the body may be lights, a grille or a number plate.</span>${rows || '<div class="muted">No windows found. Place a ready shape, or draw them by hand.</div>'}</div>
-    ${t.found.length ? `<div class="f">Glass for these<select data-field="tr-glass">${GLASS_NAMES.map(([k, n, ti]) => `<option value="${k}" title="${ti}"${k === t.glass ? ' selected' : ''}>${n}</option>`).join('')}</select>
+  const check = t.found.filter((w) => !w.sure && !listed(w)).length;
+  const n = t.chosen.size;
+  return `<div class="f">Found ${t.found.length} window${t.found.length === 1 ? '' : 's'}${check ? `, ${check} to check` : ''}
+      <div class="plist flat">${t.found.map((w, i) => row(w, i, 'found')).join('')}${asks}</div>
+      ${t.found.length ? `<span class="hint">On the car, green is ticked${check ? ' and orange is not sure. Tick an orange one if it is a window' : ''}.</span>` : ''}
+      ${!t.found.length && !t.asks.length && !t.openCar ? '<span class="hint">No windows found. Place a ready shape, or draw them by hand.</span>' : ''}
+      ${t.notes.filter((x) => !t.openCar || !/open car/i.test(x)).map((x) => `<span class="hint">${esc(x)}</span>`).join('')}</div>
+    <div class="f"><button class="btn sm ghost" data-act="win-trace-more">${t.more ? 'Less' : `More${t.others.length ? `: ${t.others.length} other shape${t.others.length === 1 ? '' : 's'}` : ''}`}</button>
+      ${t.more ? `${t.others.length ? `<span class="hint">Other shapes with an edge, such as lamps, grilles and number plates.</span><div class="plist flat">${t.others.map((w, i) => row(w, i, 'others')).join('')}</div>` : ''}
+      <span class="fx" title="${STRIP_TEXT}">Slimmest strip that stays${numField('tr-strip', stripNow() == null ? '' : round(toUnits(stripNow()!, u), 3), u, 'any', 'placeholder="usual" min="0"')}</span>` : ''}</div>
+    ${n ? `<div class="f">Glass for these<select data-field="tr-glass">${GLASS_NAMES.map(([k, name, ti]) => `<option value="${k}" title="${ti}"${k === t.glass ? ' selected' : ''}>${name}</option>`).join('')}</select>
       <span class="hint">Glass on the outside over an opening the model has gets an outline the overlap (${fmtLen(glassSettings().overlap, u, 2)}) larger, so it rests on the body round it.</span></div>` : ''}
-    <div class="row">${t.found.length ? `<button class="btn primary sm" data-act="win-trace-add"${t.chosen.size ? '' : ' disabled'}>Add ${t.chosen.size} window${t.chosen.size === 1 ? '' : 's'}</button>` : ''}<button class="btn sm ghost" data-act="win-trace-cancel">Cancel</button></div>`;
+    <div class="row"><button class="btn primary sm" data-act="win-trace-add"${n ? '' : ' disabled'}>Add ${n || ''} window${n === 1 ? '' : 's'}</button><button class="btn sm ghost" data-act="win-trace-cancel">Cancel</button></div>`;
 }
-function traceName(w: TracedWindow, i: number) {
-  // By where it sits: a pair, or one facing the side, is a side window; the
-  // rest a windscreen in the front half, a rear window behind. Low ones
-  // facing an end are lights. Numbered when there are more of a kind.
-  const mid = result!.stats.bounds.min[0] + result!.stats.bounds.size[0] / 2;
-  const kindOf = (x: TracedWindow) =>
-    !x.likely && Math.abs(x.normal[0]) > 0.6 ? (x.normal[0] < 0 ? 'Headlight' : 'Taillight') : x.mirror || Math.abs(x.normal[1]) > 0.55 ? 'Side window' : x.centre[0] < mid ? 'Windscreen' : 'Rear window';
-  const base = kindOf(w);
-  const same = ui.trace!.found.filter((x, j) => j < i && kindOf(x) === base).length;
-  return same ? `${base} ${same + 1}` : base;
+const STRIP_TEXT = 'Two panes of glass with a strip between them that is slimmer than this become one window, and the strip goes with the glass. Windows that are holes in the model already stay apart. Empty: as Anvil does it';
+// The user's own strip, else the one the Master Hollow opened the windows with; null: as usual.
+function stripNow(): number | null {
+  if (ui.strip !== undefined) return ui.strip;
+  const h = project!.steps.find((s) => s.enabled && s.type === 'hollow' && methodOf(s) === 'master') as Step<MasterParams> | undefined;
+  return h?.params.strip ?? null;
+}
+// The window in the list that a found one is already, if any.
+function listedWindows() {
+  // (the middles of the drawn outlines: a few points lie unevenly)
+  const middle = (o: Pick<CarWindow, 'points' | 'corners' | 'round' | 'rounds'>) => {
+    const c = roundedClosedCurve(o.points, o.corners, o.rounds ?? o.round, 0.5);
+    return [0, 1, 2].map((k) => c.reduce((s, p) => s + p[k]!, 0) / c.length);
+  };
+  const list = allWindows().filter((o) => o.points.length >= 3).map((o) => ({ o, c: middle(o) }));
+  return (w: TracedWindow) => {
+    if (!list.length) return undefined;
+    const at = middle(w);
+    return list.find(({ o, c }) => [1, -1].some((side) => (side > 0 || o.mirror) && Math.hypot(c[0]! - at[0]!, c[1]! * side - at[1]!, c[2]! - at[2]!) < w.size * 0.15))?.o;
+  };
 }
 
 // An open window's glass: where it sits, how far back, and its own thickness.
@@ -5960,46 +6024,67 @@ function glassRow(w: CarWindow) {
 async function pickWindow(e: MouseEvent) {
   if (ui.win.busy) return;
   const click = viewport.rayOf(e), hit = viewport.pick(e);
-  ui.win.busy = true;
-  ui.win.edges = ui.win.none = null;
+  const win0 = ui.win, project0 = project, trace0 = ui.trace, ask0 = ui.trace?.ask ?? null;
+  win0.busy = true;
+  win0.edges = win0.none = null;
   renderPanel();
+  // (Another body, or another tool, while it looked: then this click is no longer wanted. The same when Stop, Esc or Cancel ended the asking.)
+  const gone = () => ui.win !== win0 || project !== project0 || ui.trace !== trace0 || (ui.trace?.ask ?? null) !== ask0 || (!!ask0 && ui.pointer !== 'winpick');
   let list: TracedWindow[] = [];
   try {
-    list = (await call('trace', { click })).found;
+    list = (await call('trace', { click })).clicked ?? [];
   } catch (err) {
+    win0.busy = false;
+    if (gone()) return renderPanel();
     toast((err as Error).message, 'bad');
-    ui.win.busy = false;
     return renderPanel();
   }
-  ui.win.busy = false;
+  win0.busy = false;
+  if (gone()) return renderPanel();
+  if (ui.trace?.ask) return clickedFor(ui.trace, list[0]);
   if (!list.length) {
     if (hit) ui.win.none = { at: hit.point.toArray(), normal: hit.normal.toArray() };
     else toast('No window edge there. Click inside the window, or on its glass.', 'bad');
     return renderPanel();
   }
   const w = list[0]!;
-  // (the middles of the drawn outlines: a few points lie unevenly)
-  const middle = (o: Pick<CarWindow, 'points' | 'corners' | 'round' | 'rounds'>) => {
-    const c = roundedClosedCurve(o.points, o.corners, o.rounds ?? o.round, 0.5);
-    return [0, 1, 2].map((k) => c.reduce((s, p) => s + p[k]!, 0) / c.length);
-  };
-  const at = middle(w);
-  const old = allWindows().find((o) => {
-    if (o.points.length < 3) return false;
-    const c = middle(o);
-    return [1, -1].some((side) => (side > 0 || o.mirror) && Math.hypot(c[0]! - at[0]!, c[1]! * side - at[1]!, c[2]! - at[2]!) < w.size * 0.15);
-  });
+  const old = listedWindows()(w);
   if (old) return toast(`${old.name} is in the list already.`), renderPanel();
-  const { min, size } = result!.stats.bounds;
-  // Low on the nose or the tail: a light.
-  const light = w.centre[2] < min[2] + size[2] * 0.5 && Math.abs(w.normal[0]) > 0.6;
   const id = newId();
-  const win = { id, name: windowName(w.normal, light), state: 'open' as const, open: true, glass: 'inside', ...(light ? { lens: true } : {}), ...fromEdge(w) } as CarWindow;
+  const win = { id, name: freeName(w.name), state: 'open' as const, open: true, glass: 'inside', ...(isLamp(w) ? { lens: true } : {}), ...fromEdge(w) } as CarWindow;
   ui.traceDoubt[id] = w.doubt;
   ui.traceEdges = [...(ui.traceEdges ?? []), ...w.edge];
-  ui.win.edges = { id, list, at: 0 };
+  ui.win.edges = { id, list, at: 0, name: win.name };
   setWindows([...allWindows(), win]);
   toast(`${win.name} added${win.mirror ? ' on both sides' : ''}. Click the next one, or Done.`);
+}
+// A clicked window among the found ones, ticked, instead of what was found in its place.
+function joinFound(t: TraceState, got: TracedWindow) {
+  const other = (x: TracedWindow) => [1, -1].every((side) => Math.hypot(x.centre[0] - got.centre[0], x.centre[1] * side - got.centre[1], x.centre[2] - got.centre[2]) > got.size * 0.15 || (side < 0 && !x.mirror && !got.mirror));
+  for (const x of [...t.found, ...t.others]) if (!other(x)) t.chosen.delete(x);
+  t.found = [...t.found.filter(other), got];
+  t.others = t.others.filter(other);
+  t.asks = t.asks.filter((a) => a.name !== got.name && !(a.name === PLACE_NAMES.side && got.role === 'side'));
+  if (!listedWindows()(got)) t.chosen.add(got);
+}
+// The window Find windows missed, clicked on the car: it joins what was found, ticked.
+function clickedFor(t: TraceState, w: TracedWindow | undefined) {
+  if (!w) {
+    t.noEdge = true;
+    return renderPanel();
+  }
+  const old = listedWindows()(w);
+  if (old) return toast(`${old.name} is in the list already.`), renderPanel();
+  // (The user says which window this is; the engine names the side ones, front to back.)
+  const name = t.ask === PLACE_NAMES.side ? (w.role === 'side' ? w.name : 'Side window') : t.ask!;
+  const got = { ...w, name, sure: true, why: undefined, mirror: fromEdge(w).mirror };
+  joinFound(t, got);
+  t.clicked = [...t.clicked, got];
+  t.asks = t.asks.filter((a) => a.name !== t.ask);
+  t.ask = null;
+  t.noEdge = false;
+  setPointer('look');
+  renderAll();
 }
 // A found edge as a window's outline: on both sides with Mirror on, when it keeps to one side of the car.
 const fromEdge = (w: TracedWindow) => {
@@ -6031,7 +6116,7 @@ async function placeReady(at: Vec3, facing: Vec3, kind = ui.win.ready ?? 'side')
   const points = r.pts.map(([x, y]) => [0, 1, 2].map((k) => middle[k] + across[k] * x * w + up[k]! * s * y * h) as Vec3);
   const laid = await call('drape', { points, normal: n });
   const id = newId();
-  const win: CarWindow = { id, name: windowName(n), points: laid, corners: laid.map((_, i) => i % 2 === 0), normals: laid.map(() => n), normal: n, mirror: project!.mirror && kind === 'side', state: 'open', open: true, glass: 'inside', shape: true, round: round(h * 0.12, 2) };
+  const win: CarWindow = { id, name: freeName(r.name), points: laid, corners: laid.map((_, i) => i % 2 === 0), normals: laid.map(() => n), normal: n, mirror: project!.mirror && kind === 'side', state: 'open', open: true, glass: 'inside', shape: true, round: round(h * 0.12, 2) };
   ui.win.none = ui.win.edges = null;
   ui.win.editing = id;
   setPointer('line');
@@ -6255,12 +6340,19 @@ function resetBuckPair(pair: 'trim' | 'cabin') {
   commit(() => (project!.buck = rest), false);
 }
 /** What to look at on the insert's buck: the same list in the panel and in the Final check. */
+// Where a dent is, in words: along the car and across it.
+function dentPlace(at: Vec3) {
+  const { min, size } = result!.stats.bounds;
+  const y = (at[1] - min[1] - size[1] / 2) / size[1];
+  return `${fmtLen(at[0] - min[0], project!.units, 0)} from the front${Math.abs(y) > 0.05 ? `, on the ${y < 0 ? 'left' : 'right'}` : ''}`;
+}
 function buckWarnings(i: BuckInfo): string[] {
   const { shut, small } = i.goesIn, dented = i.windows.filter((w) => w.clear < 0.93).map((w) => w.name).join(', ');
   return [
     ...i.warnings,
-    ...(shut > 0.05 ? [`The insert does not go in from below: the body is shut under ${Math.round(shut * 100)}% of it. Open the floor, or make a buck per window`] : []),
+    ...(shut > 0.05 ? [`The insert does not go in from below: something in the body is in the way under ${Math.round(shut * 100)}% of it. If the floor is closed, open it. If it is the wheel tubs, make a buck per window`] : []),
     ...(small.length ? [`${small.length} small thing${small.length === 1 ? ' stands' : 's stand'} in the insert's way, such as a post: cut the formed sheet out there`] : []),
+    ...i.windows.filter((w) => w.dent && w.clear >= 0.93).map((w) => `${w.name}: the sheet gets a dent ${fmtLen(w.dent!.deep, project!.units, 1)} deep near ${dentPlace(w.dent!.at)}. Something of the body hangs into the opening there: look at it, and take it off before you form the glass`),
     ...(dented ? [`Something in the car stands right behind ${dented}, such as a mirror or a sun visor. The sheet gets a dent there: take it off the body first for clear glass`] : []),
   ];
 }
@@ -9762,7 +9854,8 @@ const actions: Record<string, Action> = {
     renderPanel();
   },
   'ms-reset'() {
-    Object.assign(masterOptions(), { own: {}, edgeAt: null, pockets: 0 });
+    Object.assign(masterOptions(), { own: {}, edgeAt: null, pockets: 0, strip: null });
+    masterFind.now = '';
     renderPanel();
   },
   'ms-pockets'() {
@@ -10374,7 +10467,10 @@ const actions: Record<string, Action> = {
     e.at = (e.at + 1) % e.list.length;
     const w = e.list[e.at]!;
     ui.traceDoubt[e.id] = w.doubt;
-    setWindows(allWindows().map((x) => (x.id === e.id ? { ...x, ...fromEdge(w) } : x)));
+    // (A name Anvil gave follows the edge.)
+    const auto = allWindows().find((x) => x.id === e.id)?.name === e.name;
+    if (auto) e.name = freeName(w.name, e.id);
+    setWindows(allWindows().map((x) => (x.id === e.id ? { ...x, ...(auto ? { name: e.name, lens: isLamp(w) } : {}), ...fromEdge(w) } : x)));
   },
   'win-ready'(v?: string) {
     ui.win.draft = ui.win.editing = ui.win.none = null;
@@ -10396,7 +10492,7 @@ const actions: Record<string, Action> = {
     const ys = d.points.map((p) => p[1]);
     // Mirrored only when it sits on one side of the centre line.
     const oneSide = Math.min(...ys) > 1 || Math.max(...ys) < -1;
-    const w = { ...d, normal, name: windowName(normal), mirror: project!.mirror && oneSide };
+    const w = { ...d, normal, name: freeName(drawnName({ points: d.points, normal })), mirror: project!.mirror && oneSide };
     ui.win.draft = null;
     setPointer('look');
     setWindows([...allWindows(), w]);
@@ -10420,17 +10516,43 @@ const actions: Record<string, Action> = {
   },
   async 'win-trace'() {
     ui.win.draft = ui.win.editing = null;
-    ui.trace = { busy: true, found: [], chosen: new Set(), glass: 'inside' };
+    const start: TraceState = { busy: true, found: [], others: [], chosen: new Set(), asks: [], clicked: ui.trace?.clicked ?? [], notes: [], more: ui.trace?.more ?? false, glass: ui.trace?.glass ?? 'inside' };
+    ui.trace = start;
+    setPointer('look');
     renderAll();
+    let t = { ...start, busy: false };
     try {
-      const r = await call('trace', {});
-      ui.trace = { busy: false, found: r.found, chosen: new Set(r.found.map((w, i) => (w.likely ? i : -1)).filter((i) => i >= 0)), glass: 'inside' };
+      const { windows, others, missing, lost, openCar, notes } = (await call('trace', { strip: stripNow() })).set!;
+      const listed = listedWindows();
+      const asks = [
+        ...missing.filter((p) => !openCar || p !== 'windscreen').map((p) => ({ name: PLACE_NAMES[p], why: p === 'side' ? 'Not found. Click the glass of one on the car.' : 'Not found. Click its glass on the car.' })),
+        ...[...new Set(lost)].map((name) => ({ name, why: 'Seen, but its edge is not clear. Click its glass on the car.' })),
+        // (Its cockpit is no window, and it may have no windscreen at all.)
+        ...(openCar && !windows.some((w) => w.role === 'windscreen') ? [{ name: PLACE_NAMES.windscreen, why: 'Open car. Add a windscreen if it has one.' }] : []),
+      ].filter((a) => !allWindows().some((w) => !w.lens && w.points.length >= 3 && [w.name, drawnName(w)].some((n) => (a.name === PLACE_NAMES.side ? /side window/i.test(n) : n === a.name))));
+      t = { ...t, found: windows, others, openCar, notes, asks, chosen: new Set(windows.filter((w) => w.sure && !listed(w))) };
+      for (const w of t.clicked) joinFound(t, w);
     } catch (e) {
-      ui.trace = { busy: false, found: [], chosen: new Set(), glass: 'inside', error: (e as Error).message };
+      t.error = (e as Error).message;
     }
+    // (Cancelled, or asked again, while it looked.)
+    if (ui.trace !== start) return;
+    ui.trace = t;
+    renderAll();
+  },
+  'win-trace-more'() {
+    if (ui.trace) ui.trace.more = !ui.trace.more;
+    renderAll();
+  },
+  'win-ask'(name: string) {
+    if (!ui.trace) return;
+    ui.trace.ask = name || null;
+    ui.trace.noEdge = false;
+    setPointer(name ? 'winpick' : 'look');
     renderAll();
   },
   'win-trace-cancel'() {
+    if (ui.trace?.ask) setPointer('look');
     ui.trace = null;
     renderAll();
   },
@@ -10440,8 +10562,8 @@ const actions: Record<string, Action> = {
     const gs = glassSettings();
     const added: CarWindow[] = [];
     const edges: Vec3[][] = [];
-    for (const i of [...t.chosen].sort((x, y) => x - y)) {
-      const w = t.found[i]!;
+    const listed = listedWindows();
+    for (const w of [...t.found, ...t.others].filter((x) => t.chosen.has(x) && !listed(x))) {
       let points = w.points, corners = w.corners, rounds = w.rounds;
       // Glass on the outside over an opening: the outline the overlap larger.
       if (w.kind === 'opening' && t.glass !== 'inside') {
@@ -10459,8 +10581,9 @@ const actions: Record<string, Action> = {
           return round(r + gs.overlap / Math.max(0.2, Math.tan(half)), 2);
         });
       }
-      const name = traceName(w, i);
-      const light = /^(Headlight|Taillight)/.test(name);
+      const name = freeName(w.name, null, added);
+      // (A grille or a plate has no part in the cabin's glass either: like a lamp, it gets a clear part of its own.)
+      const light = isLamp(w) || t.others.includes(w);
       const id = newId();
       added.push({ id, name, points, corners, rounds, shape: true, normals: points.map(() => w.normal), normal: w.normal, mirror: w.mirror, state: 'open', open: true, glass: t.glass, ...(light ? { lens: true } : {}) });
       ui.traceDoubt[id] = w.doubt;
@@ -10468,6 +10591,7 @@ const actions: Record<string, Action> = {
     }
     ui.traceEdges = [...(ui.traceEdges ?? []), ...edges];
     ui.trace = null;
+    if (ui.pointer === 'winpick') setPointer('look');
     setWindows([...allWindows(), ...added]);
     toast(`${added.length} window${added.length === 1 ? '' : 's'} added. Change any outline with its pencil.`);
   },
@@ -10478,9 +10602,19 @@ const actions: Record<string, Action> = {
     renderAll();
   },
   'win-lens'(id: string) {
-    // A name Anvil gave follows: Windscreen becomes Headlight, and back.
-    const auto = /^(Windscreen|Rear window|Side window|Headlight|Taillight)( d+)?$/;
-    setWindows(allWindows().map((w) => (w.id === id ? { ...w, lens: !w.lens, name: auto.test(w.name) ? windowName(w.normal, !w.lens, w.id) : w.name } : w)));
+    // A name Anvil gave follows: Windscreen becomes Headlight, and back. Your own name stays.
+    const auto = /^(Windscreen|(Rear|Roof) window|((Front|Middle|Rear) side|Side) window|Window|Headlight|Taillight)( \d+)?$/;
+    const was = (ui.win.was ??= {});
+    setWindows(
+      allWindows().map((w) => {
+        if (w.id !== id) return w;
+        const lens = !w.lens;
+        if (!auto.test(w.name)) return { ...w, lens };
+        const name = freeName((!lens && was[id]) || drawnName(w, lens), id);
+        if (lens) was[id] = w.name;
+        return { ...w, lens, name };
+      }),
+    );
   },
   'win-mirror'(id: string) {
     setWindows(allWindows().map((w) => (w.id === id ? { ...w, mirror: !w.mirror } : w)));
@@ -11196,10 +11330,24 @@ document.addEventListener('change', (e) => {
   }
   if (f === 'wg-glass') return setWindowGlass((e.target as HTMLInputElement).dataset.win, { glass: (e.target as HTMLInputElement).value });
   if (f === 'tr-pick' && ui.trace) {
-    const i = Number((e.target as HTMLInputElement).dataset.i);
-    if ((e.target as HTMLInputElement).checked) ui.trace.chosen.add(i);
-    else ui.trace.chosen.delete(i);
+    const { i, list } = (e.target as HTMLInputElement).dataset;
+    const w = ui.trace[list as 'found' | 'others'][Number(i)]!;
+    if ((e.target as HTMLInputElement).checked) ui.trace.chosen.add(w);
+    else ui.trace.chosen.delete(w);
     return renderAll();
+  }
+  if (f === 'tr-strip' || f === 'ms-strip') {
+    // (Empty: as usual. 0: every strip stays.)
+    const raw = (e.target as HTMLInputElement).value.trim();
+    const v = raw ? round(fromUnits(Number(raw), project!.units), 3) : null;
+    if (v != null && !(v >= 0)) return renderPanel();
+    if (f === 'tr-strip') {
+      ui.strip = v;
+      return void actions['win-trace']();
+    }
+    masterOptions().strip = v;
+    masterFind.now = '';
+    return renderPanel();
   }
   if (f === 'tr-glass' && ui.trace) {
     ui.trace.glass = (e.target as HTMLInputElement).value;
@@ -11347,7 +11495,8 @@ document.addEventListener('change', (e) => {
   } else if (f === 'ms-set') {
     const id = (e.target as HTMLSelectElement).value;
     const s = id === 'usual' ? masterStart() : masterSetList().find((x) => x.id === id);
-    if (s) Object.assign(masterOptions(), { wall: s.wall, own: { ...s.own }, edge: s.edge, pockets: s.pockets });
+    if (s) Object.assign(masterOptions(), { wall: s.wall, own: { ...s.own }, edge: s.edge, pockets: s.pockets, strip: s.strip ?? null });
+    masterFind.now = '';
     return renderPanel();
   } else if (f === 'ms-wall') {
     if (v > 0) masterOptions().wall = snapWall(fromUnits(v, u));
