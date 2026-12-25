@@ -584,26 +584,28 @@ test('Thin spots: the place, size and thickness of a thin patch, and none where 
   // A box with 2 mm walls; a 10 x 6 mm patch of its floor is only 0.4 mm.
   const m = await client.mesh(await client.subtract(await solid([-20, -15, 0], [20, 15, 20]), [await solid([-18, -13, 2], [18, 13, 18]), await solid([-5, -3, 0.4], [5, 3, 3])]));
   const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
-  const w = (await client.query('wallspots', mesh, { min: 0.6 })).value;
+  const w = (await client.query('wallspots', mesh, { min: 0.6 })).value as { count: number; median: number; spots: { wall: number; area: number; at: number[] }[] };
   assert.equal(w.count, 1, JSON.stringify(w));
   assert.ok(Math.abs(w.median - 2) < 0.01 && Math.abs(w.spots[0].wall - 0.4) < 0.01 && Math.abs(w.spots[0].area - 60) < 4, JSON.stringify(w));
   assert.ok(Math.abs(w.spots[0].at[0]) <= 5 && Math.abs(w.spots[0].at[1]) <= 3);
   // Thicken: wall is added inside, where nobody sees it; the outside is not touched.
   const thick = await client.step('thicken', { min: 0.6, wall: 0.8 }, [], mesh);
-  const after = (await client.query('wallspots', thick, { min: 0.6 })).value;
+  const after = (await client.query('wallspots', thick, { min: 0.6 })).value as { count: number };
   assert.equal(after.count, 0, JSON.stringify(after));
-  assert.ok(thick.info.added > 60 * 0.4 - 2 && thick.info.added < 60 * 0.4 + 6, JSON.stringify(thick.info));
+  const { added } = thick.info as { added: number };
+  assert.ok(added > 60 * 0.4 - 2 && added < 60 * 0.4 + 6, JSON.stringify(thick.info));
   for (let v = 0; v < thick.positions.length; v += 3) assert.ok(thick.positions[v + 2] >= -1e-4 && thick.positions[v + 2] <= 20 + 1e-4, 'nothing outside the box');
   // A fin seen from both sides has no hidden side: it stays as it is, and that is said.
   const fin = box([-10, -0.2, 0], [10, 0.2, 10]);
   const left = await client.step('thicken', { min: 0.6, wall: 0.8 }, [], { positions: Float32Array.from(fin.positions), indices: Uint32Array.from(fin.triangles) });
-  assert.ok(left.info.grown === 0 && left.info.both > 150, JSON.stringify(left.info));
+  const kept = left.info as { grown: number; both: number };
+  assert.ok(kept.grown === 0 && kept.both > 150, JSON.stringify(left.info));
   // Thinner than that for this printer: nothing to report.
-  assert.equal((await client.query('wallspots', mesh, { min: 0.3 })).value.count, 0);
+  assert.equal(((await client.query('wallspots', mesh, { min: 0.3 })).value as { count: number }).count, 0);
   // Two solid boxes pushed 0.2 mm into each other: skins that cross, but no thin wall.
   const a = box([0, 0, 0], [10, 10, 10]), b = box([9.8, 1, 1], [20, 9, 9]);
   const two = { positions: Float32Array.from([...a.positions, ...b.positions]), indices: Uint32Array.from([...a.triangles, ...[...b.triangles].map((v) => v + a.positions.length / 3)]) };
-  assert.equal((await client.query('wallspots', two, { min: 0.6 })).value.count, 0);
+  assert.equal(((await client.query('wallspots', two, { min: 0.6 })).value as { count: number }).count, 0);
 });
 
 test('Windows cut exactly: every glass kind on a hollow box stays one closed piece', { skip: !built && 'engine not built' }, async () => {
@@ -1661,4 +1663,185 @@ test('Remove posts: a post of the body goes, wall whole and outside untouched; a
   const left = await client.step('unpost', { spots: [{ at: [44, 0, low + 10], normal: [1, 0, 0] }] }, [], two);
   assert.equal(left.indices.length, open.length);
   await assert.rejects(client.step('unpost', { spots: [{ at: [50, 20, low + 10], normal: [0, 1, 0] }] }, [], two), /not one closed solid/);
+});
+
+// ------------------------------------------------------------ Master Hollow
+type Body = { positions: Float32Array; indices: Uint32Array };
+type Corners = readonly (readonly number[])[];
+/** The made-up car of shapes.cts as one solid; closed: its windows are only sunk panes. more: other convex pieces to take off. */
+async function madeUpCar(more: Corners[] = [], from?: Body): Promise<Body> {
+  const { carPieces }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const hulls = (list: readonly Corners[]) => {
+    const starts: number[] = [];
+    let n = 0;
+    for (const l of list) starts.push(n), (n += l.length);
+    return client.hulls(Float64Array.from(list.flat(2)), Uint32Array.from(starts));
+  };
+  const { add, cut } = carPieces();
+  const car = from
+    ? await client.mesh(await client.subtract(await client.solid(Float64Array.from(from.positions), from.indices), await hulls(more)))
+    : await client.mesh(await client.subtract(await client.union(await hulls(add)), await hulls([...Object.values(cut.windows), ...cut.wells, cut.floor, ...more])));
+  return { positions: Float32Array.from(car.positions), indices: car.triangles };
+}
+/** The panel's own settings (src/geometry/masterhollow.ts), on a coarser grid so the test is quicker. */
+function masterSettings(more: Record<string, unknown> = {}) {
+  const { masterParams }: typeof import('../src/geometry/masterhollow.ts') = require('../src/geometry/masterhollow.ts');
+  const usual = { wall: 1, own: {}, edge: 'flat' as const, pockets: 0, openWindows: true, openArches: true, edgeAt: null, ticks: { windows: {}, arches: {} } };
+  return { ...masterParams(usual, { chassis: null, strokes: [], detail: 0.32 }), ...more };
+}
+/** Closed and in one piece; how far the wall goes in from a point of the outside; whether a line runs free through the body. */
+function looks(m: Body) {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const cast = rayCaster(m.positions, m.indices), stats = meshStats(m);
+  assert.equal(stats.openEdges, 0);
+  assert.equal(stats.parts, 1);
+  return {
+    /** From outside along d: where the skin is, and how thick it is there. */
+    skin(from: number[], d: number[]) {
+      const at = cast(from, d);
+      return { at, thick: cast(from.map((v, k) => v + d[k]! * (at + 1e-3)), d) + 1e-3 };
+    },
+    low: Array.from(m.positions).reduce((a, v, i) => (i % 3 === 2 ? Math.min(a, v) : a), Infinity),
+  };
+}
+interface MasterSaid {
+  median: number;
+  thinnest: number;
+  thinnestAt?: number[];
+  shell: boolean;
+  pockets: number;
+  deepPockets: number;
+  crossings: number;
+  volume: number;
+  edge: { z: number; cut: boolean };
+  windows: { id: string; opened: boolean }[];
+  arches: { id: string; opened: boolean }[];
+  notes: string[];
+  taped?: number;
+}
+
+test('Master Hollow: a made-up solid car becomes an even wall, outside as it was, windows and arches open, the lower edge flat', { skip: !built && 'engine not built' }, async () => {
+  const car = await madeUpCar();
+  const found = (await client.query('masteropenings', car, { chassis: null, wall: 1 })).value as import('../src/geometry/masterhollow.ts').MasterOpenings;
+  assert.deepEqual(found.windows.map((w) => w.id).sort(), ['rear', 'screen', 'side1+', 'side1-', 'side2+', 'side2-']);
+  assert.equal(found.arches.length, 4);
+  assert.ok(found.windows.every((w) => w.kind === 'closed' && w.sure && w.points!.length >= 40));
+  const r = await client.step('hollow', masterSettings(), [], car);
+  const info = r.info as unknown as MasterSaid, was = looks(car), now = looks(r);
+  assert.equal(info.crossings, 0);
+  assert.ok(info.windows.every((w) => w.opened) && info.arches.every((a) => a.opened));
+  assert.ok(Math.abs(info.median - 1) < 0.08, 'the usual wall: ' + info.median);
+  // (Nothing is far too thin here: then the thinnest is still the real one, not the usual wall.)
+  assert.ok(info.thinnest < 0.95 && info.thinnest > 0.6 && info.thinnestAt?.length === 3, 'the thinnest: ' + info.thinnest);
+  // The wall as set, the roof a little less; and the skin where it was, to the micrometre.
+  for (const [name, from, d, wall] of [
+    ['roof', [3.1, 1.3, 60], [0, 0, -1], 0.9],
+    ['bonnet', [-45.2, 3.1, 60], [0, 0, -1], 1],
+    ['boot', [47.3, -4.2, 60], [0, 0, -1], 1],
+    ['nose', [-90, 2.1, 9.3], [1, 0, 0], 1],
+    ['left door', [1.3, -60, 11.2], [0, 1, 0], 1],
+    ['right door', [1.3, 60, 11.2], [0, -1, 0], 1],
+  ] as [string, number[], number[], number][]) {
+    const a = was.skin(from, d), b = now.skin(from, d);
+    assert.ok(Math.abs(a.at - b.at) < 1e-3, `${name}: the outside stays, ${a.at} and ${b.at}`);
+    assert.ok(b.thick > wall - 0.08 && b.thick < wall + 0.2, `${name}: ${b.thick} thick`);
+  }
+  // Through both doors' windows and both wheels, and in through the screen.
+  assert.ok(!(now.skin([-3.2, -60, 27.1], [0, 1, 0]).at < 120), 'the door windows are open');
+  assert.ok(!(now.skin([-38.1, -60, 8.2], [0, 1, 0]).at < 120), 'the front arches are open');
+  assert.ok(now.skin([-60, 0.4, 28.1], [1, 0, 0]).at === Infinity || now.skin([-60, 0.4, 28.1], [1, 0, 0]).at > 60, 'the screen is open');
+  assert.ok(info.edge.cut && Math.abs(now.low - info.edge.z) < 0.01, `the edge: ${now.low} for ${info.edge.z}`);
+  assert.ok(info.edge.z > 1.4 && info.edge.z < 4, 'just above the floor');
+});
+
+test('Master Hollow: openings left shut, an own edge height, a painted stroke and masking tape', { skip: !built && 'engine not built' }, async () => {
+  const car = await madeUpCar();
+  const strokes = [{ at: [3, 0, 37], radius: 9, wall: 2 }];
+  const tape = [{ at: [50, 0, 19.6] as [number, number, number], r: 4 }];
+  const r = await client.step('hollow', masterSettings({ windowsOff: ['screen'], archesOff: ['front-', 'front+'], edgeAt: 6, strokes }), tape, car);
+  const info = r.info as unknown as MasterSaid, was = looks(car), now = looks(r);
+  assert.equal(info.crossings, 0);
+  assert.deepEqual(info.windows.filter((w) => !w.opened).map((w) => w.id), ['screen']);
+  assert.deepEqual(info.arches.filter((a) => !a.opened).map((a) => a.id).sort(), ['front+', 'front-']);
+  assert.ok(Math.abs(now.low - 6) < 0.01, 'the edge where it was set: ' + now.low);
+  const pane = [[-60, 0.4, 28.1], [1, 0, 0]] as const, glass = now.skin([...pane[0]], [...pane[1]]);
+  assert.ok(Math.abs(glass.at - was.skin([...pane[0]], [...pane[1]]).at) < 1e-3 && glass.thick < 2.5, 'the screen is still there, hollow behind');
+  assert.ok(now.skin([-38.1, -60, 9.2], [0, 1, 0]).at < 60, 'the front well is still shut');
+  assert.ok(!(now.skin([38.1, -60, 9.2], [0, 1, 0]).at < 120), 'the rear one is open');
+  const painted = now.skin([3.1, 0.2, 60], [0, 0, -1]).thick;
+  assert.ok(painted > 1.75 && painted < 2.2, 'the painted roof: ' + painted);
+  assert.equal(info.taped, 1);
+  assert.ok(now.skin([50.1, 0.2, 60], [0, 0, -1]).thick > 3.5, 'solid under the tape');
+});
+
+test('Master Hollow: settings and models it cannot use are refused in plain words', { skip: !built && 'engine not built' }, async () => {
+  const car = await madeUpCar();
+  await assert.rejects(client.step('hollow', masterSettings({ wall: 0 }), [], car), /wall thickness above/);
+  await assert.rejects(client.step('hollow', masterSettings({ wall: null }), [], car), /missing or damaged/);
+  await assert.rejects(client.step('hollow', masterSettings({ wall: 30 }), [], car), /too thick|no room/);
+  const open = { positions: car.positions, indices: car.indices.slice(0, car.indices.length - 60) };
+  await assert.rejects(client.step('hollow', masterSettings(), [], open), /closed model/);
+  await assert.rejects(client.step('hollow', masterSettings({ edgeAt: 100 }), [], car), /lower edge is set/);
+  const sized = (x: number, yz: number): Body => ({ positions: car.positions.map((v, i) => v * (i % 3 ? yz : x)), indices: car.indices });
+  await assert.rejects(client.query('masteropenings', sized(0.05, 1), {}), /much wider or higher/);
+  await assert.rejects(client.step('hollow', masterSettings(), [], sized(30, 30)), /too large/);
+});
+
+/** A block with its corners at lo and hi. */
+const block = (lo: number[], hi: number[]): Corners => [0, 1, 2, 3, 4, 5, 6, 7].map((q) => lo.map((v, k) => ((q >> k) & 1 ? hi[k]! : v)));
+
+test('Master Hollow: a car off the middle, and a small deep pocket left or given a floor', { skip: !built && 'engine not built' }, async () => {
+  // A pocket 2.2 mm square and 3 deep in each door.
+  const car = await madeUpCar([-1, 1].map((s) => block([1.2, s < 0 ? -26 : 22, 9.2], [3.4, s < 0 ? -22 : 26, 11.4])));
+  car.positions = car.positions.map((v, i) => (i % 3 === 1 ? v + 30 : v));
+  const found = (await client.query('masteropenings', car, { chassis: null, wall: 1 })).value as import('../src/geometry/masterhollow.ts').MasterOpenings;
+  for (const a of found.arches) for (const p of a.points!) assert.ok(a.id.endsWith('-') ? p[1] > 4 && p[1] < 9 : p[1] > 51 && p[1] < 56, `${a.id} drawn on the skin: ${p}`);
+  const left = await client.step('hollow', masterSettings(), [], car), said = left.info as unknown as MasterSaid;
+  assert.deepEqual([said.crossings, said.pockets, said.deepPockets], [0, 0, 2]);
+  assert.ok(said.thinnest > 0.6, 'the arches cut in the right place: ' + said.thinnest);
+  assert.ok(said.arches.length === 4 && said.arches.every((a) => a.opened));
+  const floored = await client.step('hollow', masterSettings({ pockets: 0.6 }), [], car), info = floored.info as unknown as MasterSaid;
+  assert.deepEqual([info.crossings, info.pockets, info.deepPockets], [0, 2, 0]);
+  const was = looks(left), now = looks(floored), side = [[2.3, -40, 10.3], [0, 1, 0]] as const, beside = [[7.3, -40, 10.3], [0, 1, 0]] as const;
+  const skin = now.skin([...beside[0]], [...beside[1]]).at;
+  assert.ok(was.skin([...side[0]], [...side[1]]).at - skin > 2.5, 'left as deep as it was');
+  assert.ok(Math.abs(now.skin([...side[0]], [...side[1]]).at - skin - 0.6) < 0.35, 'a floor 0.6 down');
+  assert.ok(!(now.skin([-38.1, -30, 8.2], [0, 1, 0]).at < 120), 'the front arches are open');
+});
+
+test('Master Hollow: a hollow body with a small hole through a door, its windows open already, the edge as it is', { skip: !built && 'engine not built' }, async () => {
+  const thick = await client.step('hollow', masterSettings({ wall: 1.6 }), [], await madeUpCar());
+  const body = await madeUpCar([block([0, -30, 9], [3.6, -15, 10.4])], { positions: thick.positions, indices: thick.indices });
+  assert.ok(looks(body).skin([1.8, -60, 9.7], [0, 1, 0]).at > 70, 'a hole right through the door');
+  const r = await client.step('hollow', masterSettings({ edge: 'keep' }), [], body), info = r.info as unknown as Omit<MasterSaid, 'windows'> & { windows: { kind: string; opened: boolean }[] }, now = looks(r);
+  assert.equal(info.crossings, 0);
+  assert.equal(info.shell, false);
+  assert.equal(info.pockets, 1);
+  assert.ok(info.notes.some((n) => /right through/.test(n)));
+  const at = now.skin([1.8, -60, 9.7], [0, 1, 0]);
+  assert.ok(at.at < 38 && at.thick > 0.7 && at.thick < 1.7, `closed just under the outside: ${at.at}, ${at.thick} thick`);
+  assert.ok(info.windows.length === 6 && info.windows.every((w) => w.kind === 'open' && w.opened));
+  assert.ok(!(now.skin([-3.2, -60, 27.1], [0, 1, 0]).at < 120), 'the door windows are open');
+  assert.equal(info.edge.cut, false);
+  assert.ok(Math.abs(info.median - 1) < 0.1 || info.median < 1.7, 'the wall: ' + info.median);
+});
+
+test('Master Hollow: a thin shell is thickened and says which settings do not count; wheels of their own are left out', { skip: !built && 'engine not built' }, async () => {
+  const car = await madeUpCar();
+  const thin = await client.step('hollow', masterSettings({ wall: 0.5, detail: 0.2 }), [], car);
+  const r = await client.step('hollow', masterSettings(), [], thin), info = r.info as unknown as MasterSaid;
+  assert.equal(info.crossings, 0);
+  assert.equal(info.shell, true);
+  assert.ok(info.notes.some((n) => /only the wall and the lower edge count/.test(n)));
+  assert.ok(info.median > 0.85, 'thicker than it was: ' + info.median);
+  looks(r);
+  const wheel = (x: number, s: number): Corners => Array.from({ length: 96 }, (_, i) => [x + 9 * Math.cos(((i >> 1) / 24) * Math.PI), s * (i & 1 ? 23 : 17), 6 + 9 * Math.sin(((i >> 1) / 24) * Math.PI)]);
+  const starts = Uint32Array.from([0, 96, 192, 288]);
+  const wheels = await client.mesh(await client.union(await client.hulls(Float64Array.from([-38, 38].flatMap((x) => [-1, 1].flatMap((s) => [...wheel(x, s)])).flat()), starts)));
+  const own = car.positions.length / 3;
+  const with4 = { positions: Float32Array.from([...car.positions, ...wheels.positions]), indices: Uint32Array.from([...car.indices, ...Array.from(wheels.triangles as Uint32Array, (v) => v + own)]) };
+  const w = await client.step('hollow', masterSettings(), [], with4);
+  assert.ok((w.info as unknown as MasterSaid).notes.some((n) => /wheels were left out/.test(n)));
+  assert.ok(!(looks(w).skin([-38.1, -60, 8.2], [0, 1, 0]).at < 120), 'the arches are open, without wheels');
 });

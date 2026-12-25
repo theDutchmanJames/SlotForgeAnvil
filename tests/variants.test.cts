@@ -40,6 +40,13 @@ test('variant: leaving a step out', () => {
   assert.deepEqual(v.map((s) => s.id), ['o', 'f', 'h']);
 });
 
+test('variant of a Master Hollow: its own edge height moves with the body, its measurements stay', () => {
+  const v = variantSteps([steps[0], { id: 'm', type: 'hollow', enabled: true, params: { method: 'master', wall: 1, roof: 0.9, edgeAt: 3 } }], { id: 'big', from: 32, to: 24 });
+  assert.deepEqual([v[2].params.edgeAt, v[2].params.wall, v[2].params.roof], [4, 1, 0.9]);
+  const found = variantSteps([steps[0], { id: 'm', type: 'hollow', enabled: true, params: { method: 'master', wall: 1, edgeAt: null } }], { id: 'big', from: 32, to: 24 });
+  assert.equal(found[2].params.edgeAt, null);
+});
+
 test('variant at another scale: the body grows, the wall and the posts stay their real size', { skip: (!built && 'engine not built') }, async () => {
   const plain = (await replayEngine(source(), steps)).mesh;
   const v = variantSteps(steps, { id: 'big', from: 32, to: 24 });

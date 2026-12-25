@@ -15,6 +15,7 @@
 
 #include <manifold/manifold.h>
 
+#include "masterhollow.h"
 #include "shellarches.h"
 #include "shelloutside.h"
 #include "shellparts.h"
@@ -111,6 +112,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   if (params.value("method", std::string()) == "classicjoin") return applyClassicJoin(mesh);
   if (params.value("method", std::string()) == "field") return keepUnderTape(mesh, applyFieldHollow(mesh, params), tape);
   if (params.value("method", std::string()) == "scan") return keepUnderTape(mesh, applyScanHollow(mesh, params), tape);
+  if (params.value("method", std::string()) == "master") return keepUnderTape(mesh, applyMasterHollow(mesh, params), tape);
   if (params.value("method", std::string("classic")) == "classic") return keepUnderTape(mesh, applyClassicNative(mesh, params), tape);
   if (params.value("method", std::string()) != "shell") {
     StepOut o;

@@ -163,9 +163,9 @@ export const FORMAT = 'slotforge-anvil-project';
 // Version 11 is Anvil 2.0's: Make printable, the Wrap and Scan Hollows, and the settings
 // only its engine knows (an Anvil 1 would skip or misread them and export the wrong shape).
 // Version 12 is Anvil 2.2's: Arch extensions, Remove posts, Remove axle ends, and windows rounded by a radius.
-// Version 13 adds Thicken, and windows with a rounding for each corner.
+// Version 13 adds Thicken, the Master Hollow, and windows with a rounding for each corner.
 export const VERSION = 13;
-const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'windows' && ((s.params.windows ?? []) as { rounds?: number[] }[]).some((w) => w.rounds?.some((r) => r > 0)));
+const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'hollow' && s.params.method === 'master') || (s.type === 'windows' && ((s.params.windows ?? []) as { rounds?: number[] }[]).some((w) => w.rounds?.some((r) => r > 0)));
 const anvil22 = (s: Step) =>
   s.type === 'unpost' ||
   s.type === 'unaxle' ||

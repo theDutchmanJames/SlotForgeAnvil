@@ -68,6 +68,7 @@ test('Anvil 2.2: a project with its new steps is one an older Anvil refuses, not
   const of = (type: string, params: object) => fileVersion({ steps: [{ id: 'a', type, enabled: true, params }] } as never);
   assert.deepEqual([of('archflare', { arches: [] }), of('unpost', { spots: [] }), of('unaxle', { arches: [] }), of('windows', { windows: [{ round: 1.5, depth: 0, thick: 0 }] })], [12, 12, 12, 12]);
   assert.equal(of('thicken', { min: 0.6, wall: 0.8 }), 13);
+  assert.deepEqual([of('hollow', { method: 'master', wall: 1 }), of('hollow', { method: 'field', wall: 1 }), of('hollow', { wall: 1 })], [13, 11, 1]);
   assert.ok(of('windows', { windows: [{ round: 0, depth: 0, thick: 0 }] }) < 11);
   assert.equal(of('printable', {}), 11);
 });

@@ -1,0 +1,80 @@
+// Master Hollow: the openings of a car body, found by themselves (masteropen.cpp).
+#pragma once
+#include <array>
+#include <cstdint>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+#include "mesh.h"
+#include "queries.h"
+
+namespace anvil {
+
+/** A window. A point of it: o + u x + v y + d z, d looking into the car; u x v = -d (seen from outside, u to the right, v up). */
+struct MasterWindow {
+  std::string id;            // stays the same from run to run: "screen", "rear", "side1+", ...
+  std::string name;          // for the panel
+  std::string side;          // "front", "back", "left", "right", "top"
+  bool open = false;         // the model has a hole here (else a pane)
+  bool sure = true;          // unsure: told, not opened by itself
+  std::string why;           // why it is unsure, one plain sentence
+  bool wanted = true;        // to be opened: sure (or ticked) and not unticked
+  std::array<double, 3> o{0, 0, 0}, u{1, 0, 0}, v{0, 0, 1}, d{0, 1, 0};
+  std::vector<std::array<double, 2>> poly;  // the outline (x, y), counter-clockwise, about 0.25 mm apart
+  std::vector<double> pane;   // per point: the depth z of the pane there (a hole: of the skin round it); wipers ignored, evened out
+  std::vector<double> frame;  // per point: the depth z of the skin just outside it
+  double out = 0, in = 0;     // a cutter from z = -out to z = in goes through frame and pane, and meets nothing else
+  double grow = 0;            // cut this much wider than poly (a hole: takes the model's own rim along; a pane: 0)
+  double area = 0;            // mm2
+  Mesh sheet;                 // open windows: a thin sheet over the hole, facing out, a little past its edge
+};
+
+/** A wheel arch on one side. */
+struct MasterArch {
+  std::string id;     // "front+", "front-", "rear+", "rear-"
+  std::string name;
+  int side = 1;       // 1: +y, -1: -y
+  bool sure = true;
+  std::string why;
+  bool wanted = true;
+  std::vector<std::array<double, 2>> poly;  // (x, z), counter-clockwise in x, z; closed below the lower edge
+  std::vector<double> skin;                 // per point: side * y of the car's skin beside it
+  double x = 0, z = 0, radius = 0;          // the circle that fits the arch
+  double inner = 0;   // side * y from which the car's skin round the arch lies further out: the cutter runs from here outwards
+  double outer = 0;   // side * y of the outermost skin round it
+  double grow = 0;
+  double edge = 1;    // the part of its edge that is surely the car's own
+  bool axle = false;  // the model has a wheel, an axle end or a stub in it
+  Mesh sheet;         // over the arch, flush with the skin round it
+};
+
+/** A thing that hangs below the lower edge (an exhaust): the cut goes round it. */
+struct MasterHanging {
+  std::array<double, 3> lo{0, 0, 0}, hi{0, 0, 0};
+};
+
+struct MasterEdge {
+  double z = 0;       // the height of the cut
+  bool given = false; // the user's own
+  double lowest = 0;  // the lowest of the whole model
+  std::vector<std::array<double, 2>> own;  // the model's own lower edge along the car (x, z)
+  std::vector<MasterHanging> hanging;
+};
+
+struct MasterOpenings {
+  std::vector<MasterWindow> windows;
+  std::vector<MasterArch> arches;
+  MasterEdge edge;
+  std::vector<uint8_t> wheels;     // per triangle of the model: 1 where it is a wheel (a part of its own); empty: none
+  std::vector<std::string> notes;  // plain sentences for the panel
+  nlohmann::json log;              // params.log: every candidate looked at
+};
+
+/** The nose points to -x, z is up. params: openWindows, openArches, windowsOff [], archesOff [], windowsOn [], archesOn []
+ *  (unsure ones to open all the same), edgeAt, strip (a strip in a window slimmer than this goes with the glass; absent: 0.9 on a car of 128 mm), log. Nothing here depends on the wall. */
+MasterOpenings masterOpenings(const Mesh& mesh, const nlohmann::json& params);
+/** "masteropenings": the same for the panel. */
+QueryOut masterOpeningsQuery(const Mesh& mesh, const nlohmann::json& params);
+
+}  // namespace anvil

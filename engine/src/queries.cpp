@@ -8,6 +8,7 @@
 
 #include "bvh.h"
 #include "intersect.h"
+#include "masteropen.h"
 #include "rays.h"
 #include "skins.h"
 #include "rays.h"
@@ -185,6 +186,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"neck", findPart},
       {"windowat", windowAt},  // Anvil 2.0 (windowfind.cpp)
       {"findwindows", findWindows},
+      {"masteropenings", masterOpeningsQuery},  // Master Hollow's windows, arches and lower edge (masteropen.cpp)
       {"cleanoutline", cleanEdge},
       {"along", alongSurface},  // Anvil 2.0 (windowcut.cpp)
       {"tyrefit", tyreFit},  // Anvil 2.0 (tyrefit.cpp)

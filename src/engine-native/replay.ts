@@ -223,7 +223,7 @@ export async function replayNative(
           });
           out = await engine.step(c.type, { lights }, c.ctx.tape, c.mesh);
           if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = handBack(c, out);
-        } else if (c.type === 'hollow' && !['stepped', 'clay', 'shell', 'field', 'scan'].includes((c.params as { method?: string }).method ?? 'classic')) {
+        } else if (c.type === 'hollow' && !['stepped', 'clay', 'shell', 'field', 'scan', 'master'].includes((c.params as { method?: string }).method ?? 'classic')) {
           // The Classic Hollow in the engine: the Wrap Hollow's wall, its outside the model's
           // own skin (or, cleaned out, found by wrapping).
           out = await engine.step(c.type, { ...(c.params as object), method: 'classic' }, c.ctx.tape, c.mesh);

@@ -330,6 +330,17 @@ QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params) {
   }
   QueryOut r;
   r.value = {{"median", part(0.5)}, {"thin", part(0.02)}, {"count", spots.size()}, {"area", thinArea}, {"spots", list}, {"min", least}};
+  // the thinnest of the wall that is no thin spot: what `smallest` square mm of it stay under
+  double have = 0;
+  for (const auto& [wall, share] : w) {
+    if (wall < least || (have += share / 2) < smallest) continue;
+    for (const Sample& s : S)
+      if (s.wall == wall) {
+        r.value["lowest"] = {{"wall", wall}, {"at", {s.at[0], s.at[1], s.at[2]}}};
+        break;
+      }
+    break;
+  }
   return r;
 }
 

@@ -36,6 +36,7 @@ export type ScalableParams = {
   length?: number;
   edge?: number;
   catchZ?: number;
+  edgeAt?: number | null;
   ground?: number;
   cell?: number;
   bottom?: number;
@@ -67,7 +68,8 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   thicken: (p, f) => ({ ...p, wall: L(p.wall, f), min: L((p as unknown as { min?: number }).min, f) }) as unknown as ScalableParams,
   unpost: (p, f) => ({ ...p, spots: ((p as unknown as { spots?: { at: number[] }[] }).spots ?? []).map((s) => ({ ...s, at: P(s.at, f) })) }) as unknown as ScalableParams,
   floor: (p, f) => ({ ...p, at: L(p.at, f), blend: L(p.blend, f) }),
-  hollow: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
+  // (The Master Hollow's own height for the lower edge is a place on the car; its measurements are real sizes.)
+  hollow: (p, f) => ({ ...p, ...(p.edgeAt != null ? { edgeAt: L(p.edgeAt, f) } : {}), strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
   hammer: (p, f) => ({
     ...p,
     blows: (p.blows ?? []).map((b) => ({ ...b, at: P(b.at, f), radius: L(b.radius, f), depth: L(b.depth, f) })),

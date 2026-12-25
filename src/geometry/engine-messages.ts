@@ -60,6 +60,8 @@ export interface WorkerArgs {
   arches: undefined;
   /** A question for the engine about the body as built (Anvil 2.0): its answer, and its first buffer as numbers. */
   engineQuery: { name: string; params: object };
+  /** The Master Hollow's openings, found on the body as these steps leave it (the steps before the Hollow). */
+  masterOpenings: { steps: Step[]; params: object };
   /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
   tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
   buck: { opts: BuckRequest };

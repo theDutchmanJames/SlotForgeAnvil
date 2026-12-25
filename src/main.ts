@@ -48,15 +48,18 @@ import {
   decodeChassisFile,
   deleteChassis,
   deletePart,
+  deleteHollowSet,
   deletePostType,
   encodeChassisFile,
   listChassis,
   listParts,
+  listHollowSets,
   listPostTypes,
   readChassisStl,
   readPartStl,
   saveChassis,
   savePart,
+  saveHollowSet,
   savePostType,
 } from './library-db.ts';
 import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost } from './geometry/posts.ts';
@@ -108,7 +111,9 @@ import type { Mesh, Vec3 } from './geometry/types.ts';
 import type { BuckRequest, OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
-import type { ChassisPlacement } from './library-db.ts';
+import type { ChassisPlacement, HollowSet } from './library-db.ts';
+import { MASTER_SIZES, isTicked, masterChoices, masterOpened, masterParams, masterPocket, masterSize, masterWeight, sameMeasures, setMasterSize, tickOpening } from './geometry/masterhollow.ts';
+import type { MasterChoices, MasterInfo, MasterMeasures, MasterOpenings, MasterParams, MasterSize } from './geometry/masterhollow.ts';
 import type { ModelCheck, Opening } from './geometry/repair.ts';
 import type { SolidPreview } from './geometry/solid.ts';
 import type { SymmetryReport, SymmetrySide } from './geometry/symmetry.ts';
@@ -248,6 +253,7 @@ interface EngineAnswers {
   solid: SolidPreview;
   openings: Opening[];
   hollowPreview: SteppedHollowPreview;
+  masterOpenings: MasterOpenings | null;
   engineInfo: EngineInfo;
   oneSolid: OneSolid;
   solidMesh: Mesh;
@@ -465,7 +471,7 @@ interface WinUi {
 }
 type ReadyShape = 'windscreen' | 'side' | 'rear';
 type FixOpts = Record<string, unknown>;
-type HollowKind = 'stepped' | 'clay' | 'shell' | 'field' | 'scan' | 'classic';
+type HollowKind = 'master' | 'stepped' | 'clay' | 'shell' | 'field' | 'scan' | 'classic';
 /** The Shell Hollow's panel: the wall. */
 type ShellUi = { for: string | null; wall: number };
 type WrapUi = { for: string | null; wall: number; detail: 'normal' | 'fine'; thin: 'model' | 'thicken'; shell: 'auto' | 'wrap' | 'scan' };
@@ -622,6 +628,7 @@ interface Ui {
   shell?: ShellUi | null;
   wrap?: WrapUi | null;
   scanHollow?: ScanHollowUi | null;
+  master?: MasterUi | null;
   paint?: PaintUi;
   hammerOpts?: HammerUi;
   stretch?: StretchUi;
@@ -1059,6 +1066,7 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   previewSteps: 'Building the preview',
   variant: 'Building',
   hollowPreview: 'Finding the outside and the openings',
+  masterOpenings: 'Finding the windows and wheel arches',
   openings: 'Finding the openings',
   check: 'Checking the model',
   thickness: 'Measuring the wall',
@@ -1811,6 +1819,7 @@ function renderPanel() {
   drawWindows(panel === 'windows' || panel === 'buck' || panel === 'lenses');
   drawBuck(panel === 'buck', panel === 'lenses' ? lensPreview() : null);
   drawStepped(panel === 'hollow');
+  drawMaster(masterOpen());
   applyGuide();
   drawOpenings(panel === 'openings');
   if (panel === 'floor') floorGuide();
@@ -3075,7 +3084,8 @@ function tuneSummary(p: object, u: Units) {
   const bits = [
     q.method === 'clay' && 'clay',
     q.method === 'clay' && q.clay != null && q.clay !== CLAY_USUAL && `${fmtLen(q.clay, u, 1)} clay`,
-    q.method !== 'scan' && q.detail && q.detail !== 'normal' && `${q.detail} detail`,
+    q.method === 'master' && 'master',
+    q.method !== 'scan' && q.method !== 'master' && q.detail && q.detail !== 'normal' && `${q.detail} detail`,
     q.method === 'scan' && typeof q.detail === 'number' && q.detail < ((p as { wall?: number }).wall ?? 1) / 7 && 'fine detail',
     q.smooth && (stepped || q.method === 'clay' ? STEPPED_SMOOTH.find((s) => s[0] === q.smooth)?.[1] : CLASSIC_SMOOTH[q.smooth]?.[1])?.toLowerCase(),
     stepped && q.floor === false && 'floor kept',
@@ -3095,10 +3105,11 @@ function classicTune(o: HollowUi) {
     ${parts.length ? '<div class="row"><button class="btn ghost sm" data-act="hl-tune-reset">Back to the usual settings</button></div>' : ''}`, { open: false });
 }
 
-// The two Hollows side by side: the stepped one (four steps, openings cut
+// The Hollows side by side: the Master Hollow (a finished slot car body in one go), the stepped one (four steps, openings cut
 // straight through) and the classic one (one step, an even wall). A step
 // keeps the one it was made with.
 const HOLLOW_KINDS: [HollowKind, string, string][] = [
+  ['master', 'Master', 'Master Hollow: a slot car body in one go. Smooth and light inside, the windows and wheel arches open, the outside untouched'],
   ['stepped', 'Stepped', 'Four steps: the outside, the openings, the wall, the check'],
   ['clay', 'Clay', 'One step: clay pressed on the outside finds it, and the wall is carved behind it. No openings to find: where the clay gets in, it is open'],
   ['shell', 'Shell', 'One step: the outer skin kept exactly, the wall inwards from it as thick as set, the wheel arches cut out square for your chassis\'s tyres'],
@@ -3112,17 +3123,211 @@ function hollowKind(editing: Step | undefined, kind: HollowKind) {
 }
 const methodOf = (s: Step): HollowKind => {
   const m = (s.params as { method?: string }).method;
-  return m === 'stepped' || m === 'clay' || m === 'shell' || m === 'field' || m === 'scan' ? m : 'classic';
+  return m === 'stepped' || m === 'clay' || m === 'shell' || m === 'field' || m === 'scan' || m === 'master' ? m : 'classic';
 };
 
 function panelHollow(editing?: Step) {
   const kind = editing ? methodOf(editing) : (ui.stepped?.kind ?? 'stepped');
+  if (kind === 'master') return panelMaster(editing);
   if (kind === 'classic') return panelHollowClassic(editing);
   if (kind === 'clay') return panelClay(editing);
   if (kind === 'shell') return panelShell(editing);
   if (kind === 'field') return panelWrap(editing);
   if (kind === 'scan') return panelScanHollow(editing);
   return panelStepped(editing);
+}
+
+// ------------------------------------------------------------ the Master Hollow (in the engine)
+
+/** The Master Hollow's panel: its choices, the car they are for, and the name typed for saved settings. */
+type MasterUi = MasterChoices & { for: string | null; car: object; name: string };
+const MASTER_COLORS = { windows: 0x3b82f6, arches: 0xe5484d, off: 0x888888 };
+const MASTER_TEXT: Record<MasterSize, [string, string]> = {
+  roof: ['Roof', 'The wall of the roof'],
+  sill: ['Sills', 'The wall low down, along the sides'],
+  pillar: ['Pillars', 'How deep the window pillars are, inwards. Seen from outside they stay as slim as the car has them'],
+  least: ['Thinnest spot', 'The inside is never cut closer to the outside than this'],
+  round: ['Roundness inside', 'The radius of the ball that fits everywhere inside: larger gives a smoother, rounder inside'],
+};
+function masterEditing() {
+  const s = project!.steps.find((x) => x.id === ui.editStep && x.type === 'hollow');
+  return s && methodOf(s) === 'master' ? (s as unknown as Step<MasterParams>) : undefined;
+}
+const masterStart = (): MasterMeasures => ({ wall: snapWall(PRINT_WALLS[printOf().process].wall), own: {}, edge: 'flat', pockets: 0 });
+function masterOptions(): MasterUi {
+  const editing = masterEditing(),
+    car = project!.source;
+  if (editing && ui.master?.for !== editing.id) ui.master = { ...masterChoices(editing.params), for: editing.id, car, name: '' };
+  // (The openings and the edge's height belong to one car: another car starts afresh.)
+  else if (!editing && (!ui.master || ui.master.for || ui.master.car !== car)) ui.master = { ...masterChoices(masterStart()), for: null, car, name: '' };
+  return ui.master!;
+}
+const masterOpen = () => {
+  const s = project?.steps.find((x) => x.id === ui.editStep);
+  return !!result && (s ? s.type === 'hollow' && methodOf(s) === 'master' : ui.panel === 'hollow' && ui.stepped?.kind === 'master');
+};
+
+// The openings found on the body before this step: looked for once for each such body.
+const masterFind: { key: string | null; value: MasterOpenings | null; error: string | null; busy: boolean; token: number; step: string | null; now: string } = { key: null, value: null, error: null, busy: false, token: -1, step: null, now: '' };
+// (A model read in again may have the same name and size: each has its own number.)
+const sourceNo = new WeakMap<object, number>();
+let sourcesSeen = 0;
+function masterFound(): MasterOpenings | null {
+  const m = masterFind;
+  const at = project!.steps.findIndex((x) => x.id === ui.editStep);
+  const steps = at < 0 ? project!.steps : project!.steps.slice(0, at);
+  const chassis = shellChassis();
+  // (The steps are only compared when something was built since.)
+  const source = project!.source;
+  if (!sourceNo.has(source)) sourceNo.set(source, ++sourcesSeen), (m.now = '');
+  if (m.token !== buildToken || m.step !== ui.editStep || !m.now) {
+    m.now = JSON.stringify([sourceNo.get(source), chassis, steps.filter((s) => s.enabled).map((s) => [s.type, s.params])]);
+    m.token = buildToken;
+    m.step = ui.editStep;
+  }
+  if (m.key === m.now) return m.value;
+  if (!m.busy) {
+    const key = m.now;
+    m.busy = true;
+    call('masterOpenings', { steps, params: { chassis, wall: masterOptions().wall } })
+      .then((v) => {
+        if (!v || !Array.isArray(v.windows) || !Array.isArray(v.arches)) throw Error('The engine gave no answer about the openings.');
+        Object.assign(m, { key, value: v, error: null });
+      })
+      .catch((e: Error) => Object.assign(m, { key, value: null, error: e.message }))
+      .finally(() => {
+        m.busy = false;
+        if (project && masterOpen()) renderPanel();
+      });
+  }
+  return null;
+}
+
+// The openings on the car: chosen ones in their colour, the others grey.
+let masterShown = false;
+function drawMaster(on: boolean) {
+  const found = on && masterFind.key === masterFind.now ? masterFind.value : null;
+  if (!found) {
+    if (masterShown && !windowsShown) viewport.curves(null);
+    masterShown = false;
+    return;
+  }
+  const o = masterOptions();
+  viewport.curves(
+    (['windows', 'arches'] as const).flatMap((kind) =>
+      found[kind].filter((x) => (x.points?.length ?? 0) > 2).map((x) => {
+        const open = o[kind === 'windows' ? 'openWindows' : 'openArches'] && isTicked(o, kind, x);
+        return { points: x.points!, closed: true, active: open, color: open ? MASTER_COLORS[kind] : MASTER_COLORS.off };
+      }),
+    ),
+  );
+  masterShown = true;
+}
+
+// Your own saved measurements, from the library.
+const masterSets: { list: HollowSet[] | null; busy: boolean; error: string | null } = { list: null, busy: false, error: null };
+function masterSetList(): HollowSet[] {
+  if (masterSets.list || masterSets.busy || masterSets.error) return masterSets.list ?? [];
+  masterSets.busy = true;
+  library()
+    .then((db) => (masterSets.list = listHollowSets(db)))
+    .catch((e: Error) => (masterSets.error = e.message))
+    .finally(() => {
+      masterSets.busy = false;
+      if (project && masterOpen()) renderPanel();
+    });
+  return [];
+}
+/** The saved settings the panel shows now: 'usual', a saved one's id, or '' for others. */
+const masterSetNow = (o: MasterUi) => (sameMeasures(o, masterStart()) ? 'usual' : masterSetList().find((s) => sameMeasures(o, s))?.id ?? '');
+
+function masterOpeningList(o: MasterUi) {
+  const found = masterFound();
+  if (!found)
+    return masterFind.busy
+      ? '<div class="hint">Looking for the windows and wheel arches…</div>'
+      : `<div class="note warn" style="font-weight:400">The openings could not be found: ${esc(masterFind.error ?? '')}</div><div class="row"><button class="btn sm" data-act="ms-find">Look again</button></div>`;
+  const list = (kind: 'windows' | 'arches', on: boolean, act: string, label: string, none: string) => {
+    const color = `#${MASTER_COLORS[kind].toString(16).padStart(6, '0')}`;
+    const rows = found[kind]
+      .map((x) => {
+        const small = x.sure === false ? x.why || 'Anvil is not sure this is an opening.' : kind === 'windows' ? (x.kind === 'closed' ? 'has glass, which is cut out' : 'already a hole in the model') : '';
+        return `<label class="prow"><input type="checkbox" data-act="ms-tick" data-v="${kind}|${esc(x.id)}" ${isTicked(o, kind, x) ? 'checked' : ''}><i class="sw-dot" style="background:${isTicked(o, kind, x) ? color : 'var(--faint)'}"></i><span><b>${esc(x.name)}</b>${small ? `<small>${esc(small)}</small>` : ''}</span></label>`;
+      })
+      .join('');
+    return `<label class="chk"><input type="checkbox" data-act="${act}" ${on ? 'checked' : ''}>${label}</label>
+      ${on ? (rows ? `<div class="plist flat">${rows}</div>` : `<div class="hint">${none}</div>`) : ''}`;
+  };
+  return `${list('windows', o.openWindows, 'ms-windows', 'Open the windows', 'No windows found. You can draw them afterwards with the Windows menu.')}
+    ${list('arches', o.openArches, 'ms-arches', 'Open the wheel arches', 'No wheel arches found.')}
+    <div class="hint">What is ticked is cut open; the outlines show on the car. Anvil leaves one unticked when it is not sure, and says why.</div>
+    ${(found.notes ?? []).map((n) => `<div class="hint">${esc(n)}</div>`).join('')}`;
+}
+
+function panelMaster(editing?: Step) {
+  const o = masterOptions(),
+    u = project!.units,
+    p = printOf();
+  const min = PRINT_WALLS[p.process].min;
+  const step = masterEditing();
+  const rep = step && result!.results.find((r) => r.id === step.id);
+  const info = rep?.state === 'ok' ? (rep.info as unknown as MasterInfo | undefined) : undefined;
+  const openings = masterOpeningList(o);
+  const found = masterFind.key === masterFind.now ? masterFind.value : null;
+  const chosen = (kind: 'windows' | 'arches', on: boolean) => (on ? (found?.[kind] ?? []).filter((x) => isTicked(o, kind, x)).length : 0);
+  const low = found?.edge?.lowest ?? 0;
+  const own = MASTER_SIZES.filter((k) => o.own[k] != null).length + (o.edge === 'flat' && o.edgeAt != null ? 1 : 0) + (o.pockets ? 1 : 0);
+  // (Only a thin shell's wheel wells are made round the chassis's tyres.)
+  const stale = !!step && !!info?.shell && !sameChassis(step.params.chassis, shellChassis());
+  const set = masterSetNow(o);
+  const saved = masterSetList();
+  const setName = set === 'usual' ? 'Usual' : saved.find((s) => s.id === set)?.name;
+
+  const edge = `<span class="seg"><button data-act="ms-edge" data-v="flat" class="${o.edge === 'flat' ? 'on' : ''}" title="One level cut all round, so the body stands flat">Cut flat</button><button data-act="ms-edge" data-v="keep" class="${o.edge === 'keep' ? 'on' : ''}" title="The lower edge stays as the car has it">As the model</button></span>
+    <div class="hint">${o.edge === 'keep' ? 'The lower edge keeps the shape the car has.' : o.edgeAt != null ? `Cut level at your own height, ${fmtLen(o.edgeAt - low, u)} above the lowest point of the car.` : found?.edge ? `Cut level at the height Anvil found, ${fmtLen(found.edge.z - low, u)} above the lowest point of the car.` : 'Cut level, at the height Anvil finds.'}</div>`;
+  const more = `<div class="g2">${MASTER_SIZES.map((k) => `<span class="fx" title="${MASTER_TEXT[k][1]}">${MASTER_TEXT[k][0]}${numField(`ms-${k}`, round(toUnits(masterSize(o, k), u), 3), u)}</span>`).join('')}</div>
+    <div class="hint">These follow the wall until you set your own. <b>Pillars</b> is their depth inwards: from outside they stay as slim as the car has them. <b>Roundness inside</b> is the radius of a ball that fits everywhere inside.</div>
+    ${masterSize(o, 'least') < min ? `<div class="note warn" style="font-weight:400">A thinnest spot under ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}
+    ${o.edge === 'flat' ? `<label class="chk"><input type="checkbox" data-act="ms-edgeown" ${o.edgeAt != null ? 'checked' : ''} ${found?.edge || o.edgeAt != null ? '' : 'disabled'}>Own height for the lower edge</label>
+      ${o.edgeAt != null ? `<div class="f">Lower edge at<div class="row">${numField('ms-edgeat', round(toUnits(o.edgeAt - low, u), 3), u)}<span class="muted">above the lowest point of the car</span></div></div>` : ''}` : ''}
+    <label class="chk"><input type="checkbox" data-act="ms-pockets" ${o.pockets ? 'checked' : ''}>Give deep pockets a floor</label>
+    ${o.pockets ? `<div class="f">They stay this deep<div class="row">${numField('ms-pocketat', round(toUnits(o.pockets, u), 3), u)}</div></div>` : ''}
+    <div class="hint">Small deep holes in the outside, for a lamp or behind a door handle, stand as bumps inside. With a floor the inside is smooth there; from outside they are less deep.</div>
+    ${own ? '<div class="row"><button class="btn ghost sm" data-act="ms-reset">Back to the usual settings</button></div>' : ''}`;
+  const sets = `<div class="f">Use<div class="row"><select class="num" style="width:auto" data-field="ms-set">${set ? '' : '<option value="" selected>Not saved yet</option>'}<option value="usual"${set === 'usual' ? ' selected' : ''}>Usual</option>${saved.map((s) => `<option value="${esc(s.id)}"${set === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select>${set && set !== 'usual' ? '<button class="btn sm ghost danger" data-act="ms-set-delete">Delete</button>' : ''}</div></div>
+    ${set ? '' : `<div class="f">Save these as<div class="row"><span class="num" style="flex:1"><input data-field="ms-name" type="text" maxlength="60" placeholder="A name of your own" value="${esc(o.name)}" style="font-family:var(--font-ui)"></span><button class="btn sm" data-act="ms-set-save">${icon('save')}Save</button></div></div>`}
+    <div class="hint">Keeps the wall, the measurements under More and the choice for the lower edge, to use on another car. The openings and your own height for the edge belong to this car and are not kept. Saving under a name you used before replaces it.</div>
+    ${masterSets.error ? `<div class="note warn" style="font-weight:400">Your saved settings could not be read: ${esc(masterSets.error)}</div>` : ''}`;
+
+  let check = '';
+  if (step && rep?.state === 'error') check = `<div class="note warn">${esc(rep.error ?? 'Hollow could not be done.')}</div>`;
+  else if (step && !info) check = '<div class="hint">Building…</div>';
+  else if (info) {
+    const opened = masterOpened(info),
+      grams = masterWeight(info, MATERIALS[p.material].density);
+    // (Only what was asked for and could not be opened, not what the user left out.)
+    const failed = [...(info.windows ?? []).filter((x) => o.openWindows && o.ticks.windows[x.id] !== false), ...(info.arches ?? []).filter((x) => o.openArches && o.ticks.arches[x.id] !== false)].filter((x) => !x.opened);
+    check = `<div class="note">${opened ? `Opened: ${opened}.` : 'No windows or wheel arches were opened.'}${info.edge ? ` The lower edge was ${info.edge.cut ? 'cut flat' : 'left as the model has it'}.` : ''}</div>
+      <div class="kv"><div><span>Weight</span><b>${grams != null ? `${grams.toFixed(1)} g` : '–'}</b></div><div><span>Usual wall</span><b>${info.median != null ? fmtLen(info.median, u) : '–'}</b></div><div><span>Thinnest place</span><b>${info.thinnest != null ? fmtLen(info.thinnest, u) : '–'}</b></div></div>
+      ${info.thinnest != null && info.thinnest < min ? `<div class="note warn" style="font-weight:400">The thinnest place is under ${fmtLen(min, u)}. Paint thickness lists the thin spots and can thicken them from the inside.</div>` : ''}
+      ${info.deepPockets && !o.pockets ? `<div class="note" style="font-weight:400">${info.deepPockets === 1 ? 'One small deep pocket in the outside stands' : `${info.deepPockets} small deep pockets in the outside stand`} as ${info.deepPockets === 1 ? 'a bump' : 'bumps'} inside. With a floor in them the inside is smooth there; seen from outside they are less deep.<div class="row" style="margin-top:6px"><button class="btn sm" data-act="ms-floors">Give them a floor</button></div></div>` : ''}
+      ${info.crossings ? `<div class="note warn" style="font-weight:400">${info.crossings.toLocaleString()} places where the surface runs through itself. Look at them in Repair › Check.</div>` : ''}
+      ${failed.map((x) => `<div class="hint"><b>${esc(x.name ?? x.id)}</b> was not opened${x.why ? `: ${esc(x.why)}` : '.'}</div>`).join('')}
+      ${(info.notes ?? []).map((n) => `<div class="hint">${esc(n)}</div>`).join('')}
+      ${info.thinnestAt ? '<div class="row"><button class="btn sm" data-act="ms-thinnest">Show the thinnest place</button></div>' : ''}`;
+  }
+  return `${head(editing ? 'Change Master Hollow' : 'Master Hollow', 'Makes a slot car body in one go: hollow, light and smooth inside, with the windows and wheel arches open. The outside you see does not change.')}${hollowKind(editing, 'master')}
+    ${check}
+    ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings(), { open: false })}
+    ${S('wall', 'Wall', fmtLen(o.wall, u), `<div class="f">Wall<div class="row">${numField('ms-wall', round(toUnits(o.wall, u), 3), u)}<span class="muted" style="font-size:12px">${lines(o.wall)}</span></div>
+      ${o.wall < min ? `<div class="note warn" style="font-weight:400">Thinner than ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}</div>`, { open: true })}
+    ${S('openings', 'Openings', found ? `${chosen('windows', o.openWindows)} windows · ${chosen('arches', o.openArches)} arches` : masterFind.busy ? 'looking…' : '', openings, { open: true })}
+    ${S('edge', 'Lower edge', o.edge === 'keep' ? 'as the model' : 'cut flat', edge, { open: true })}
+    ${S('more', 'More', own ? `${own} of your own` : 'as usual', more, { open: false })}
+    ${S('sets', 'Saved settings', setName ? esc(setName) : 'not saved', sets, { open: false })}
+    ${stale ? '<div class="note warn" style="font-weight:400">The chassis has changed since this step was made. Update the step to use it.</div>' : ''}
+    <div class="row"><button class="btn primary sm" data-act="ms-apply">${editing ? 'Update step' : 'Hollow'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${about('<div class="hint"><b>How it works.</b> The windows and wheel arches are closed for a moment, so Anvil can tell what is the outside of the car. An inner shape is made a wall in from it, with room for a ball everywhere, so there are no ridges or corners inside. Thin or torn places get material behind them. The inner shape is taken out through the floor, and then the windows, the wheel arches and the lower edge are cut. The outside keeps the triangles of your model. Needs the engine.</div>')}`;
 }
 
 // ------------------------------------------------------------ the Scan Hollow (Anvil 2.0, in the engine)
@@ -7662,6 +7867,8 @@ function finalRows(): FinalRow[] {
   grp = 'Glazing';
   const win = windowsStep();
   const winInfo = win && result!.results.find((r) => r.id === win.id)?.info;
+  const masterStep = project!.steps.find((s) => s.enabled && s.type === 'hollow' && methodOf(s) === 'master');
+  const masterWindows = ((masterStep && (result!.results.find((r) => r.id === masterStep.id)?.info as unknown as MasterInfo | undefined))?.windows ?? []).filter((x) => x.opened).length;
   if (win) {
     const pill = pillarWarnings(allWindows());
     const warns = [...(winInfo?.warnings ?? []), ...pill.map((p) => p.text)];
@@ -7678,7 +7885,8 @@ function finalRows(): FinalRow[] {
       else if (lr.info.warnings.length) row('warn', 'Clear parts', lr.info.warnings.join('; '), 'lenses', 'Look');
       else row('ok', 'Clear parts', `${lr.info.lights.length} clear part${lr.info.lights.length === 1 ? '' : 's'} ready.`);
     } else if (lensJob.result && lensJob.key !== lensKey()) row('warn', 'Clear parts', 'Made before the last change: make them again.', 'lenses', 'Make them');
-  } else row('info', 'Windows', 'No windows drawn: a solid body to paint.', 'windows', 'Draw');
+  } else if (masterWindows) row('ok', 'Windows', `${masterWindows} opened by the Master Hollow.`);
+  else row('info', 'Windows', 'No windows drawn: a solid body to paint.', 'windows', 'Draw');
   grp = 'Weight';
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[pr.material].density;
@@ -7938,6 +8146,7 @@ function applyGuide() {
   else if (result && ui.solid?.flat && (editing ? editing.type === 'solid' : ui.panel === 'solid')) viewport.planeGuide('z', ui.solid!.bottom);
   else if (result && ui.sym && (editing ? editing.type === 'symmetrize' : ui.panel === 'symmetry')) viewport.planeGuide('y', ui.sym!.at);
   else if (result && ui.interior && !editing && ui.panel === 'interior') viewport.planeGuide('z', ui.interior!.z);
+  else if (masterOpen() && ui.master?.edge === 'flat' && ui.master.edgeAt != null) viewport.planeGuide('z', ui.master.edgeAt, 0x3b9cff);
   else viewport.planeGuide(null);
   // Glue tabs or the interior about to be made, in amber.
   const glueOwner = !editing && result ? (ui.panel === 'slice' ? 'slice' : ui.panel === 'cutoff' && ui.cutoff.split ? 'cut' : null) : null;
@@ -7965,7 +8174,7 @@ function applyGuide() {
     lineCurvesShown = true;
   } else if (lineCurvesShown) {
     lineCurvesShown = false;
-    if (!windowsShown) viewport.curves(null);
+    if (!windowsShown && !masterShown) viewport.curves(null);
   }
   if (!pv && result && lineCutOpen()) pv = lineCutPreview();
   // Round an edge: the sharp edges under the brush show while brushing (see roundEdgesAt).
@@ -9430,7 +9639,12 @@ const actions: Record<string, Action> = {
   },
   'print-process'(v: string) {
     const material = v === 'resin' ? 'resin' : 'pla';
-    commit(() => (project!.print = { ...project!.print, process: v, material }), false);
+    const old = masterStart().wall;
+    commit(() => {
+      project!.print = { ...project!.print, process: v, material };
+      // (The Master Hollow's wall follows the way of printing, unless you set your own.)
+      if (ui.master && ui.master.wall === old) ui.master.wall = masterStart().wall;
+    }, false);
     ui.hollow = null;
   },
   'top-toggle'() {
@@ -9517,6 +9731,87 @@ const actions: Record<string, Action> = {
   'cl-tune-reset'() {
     Object.assign(clayOptions(), { detail: 'normal', clay: CLAY_USUAL, smooth: 0, arches: true });
     renderPanel();
+  },
+  'ms-find'() {
+    masterFind.key = null;
+    renderPanel();
+  },
+  'ms-tick'(v: string) {
+    const [kind, id] = v.split('|') as ['windows' | 'arches', string];
+    const x = masterFind.value?.[kind].find((q) => q.id === id);
+    if (x) tickOpening(masterOptions(), kind, x);
+    renderPanel();
+  },
+  'ms-windows'() {
+    const o = masterOptions();
+    o.openWindows = !o.openWindows;
+    renderPanel();
+  },
+  'ms-arches'() {
+    const o = masterOptions();
+    o.openArches = !o.openArches;
+    renderPanel();
+  },
+  'ms-edge'(v: string) {
+    masterOptions().edge = v === 'keep' ? 'keep' : 'flat';
+    renderPanel();
+  },
+  'ms-edgeown'() {
+    const o = masterOptions();
+    o.edgeAt = o.edgeAt != null ? null : round(masterFind.value?.edge?.z ?? 0, 3);
+    renderPanel();
+  },
+  'ms-reset'() {
+    Object.assign(masterOptions(), { own: {}, edgeAt: null, pockets: 0 });
+    renderPanel();
+  },
+  'ms-pockets'() {
+    const o = masterOptions();
+    o.pockets = o.pockets ? 0 : masterPocket(o.wall);
+    renderPanel();
+  },
+  'ms-floors'() {
+    const o = masterOptions();
+    o.pockets = masterPocket(o.wall);
+    actions['ms-apply']!('');
+  },
+  async 'ms-set-save'() {
+    const o = masterOptions();
+    try {
+      await changeLibrary((db) => saveHollowSet(db, o.name, o));
+      masterSets.list = listHollowSets(await library());
+      masterSets.error = null;
+      toast(`${o.name.trim()} is saved.`);
+      o.name = '';
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+    renderPanel();
+  },
+  async 'ms-set-delete'() {
+    const s = masterSetList().find((x) => x.id === masterSetNow(masterOptions()));
+    if (!s || !confirm(`Delete the saved settings ${s.name}? Bodies made with them stay as they are.`)) return;
+    try {
+      await changeLibrary((db) => deleteHollowSet(db, s.id));
+      masterSets.list = listHollowSets(await library());
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+    renderPanel();
+  },
+  'ms-thinnest'() {
+    const at = (result!.results.find((r) => r.id === ui.editStep)?.info as unknown as MasterInfo | undefined)?.thinnestAt;
+    if (!at) return;
+    viewport.clearOverlay();
+    viewport.lookAtSpot(at, 8);
+    viewport.marker({ x: at[0], y: at[1], z: at[2] }, 0xe5484d);
+  },
+  'ms-apply'() {
+    const o = masterOptions();
+    const editing = masterEditing();
+    addOrUpdateStep('hollow', { ...masterParams(o, { chassis: shellChassis(), strokes: editing?.params.strokes ?? [], detail: editing?.params.detail }) });
+    o.for = ui.editStep;
+    if (!ui.look.thickness) actions.look('thickness');
   },
   'scanh-detail'(v: string) {
     scanHollowOptions().detail = v === 'fine' ? 'fine' : 'normal';
@@ -11044,6 +11339,27 @@ document.addEventListener('change', (e) => {
     return renderPanel();
   } else if (f === 'floor-blend') {
     if (v > 0) ui.floor!.blend = fromUnits(v, u);
+    return renderPanel();
+  } else if (f === 'ms-name') {
+    // (No new panel here: the Save button being clicked must stay where it is.)
+    masterOptions().name = (e.target as HTMLInputElement).value;
+    return;
+  } else if (f === 'ms-set') {
+    const id = (e.target as HTMLSelectElement).value;
+    const s = id === 'usual' ? masterStart() : masterSetList().find((x) => x.id === id);
+    if (s) Object.assign(masterOptions(), { wall: s.wall, own: { ...s.own }, edge: s.edge, pockets: s.pockets });
+    return renderPanel();
+  } else if (f === 'ms-wall') {
+    if (v > 0) masterOptions().wall = snapWall(fromUnits(v, u));
+    return renderPanel();
+  } else if (f === 'ms-edgeat') {
+    if (v >= 0) masterOptions().edgeAt = round(fromUnits(v, u) + (masterFind.value?.edge?.lowest ?? 0), 3);
+    return renderPanel();
+  } else if (f === 'ms-pocketat') {
+    if (v > 0) masterOptions().pockets = round(fromUnits(v, u), 3);
+    return renderPanel();
+  } else if (f.startsWith('ms-')) {
+    if (v > 0) setMasterSize(masterOptions(), f.slice(3) as MasterSize, fromUnits(v, u));
     return renderPanel();
   } else if (f === 'scanh-wall') {
     if (v > 0) scanHollowOptions().wall = snapWall(fromUnits(v, u));

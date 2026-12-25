@@ -281,7 +281,7 @@ const methods = {
     if (cabinWins.length) {
       const engine = nativeEngine();
       if (!engine) throw Error('The glazing buck needs the Anvil engine.');
-      const last = lastSteps.indexOf(win!);
+      const last = lastSteps.findIndex((s) => s.id === win!.id);
       const cut = (await replayNative(source, lastSteps.slice(0, last + 1), cache, ctx, engine, await nativeSteps())).mesh;
       const outlines = windowOutlines(cabinWins, 0.4).map((o) => ({ name: name(o), points: o.points, normal: o.normal }));
       const { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL } = opts;
@@ -529,6 +529,14 @@ const methods = {
     } else throw Error(`The stepped Hollow's preview needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
+  },
+  // The Master Hollow's windows, wheel arches and lower edge, on the body before it.
+  async masterOpenings({ steps, params }) {
+    if (!source) throw Error('No model is loaded.');
+    const engine = nativeEngine();
+    if (!engine) throw Error(`Finding the openings needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    const { mesh } = await replayNative(source, steps, cache, ctx, engine, await nativeSteps());
+    return (await engine.query('masteropenings', mesh, params)).value;
   },
   // The final check's view of the export: joined into one solid when the engine runs.
   async oneSolid() {

@@ -3,6 +3,8 @@
 // sql.js database, so the same code runs in the app and in Node tests.
 
 import type { Database, SqlJsStatic } from 'sql.js';
+import { readMeasures } from './geometry/masterhollow.ts';
+import type { MasterMeasures } from './geometry/masterhollow.ts';
 import type { Chassis } from './project.ts';
 
 /** A chassis as the library lists it. */
@@ -52,6 +54,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS chassis (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, stl BLOB, stl_name TEXT, updated INTEGER NOT NULL)',
   // Your own post types (the post editor). data: the sizes as JSON.
   'CREATE TABLE IF NOT EXISTS post_types (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
+  // Your own measurements for the Master Hollow, under a name. data: MasterMeasures as JSON.
+  'CREATE TABLE IF NOT EXISTS hollow_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Add-on parts (wings, scoops, drivers): their STL and how they were last placed.
   'CREATE TABLE IF NOT EXISTS parts (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, stl BLOB NOT NULL, stl_name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Folders, also empty ones. root: '' for the library itself (inside Anvil,
@@ -166,6 +170,36 @@ export function savePostType(db: Database, t: PostType, id: string | null = null
 }
 export function deletePostType(db: Database, id: string) {
   db.run('DELETE FROM post_types WHERE id = ?', [id]);
+}
+
+// ------------------------------------------------------------ saved measurements (Master Hollow)
+
+export type HollowSet = MasterMeasures & { id: string; name: string };
+export function listHollowSets(db: Database): HollowSet[] {
+  const rows = db.exec('SELECT id, name, data FROM hollow_sets ORDER BY name COLLATE NOCASE')[0];
+  return ((rows?.values ?? []) as [string, string, string][]).flatMap(([id, name, data]) => {
+    let d: unknown = null;
+    try {
+      d = JSON.parse(data);
+    } catch {
+      // (a damaged row is left out, the others stay)
+    }
+    const m = readMeasures(d);
+    return m ? [{ ...m, id, name }] : [];
+  });
+}
+// Saved again under a name that is there already, it replaces that one.
+export function saveHollowSet(db: Database, name: string, { wall, own, edge, pockets }: MasterMeasures) {
+  const n = name.trim().replace(/\s+/g, ' ');
+  if (!n) throw Error('Give the settings a name.');
+  if (n.toLowerCase() === 'usual') throw Error('Usual is the name of the settings Anvil starts with. Choose another name.');
+  if (n.length > 60) throw Error('That name is too long.');
+  const id = listHollowSets(db).find((s) => s.name.toLowerCase() === n.toLowerCase())?.id ?? `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  db.run('INSERT OR REPLACE INTO hollow_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify({ wall, own, edge, pockets }), Date.now()]);
+  return id;
+}
+export function deleteHollowSet(db: Database, id: string) {
+  db.run('DELETE FROM hollow_sets WHERE id = ?', [id]);
 }
 
 // ------------------------------------------------------------ add-on parts

@@ -372,7 +372,7 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 .sh-op { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .sh-op.off { opacity: .55; }
 .sh-op .chk { gap: 8px; }
-.sh-op .sw-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.sh-op .sw-dot, .prow .sw-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
 /* The progress bar: all the work Anvil does in the background. */
 .busy-bar { right: 14px; bottom: 14px; z-index: 7; width: 300px; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); font-size: 12.5px; }
 .busy-text { display: flex; justify-content: space-between; gap: 10px; }
