@@ -84,7 +84,9 @@ QueryOut masterOpeningsQuery(const Mesh& mesh, const nlohmann::json& params);
 /** "windowset": every window of the car for the Windows panel, by the same finder. params: least (the smallest other shape, mm), strip (as above).
  *  keepStrips (as above). windows [an edge as tellEdge gives it, with id, role, side, name, sure, why, twin, slope, glass {v, t}], openCar, missing,
  *  notes, others [the same for shapes that are no windows], strips [{id, windows, width, points, sides, normal, glass}: they go with the glass],
- *  kept [strips that stay, the same], usual {strip: the starting value in mm for this car}. */
+ *  kept [strips that stay, the same], usual {strip, guessPillar: the starting values in mm for this car}, guesses [suggested windows for the
+ *  places in missing, the same as in windows, with guess: true and an id guess-...: only to show, never opened by themselves].
+ *  For these: guessPillar (mm, what stays standing between two windows), guessSides (windows a side: 1, 2, 3; 0: by itself). */
 QueryOut windowSet(const Mesh& mesh, const nlohmann::json& params);
 /** One edge from a click: its role, name, side and slope by the same rule (and its id when it was found before). */
 nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e);

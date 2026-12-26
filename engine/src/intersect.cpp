@@ -32,15 +32,15 @@ bool interval(const double p[3], const double d[3], double& t0, double& t1) {
   return true;
 }
 
-// Möller's triangle-triangle test (1997), without the coplanar case.
-bool crosses(const V3 A[3], const V3 B[3]) {
+// Möller's triangle-triangle test (1997), without the coplanar case. fine: a corner this near the other's plane lies on it.
+bool crosses(const V3 A[3], const V3 B[3], double fine) {
   const V3 n2 = cross(sub(B[1], B[0]), sub(B[2], B[0]));
   const double d2 = -dot(n2, B[0]);
   double da[3];
   const double s2 = std::sqrt(dot(n2, n2));
   for (int k = 0; k < 3; ++k) {
     da[k] = dot(n2, A[k]) + d2;
-    if (std::fabs(da[k]) < 1e-12 * s2) da[k] = 0;
+    if (std::fabs(da[k]) < fine * s2) da[k] = 0;
   }
   if ((da[0] > 0 && da[1] > 0 && da[2] > 0) || (da[0] < 0 && da[1] < 0 && da[2] < 0)) return false;
   const V3 n1 = cross(sub(A[1], A[0]), sub(A[2], A[0]));
@@ -49,7 +49,7 @@ bool crosses(const V3 A[3], const V3 B[3]) {
   const double s1 = std::sqrt(dot(n1, n1));
   for (int k = 0; k < 3; ++k) {
     db[k] = dot(n1, B[k]) + d1;
-    if (std::fabs(db[k]) < 1e-12 * s1) db[k] = 0;
+    if (std::fabs(db[k]) < fine * s1) db[k] = 0;
   }
   if ((db[0] > 0 && db[1] > 0 && db[2] > 0) || (db[0] < 0 && db[1] < 0 && db[2] < 0)) return false;
   if (da[0] == 0 && da[1] == 0 && da[2] == 0) return false;  // flat on each other: doubled, not crossing
@@ -89,6 +89,9 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
         b[k] = std::min(b[k], x), b[k + 3] = std::max(b[k + 3], x);
       }
   });
+  // (corners are kept no finer than this: a crossing less deep is only how they were rounded)
+  double fine = 1e-12;
+  for (const float x : pos) fine = std::max(fine, std::fabs(double(x)) * 1.2e-7);
   std::vector<uint32_t> order(F);
   for (uint32_t f = 0; f < F; ++f) order[f] = f;
   // (a node's place follows from its count alone, so both halves can be built at once)
@@ -146,7 +149,7 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
             if (c[k + 3] < b[k] || c[k] > b[k + 3]) o = false;
           if (!o) continue;
           const V3 B[3] = {corner(b0), corner(b1), corner(b2)};
-          if (crosses(A, B)) {
+          if (crosses(A, B, fine)) {
             out[f] = 1;
             if (!from) return;
             hit[g].store(1, std::memory_order_relaxed);

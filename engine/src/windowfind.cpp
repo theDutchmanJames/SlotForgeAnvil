@@ -518,13 +518,13 @@ bool insideOf(const Edge& e, const Vec3& q) {
 
 }  // namespace
 
-nlohmann::json tellEdge(const WindowEdge& e, int centred) {
+nlohmann::json tellEdge(const WindowEdge& e, int centred, const CleanOutline* clean) {
   nlohmann::json loop = nlohmann::json::array();
   const auto r4 = [](double x) { return std::round(x * 1e4) / 1e4; };
   for (const Vec3& q : e.loop) loop.push_back({r4(q[0]), r4(q[1]), r4(q[2])});
   // (a windscreen or a rear window sits across the car's middle and faces along it)
   const bool across = centred >= 0 ? centred > 0 : std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span);
-  return {{"clean", tellOutline(cleanOutline(e.loop, e.normal, across))}, {"kind", e.opening ? "opening" : "pane"}, {"loop", loop}, {"normal", {r4(e.normal[0]), r4(e.normal[1]), r4(e.normal[2])}},
+  return {{"clean", tellOutline(clean ? *clean : cleanOutline(e.loop, e.normal, across))}, {"kind", e.opening ? "opening" : "pane"}, {"loop", loop}, {"normal", {r4(e.normal[0]), r4(e.normal[1]), r4(e.normal[2])}},
           {"centre", {r4(e.centre[0]), r4(e.centre[1]), r4(e.centre[2])}}, {"area", e.area}, {"step", e.step}, {"off", e.off}, {"size", e.span * 2}};
 }
 

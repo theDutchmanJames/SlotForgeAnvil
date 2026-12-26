@@ -68,7 +68,7 @@ import { inDoubt, movingSteps } from './geometry/windowcarry.ts';
 import { CUTTING_STEPS, GLASS_DEFAULTS, glassOf, windowOutlines, windowState } from './geometry/windows.ts';
 import { mirrorPoint } from './geometry/curve.ts';
 import { createWindowsPanel } from './windowspanel.ts';
-import { layoutChoices, masterWindows, newChoices, notForMaster, readMaster, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
+import { layoutChoices, masterWindows, newChoices, notForMaster, openGuesses, readMaster, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
 import { BUCK_DEFAULTS } from './geometry/buck.ts';
 import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.ts';
 import { joinMeshes } from './geometry/topology.ts';
@@ -3411,10 +3411,12 @@ function masterOpeningList(o: MasterUi) {
     return `<label class="chk"><input type="checkbox" data-act="${act}" ${on ? 'checked' : ''}>${label}</label>
       ${on ? (rows ? `<div class="plist flat">${rows}</div>` : `<div class="hint">${none}</div>`) : ''}`;
   };
-  return `${list('windows', o.openWindows, 'ms-windows', 'Open the windows', 'No windows found. You can add them yourself in Windows.')}
+  // (Those the user added, or took from a suggestion: the Windows step cuts them right after.)
+  const own = mine ? stepWindows(mine, 'master').filter((w) => !w.openedBy && w.state === 'open').map((w) => w.name.toLowerCase()) : [];
+  return `${list('windows', o.openWindows, 'ms-windows', 'Open the windows', own.length ? `From Windows, cut right after: ${esc(own.join(', '))}.` : 'No windows found. You can add them yourself in Windows.')}
     ${list('arches', o.openArches, 'ms-arches', 'Open the wheel arches', 'No wheel arches found.')}
     <div class="hint">What is ticked is cut open; the outlines show on the car. Anvil leaves one unticked when it is not sure, and says why. Windows shows them as glass, and changes them.</div>
-    ${(found.notes ?? []).map((n) => `<div class="hint">${esc(n)}</div>`).join('')}`;
+    ${(found.notes ?? []).filter((n) => !own.length || !/^No windows were found/.test(n)).map((n) => `<div class="hint">${esc(n)}</div>`).join('')}`;
 }
 
 function panelMaster(editing?: Step) {
@@ -6708,7 +6710,7 @@ function chopFindLines(): { belt: number; top: number } | null {
   const win = project!.steps.find((s) => s.type === 'windows' && s.enabled)?.params as { windows?: { points: number[][] }[] } | undefined;
   for (const w of win?.windows ?? []) loops.push(w.points.flat());
   // (What the Windows panel found, when it has looked.)
-  if (!win) for (const w of winPanel.list()?.windows ?? []) if (w.role === 'side' && w.outline && !w.lamp) loops.push(w.outline.points.flat());
+  if (!win) for (const w of winPanel.list()?.windows ?? []) if (w.role === 'side' && w.outline && !w.lamp && !w.guess) loops.push(w.outline.points.flat());
   let lo = Infinity, hi = -Infinity;
   for (const pts of loops) {
     let side = 0, n = 0, zl = Infinity, zh = -Infinity, xl = Infinity, xh = -Infinity;
@@ -7668,7 +7670,7 @@ function finalRows(): FinalRow[] {
   if (win) {
     const byMaster = Number((winInfo as { byMaster?: number } | undefined)?.byMaster ?? 0);
     const warns = winInfo?.warnings ?? [];
-    row(warns.length ? 'warn' : 'ok', 'Windows', warns.length ? warns.join('; ') : `${allWindows().length} window${allWindows().length === 1 ? '' : 's'}, ${winInfo?.cut ?? 0} cut cleanly${byMaster ? `, ${byMaster} opened by Master Hollow` : ''}${winInfo?.alreadyOpen ? `, ${winInfo.alreadyOpen} open in the model already` : ''}.`, 'windows', 'Look');
+    row(warns.length ? 'warn' : 'ok', 'Windows', warns.length ? warns.join('; ') : `${allWindows().length} window${allWindows().length === 1 ? '' : 's'}, ${winInfo?.cut ?? 0} opening${winInfo?.cut === 1 ? '' : 's'} cut cleanly${byMaster ? `, ${byMaster} opened by Master Hollow` : ''}${winInfo?.alreadyOpen ? `, ${winInfo.alreadyOpen} open in the model already` : ''}.`, 'windows', 'Look');
     const bk = buck.result;
     if (!bk) row('warn', 'Glazing buck', 'Not made yet.', 'buck', 'Make it');
     else if (buck.key !== buckKey()) row('warn', 'Glazing buck', 'Made before the last change: make it again.', 'buck', 'Make it');
@@ -7683,7 +7685,10 @@ function finalRows(): FinalRow[] {
     } else if (lensJob.result && lensJob.key !== lensKey()) row('warn', 'Clear parts', 'Made before the last change: make them again.', 'lenses', 'Make them');
   } else if (masterWindows) row('ok', 'Windows', `${masterWindows} opened by the Master Hollow.`);
   else if (winPanel.list()?.kind === 'opencar') row('ok', 'Windows', 'An open car: it needs none.');
-  else row('info', 'Windows', 'No windows open: a closed body to paint.', 'windows', 'Look');
+  else {
+    const ideas = openGuesses(winPanel.list()).length;
+    row('info', 'Windows', ideas ? `No windows open yet. Anvil suggests ${ideas}: use them, or paint the body closed.` : 'No windows open: a closed body to paint.', 'windows', 'Look');
+  }
   const doubt = inDoubt(project!.windows, (windowsStep()?.params.windows ?? []) as StepWindow[]);
   if (doubt.length) row('warn', 'Do the windows still fit?', `The body changed under the ${doubt.map((n) => n.toLowerCase()).join(', the ')}. ${doubt.length === 1 ? 'It stays' : 'They stay'} as made until you say so in Windows.`, 'windows', 'Look');
   grp = 'Weight';

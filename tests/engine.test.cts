@@ -96,6 +96,24 @@ test('guessOrient finds length, height and which way is up', () => {
   assert.equal(guessOrient({ positions: flipped, indices }).up, '-z');
 });
 
+test('guessOrient stands a van up that is higher than wide, however the file lies', () => {
+  // Its side seen as (x, z), with a bonnet and a slope up to the roof; 50 wide at the sills, 44 at the roof, 58 high.
+  const side = [[0, 0], [128, 0], [128, 58], [30, 58], [14, 28], [0, 24]], half = (z: number) => 25 - (3 * z) / 58;
+  const points: number[][] = [], indices: number[] = [];
+  // (many small steps along each edge, as a real mesh has)
+  const ring = side.flatMap((a, i) => { const b = side[(i + 1) % side.length]!; return Array.from({ length: 24 }, (_, k) => [a[0]! + ((b[0]! - a[0]!) * k) / 24, a[1]! + ((b[1]! - a[1]!) * k) / 24]); });
+  for (const s of [-1, 1]) for (const [x, z] of [...ring, [60, 25]]) points.push([x!, s * half(z!), z!]);
+  const n = ring.length, m = n + 1;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    indices.push(i, j, m + j, i, m + j, m + i, n, j, i, m + n, m + i, m + j);
+  }
+  const turned = (f: (p: number[]) => number[]) => ({ positions: Float32Array.from(points.flatMap(f)), indices: Uint32Array.from(indices) });
+  assert.deepEqual(guessOrient(turned((p) => p)), { front: '-x', up: '+z', turn: 0, tilt: 0, lean: 0 });
+  assert.equal(guessOrient(turned(([x, y, z]) => [x!, -z!, y!])).up, '-y');
+  assert.equal(guessOrient(turned(([x, y, z]) => [y!, x!, -z!])).up, '-z');
+});
+
 test('scale multiplies every coordinate', () => {
   const mesh = applyScale(box(10, 10, 10), { factor: 1.5 });
   assert.deepEqual(bounds(mesh.positions).size, [15, 15, 15]);

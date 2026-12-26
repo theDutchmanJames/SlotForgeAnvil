@@ -55,6 +55,15 @@ test('Anvil is no longer sure of an open window: it stays open, without a questi
   assert.deepEqual(next.choices.windows, []);
 });
 
+test('a window made from a suggestion goes along; a suggestion itself never takes the place of a window', () => {
+  const guess = (w: EngineWin): EngineWin => ({ ...w, id: `guess-${w.id}` }), smooth = (z: number) => setOf([], { missing: ['windscreen'], guesses: [guess(screen({}, z))] });
+  const l = W.windowList(smooth(28), null, HOLLOW), r = follow(smooth(28), smooth(25.5), W.useGuess(l, l.guesses[0]!).choices, { by: [-1, 0, -2.5] });
+  assert.deepEqual([ids(r.step), r.ask, W.openGuesses(r.list)], [['own1 open'], [], []]);
+  // A found window that Anvil only suggests on the next body stays as it was.
+  const lost = follow(car(), setOf([rear(), ...pair(1, 'Side window', 5)], { missing: ['windscreen'], guesses: [guess(screen())] }));
+  assert.deepEqual([ids(lost.step).sort(), lost.list.guesses], [['kept-screen open', 'rear open', 'side1- open'], []]);
+});
+
 test('Anvil sees no such window any more: it stays by itself, at its place', () => {
   const gone = setOf([rear(), ...pair(1, 'Side window', 5)], { missing: ['windscreen'] });
   const r = follow(car(), gone, null, { by: [-1, 0, -2.5] });

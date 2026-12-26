@@ -10,7 +10,7 @@ import { CUTTING_STEPS } from './geometry/windows.ts';
 import * as W from './geometry/windowlist.ts';
 import * as C from './geometry/windowcarry.ts';
 import { PLACE_NAMES } from './geometry/trace.ts';
-import type { EngineEdge, EngineWindow, GlassMesh, GlassOutline, WindowGlass, WindowPlace, WindowRole } from './geometry/trace.ts';
+import type { EngineEdge, EngineWindow, FinderSettings, GlassMesh, GlassOutline, WindowGlass, WindowPlace, WindowRole } from './geometry/trace.ts';
 import type { BodyNow, Edit, ListWindow, Outline, PanelSet, ReadyKind, Side, Sides, WindowChoices, WindowDraft, WindowList, WindowPlan, WindowSizes } from './geometry/windowlist.ts';
 import type { GlassKind } from './geometry/windows.ts';
 import type { MasterInfo, MasterParams } from './geometry/masterhollow.ts';
@@ -40,8 +40,8 @@ export interface WindowsPanelApi {
   /** A look for the windows is done. */
   looked(): void;
   viewport: Viewport;
-  find(settings: { strip?: number; keepStrips?: string[] }): Promise<PanelSet>;
-  windowAt(q: { from: Vec3; dir: Vec3; strip?: number; keepStrips?: string[] }): Promise<{ edges: Edge[] }>;
+  find(settings: FinderSettings): Promise<PanelSet>;
+  windowAt(q: { from: Vec3; dir: Vec3 } & FinderSettings): Promise<{ edges: Edge[] }>;
   glass(outlines: GlassOutline[]): Promise<WindowGlass>;
   drape(points: Vec3[], normal: Vec3): Promise<Vec3[]>;
   pointsUnder(points: Vec3[], normal: Vec3): Promise<Vec3[]>;
@@ -83,7 +83,7 @@ interface EditPage {
   side: Side;
   pick: Pick;
   /** A new window: how it came, and where. */
-  fresh: { from: 'shape' | 'corners'; kind?: ReadyKind; at: Vec3; normal: Vec3; place: WindowPlace | null } | null;
+  fresh: { from: 'shape' | 'corners' | 'guess'; kind?: ReadyKind; at: Vec3; normal: Vec3; place: WindowPlace | null } | null;
   undo: WindowDraft[];
   redo: WindowDraft[];
   refused: string;
@@ -384,6 +384,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
   const homeOf = (w: ListWindow): Side => (w.sides === 'both' ? (viewport.standing().eye.y <= 0 ? 'left' : 'right') : w.sides);
   function edit(w: ListWindow, side: Side | '' = '', fresh: EditPage['fresh'] = null) {
     if (!w.outline) return;
+    if (w.guess) return changeGuess(w, side);
     const at = side || homeOf(w), draft = W.startEdit(w);
     draft.outline = W.outlineOn(draft.outline, at);
     const mesh = w.glass.find((g) => g.side === at)?.mesh ?? null;
@@ -391,6 +392,18 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     square(draft.outline, fresh ? 2.5 : 2);
     if (!mesh) askGlass();
   }
+  /** The page of a suggestion, on the side that was clicked: a window once it is changed, or with Done. */
+  function changeGuess(w: ListWindow, side: Side | '' = '') {
+    glassKnown([w]);
+    fresh(W.useGuess(listNow(), w), { from: 'guess', at: w.centre, normal: w.facing, place: w.place }, side || homeOf(w));
+  }
+  // The glass of a suggestion is that of the window made from it.
+  const glassKnown = (l: readonly ListWindow[]) => {
+    for (const w of l) {
+      const g = w.glass.find((x) => x.side === 'centre' || x.side === W.homeSide(w.outline!));
+      if (g) glass.set(W.outlineKey(w.outline!), g.mesh);
+    }
+  };
   // The draft with its outline on the side it is saved for.
   const settled = (p: EditPage, w: ListWindow): WindowDraft => ({ ...p.draft, outline: w.outline && w.sides !== 'centre' ? W.outlineOn(p.draft.outline, W.homeSide(w.outline)) : p.draft.outline });
   const current = (p: EditPage, list = listNow()) => list.windows.find((w) => w.key === p.key);
@@ -450,13 +463,12 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       if (page === before && page.at === 'add') (page.busy = false), api.renderPanel();
     }
   }
-  function fresh(made: { choices: WindowChoices; key: string }, how: NonNullable<EditPage['fresh']>) {
+  function fresh(made: { choices: WindowChoices; key: string }, how: NonNullable<EditPage['fresh']>, side?: Side) {
     pending = made.choices;
     const w = listNow().windows.find((x) => x.key === made.key);
-    if (w) edit(w, w.sides === 'both' ? W.homeSide(w.outline!) : w.sides, how);
+    if (w) edit(w, side ?? (w.sides === 'both' ? W.homeSide(w.outline!) : w.sides), how);
   }
 
-  const isPlace = (k: string) => k.startsWith('place:');
   const kindFor = (p: WindowPlace): ReadyKind => (p === 'roof' ? 'round' : p);
   const startAdd = (place: WindowPlace | null, put = false) => {
     go({ at: 'add', place, put, busy: false, spot: null, edges: [], no: 0, none: false });
@@ -548,7 +560,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     const rows = W.listRows(list)
       .map((r) => {
         if (r.buttons.length && r.mark !== 'none')
-          return `<div class="wr ask"><span class="q1${r.mark === '!' ? ' no' : ''}">${r.mark}</span><b>${esc(r.name)}</b><span class="r">${esc(r.right)}</span><p>${esc(r.text)}</p><div class="row">${r.buttons.map((b, i) => btn(b.text, act(b.act, r.key), `sm${i ? '' : ' yes'}`)).join('')}</div></div>`;
+          return `<div class="wr ask"><span class="q1${r.mark === '!' ? ' no' : ''}">${r.mark}</span><b>${esc(r.name)}</b><span class="r">${esc(r.right)}</span>${r.text ? `<p>${esc(r.text)}</p>` : ''}<div class="row">${r.buttons.map((b, i) => btn(b.text, act(b.act, r.key), `sm${i ? '' : ' yes'}`)).join('')}</div></div>`;
         const mark = r.mark === 'open' ? `<svg class="tick ico"><use href="#i-check"/></svg>` : r.mark === 'tick' ? `<input type="checkbox" aria-label="${esc(r.name)}" ${act('tick', r.key)} ${r.checked ? 'checked' : ''}>` : '<span class="q1 q0"></span>';
         const side = `<b>${esc(r.name)}</b><span class="r">${esc(r.right)}</span>`;
         if (r.mark === 'none' && !r.right) return `<div class="wr offer"><span class="op"><span>${esc(r.name)}</span>${r.buttons.map((b) => btn(b.text, act(b.act, r.key), 'sm ghost')).join('')}</span></div>`;
@@ -563,7 +575,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     const info = api.built().find((s) => s.enabled && s.type === 'windows'), warnings = ((info && api.result()?.results.find((r) => r.id === info.id)?.info) as { warnings?: string[] } | undefined)?.warnings ?? [];
     const busy = next.kind === 'busy';
     return `${title(W.headLine(list))}
-      ${rows ? `<div class="wl">${rows}</div>` : ''}${strips}
+      ${rows ? `<div class="wl">${rows}</div>` : ''}${W.openGuesses(list).length > 1 ? `<div class="row">${btn('Use all', act('useall'), 'sm ghost')}</div>` : ''}${strips}
       ${note ? `<div class="hint">${esc(note)}</div>` : ''}
       ${W.panelWarnings(list, warnings).map((w) => `<div class="note warn">${esc(/[.!?]$/.test(w) ? w : `${w}.`)}</div>`).join('')}
       <div class="two">${btn('+ Add a window', act('add'), 'sm ghost')}${btn(`Lamps${lamps ? ` (${lamps})` : ''}`, act('lamps'), 'sm ghost')}</div>
@@ -577,6 +589,8 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     const c = list.choices, z = { ...api.sizes(), ...c.sizes }, u = units();
     const size = (k: keyof WindowSizes, label: string, tip = '') => field(label, api.num(`wn-size-${k}`, shown(z[k] as number, 2), u, 'any', 'min="0"'), tip);
     return `${field('Slimmest strip that stays', api.num('wn-strip', c.strip == null ? '' : shown(c.strip, 2), u, 'any', `min="0" placeholder="${list.usualStrip == null ? 'usual' : shown(list.usualStrip)}"`), 'A strip between two panes that is slimmer than this goes with the glass')}
+      ${list.guessing.pillar ? field('Pillar between suggestions', api.num('wn-pillar', c.guessPillar == null ? '' : shown(c.guessPillar, 2), u, 'any', `min="0" placeholder="${list.guessing.usual == null ? 'usual' : shown(list.guessing.usual)}"`), 'How much of the body stays at least between two suggested windows. More also leaves more under the roof. Empty: by itself') : ''}
+      ${list.guessing.sides ? field('Side windows a side', `<select data-field="wn-sides"><option value="">By itself</option>${W.GUESS_SIDES.map((n) => `<option${n === c.guessSides ? ' selected' : ''}>${n}</option>`).join('')}</select>`) : ''}
       ${size('recess', 'Painted windows sink')}
       ${field('Glass sits', glassSelect('wn-sits', c.sits))}
       ${outside(list) ? `${size('glassThick', 'Glass thickness', 'Of the clear sheet or printed glass you use')}${size('overlap', 'Glass overlaps the body')}${size('minWall', 'Thinnest wall behind it')}${size('relief', 'Pocket at sharp corners', 'A small round pocket, so glass with square corners fits. 0: none')}
@@ -593,7 +607,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     const d = p.draft, o = d.outline, u = units();
     const made = W.makeChoices(w), hint = made.find((m) => m.make === (d.make === 'open' ? 'painted' : d.make))!.hint;
     const aside = d.sides !== 'centre';
-    const sub = p.fresh ? (p.fresh.from === 'shape' ? 'New, from a ready shape' : 'New, from your corners') : d.sides === 'both' ? 'Both sides change together.' : aside ? `Only on the ${d.sides} side.` : '';
+    const sub = p.fresh ? { shape: 'New, from a ready shape', corners: 'New, from your corners', guess: 'A suggestion. Drag it to fit.' }[p.fresh.from] : d.sides === 'both' ? 'Both sides change together.' : aside ? `Only on the ${d.sides} side.` : '';
     let card = '';
     if (p.pick && 'side' in p.pick)
       card = `<div class="card pick"><h4>This side: ${W.sideName(o, p.pick.side)}</h4>${field('Bends out', api.num('wn-bend', shown(W.bendOf(o, p.pick.side)), u))}<div class="two">${btn('Straighten', act('straight'), 'sm')}${btn('+ Corner here', act('corner'), 'sm')}</div></div>`;
@@ -620,7 +634,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       ${doubt ? '<div class="note warn">Something lies over the edge at the yellow spots, like a wiper or a mirror. Check the outline there.</div>' : ''}
       ${gap ? (gap.amber ? `<div class="note warn">${esc(gap.text)}</div>` : `<div class="hint">${esc(gap.text)}</div>`) : ''}
       ${api.sec('own', 'More', p.fresh?.from === 'shape' ? 'name, other shape, glass' : aside ? 'name, one side, glass' : 'name, glass', more)}
-      ${foot('', `${p.fresh ? btn('Remove it', act('drop'), 'ghost') : w.own && !changed ? btn('Remove it', act('remove'), 'ghost') : btn('Undo changes', act('undo'), 'ghost', changed ? '' : 'disabled')}${btn('Done', act('done'), 'primary')}`)}`;
+      ${foot('', `${p.fresh ? btn(p.fresh.from === 'guess' ? 'Cancel' : 'Remove it', act('drop'), 'ghost') : w.own && !changed ? btn('Remove it', act('remove'), 'ghost') : btn('Undo changes', act('undo'), 'ghost', changed ? '' : 'disabled')}${btn('Done', act('done'), 'primary')}`)}`;
   }
 
   function addPanel(p: AddPage): string {
@@ -653,7 +667,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
   // Several of one name get a number, so that a row and its place on the car can be matched.
   const shapeName = (l: readonly { name: string }[], i: number) => (l.filter((w) => w.name === l[i]!.name).length > 1 ? `${l[i]!.name} ${l.slice(0, i + 1).filter((w) => w.name === l[i]!.name).length}` : l[i]!.name);
   function shapesPanel(list: WindowList, which: 'lamps' | 'others'): string {
-    const lamps = which === 'lamps', l = lamps ? list.lamps : list.others, own = lamps ? list.windows.filter((w) => w.lamp && !isPlace(w.key)) : [];
+    const lamps = which === 'lamps', l = lamps ? list.lamps : list.others, own = lamps ? list.windows.filter((w) => w.lamp && W.isWindow(w)) : [];
     const rows = [
       ...own.map((w) => `<div class="wr"><input type="checkbox" aria-label="${esc(w.name)}" ${act(w.own ? 'unlamp' : 'tick', w.key)} ${w.state === 'ticked' ? 'checked' : ''}><button class="op" ${act('page', w.key)} title="Change it"><b>${esc(w.name)}</b><span class="r">${w.done && w.make === 'open' ? 'open' : ''}${w.sides === 'both' ? `${w.done ? ', ' : ''}both sides` : ''}</span><span class="go">›</span></button></div>`),
       ...l.map((w, i) => `<label class="wr"><input type="checkbox" ${act('shapeon', which, i)}><b>${esc(shapeName(l, i))}</b><span class="r">${w.mirror ? 'both sides' : ''}</span></label>`),
@@ -684,10 +698,17 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     unlamp: (l, w) => w && keep(W.removeWindow(l, w)),
     yes: (l, w) => w && keep(W.answerWindow(l.choices, w, true)),
     no: (l, w) => w && keep(W.answerWindow(l.choices, w, false)),
-    none: (l, w) => w?.place && keep(W.placeHasNone(l.choices, w.place)),
-    some: (l, w) => w?.place && keep(W.placeHasNone(l.choices, w.place, false)),
+    use: (l, w) => w?.guess && (glassKnown([w]), keep(W.useGuess(l, w).choices)),
+    useall: (l) => (glassKnown(W.openGuesses(l)), keep(W.useAllGuesses(l))),
+    none: (l, w) => w?.place && keep(w.guess ? W.guessHasNone(l, w) : W.placeHasNone(l.choices, w.place)),
+    some: (l, w) => w?.place && keep(w.guess ? W.guessHasNone(l, w, false) : W.placeHasNone(l.choices, w.place, false)),
     click: (_l, w) => startAdd(w?.place ?? null),
-    put: (_l, w) => startAdd(w?.place ?? null, !!w?.place),
+    put: (l, w) => {
+      // (Where Anvil has a suggestion for that place, it starts from there.)
+      const g = w && !W.isWindow(w) && l.guesses.find((x) => x.place === w.place);
+      if (g) edit(g);
+      else startAdd(w?.place ?? null, !!w?.place);
+    },
     page: (_l, w) => w && edit(w),
     change: (_l, w) => w && edit(w),
     fits: (_l, w) => {
@@ -791,8 +812,11 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       if (f) void put(k as ReadyKind, dimsOf(p.draft.outline).middle, f.normal, null);
     },
   };
+  // A suggestion that was only looked at is no answer yet.
+  const untouched = (p: EditPage) => p.fresh?.from === 'guess' && !p.undo.length;
   /** From a window's page to the list, its change kept. */
   function leave(p: EditPage, cut = false) {
+    if (!cut && untouched(p)) return go({ at: 'list' });
     const w = current(p), wait = laying ?? (cut && w && !edges.has(`${bodyKey()}|${W.outlineKey(settled(p, w).outline)}`) && (pending || W.editChanged(w, settled(p, w))) ? measureEdge(settled(p, w).outline) : null);
     // (First it is laid on the body, and seen whether it lies on the car.)
     if (cut && wait) return void wait.then(() => page === p && leave(p, cut));
@@ -888,6 +912,8 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     }
     const c = choices();
     if (name === 'wn-strip') return keep(W.setStrip(c, Number.isFinite(mm) ? mm : null));
+    if (name === 'wn-pillar') return keep(W.setGuessing(c, { pillar: Number.isFinite(mm) ? mm : null }));
+    if (name === 'wn-sides') return keep(W.setGuessing(c, { sides: Number.isFinite(v) ? v : null }));
     if (name === 'wn-sits') return keep(W.setSits(c, value as GlassKind));
     const size = /^wn-size-(\w+)$/.exec(name)?.[1] as Exclude<keyof WindowSizes, 'openSeat'> | undefined;
     if (size) return Number.isFinite(mm) && (mm > 0 || (size === 'relief' && mm === 0)) ? resize(c, { [size]: mm }) : (api.toast('Enter a size above 0.', 'bad'), api.renderPanel());
@@ -920,6 +946,8 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     normal: Vec3;
     text: string;
     cls?: string;
+    /** The outline a question is about. */
+    round?: Vec3[];
     /** Always, also when the body is in front. */
     always?: boolean;
     dy?: number;
@@ -990,7 +1018,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
         if (!g.mesh.t.length) continue;
         const strong = w.check ? 0.3 : amber ? 0.34 : !on ? 0.06 : w.make === 'leave' ? 0.15 : w.done && w.make === 'open' ? 0.3 : 0.5;
         out.push(pane(w.key, g.side, g.mesh, amber ? AMBER : on ? BLUE : 0x9aa4b0, quiet ? Math.min(strong, 0.2) : strong, { line: amber ? AMBER_LINE : on ? LINE : 0x7d8793, dashed: amber }));
-        if (names && p.at !== 'add' && p.at !== 'corners' && (on || amber)) tagList.push({ at: spotOf(g.mesh, beside(w)), normal: g.side === 'right' && w.sides === 'both' && w.facing[1] < 0 ? mirrorPoint(w.facing) : g.side === 'left' && w.sides === 'both' && w.facing[1] > 0 ? mirrorPoint(w.facing) : w.facing, text: amber ? `${w.name}?` : w.name, cls: `${amber ? 'amber' : ''}${quiet ? ' small' : ''}` });
+        if (names && p.at !== 'add' && p.at !== 'corners' && (on || amber)) tagList.push({ at: spotOf(g.mesh, beside(w)), normal: g.side === 'right' && w.sides === 'both' && w.facing[1] < 0 ? mirrorPoint(w.facing) : g.side === 'left' && w.sides === 'both' && w.facing[1] > 0 ? mirrorPoint(w.facing) : w.facing, text: amber ? `${w.name}?` : w.name, cls: `${amber ? 'amber' : ''}${quiet ? ' small' : ''}`, ...(amber ? { round: rimOf(g.mesh)[0] } : {}) });
       }
     }
     if (p.at === 'list')
@@ -1083,8 +1111,9 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     // (The buttons over the view keep their place: a name goes beside them.)
     const r0 = host.getBoundingClientRect(), boxes = [...host.querySelectorAll('.float, .strip')].map((b) => b.getBoundingClientRect()).filter((b) => b.width > 0).map((b) => ({ x0: b.left - r0.left - 4, x1: b.right - r0.left + 4, y0: b.top - r0.top - 4, y1: b.bottom - r0.top + 4 })), W0 = host.clientWidth, H0 = host.clientHeight;
     let html = '';
+    const widthOf = (text: string, cls: string) => text.length * (/small/.test(cls) ? 5.9 : 6.2) + 18;
     const tag = (x: number, y: number, text: string, cls: string) => {
-      const half = (text.length * (/small/.test(cls) ? 5.9 : 6.2) + 18) / 2;
+      const half = widthOf(text, cls) / 2;
       const nx = Math.min(Math.max(x, half + 66), W0 - half - 8);
       for (const dy of [0, 13, -13, 26, -26, 40]) {
         const ny = y + dy, box = { x0: nx - half, x1: nx + half, y0: ny - 12, y1: ny + 12 };
@@ -1098,7 +1127,10 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       if (!t.always && !viewport.sees(t.at, t.normal)) continue;
       const [x, y] = at2(t.at);
       if (x < -20 || y < 0 || x > W0 + 20 || y > H0) continue;
-      tag(x, y + (t.dy ?? 0), t.text, t.cls ?? '');
+      // (A question about a small window stands under it: its outline is what is to be judged.)
+      const edge = t.round?.map(at2), wide = edge ? Math.max(...edge.map((q) => q[0])) - Math.min(...edge.map((q) => q[0])) : Infinity;
+      if (edge && wide < 1.6 * widthOf(t.text, t.cls ?? '')) tag((Math.max(...edge.map((q) => q[0])) + Math.min(...edge.map((q) => q[0]))) / 2, Math.max(...edge.map((q) => q[1])) + 16, t.text, t.cls ?? '');
+      else tag(x, y + (t.dy ?? 0), t.text, t.cls ?? '');
     }
     if (p.at === 'add' && p.none && p.spot) { const [x, y] = at2(p.spot.at); tag(x, y - 32, 'No edge here', 'amber'); }
     if (p.at === 'corners' && p.points.length >= 3) { const [x, y] = at2(p.points[0]!); tag(x, y + 30, 'Click here to finish', ''); }
@@ -1364,7 +1396,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
   function sync(on: boolean) {
     if (!on && active) {
       const p = page, kept = p.at === 'edit' ? p : null, project = api.project();
-      if (kept && project && api.result()) {
+      if (kept && !untouched(kept) && project && api.result()) {
         const list = listNow(), w = current(kept, list);
         if (w && (pending || W.editChanged(w, settled(kept, w)))) {
           const c = fits(W.doneEdit(list, w, settled(kept, w)));

@@ -494,7 +494,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   // The wall behind the glass, square to it, up to the first way out of it.
   s.back = grid, s.front = grid, s.foot = grid;
   std::vector<uint8_t> foot(cells, 0);
-  std::vector<double> wall(cells, 0), high(cells, 0);
+  std::vector<double> wall(cells, 0), high(cells, 0), thick(cells, 0);
   if (s.source != Surface::Rim)
     tbb::parallel_for(size_t(0), cells, [&](size_t c) {
       if (edge[c] > 0 || hits[c].empty()) return;
@@ -505,6 +505,8 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
         const double e = hits[c].front() + 1e-3;
         const RayCaster::Hit h = cast.firstHit(fr.at(x, y, e), fr.w);
         foot[c] = h.face >= 0 && e + h.t > f + 0.05;
+        // (no glass under it)
+        if (h.face >= 0 && std::none_of(hits[c].begin(), hits[c].end(), [&](double at) { return std::fabs(at - f) < 0.5; })) thick[c] = h.t;
       }
       if (!std::isfinite(z[c])) return;
       if (std::fabs(z[c] - f) > 0.5) return;
@@ -536,6 +538,12 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
     if (wall[c] > 0) walls.push_back(wall[c]);
   s.wall = median(walls);
   s.solid = s.source != Surface::Rim && (walls.size() < 0.3 * pts.size() || s.wall > 5);
+  // Where the body's own wall runs off the glass's surface (a corner up on a wing) nothing stands on the glass: it is
+  // no thicker there than elsewhere. It goes with the opening, however high.
+  std::vector<double> own(cells, 0);
+  if (!s.solid)
+    for (size_t c = 0; c < cells; ++c)
+      if (thick[c] > 0 && thick[c] < s.wall + 0.5 * high[c]) own[c] = high[c] + 1, foot[c] = 0;
   // Through the wall where it is thicker too, but no deeper than 2 mm past the usual wall.
   const double most = std::max({3.0, s.wall + 2, reach});
   const auto spread = [&](const std::vector<double>& v, double r) {
@@ -556,14 +564,15 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   };
   const std::vector<double> deep = spread(wall, 1);
   std::vector<double> tall(cells, 0);
-  for (size_t c = 0; c < cells; ++c) tall[c] = high[c] > 1.5 ? 1 : 0;
+  for (size_t c = 0; c < cells; ++c) tall[c] = high[c] > 1.5 && !(own[c] > 0) ? 1 : 0;
   tall = spread(tall, 0.5);
+  const std::vector<double> off = spread(own, 1);
   // What stands low on the glass and goes with it (a wiper), piece by piece. Not the window's own frame, where the outline
   // runs over it: that lies along the outline. Nor glass that bulges out of the surface: nothing steps up there. Where no
   // smooth glass was found it cannot be told what stands on it.
   if (s.source == Surface::Pane) {
     std::vector<uint8_t> low(cells, 0);
-    for (size_t c = 0; c < cells; ++c) low[c] = edge[c] <= 0 && high[c] > 0.12 && !(tall[c] > 0);  // (the glass leans towards the frame there)
+    for (size_t c = 0; c < cells; ++c) low[c] = edge[c] <= 0 && high[c] > 0.12 && !(tall[c] > 0) && !(own[c] > 0);  // (the glass leans towards the frame there)
     const int nx = grid.nx, two = std::max(1, int(std::lround(0.4 / g)));
     std::vector<size_t> piece;
     for (size_t first = 0; first < cells; ++first) {
@@ -593,7 +602,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   s.back.v.resize(cells), s.front.v.resize(cells), s.foot.v.assign(foot.begin(), foot.end());
   for (size_t c = 0; c < cells; ++c) {
     s.back.v[c] = (float)(std::clamp(std::max(deep[c], s.wall), 0.3, most) + 0.4);
-    s.front.v[c] = (float)(tall[c] > 0 ? 0.4 : 1.6);
+    s.front.v[c] = (float)(tall[c] > 0 ? 0.4 : std::max(1.6, off[c]));
   }
   return s;
 }

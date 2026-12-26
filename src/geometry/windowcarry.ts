@@ -7,7 +7,7 @@ import { chopMover } from './chop.ts';
 import type { ChopParams } from './chop.ts';
 import { tapeField } from './tape.ts';
 import type { TapeSpot } from './tape.ts';
-import { ROLE_NAMES, cleanChoices, coverOf, fineOutline, homeSide, middleOf, outlineOn, patchWindow, sameOutline, sizeOf } from './windowlist.ts';
+import { ROLE_NAMES, cleanChoices, coverOf, fineOutline, homeSide, isWindow, middleOf, outlineOn, patchWindow, sameOutline, sizeOf } from './windowlist.ts';
 import type { Outline, SavedWindow, Sides, StepWindow, WindowChoices, WindowList } from './windowlist.ts';
 import type { GlassKind } from './windows.ts';
 import type { Vec3 } from './types.ts';
@@ -140,10 +140,10 @@ export function carryWindows(list: WindowList, was: readonly StepWindow[], carri
     }
     // The same window as Anvil finds it now: most of the old glass is in it.
     const near = list.windows
-      .filter((w) => !w.own && !w.key.startsWith('place:') && w.role === (s.role ?? w.role))
+      .filter((w) => !w.own && isWindow(w) && w.role === (s.role ?? w.role))
       .map((w) => ({ w, on: w.found ? coverOf(outline, w.found) : { ofFirst: 0, both: 0 } }))
       .sort((a, b) => b.on.ofFirst - a.on.ofFirst)[0];
-    const w = near && near.on.ofFirst >= 0.3 ? near.w : list.windows.find((x) => !x.own && !x.key.startsWith('place:') && !x.found && x.role === s.role && Math.hypot(...middleOf(outline.points).map((v, k) => v - x.centre[k]!)) < 0.5 * Math.max(x.size, at.size));
+    const w = near && near.on.ofFirst >= 0.3 ? near.w : list.windows.find((x) => !x.own && isWindow(x) && !x.found && x.role === s.role && Math.hypot(...middleOf(outline.points).map((v, k) => v - x.centre[k]!)) < 0.5 * Math.max(x.size, at.size));
     // (One that stayed by itself before, and is found again: what was said about it goes along.)
     const alone = c.windows.find((x) => x.id === key && x.carried && key.startsWith('kept-'));
     const said: Partial<SavedWindow> = {}, from = w?.saved?.id.startsWith('kept-') ? w.saved : w && !w.saved ? alone : undefined;

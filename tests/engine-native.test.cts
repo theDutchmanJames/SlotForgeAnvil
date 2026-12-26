@@ -785,6 +785,29 @@ test('Windows on a box: a mirror on painted glass stays joined, deep paint holds
   }
 });
 
+test('Windows: a corner up on a wing opens with the rest; over a solid lump it stays, and that is said', { skip: !built && 'engine not built' }, async () => {
+  const block = (lo: [number, number, number], hi: [number, number, number]) => client.solid(box(lo, hi).positions, box(lo, hi).triangles);
+  // A closed box, its walls 1 mm; at one corner of the window in its top the skin climbs up to a wing.
+  const rise = (x: number, y: number) => Math.max(0, 8 * (1 - (20 - x) / 16 - (12 - y) / 10));
+  const wing = (down: number) => client.hulls(Float64Array.from([[4, 12], [20, 12], [20, 2]].flatMap(([x, y]) => [x!, y!, 15, x!, y!, 20 + rise(x!, y!) - down])), Uint32Array.from([0]));
+  const outer = await client.union([await block([-30, -15, 0], [30, 15, 20]), ...(await wing(0))]), inside = await block([-29, -14, 1], [29, 14, 19]);
+  const toMesh = async (s: number) => {
+    const m = await client.mesh(s);
+    return { positions: Float32Array.from(m.positions), indices: m.triangles };
+  };
+  const corners = [[-15, -9], [15, -9], [15, 9], [-15, 9]], ring = corners.flatMap(([x, y], i) => { const [u, v] = corners[(i + 1) % 4] as [number, number]; return Array.from({ length: 30 }, (_, k) => [x! + ((u - x!) * k) / 30, y! + ((v - y!) * k) / 30]); }).map(([x, y]) => [x!, y!, 20 + rise(x!, y!)]);
+  assert.ok(rise(15, 9) > 2.5);
+  const run = async (body: Body) => {
+    const r = await client.step('windows', { outlines: [{ id: 's', name: 'Screen', points: ring, normal: [0, 0, 1], state: 'open', kind: 'inside' }], minWall: 0.6 }, [], body), solid = await client.solid(Float64Array.from(r.positions), r.indices);
+    return { info: r.info as unknown as { cut: number; warnings: string[] }, left: (await client.info(await client.intersect([solid, await block([13, 7, 15], [14.6, 8.6, 40])]))).volume };
+  };
+  const skin = await run(await toMesh(await client.subtract(outer, [await client.union([inside, ...(await wing(1.3))])])));
+  assert.ok(skin.info.cut === 1 && skin.left < 0.01, JSON.stringify(skin));
+  assert.deepEqual(skin.info.warnings, []);
+  const lump = await run(await toMesh(await client.subtract(outer, [inside])));
+  assert.ok(lump.left > 1 && lump.info.warnings.some((w) => /^Screen: /.test(w)), JSON.stringify(lump));
+});
+
 test('Clear parts: made from the cut, they never run into the body, for every glass kind', { skip: !built && 'engine not built' }, async () => {
   // The hollow box from the window test, with the window drawn on the +y side.
   const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
@@ -2153,4 +2176,157 @@ test('Windows: a click on louvres over the rear window, or on the roof, is never
   assert.ok(names.size && ![...names].some((n) => /windscreen/i.test(n)), [...names].join(', '));
   const screen = ((await client.query('windowat', car, { from: [-60, 1, 28], dir: [1, 0, 0] })).value as { edges: { name: string }[] }).edges[0];
   assert.equal(screen?.name, 'Windscreen');
+});
+
+// ------------------------------------------------------------ Windows: suggested on a smooth body
+type Along = [number, number][];
+/** A smooth body, 128 mm long: its top along the middle and its belt line (x, z), lofted and rounded; size: over that; flip: nose to +x;
+ *  pit: a cockpit let into it from x to x. */
+function smoothBody(top: Along, belt: Along, width: number, { tumble = 0.82, flip = false, size = 1, pit = null as [number, number] | null } = {}): Body {
+  const at = (l: Along, x: number) => {
+    const i = l.findIndex((p) => p[0] >= x);
+    if (i <= 0) return l[i < 0 ? l.length - 1 : 0]![1];
+    const [a, b] = [l[i - 1]!, l[i]!];
+    return a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0]);
+  };
+  const soft = (v: number[], k: number) =>
+    v.map((_, i) => {
+      let s = 0, w = 0;
+      for (let e = -4 * k; e <= 4 * k; e++) {
+        const g = Math.exp((-0.5 * e * e) / (k * k));
+        s += g * v[Math.min(v.length - 1, Math.max(0, i + e))]!, w += g;
+      }
+      return s / w;
+    });
+  const X = Array.from({ length: 257 }, (_, i) => i / 2);
+  const tz = soft(X.map((x) => at(top, x)), 3), bz = soft(X.map((x) => Math.min(at(belt, x), at(top, x))), 3);
+  const half = soft(X.map((x) => (width / 2) * at([[0, 0.78], [8, 0.86], [25, 1], [105, 1], [120, 0.95], [128, 0.9]], x)), 4);
+  const rings = X.map((x, i) => {
+    const h = half[i]!, up = Math.max(tz[i]! - bz[i]!, 0.01), b = Math.min(bz[i]!, tz[i]! - 0.02), r = h * (1 - (1 - tumble) * Math.min(1, up / 12));
+    const p: Along = [[0, 2], [h * 0.97, 2], [h, 5], [h, b - 1.2], [h * 0.985, b], up > 2 ? [r + (h - r) * 0.1, b + up * 0.8] : [h * 0.95, b + up * 0.6], [r * 0.86, b + up * 0.95], [r * 0.45, tz[i]!], [0, tz[i]!]];
+    const run = p.reduce<number[]>((l, q, k) => [...l, k ? l[k - 1]! + Math.hypot(q[0] - p[k - 1]![0], q[1] - p[k - 1]![1]) : 0], []);
+    const even = [0, 1].map((k) => soft(Array.from({ length: 61 }, (_, s) => at(run.map((d, q) => [d, p[q]![k]!]), (run.at(-1)! * s) / 60)), 2));
+    const side = even[0]!.map((y, s) => [s === 0 || s === 60 ? 0 : y, even[1]![s]!]);
+    if (pit && x > pit[0] && x < pit[1]) for (const q of side) if (q[0]! < width * 0.36 && q[1]! > 8) q[1] = 8;
+    return [...side, ...side.slice(1, -1).reverse().map(([y, z]) => [-y!, z!])].map(([y, z]) => [x - 64, y!, z!]);
+  });
+  const m = rings[0]!.length, points = [...rings.flat(), [-64, 0, 10], [64, 0, 10]], indices: number[] = [], ends = points.length;
+  for (let j = 0; j < m; j++) {
+    const k = (j + 1) % m, last = 256 * m;
+    for (let i = 0; i < 256; i++) indices.push(i * m + j, (i + 1) * m + j, i * m + k, i * m + k, (i + 1) * m + j, (i + 1) * m + k);
+    indices.push(ends - 2, j, k, ends - 1, last + k, last + j);
+  }
+  const s = flip ? -size : size;
+  return { positions: Float32Array.from(points.flatMap(([x, y, z]) => [x! * s, y! * s, z! * size])), indices: Uint32Array.from(indices) };
+}
+const HATCH: [Along, Along] = [[[0, 16], [4, 19], [30, 23.5], [50, 39.5], [60, 41], [112, 39.5], [124, 24], [128, 20]], [[0, 16], [28, 23], [128, 25]]];
+type Guess = import('../src/geometry/trace.ts').EngineWindow & { guess: boolean };
+const guessed = async (m: Body, more: object = {}) => {
+  const r = (await client.query('windowset', m, more)).value as Required<WindowSet>;
+  return { ...r, guesses: r.guesses as Guess[], box: (id: string) => {
+    const l = r.guesses.find((g) => g.id === id)!.loop;
+    return [0, 1, 2].map((k) => [Math.min(...l.map((p) => p[k]!)), Math.max(...l.map((p) => p[k]!))] as const);
+  } };
+};
+
+test('Windows: a smooth body gets suggestions, told like windows, exactly alike left and right, and never among the windows', { skip: !built && 'engine not built' }, async () => {
+  const car = smoothBody(...HATCH, 56);
+  const r = await guessed(car);
+  assert.deepEqual([r.windows, r.openCar, r.missing], [[], false, ['windscreen', 'rear', 'side']]);
+  const ids = ['guess-screen', 'guess-rear', 'guess-side1-', 'guess-side1+', 'guess-side2-', 'guess-side2+', 'guess-side3-', 'guess-side3+'];
+  assert.deepEqual(r.guesses.map((g) => g.id), ids);
+  assert.deepEqual(r.guesses.filter((g) => g.side !== 'right').map((g) => `${g.role} ${g.name}`), ['windscreen Windscreen', 'rear Rear window', 'side Front side window', 'side Middle side window', 'side Rear side window']);
+  assert.ok(Math.abs(r.usual.guessPillar! - 2.2) < 0.01);
+  for (const g of r.guesses) {
+    assert.ok(g.guess && g.clean.points.length >= 6 && g.clean.rounds.length === g.clean.points.length, g.id);
+    const on = glassOn(car, g.glass!, g.normal);
+    assert.ok(on.free === 0 && on.gap(0.01) > 0 && on.gap(0.95) < 0.4 && Math.abs(on.area / g.area - 1) < 0.08, `${g.id}: ${[0.01, 0.95].map(on.gap)}, ${on.area} of ${g.area}`);
+    if (g.side !== 'left') continue;
+    // (each point of the left one has its mirror image in the right one)
+    const twin = r.guesses.find((q) => q.id === g.twin)!, key = (p: readonly number[], s: number) => `${p[0]} ${s * p[1]!} ${p[2]}`;
+    for (const k of ['loop', 'points'] as const) {
+      const [a, b] = [g, twin].map((q) => (k === 'loop' ? q.loop : q.clean.points)) as unknown as [number[][], number[][]];
+      assert.deepEqual(a.map((p) => key(p, 1)).sort(), b.map((p) => key(p, -1)).sort());
+    }
+  }
+  // Each on its own slope or flank, over the belt line and under the roof.
+  const [screen, rear, first, last] = ['guess-screen', 'guess-rear', 'guess-side1-', 'guess-side3-'].map(r.box) as [ReturnType<typeof r.box>, ReturnType<typeof r.box>, ReturnType<typeof r.box>, ReturnType<typeof r.box>];
+  assert.ok(screen[0]![0] > -36 && screen[0]![1] < -8 && rear[0]![0] > 42 && rear[0]![1] < 62, JSON.stringify([screen, rear]));
+  assert.ok(first[2]![0] > 21 && last[2]![0] > 21 && first[2]![1] < 40 && first[0]![0] > screen[0]![0], JSON.stringify([first, last]));
+  // The Master Hollow opens none of them.
+  assert.deepEqual(((await client.query('masteropenings', car, { chassis: null, wall: 1 })).value as import('../src/geometry/masterhollow.ts').MasterOpenings).windows, []);
+  // The pillar and the number of side windows are the user's.
+  const gap = (q: typeof r, n: number) => q.box(`guess-side${n + 1}-`)[0]![0] - q.box(`guess-side${n}-`)[0]![1];
+  const post = (q: typeof r) => {
+    const [a, b] = [1, 2].map((n) => q.guesses.find((g) => g.id === `guess-side${n}-`)!.loop) as unknown as [number[][], number[][]];
+    return Math.min(...a.map((p) => Math.min(...b.map((o) => Math.hypot(...o.map((v, k) => v - p[k]!))))));
+  };
+  assert.ok(gap(r, 1) < 3, 'the posts lean a little');
+  assert.ok(Math.abs(post(r) - 2.3) < 0.2, `a post of ${post(r)}`);
+  assert.ok(Math.abs(post(await guessed(car, { guessPillar: 4 })) - 4.1) < 0.25);
+  for (const n of [1, 2]) assert.equal((await guessed(car, { guessSides: n })).guesses.length, 2 + 2 * n);
+});
+
+test('Windows: suggestions for a car the other way round and at 1:24, and for a rear window that lies all but flat', { skip: !built && 'engine not built' }, async () => {
+  const [a, b] = [await guessed(smoothBody(...HATCH, 56)), await guessed(smoothBody(...HATCH, 56, { flip: true, size: 4 / 3 }))];
+  assert.deepEqual(b.guesses.map((g) => `${g.id} ${g.name}`), a.guesses.map((g) => `${g.id} ${g.name}`));
+  assert.ok(Math.abs(b.usual.guessPillar! - 2.93) < 0.02);
+  for (const id of ['guess-screen', 'guess-rear', 'guess-side1-', 'guess-side3-']) {
+    const [p, q] = [a.box(id), b.box(id)];
+    assert.ok(Math.abs(p[0]![0] + q[0]![1] * 0.75) < 0.3 && Math.abs(p[0]![1] + q[0]![0] * 0.75) < 0.3 && Math.abs(p[2]![0] - q[2]![0] * 0.75) < 0.3, `${id}: ${JSON.stringify([p, q])}`);
+  }
+  const low = await guessed(smoothBody([[0, 8], [10, 13], [26, 17], [34, 16], [56, 28], [66, 29], [80, 27.5], [118, 17], [128, 16]], [[0, 8], [26, 17], [60, 16.5], [128, 16]], 60, { tumble: 0.7 }));
+  const rear = low.guesses.find((g) => g.role === 'rear')!, [x] = low.box('guess-rear');
+  assert.ok(rear.slope! > 10 && rear.slope! < 20 && x![0] > 8 && x![1] < 54, JSON.stringify([rear.slope, x]));
+});
+
+test('Windows: suggestions past a base plate, a high wing and a scoop, and with a pillar of any width', { skip: !built && 'engine not built' }, async () => {
+  const car = smoothBody(...HATCH, 56), sedan = smoothBody([[0, 16], [4, 19], [34, 23], [52, 37], [84, 37], [104, 24], [128, 22]], [[0, 16], [32, 22.5], [128, 23]], 56);
+  const and = (m: Body, ...more: [[number, number, number], [number, number, number]][]): Body => {
+    const p = [...m.positions], t = [...m.indices];
+    for (const [lo, hi] of more) { const b = box(lo, hi), n = p.length / 3; p.push(...b.positions), t.push(...[...b.triangles].map((v) => v + n)); }
+    return { positions: Float32Array.from(p), indices: Uint32Array.from(t) };
+  };
+  const plain = await guessed(sedan), ids = plain.guesses.map((g) => g.id);
+  assert.ok(ids.includes('guess-screen') && ids.includes('guess-rear') && ids.includes('guess-side2+'), ids.join());
+  const bodies: Record<string, Body> = {
+    'a plate': and(sedan, [[-76, -40, -2], [76, 40, 2.5]]),
+    'a wing over the tail': and(sedan, [[48, -26, 39], [60, 26, 40.5]], [[52, -15, 15], [55, -14, 39.5]], [[52, 14, 15], [55, 15, 39.5]]),
+    'a scoop': and(sedan, [[-54, -7, 15], [-35, 7, 26.5]]),
+  };
+  for (const [name, m] of Object.entries(bodies)) {
+    const r = await guessed(m);
+    assert.deepEqual(r.guesses.map((g) => g.id), ids, name);
+    for (const id of ['guess-screen', 'guess-rear', 'guess-side1-']) for (const k of [0, 2]) for (const e of [0, 1]) assert.ok(Math.abs(r.box(id)[k]![e]! - plain.box(id)[k]![e]!) < 3, `${name}, ${id}: ${JSON.stringify([r.box(id), plain.box(id)])}`);
+  }
+  // Never slimmer than asked, at the front, between and at the rear; the default ones are not either.
+  for (const m of [car, sedan])
+    for (const pillar of [0.3, 1, null, 4, 6]) {
+      const r = await guessed(m, pillar === null ? {} : { guessPillar: pillar }), left = r.guesses.filter((g) => g.side === 'left');
+      assert.ok(left.length, `no side windows with ${pillar}`);
+      const row = [r.guesses.find((g) => g.role === 'windscreen')!, ...left, r.guesses.find((g) => g.role === 'rear')!];
+      for (let i = 0; i + 1 < row.length; i++) {
+        const gap = Math.min(...row[i]!.loop.map((p) => Math.min(...row[i + 1]!.loop.map((q) => Math.hypot(q[0]! - p[0]!, q[1]! - p[1]!, q[2]! - p[2]!)))));
+        assert.ok(gap > (pillar ?? r.usual.guessPillar!) - 0.05, `${row[i]!.id} to ${row[i + 1]!.id} with ${pillar}: ${gap}`);
+      }
+    }
+  const top = (r: typeof plain, id: string) => r.box(id)[2]![1], wide = await guessed(sedan, { guessPillar: 5 });
+  for (const id of ['guess-screen', 'guess-rear', 'guess-side1-']) assert.ok(top(wide, id) < top(plain, id) - 1, `more is left over ${id}`);
+});
+
+test('Windows: nothing is suggested on an open car or on what is no car, nor where every window was found', { skip: !built && 'engine not built' }, async () => {
+  const bodies: Record<string, Body> = {
+    'a cockpit': smoothBody([[0, 14], [4, 18], [46, 22], [90, 22], [124, 21], [128, 17]], [[0, 14], [46, 21.5], [128, 20.5]], 50, { pit: [54, 84] }),
+    'only a screen': smoothBody([[0, 14], [4, 18], [46, 22], [56, 28], [57, 28], [59, 20], [82, 20], [84, 25], [100, 22], [124, 20], [128, 17]], [[0, 14], [46, 21.5], [128, 19.5]], 50),
+    'a loaf': smoothBody([[0, 44], [4, 52], [124, 52], [128, 48]], [[0, 30], [128, 30]], 40),
+    'a slab': smoothBody([[0, 8], [128, 8]], [[0, 6], [128, 6]], 50),
+  };
+  for (const [name, m] of Object.entries(bodies)) assert.deepEqual((await guessed(m)).guesses.map((g) => g.id), [], name);
+  assert.deepEqual((await guessed(await madeUpCar())).guesses, []);
+  // A smooth body with a windscreen of its own: only the other places, clear of it.
+  const plain = smoothBody(...HATCH, 56), s = Math.hypot(20, 16), pane: Corners = [0.2, 0.8].flatMap((t) => [-15, 15].flatMap((y) => [3, -0.8].map((d) => [-34 + 20 * t - (16 / s) * d, y, 23.5 + 16 * t + (20 / s) * d])));
+  const cut = await client.mesh(await client.subtract(await client.solid(Float64Array.from(plain.positions), plain.indices), await client.hulls(Float64Array.from(pane.flat()), Uint32Array.from([0]))));
+  const some = await guessed({ positions: Float32Array.from(cut.positions), indices: cut.triangles });
+  assert.deepEqual([some.windows.map((w) => w.id), some.missing], [['screen'], ['rear', 'side']]);
+  assert.deepEqual([...new Set(some.guesses.map((g) => g.role))], ['rear', 'side']);
 });

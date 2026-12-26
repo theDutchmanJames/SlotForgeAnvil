@@ -160,6 +160,113 @@ test('smooth body: a question for each place, nothing guessed; a ready shape ans
   assert.equal(W.nextStep(built(h, set)).kind, 'glass');
 });
 
+// ------------------------------------------------------------ suggestions on a smooth body
+const guessed = (w: EngineWin): EngineWin => ({ ...w, id: `guess-${w.id}`, ...(w.twin ? { twin: `guess-${w.twin}` } : {}) });
+const GUESSES = [screen(), rear(), ...pair(1, 'Front side window', -8), ...pair(2, 'Rear side window', 14)].map(guessed);
+const smooth = (guesses = GUESSES, more: Partial<PanelSet> = {}) => setOf([], { missing: ['windscreen', 'side', 'rear'], guesses, usual: { strip: 0.7, guessPillar: 2.2 }, ...more });
+
+test('smooth body: amber suggestions, none of them cut or told to Master Hollow before an answer', () => {
+  for (const body of [SOLID, HOLLOW]) {
+    const l = W.windowList(smooth(), null, body);
+    assert.equal(lineOf(W.headLine(l)), 'No window lines on this body. These are suggestions: drag them to fit.');
+    assert.deepEqual(marks(l), ['? Windscreen (suggested)', '? Rear window (suggested)', '? Front side window (both sides)', '? Rear side window (both sides)']);
+    assert.ok(W.listRows(l).every((r) => r.buttons.map((b) => b.text).join() === 'Use it,Change it,Has none' && !r.checked));
+    assert.equal(lineOf(W.viewLine(l)), 'Four windows need your answer. Amber glass stays closed until you say so.');
+    assert.deepEqual([W.toCheck(l), W.openGuesses(l).length, l.guessing], [4, 4, { pillar: true, sides: true, usual: 2.2 }]);
+    assert.deepEqual([W.stepWindows(l, 'master'), W.masterWindows(l).openWindows, W.masterWindows(l).windowsOn, W.masterWindows(l).windowsOff, W.notForMaster(l), W.windowPlan(l).stepChanged], [[], false, [], [], {}, false]);
+    assert.deepEqual(W.nextStep(l), { kind: 'next', text: 'Go on without windows', red: false, hint: { bold: '', text: 'Amber windows stay closed.' } });
+    assert.deepEqual(by(l, 'guess-side1-').glass.map((g) => g.side), ['left', 'right']);
+  }
+});
+
+test('Use it: an ordinary ticked window with the same outline and name; the others stay amber', () => {
+  const set = smooth(), l = W.windowList(set, null, SOLID), { choices, key } = W.useGuess(l, by(l, 'guess-side1-'));
+  const m = W.windowList(set, choices, SOLID), w = by(m, key);
+  assert.deepEqual([w.name, w.sides, w.from, w.own, w.guess, w.state], ['Front side window', 'both', 'guess', true, false, 'ticked']);
+  assert.ok(W.sameOutline(w.outline, by(l, 'guess-side1-').outline));
+  assert.equal(m.windows.some((x) => x.key === 'guess-side1-'), false);
+  assert.equal(lineOf(W.headLine(m)), '1 window, 3 to check. Nothing is cut yet.');
+  assert.match(W.nextStep(m).hint!.text, /opens the blue window\.$/);
+  assert.deepEqual(W.stepWindows(m, 'master').map((s) => [s.id, s.mirror, s.state]), [[key, true, 'open']]);
+  // Master Hollow's own switch is on for it, or nothing would be opened with the Hollow.
+  assert.deepEqual([W.masterWindows(m).openWindows, W.stepWithMaster(m, W.masterWindows(m).openWindows).length], [true, 1]);
+  // Unticked it does not come back in amber; removed it does.
+  assert.equal(W.openGuesses(W.windowList(set, W.tickWindow(choices, w, false), SOLID)).length, 3);
+  assert.deepEqual(W.removeWindow(m, w), none);
+  // Dragged far off its place, painted, or on a car made bigger: still the same one.
+  const far = W.doneEdit(m, w, { ...W.startEdit(w), make: 'painted', outline: W.moveOutline(w.outline!, [0, 30]).outline });
+  assert.equal(W.openGuesses(W.windowList(set, far, SOLID)).length, 3);
+  assert.deepEqual(W.scaleChoices(far, 2).windows[0]!.guess, far.windows[0]!.guess!.map((v) => 2 * v));
+});
+
+test('Use all: every open suggestion, and not the refused one', () => {
+  const set = smooth(), l = W.windowList(set, null, HOLLOW);
+  const m = W.windowList(set, W.guessHasNone(l, by(l, 'guess-rear')), HOLLOW), all = W.windowList(set, W.useAllGuesses(m), HOLLOW);
+  assert.deepEqual(marks(all), ['tick Windscreen', 'tick Front side window (both sides)', 'tick Rear side window (both sides)', 'none Rear window (has none)']);
+  assert.deepEqual([W.toCheck(all), W.nextStep(all).text, W.nextStep(built(all, set)).kind, all.guessing.sides], [0, 'Cut 3 windows', 'glass', false]);
+});
+
+test('Has none, and taking it back, for one suggestion', () => {
+  const set = smooth(), l = W.windowList(set, null, SOLID);
+  for (const key of ['guess-screen', 'guess-side2-']) {
+    const m = W.windowList(set, W.guessHasNone(l, by(l, key)), SOLID), r = W.listRows(m).at(-1)!;
+    assert.deepEqual([r.key, r.mark, r.right, r.page, r.buttons.map((b) => b.act), W.toCheck(m)], [key, 'none', 'has none', false, ['some'], 3]);
+    assert.deepEqual(W.guessHasNone(m, by(m, key), false), none);
+  }
+  // Asked for one window a side then: that one is new, so it is a question. With three, the hindmost is still the refused one.
+  const c = W.guessHasNone(l, by(l, 'guess-side2-')), open = (...w: EngineWin[]) => W.openGuesses(W.windowList(smooth(w.map(guessed)), c, SOLID)).map((x) => x.key);
+  assert.deepEqual(open(...pair(1, 'Side window', 11, { size: 40 })), ['guess-side1-']);
+  assert.deepEqual(open(...pair(1, 'Front side window', -14, { size: 13 }), ...pair(2, 'Middle side window', 1, { size: 13 }), ...pair(3, 'Rear side window', 17, { size: 11 })), ['guess-side1-', 'guess-side2-']);
+  // Said of the whole side before: it holds for each of them.
+  assert.equal(W.openGuesses(W.windowList(set, W.placeHasNone(none, 'side'), SOLID)).length, 2);
+  // A car that then gives no suggestion there does not ask again.
+  assert.equal(by(W.windowList(smooth([]), W.guessHasNone(l, by(l, 'guess-screen')), SOLID), 'place:windscreen').state, 'none');
+});
+
+test('a place without a suggestion keeps its card; a window of the user\'s own takes the place of one', () => {
+  const set = smooth(GUESSES.filter((g) => g.role === 'windscreen')), l = W.windowList(set, null, SOLID);
+  assert.deepEqual(W.listRows(l).map((r) => [r.name, r.buttons.map((b) => b.act).join()]), [['Windscreen', 'use,change,none'], ['Rear window', 'put,none'], ['Side windows', 'put,none']]);
+  assert.equal(l.guessing.sides, false);
+  const full = W.windowList(smooth(), null, SOLID), { choices } = W.addWindow(full, { outline: W.readyOutline('side', [-6, -20, 25], [0, -1, 0], [124, 55, 36]), from: 'shape', role: 'side' });
+  assert.deepEqual(choices.windows.map((w) => w.id), ['own1'], 'nothing is said about the suggestion under it');
+  assert.deepEqual(W.openGuesses(W.windowList(smooth(), choices, SOLID)).map((w) => w.key), ['guess-screen', 'guess-rear', 'guess-side2-']);
+});
+
+test('another car with one place not found: today\'s card, with the suggestion behind Put one on', () => {
+  const found = setOf([screen(), rear()], { missing: ['side'], guesses: GUESSES.filter((g) => g.role === 'side') }), l = W.windowList(found, null, HOLLOW);
+  assert.deepEqual([marks(l)[0], W.openGuesses(l).length, l.guesses.map((g) => g.key)], ['! Side windows (not found)', 0, ['guess-side1-', 'guess-side2-']]);
+  // With one used, the other of that place is asked too.
+  const m = W.windowList(found, W.useGuess(l, l.guesses[0]!).choices, HOLLOW);
+  assert.deepEqual([marks(m)[0], m.windows.some((w) => w.key === 'place:side'), W.stepWindows(m).length], ['? Rear side window (both sides)', false, 3]);
+  // An open car: nothing amber, whatever the engine says.
+  const open = W.windowList(setOf([], { openCar: true, guesses: GUESSES }), null, SOLID);
+  assert.deepEqual([W.toCheck(open), open.guesses, open.guessing.pillar], [0, [], false]);
+});
+
+test('pillar width and side windows a side: asked of the engine, saved, and there to take back', () => {
+  let c = W.setGuessing(W.setGuessing(none, { pillar: 3 }), { sides: 3 });
+  assert.deepEqual(W.finderSettings(c), { keepStrips: [], guessPillar: 3, guessSides: 3 });
+  assert.deepEqual(W.cleanChoices(JSON.parse(JSON.stringify(c))), c);
+  assert.deepEqual(W.windowList(smooth([]), c, SOLID).guessing, { pillar: true, sides: true, usual: 2.2 });
+  c = W.setGuessing(W.setGuessing(c, { pillar: null }), { sides: 7 });
+  assert.deepEqual([c, W.setGuessing(none, { pillar: -1 })], [none, none]);
+});
+
+test('the answers to suggestions are saved, and each is one undo step', () => {
+  const set = smooth();
+  let p = newProject('car.stl', new Uint8Array(200).buffer, { front: '-x', up: '+z' });
+  const h = createHistory(), was: (Choices | null)[] = [], say = (f: (l: List) => Choices) => { was.push(p.windows ?? null); h.push(snapshot(p)); p = { ...p, windows: W.cleanChoices(f(W.windowList(set, p.windows, SOLID))) }; };
+  say((l) => W.useGuess(l, by(l, 'guess-screen')).choices);
+  say((l) => W.guessHasNone(l, by(l, 'guess-side2-')));
+  say((l) => W.guessHasNone(l, by(l, 'guess-rear')));
+  say((l) => W.setGuessing(l.choices, { pillar: 2.5 }));
+  say((l) => W.useAllGuesses(l));
+  const back = decodeProjectFile(encodeProjectFile(p)), l = W.windowList(set, back.windows, SOLID);
+  assert.deepEqual(back.windows, p.windows);
+  assert.deepEqual(marks(l), ['tick Windscreen', 'tick Front side window (both sides)', 'none Rear window (has none)', 'none Rear side window (has none)']);
+  while (was.length) assert.deepEqual((p = restore(p, h.undo(snapshot(p))!)).windows ?? null, was.pop());
+});
+
 // ------------------------------------------------------------ answers
 test('unsure and missing stand on top in amber, and nothing amber is cut without an answer', () => {
   for (const body of [SOLID, HOLLOW]) {

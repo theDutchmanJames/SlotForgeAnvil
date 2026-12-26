@@ -26,7 +26,7 @@ export interface Outline {
 export type Side = 'left' | 'right' | 'centre';
 export type Sides = Side | 'both';
 export type WindowMake = 'open' | 'painted' | 'leave';
-export type WindowFrom = 'found' | 'click' | 'shape' | 'corners';
+export type WindowFrom = 'found' | 'click' | 'shape' | 'corners' | 'guess';
 /** Where a window's glass sits, when it is not as the others. */
 export interface GlassSeat {
   glass?: GlassKind;
@@ -48,13 +48,12 @@ export interface EngineStrip {
   glass?: GlassMesh;
 }
 /** "windowset", with what the panel needs of it. */
-export type PanelSet = Omit<WindowSet, 'windows' | 'others' | 'strips' | 'kept' | 'usual'> & {
+export type PanelSet = Omit<WindowSet, 'windows' | 'others' | 'strips' | 'kept'> & {
   others: (EngineEdge & Partial<EngineWindow>)[];
   windows: (EngineWindow & { glass?: GlassMesh })[];
   strips?: EngineStrip[];
   /** Strips that stay because the user said so. */
   kept?: EngineStrip[];
-  usual?: { strip: number };
 };
 
 /** What the user said about one window. Only what differs from Anvil's own choice is set. */
@@ -68,6 +67,8 @@ export interface SavedWindow {
   /** Added by the user (from: how), not found by itself. */
   own?: boolean;
   from?: WindowFrom;
+  /** The middle of the suggestion it was made from: that one is not made again. */
+  guess?: Vec3;
   /** Yes or no; left out: as Anvil would. */
   tick?: boolean;
   make?: WindowMake;
@@ -94,6 +95,9 @@ export interface WindowChoices {
   strip: number | null;
   /** Slimmer strips that stay all the same. */
   keepStrips: string[];
+  /** For the suggestions: the body between two windows (mm), and how many side windows a side. Left out: by itself. */
+  guessPillar?: number;
+  guessSides?: number;
   /** Where the glass sits, for every window without its own. */
   sits: GlassKind;
   /** The user's own measurements for all windows; left out: the starting values. */
@@ -159,6 +163,8 @@ export interface ListWindow {
   make: WindowMake;
   from: WindowFrom;
   own: boolean;
+  /** Only a suggestion, by the form of the body: no window until the user says so. */
+  guess: boolean;
   /** The user put a window of his own over it: no line in the list, and off. */
   replaced: boolean;
   lamp: boolean;
@@ -216,6 +222,10 @@ export interface WindowList {
   kept: ListStrip[];
   /** The starting value of the strip setting for this car (mm). */
   usualStrip: number | null;
+  /** The suggestions no window was made of, also those that wait behind "Put one on". */
+  guesses: ListWindow[];
+  /** Which settings of the suggestions there is a use for, and the starting pillar width (mm). */
+  guessing: { pillar: boolean; sides: boolean; usual: number | null };
   /** Lamps and other shapes with an edge, not in the list yet. */
   lamps: TracedWindow[];
   others: TracedWindow[];
@@ -245,6 +255,8 @@ const sidesOf = (s: Sides): Side[] => (s === 'both' ? ['left', 'right'] : [s]);
 const idList = (w: Pick<ListWindow, 'ids'>) => Object.values(w.ids) as string[];
 const PLACES: readonly string[] = ['windscreen', 'rear', 'side', 'roof'];
 const placeOf = (role: WindowRole) => (PLACES.includes(role) ? (role as WindowPlace) : null);
+/** A window, not just a place without one or a suggestion for it. */
+export const isWindow = (w: Pick<ListWindow, 'key' | 'guess'>) => !w.guess && !w.key.startsWith('place:');
 /** The largest distance across. */
 export const sizeOf = (o: Outline) => {
   let d = 0;
@@ -311,6 +323,19 @@ export function placeHasNone(c: WindowChoices, place: WindowPlace, none = true):
   if (none) out.none.push(place);
   return out;
 }
+/** "Has none" for one suggestion, and taking that back. */
+export function guessHasNone(list: WindowList, w: ListWindow, none = true): WindowChoices {
+  const place = w.role as WindowPlace;
+  if (!none) return patch(placeHasNone(list.choices, place, false), w, { tick: undefined });
+  // (The only one there: then that place has none.)
+  return list.windows.some((x) => x !== w && x.place === place) ? patch(list.choices, w, { tick: false }) : placeHasNone(list.choices, place);
+}
+/** "Use it": the suggestion becomes a window of the user's own. key: the new window's. */
+export const useGuess = (list: WindowList, w: ListWindow) => addWindow(list, { outline: w.outline!, from: 'guess', role: w.role, name: w.name, sides: w.sides, guess: w.spot.at });
+/** The suggestions in the list that wait for an answer. */
+export const openGuesses = (list: WindowList | null) => (list?.windows ?? []).filter((w) => w.guess && w.state === 'unsure');
+/** "Use all": all of those at once. */
+export const useAllGuesses = (list: WindowList): WindowChoices => openGuesses(list).reduce((c, w) => useGuess({ ...list, choices: c }, w).choices, list.choices);
 /** Only an added window can be removed; a found one is unticked. What it was put over is as it was found again. */
 export function removeWindow(list: WindowList, w: ListWindow): WindowChoices {
   let c = clone(list.choices);
@@ -321,14 +346,24 @@ export function removeWindow(list: WindowList, w: ListWindow): WindowChoices {
 }
 // Is an outline put over a found window (or where one without a clear edge was seen).
 const over = (o: Outline, w: ListWindow) =>
-  !w.own && !w.key.startsWith('place:') && (w.outline ? overlap(o, w.outline) > 0.6 : w.role === placeOfOutline(o, w) && apart(w.centre, middleOf(outlineOn(o, homeSideAt(w.centre)).points)) < 0.6 * w.size);
+  !w.own && isWindow(w) && (w.outline ? overlap(o, w.outline) > 0.6 : w.role === placeOfOutline(o, w) && apart(w.centre, middleOf(outlineOn(o, homeSideAt(w.centre)).points)) < 0.6 * w.size);
 // (Without an edge to compare: facing the same way.)
 const placeOfOutline = (o: Outline, w: ListWindow) => (dot(outlineOn(o, homeSideAt(w.centre)).normal, w.facing) > 0.5 ? w.role : null);
 export const setStrip = (c: WindowChoices, mm: number | null): WindowChoices => ({ ...clone(c), strip: mm == null || !Number.isFinite(mm) || mm < 0 ? null : mm });
 export const setSize = (c: WindowChoices, change: WindowSizes): WindowChoices => ({ ...clone(c), sizes: { ...c.sizes, ...change } });
+export function setGuessing(c: WindowChoices, change: { pillar?: number | null; sides?: number | null }): WindowChoices {
+  const out = clone(c);
+  if (change.pillar !== undefined) out.guessPillar = good(change.pillar) && change.pillar > 0 ? change.pillar : undefined;
+  if (change.sides !== undefined) out.guessSides = GUESS_SIDES.includes(change.sides!) ? change.sides! : undefined;
+  for (const k of ['guessPillar', 'guessSides'] as const) if (out[k] === undefined) delete out[k];
+  return out;
+}
+/** How many side windows a side can be asked for. */
+export const GUESS_SIDES = [1, 2, 3];
+const good = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e5;
 export const setSits = (c: WindowChoices, sits: GlassKind): WindowChoices => ({ ...clone(c), sits });
 /** What "windowset" and "windowat" are asked with. Search again when this changes. (keepStrips also when empty: without it a click gets the settings of the last search.) */
-export const finderSettings = (c: WindowChoices | null | undefined): FinderSettings => ({ ...(c?.strip != null ? { strip: c.strip } : {}), keepStrips: [...(c?.keepStrips ?? [])] });
+export const finderSettings = (c: WindowChoices | null | undefined): FinderSettings => ({ ...(c?.strip != null ? { strip: c.strip } : {}), keepStrips: [...(c?.keepStrips ?? [])], ...(c?.guessPillar ? { guessPillar: c.guessPillar } : {}), ...(c?.guessSides ? { guessSides: c.guessSides } : {}) });
 /** "Keep the strip": the ids of a ListStrip. */
 export function keepStrip(c: WindowChoices, ids: readonly string[], keep = true): WindowChoices {
   const out = clone(c);
@@ -345,6 +380,7 @@ export function scaleChoices(c: WindowChoices, f: number): WindowChoices {
   for (const s of out.windows) {
     s.at = P(s.at);
     s.size = fine(s.size * f);
+    if (s.guess) s.guess = P(s.guess);
     if (s.outline) s.outline = { ...s.outline, points: s.outline.points.map(P), rounds: s.outline.rounds.map((r) => fine(r * f)) };
   }
   return out;
@@ -355,7 +391,6 @@ export function cleanChoices(d: unknown): WindowChoices | null {
   // untrusted: checked here, field by field.
   const q = d as any;
   if (!q || typeof q !== 'object') return null;
-  const good = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e5;
   const vec = (v: any): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every(good);
   const oneOf = <T extends string>(v: unknown, l: readonly T[]) => (l.includes(v as T) ? (v as T) : undefined);
   const outline = (o: any): Outline | undefined =>
@@ -375,7 +410,8 @@ export function cleanChoices(d: unknown): WindowChoices | null {
       size: s.size,
       role,
       own: s.own === true || undefined,
-      from: oneOf<WindowFrom>(s.from, ['found', 'click', 'shape', 'corners']),
+      from: oneOf<WindowFrom>(s.from, ['found', 'click', 'shape', 'corners', 'guess']),
+      guess: s.own === true && vec(s.guess) ? ([...s.guess] as Vec3) : undefined,
       tick: typeof s.tick === 'boolean' ? s.tick : undefined,
       make: oneOf<WindowMake>(s.make, ['open', 'painted', 'leave']),
       name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 60) : undefined,
@@ -392,12 +428,13 @@ export function cleanChoices(d: unknown): WindowChoices | null {
   c.none = [...new Set((Array.isArray(q.none) ? q.none : []).filter((p: unknown) => PLACES.includes(p as string)))] as WindowPlace[];
   c.strip = good(q.strip) && q.strip >= 0 ? q.strip : null;
   c.keepStrips = [...new Set((Array.isArray(q.keepStrips) ? q.keepStrips : []).filter((x: unknown) => typeof x === 'string'))] as string[];
+  Object.assign(c, setGuessing(c, { pillar: q.guessPillar, sides: q.guessSides }));
   c.sits = oneOf<GlassKind>(q.sits, ['inside', 'flush', 'top', 'setin']) ?? 'inside';
   const sizes: WindowSizes = {};
   for (const k of ['recess', 'glassThick', 'overlap', 'minWall', 'relief'] as const) if (good(q.sizes?.[k]) && (k === 'relief' ? q.sizes[k] >= 0 : q.sizes[k] > 0)) sizes[k] = q.sizes[k];
   if (q.sizes?.openSeat === 'frame') sizes.openSeat = 'frame';
   if (Object.keys(sizes).length) c.sizes = sizes;
-  return c.windows.length || c.none.length || c.keepStrips.length || c.strip != null || c.sits !== 'inside' || c.sizes ? c : null;
+  return c.windows.length || c.none.length || c.keepStrips.length || c.strip != null || c.sits !== 'inside' || c.sizes || c.guessPillar || c.guessSides ? c : null;
 }
 
 // ------------------------------------------------------------ the list
@@ -418,11 +455,11 @@ interface Found {
   glass: Partial<Record<Side, GlassMesh>>;
 }
 // The engine's windows, a pair as one (the left one first, as its outline is kept).
-function foundOf(set: PanelSet): Found[] {
+function foundOf(windows: PanelSet['windows']): Found[] {
   const used = new Set<object>(), out: Found[] = [];
-  for (const e of set.windows) {
+  for (const e of windows) {
     if (used.has(e)) continue;
-    const twin = e.twin ? set.windows.find((x) => x !== e && !used.has(x) && x.id === e.twin) : undefined;
+    const twin = e.twin ? windows.find((x) => x !== e && !used.has(x) && x.id === e.twin) : undefined;
     const [a, b] = twin && twin.centre[1] < e.centre[1] ? [twin, e] : [e, twin];
     used.add(a);
     if (b) used.add(b);
@@ -484,14 +521,36 @@ const insideOf = (poly: readonly Vec2[], [x, y]: Vec2) => {
 const overlap = (a: Outline, b: Outline) => Math.max(covers(a, b), covers(a, mirrorOutline(b)));
 const outlineOf = (w: TracedWindow): Outline => tidy({ points: w.points, rounds: w.rounds, normal: w.normal });
 
+// A line without a window: a place where none was found, or a suggestion.
+const bareLine = (line: Pick<ListWindow, 'key' | 'name' | 'role' | 'sides' | 'state'> & Partial<ListWindow>): ListWindow => ({ ids: {}, place: placeOf(line.role), why: '', make: 'open', from: 'found', own: false, guess: false, replaced: false, lamp: false, changed: false, bodyChanged: false, check: false, offCar: false, hole: false, opened: [], done: true, shut: false, outline: null, found: null, doubt: [], glass: [], seat: {}, centre: [0, 0, 0], size: 0, facing: [0, 0, 1], spot: { at: [0, 0, 0], size: 0 }, seen: null, saved: null, ...line });
+/** The suggestions no window was made of yet. */
+function guessLines(list: WindowList, set: PanelSet): ListWindow[] {
+  const c = list.choices, windows = list.windows.filter((w) => w.outline);
+  const all = list.kind === 'opencar' ? [] : foundOf(set.guesses ?? []).filter((g) => g.traced);
+  // (The only one a side is another window than the ones a "Has none" was said of when there were more.)
+  const alike = all.filter((g) => g.role === 'side').length === 1 ? 0.8 : 0.5;
+  const out = all.flatMap((g) => {
+    const outline = outlineOf(g.traced!), at = { at: g.at, size: g.size }, place = placeOf(g.role);
+    // A car has one windscreen and one rear window. On its sides: is this spot taken, or was it used and dragged away?
+    if (windows.some((w) => (w.saved?.guess && w.role === g.role && near(at, { at: w.saved.guess, size: g.size })) || (place !== 'side' && w.role === g.role) || overlap(outline, w.outline!) > 0.2)) return [];
+    const saved = c.windows.find((s) => !s.own && s.role === g.role && s.tick === false && near(at, s) && (g.role !== 'side' || Math.min(g.size, s.size) > alike * Math.max(g.size, s.size))) ?? null;
+    const glass = sidesOf(g.sides).flatMap((side) => (g.glass[side] ? [{ side, mesh: g.glass[side]! }] : []));
+    return [bareLine({ key: g.id, name: g.first.name, role: g.role, sides: g.sides, guess: true, from: 'guess', state: saved || (place && c.none.includes(place)) ? 'none' : 'unsure', outline, glass, centre: g.at, size: g.size, facing: outline.normal, spot: at, saved })];
+  });
+  const side = (l: readonly { role: WindowRole }[]) => l.some((g) => g.role === 'side');
+  // (A setting that leaves no suggestion at all can be taken back.)
+  list.guessing = { pillar: out.length > 0 || (!!c.guessPillar && !all.length), sides: side(out) || (!!c.guessSides && !side(all)), usual: set.usual?.guessPillar ?? null };
+  return out;
+}
+
 /** The whole list. set: null while Anvil is still looking. */
 export function windowList(set: PanelSet | null, choices: WindowChoices | null | undefined, body: BodyNow, more: ListExtras = {}): WindowList {
   const c = choices ?? newChoices();
-  const list: WindowList = { kind: 'looking', windows: [], strips: [], kept: [], usualStrip: set?.usual?.strip ?? null, lamps: [], others: [], thin: [], notes: set?.notes ?? [], body, choices: c };
+  const list: WindowList = { kind: 'looking', windows: [], strips: [], kept: [], usualStrip: set?.usual?.strip ?? null, guesses: [], guessing: { pillar: false, sides: false, usual: null }, lamps: [], others: [], thin: [], notes: set?.notes ?? [], body, choices: c };
   if (!set) return list;
   list.kind = set.openCar ? 'opencar' : set.windows.length ? 'closed' : 'smooth';
   const isOpen = new Set((body.master?.windows ?? []).filter((w) => w.opened).map((w) => w.id));
-  const found = foundOf(set), saved = matchSaved(found, c.windows.filter((s) => !s.own));
+  const found = foundOf(set.windows), saved = matchSaved(found, c.windows.filter((s) => !s.own));
 
   const add = (f: Found | null, s: SavedWindow | null) => {
     const own = !f, shape = f?.traced ? outlineOf(f.traced) : null;
@@ -522,6 +581,7 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
       make: s?.make ?? 'open',
       from: s?.from ?? 'found',
       own,
+      guess: false,
       replaced: false,
       lamp: s?.lamp ?? isLamp({ role }),
       changed: !!s?.outline && !own && !sameOutline(s.outline, shape),
@@ -559,6 +619,10 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
   const matched = new Set(saved.values());
   for (const s of c.windows) if (s.own || (!matched.has(s) && s.outline)) add(null, s);
 
+  // On a smooth body its suggestions are in the list; on another car they wait behind "Put one on", until one of that place is used.
+  list.guesses = guessLines(list, set);
+  list.windows.push(...list.guesses.filter((g) => list.kind === 'smooth' || c.windows.some((s) => s.guess && s.role === g.role)));
+
   // Places without a window.
   const has = (p: WindowPlace) => list.windows.some((w) => w.place === p);
   const gone: WindowPlace[] = list.kind === 'opencar' ? ['windscreen'] : list.kind === 'smooth' ? ['windscreen', 'side', 'rear'] : set.missing;
@@ -567,7 +631,7 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
     // (An open car needs no windscreen: a quiet offer, nothing to answer.)
     const none = c.none.includes(p) || list.kind === 'opencar';
     const why = list.kind === 'opencar' ? '' : list.kind === 'smooth' ? (p === 'side' ? 'They go on both sides at once.' : 'A ready shape goes on; you drag it to fit.') : 'Anvil sees no edge there. Click its glass, or put a ready shape on and drag it to fit.';
-    list.windows.push({ key: `place:${p}`, ids: {}, name: PLACE_NAMES[p], role: p, place: p, sides: p === 'side' ? 'both' : 'centre', state: none ? 'none' : 'missing', why, make: 'open', from: 'found', own: false, replaced: false, lamp: false, changed: false, bodyChanged: false, check: false, offCar: false, hole: false, opened: [], done: true, shut: false, outline: null, found: null, doubt: [], glass: [], seat: {}, centre: [0, 0, 0], size: 0, facing: [0, 0, 1], spot: { at: [0, 0, 0], size: 0 }, seen: null, saved: null });
+    list.windows.push(bareLine({ key: `place:${p}`, name: PLACE_NAMES[p], role: p, sides: p === 'side' ? 'both' : 'centre', state: none ? 'none' : 'missing', why }));
   }
   list.windows = list.windows.map((w, i) => ({ w, i })).sort((a, b) => RANK[a.w.role] - RANK[b.w.role] || (a.w.role === 'side' && b.w.role === 'side' ? a.w.centre[0] - b.w.centre[0] : 0) || a.i - b.i).map((x) => x.w);
 
@@ -579,7 +643,7 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
   const thin = [...(set.strips ?? []), ...(set.kept ?? [])].flatMap((x) => x.windows);
   list.thin = list.windows.filter((w) => idList(w).some((id) => thin.includes(id))).map((w) => w.key);
   for (const w of list.windows)
-    if (!w.key.startsWith('place:')) {
+    if (isWindow(w)) {
       w.done = isDone(list, w);
       w.shut = w.done && w.make === 'open' && wanted(w) && !!body.shut?.some((id) => id === w.key || id.startsWith(`${w.key}/`));
     }
@@ -616,11 +680,11 @@ export interface MasterWindows {
   keepStrips: string[];
 }
 export function masterWindows(list: WindowList): MasterWindows {
-  const out: MasterWindows = { openWindows: false, windowsOff: [], windowsOn: [], strip: list.choices.strip, keepStrips: [...list.choices.keepStrips] };
+  // (Also on for the user's own windows: the Windows step cuts those together with it.)
+  const out: MasterWindows = { openWindows: list.windows.some((w) => wanted(w) && w.make === 'open'), windowsOff: [], windowsOn: [], strip: list.choices.strip, keepStrips: [...list.choices.keepStrips] };
   for (const w of list.windows)
     for (const side of Object.keys(w.ids) as Side[]) {
       const opens = forMaster(list, w, side);
-      if (opens) out.openWindows = true;
       if (opens && w.why) out.windowsOn.push(w.ids[side]!);
       if (!opens) out.windowsOff.push(w.ids[side]!);
     }
@@ -790,7 +854,7 @@ export interface Line {
   bold: string;
   text: string;
 }
-export type AskAct = 'yes' | 'no' | 'click' | 'put' | 'none' | 'some' | 'fits' | 'change';
+export type AskAct = 'use' | 'yes' | 'no' | 'click' | 'put' | 'none' | 'some' | 'fits' | 'change';
 export interface Row {
   key: string;
   name: string;
@@ -828,12 +892,12 @@ export const toCheck = (list: WindowList) => list.windows.filter(isAsk).length;
 
 /** The first line under the title. */
 export function headLine(list: WindowList): Line {
-  const w = list.windows.filter((x) => !x.replaced), asks = toCheck(list), real = w.filter((x) => !x.key.startsWith('place:') && !waits(x) && !x.lamp);
+  const w = list.windows.filter((x) => !x.replaced), asks = toCheck(list), real = w.filter((x) => isWindow(x) && !waits(x) && !x.lamp);
   if (list.kind === 'looking') return { bold: 'Looking for the windows\u2026', text: 'You can turn the car meanwhile.' };
   if (list.body.waiting) return { bold: list.body.waiting === 'build' ? 'Working on the car\u2026' : 'Looking at the car\u2026', text: 'You can turn it meanwhile.' };
-  if (!w.some((x) => !x.key.startsWith('place:'))) {
+  if (!w.some(isWindow)) {
     if (list.kind === 'opencar') return { bold: 'This is an open car.', text: 'It has no roof, so it needs no side or rear windows.' };
-    if (list.kind === 'smooth') return { bold: 'No window lines on this body.', text: 'So Anvil cannot see where the windows go.' };
+    if (list.kind === 'smooth') return { bold: 'No window lines on this body.', text: openGuesses(list).length ? 'These are suggestions: drag them to fit.' : 'So Anvil cannot see where the windows go.' };
   }
   const on = real.filter((x) => x.state === 'ticked'), check = asks ? `, ${asks} to check` : '';
   const shut = on.filter((x) => x.shut).length;
@@ -855,9 +919,10 @@ export function listRows(list: WindowList): Row[] {
     const say = (...l: string[]) => l.filter(Boolean).join(', ');
     const base = { key: w.key, name: w.name, checked: w.state === 'ticked', text: '', buttons: [], page: !!w.outline };
     if (w.state === 'none' && list.kind === 'opencar') return { ...base, name: `Does it have a ${w.name.toLowerCase()}?`, mark: 'none', right: '', buttons: [{ act: 'click', text: 'Add one' }] };
-    if (w.state === 'none') return { ...base, mark: 'none', right: 'has none', buttons: [{ act: 'some', text: 'It has one' }] };
+    if (w.state === 'none') return { ...base, page: false, mark: 'none', right: 'has none', buttons: [{ act: 'some', text: 'It has one' }] };
+    if (w.guess) return { ...base, mark: '?', right: both || 'suggested', buttons: [{ act: 'use', text: 'Use it' }, { act: 'change', text: 'Change it' }, { act: 'none', text: 'Has none' }] };
     if (w.state === 'missing') {
-      const seen = !w.key.startsWith('place:');
+      const seen = isWindow(w);
       return { ...base, mark: list.kind === 'smooth' && !seen ? '?' : '!', right: seen ? 'edge not clear' : 'not found', text: w.why, page: false,
         buttons: [...(list.kind === 'smooth' && !seen ? [] : [{ act: 'click' as const, text: 'Click it' }]), { act: 'put', text: 'Put one on' }, seen ? { act: 'no', text: 'It is not a window' } : { act: 'none', text: 'Has none' }] };
     }
@@ -888,7 +953,7 @@ export function nextStep(list: WindowList): NextStep {
   const on = list.windows.filter(wanted), used = on.filter((w) => w.make !== 'leave');
   const without = (): NextStep => {
     const bare = list.kind === 'smooth' && !on.length;
-    return { kind: 'next', text: used.length ? 'Go on' : 'Go on without windows', red: !bare, hint: bare ? { bold: '', text: 'Nothing is cut where you have not put a window.' } : asks && list.kind === 'closed' ? { bold: '', text: 'Amber windows stay closed.' } : null };
+    return { kind: 'next', text: used.length ? 'Go on' : 'Go on without windows', red: !bare, hint: bare ? { bold: '', text: openGuesses(list).length ? 'Amber windows stay closed.' : 'Nothing is cut where you have not put a window.' } : asks && list.kind === 'closed' ? { bold: '', text: 'Amber windows stay closed.' } : null };
   };
   if (!list.body.hollow) {
     if (!used.length && !list.windows.some((w) => w.state === 'ticked')) return without();
@@ -909,7 +974,7 @@ export function nextStep(list: WindowList): NextStep {
 
 /** The line at the foot of the 3D view. */
 export function viewLine(list: WindowList): Line {
-  const asks = toCheck(list), any = list.windows.some((w) => !w.key.startsWith('place:'));
+  const asks = toCheck(list), any = list.windows.some(isWindow) || openGuesses(list).length > 0;
   if (list.kind === 'looking') return { bold: 'Looking for the windows\u2026', text: 'You can turn the car meanwhile.' };
   if (!any && list.kind === 'opencar') return { bold: 'Open car.', text: 'The cockpit is not a window: Anvil leaves it as it is.' };
   if (!any && list.kind === 'smooth') return { bold: 'No window lines here.', text: 'Choose where this car has windows.' };
@@ -1002,6 +1067,8 @@ export interface NewWindow {
   name?: string;
   sides?: Sides;
   lamp?: boolean;
+  /** The middle of the suggestion it is made from. */
+  guess?: Vec3;
   bounds?: { min: Vec3; size: Vec3 };
 }
 /** Add a window. A found one under it is unticked. key: the new window's. */
@@ -1015,12 +1082,12 @@ export function addWindow(list: WindowList, n: NewWindow): { choices: WindowChoi
   for (const w of under) c = patch(c, w, { tick: false });
   let no = 1;
   while (c.windows.some((x) => x.id === `own${no}`)) no++;
-  const base = n.name?.trim() || ROLE_NAMES[role], taken = new Set(list.windows.filter((w) => !w.key.startsWith('place:') && w.state !== 'off' && !under.includes(w)).map((w) => w.name));
+  const base = n.name?.trim() || ROLE_NAMES[role], taken = new Set(list.windows.filter((w) => isWindow(w) && w.state !== 'off' && !under.includes(w)).map((w) => w.name));
   let name = base;
   for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
   const ys = outline.points.map((p) => p[1]), aside = Math.min(...ys) > 0.5 || Math.max(...ys) < -0.5;
   const sides = n.sides ?? (aside ? 'both' : 'centre');
-  c.windows.push({ id: `own${no}`, at: middleOf(outline.points).map(fine) as Vec3, size: fine(sizeOf(outline)), role, own: true, from: n.from, tick: true, name, sides, outline, ...(n.lamp ?? isLamp({ role }) ? { lamp: true } : {}) });
+  c.windows.push({ id: `own${no}`, at: middleOf(outline.points).map(fine) as Vec3, size: fine(sizeOf(outline)), role, own: true, from: n.from, tick: true, name, sides, outline, ...(n.guess ? { guess: n.guess.map(fine) as Vec3 } : {}), ...(n.lamp ?? isLamp({ role }) ? { lamp: true } : {}) });
   c.none = c.none.filter((p) => p !== role);
   return { choices: c, key: `own${no}` };
 }

@@ -373,14 +373,33 @@ export function squareAngles({ positions: p, indices: I }: Mesh): OrientAngles {
   return angles;
 }
 
+// How far a body is from its own mirror image across an axis, 0: the same. Seen
+// along it, a car's two flanks lie equally far from its middle; its roof and floor do not.
+function lopsided(p: ArrayLike<number>, axis: number, { min, size }: Bounds): number {
+  const n = 32, [a, b] = [0, 1, 2].filter((k) => k !== axis) as [number, number];
+  const lo = new Float64Array(n * n).fill(Infinity), hi = new Float64Array(n * n).fill(-Infinity);
+  const cell = (i: number, k: number) => Math.min(n - 1, Math.floor(((p[i + k] - min[k]) / (size[k] || 1)) * n));
+  for (let i = 0; i < p.length; i += 3) {
+    const c = cell(i, a) * n + cell(i, b), v = p[i + axis] - min[axis] - size[axis] / 2;
+    lo[c] = Math.min(lo[c], v), hi[c] = Math.max(hi[c], v);
+  }
+  let sum = 0, met = 0;
+  for (let c = 0; c < n * n; c++) if (hi[c] >= lo[c]) sum += Math.abs(hi[c] + lo[c]), met++;
+  return met ? sum / met / (size[axis] || 1) : 0;
+}
+
 // Guess which way the file is turned: the longest side is the length, the
-// shortest the height, and the roof is narrower than the sills. A car sitting
+// shortest the height (a van can be higher than wide: when the two are close,
+// the one with alike sides is the width), and the roof is narrower than the
+// sills. A car sitting
 // at an angle, even tilted or leaning, is squared up first (squareAngles), and the
 // front is the lower end (bonnet and nose sit lower than the tail).
 export function guessOrient(mesh: Mesh): Orientation {
-  const { size } = bounds(mesh.positions);
+  const box = bounds(mesh.positions), { size } = box;
   const order = [0, 1, 2].sort((a, b) => size[b] - size[a]);
-  const [lengthAxis, , upAxis] = order;
+  const [lengthAxis, middle, shortest] = order;
+  const tall = size[middle] < 1.4 * size[shortest] && lopsided(mesh.positions, shortest, box) < 0.5 * lopsided(mesh.positions, middle, box);
+  const upAxis = tall ? middle : shortest;
   const name = (axis: number, positive: boolean) => (positive ? '+' : '-') + 'xyz'[axis];
   const guess: Orientation = { front: name(lengthAxis, true), up: name(upAxis, true), turn: 0, tilt: 0, lean: 0 };
   // Squared up first, so a car lying at an angle in the file is judged on

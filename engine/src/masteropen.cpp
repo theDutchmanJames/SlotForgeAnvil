@@ -48,6 +48,7 @@
 #include "rays.h"
 #include "windowfind.h"
 #include "windowglass.h"
+#include "windowguess.h"
 
 #undef near
 #undef far
@@ -62,6 +63,7 @@ constexpr double kLong = 128;  // every car is worked on at this length (mm)
 constexpr double kSlim = 2.65; // a car longer than this many times its body is wide counts as that long: its width tells its scale then
 constexpr double kMost = 3;   // ... but never as longer than this many times kLong
 constexpr double kStrip = 0.7; // a strip between two panes slimmer than this goes with the glass (mm, at that length)
+constexpr double kPillar = 2.2; // left standing between two suggested windows (mm, at that length)
 
 double dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 Vec3 cross(const Vec3& a, const Vec3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
@@ -2163,11 +2165,12 @@ Mesh bareOf(const Mesh& given, std::vector<uint8_t>& wheels) {
   return bare;
 }
 
-/** The strip's starting value for this car, in its own mm, as the panel shows it. */
-double usualStrip(const Car& car) {
-  const double mm = kStrip / car.k, fine = std::pow(10, std::max(2.0, std::ceil(1 - std::log10(mm))));
+/** A starting value for this car, in its own mm, as the panel shows it. */
+double usualMm(const Car& car, double at128) {
+  const double mm = at128 / car.k, fine = std::pow(10, std::max(2.0, std::ceil(1 - std::log10(mm))));
   return std::round(mm * fine) / fine;
 }
+double usualStrip(const Car& car) { return usualMm(car, kStrip); }
 SplitRule splitOf(const Car& car, const nlohmann::json& params) {
   SplitRule s;
   if (!params.is_object()) return s;
@@ -2220,8 +2223,8 @@ double shared(const WindowEdge& a, const std::vector<Vec3>& b, double areaB) {
 }
 
 /** An edge at the working size as the page wants it, in the model's own mm. longest: an edge longer than this (mm) is
- *  cleaned as if it was that long, so more roughly: the time grows with the square of it. */
-nlohmann::json toldBack(const Car& car, WindowEdge e, bool centred, const Askew& askew = {}, double longest = kInf) {
+ *  cleaned as if it was that long, so more roughly: the time grows with the square of it. clean: its outline, when that is known. */
+nlohmann::json toldBack(const Car& car, WindowEdge e, bool centred, const Askew& askew = {}, double longest = kInf, const CleanOutline* clean = nullptr) {
   const Vec3 n = e.normal;
   double length = 0;
   for (size_t i = 0; i < e.loop.size(); ++i) { const Vec3 d = along(e.loop[(i + 1) % e.loop.size()], e.loop[i], -1); length += std::sqrt(dot(d, d)); }
@@ -2230,7 +2233,7 @@ nlohmann::json toldBack(const Car& car, WindowEdge e, bool centred, const Askew&
   for (Vec3& p : e.loop) p = sized(askew.straight(p));
   e.normal = askew.facing(n), e.centre = sized(askew.straight(e.centre));
   e.step *= s, e.off *= s, e.span *= s;
-  nlohmann::json j = tellEdge(e, centred);
+  nlohmann::json j = tellEdge(e, centred, clean);
   if (askew.any()) j["normal"] = n;
   const double small = 1 / car.k / s;
   const auto point = [&](nlohmann::json& p) { p = car.back(askew.back(along({0, 0, 0}, {p[0].get<double>(), p[1].get<double>(), p[2].get<double>()}, 1 / s))); };
@@ -2488,13 +2491,74 @@ void giveGlass(const Mesh& mesh, List& list, int most = 1200) {
   }
   tbb::parallel_for(size_t(0), drawn.size(), [&](size_t i) { list[i]["glass"] = glassOfEdge(mesh, scale, drawn[i], most); });
 }
+
+/** Suggested windows for the places where none was found, told as the windows are; the right side is the left one's mirror image. */
+nlohmann::json tellGuesses(const Mesh& mesh, const Car& car, const RayCaster& cast, const Windows& w, const nlohmann::json& params) {
+  nlohmann::json none = nlohmann::json::array();
+  if (w.openCar || w.missing.empty()) return none;
+  GuessRules rules;
+  rules.pillar = rules.usual = kPillar / car.L;
+  if (params.is_object()) {
+    if (params.contains("guessPillar") && params["guessPillar"].is_number()) rules.pillar = std::clamp(params["guessPillar"].get<double>() * car.k, 0.3, 10.0) / car.L;
+    if (params.contains("guessSides") && params["guessSides"].is_number()) rules.sides = std::clamp(int(params["guessSides"].get<double>()), 0, 3);
+  }
+  rules.judgeNose = w.list.empty();  // (a window that was found has its name with the nose to -x)
+  const Bounds b = boundsOf(car.mesh.pos);
+  std::vector<WindowGuess> all = guessWindows(cast, {b.min[0], b.min[1], b.min[2]}, {b.max[0], b.max[1], b.max[2]}, bodyWidth(car.mesh, b), rules);
+  const auto asked = [&](const WindowGuess& g) {
+    const char* place = g.kind == 'f' ? "windscreen" : g.kind == 'b' ? "rear" : "side";
+    WindowEdge e;
+    e.loop = g.loop, e.normal = g.normal, e.area = g.area;
+    return std::find(w.missing.begin(), w.missing.end(), place) != w.missing.end() &&
+           std::none_of(w.list.begin(), w.list.end(), [&](const Found& f) { return dot(f.n, g.normal) > 0.3 && shared(e, loopOf(f), f.area) > 0.02; });
+  };
+  all.erase(std::remove_if(all.begin(), all.end(), [&](const WindowGuess& g) { return !asked(g); }), all.end());
+  std::vector<nlohmann::json> told(all.size());
+  tbb::parallel_for(size_t(0), all.size(), [&](size_t i) {
+    const WindowGuess& g = all[i];
+    WindowEdge e;
+    e.loop = g.loop, e.normal = g.normal, e.centre = g.centre, e.area = g.area;
+    for (const Vec3& q : g.loop) { const Vec3 d = along(q, g.centre, -1); e.off = std::max(e.off, std::fabs(dot(d, g.normal))), e.span = std::max(e.span, std::sqrt(dot(d, d))); }
+    told[i] = toldBack(car, e, g.kind != 's', {}, kInf, &g.clean);
+  });
+  std::vector<double> area;
+  for (const WindowGuess& g : all)
+    if (g.kind == 's') area.push_back(g.area);
+  const std::vector<std::string> flanks = sideNames(area);
+  std::vector<nlohmann::json> out;
+  size_t no = 0;
+  for (size_t i = 0; i < all.size(); ++i) {
+    nlohmann::json& j = told[i];
+    const char kind = all[i].kind;
+    const std::string id = kind == 'f' ? "guess-screen" : kind == 'b' ? "guess-rear" : "guess-side" + std::to_string(++no);
+    j["sure"] = true, j["guess"] = true;
+    j["role"] = kind == 'f' ? "windscreen" : kind == 'b' ? "rear" : "side", j["name"] = kind == 'f' ? "Windscreen" : kind == 'b' ? "Rear window" : flanks[no - 1];
+    if (kind != 's') {
+      j["id"] = id, j["side"] = "centre";
+      out.push_back(std::move(j));
+      continue;
+    }
+    j["id"] = id + "-", j["twin"] = id + "+", j["side"] = "left";
+    nlohmann::json r = j;
+    r["id"] = id + "+", r["twin"] = id + "-", r["side"] = "right";
+    const auto over = [&](nlohmann::json& p) { p[1] = 2 * car.t[1] - p[1].get<double>(); };
+    for (nlohmann::json* l : {&r["loop"], &r["clean"]["points"], &r["clean"]["doubt"]})
+      for (auto& p : *l) over(p);
+    over(r["centre"]), r["normal"][1] = -r["normal"][1].get<double>();
+    // (the other way round, a corner still first)
+    for (nlohmann::json* l : {&r["loop"], &r["clean"]["points"], &r["clean"]["rounds"]}) std::reverse(l->begin() + 1, l->end());
+    out.push_back(std::move(j)), out.push_back(std::move(r));
+  }
+  giveGlass(mesh, out);
+  return out;
+}
 }  // namespace
 
 QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   QueryOut q;
   nlohmann::json list = nlohmann::json::array(), rest = nlohmann::json::array(), told = nlohmann::json::array();
   if (given.idx.empty()) {
-    q.value = {{"windows", list}, {"openCar", false}, {"missing", list}, {"notes", list}, {"others", rest}, {"strips", list}, {"kept", list}, {"usual", {{"strip", kStrip}}}};
+    q.value = {{"windows", list}, {"openCar", false}, {"missing", list}, {"notes", list}, {"others", rest}, {"strips", list}, {"kept", list}, {"usual", {{"strip", kStrip}, {"guessPillar", kPillar}}}, {"guesses", list}};
     return q;
   }
   std::vector<uint8_t> wheels;
@@ -2561,8 +2625,10 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   ToldStrips strips = tellStrips(mesh, car, w, names);
   for (size_t i = 0; i < w.list.size(); ++i)
     if (w.list[i].joined > 0.3 && names[i].side != "right") w.notes.push_back(joinedNote(names[i].name, w.list[i], car));
+  const nlohmann::json guesses = tellGuesses(mesh, car, cast, w, params);
+  lap("guesses");
   if (w.list.empty() && !w.openCar) w.notes.push_back("No window lines were found on this car.");
-  q.value = {{"windows", out}, {"openCar", w.openCar}, {"missing", w.missing}, {"notes", w.notes}, {"others", rest}, {"strips", strips.go}, {"kept", strips.stay}, {"usual", {{"strip", usualStrip(car)}}}};
+  q.value = {{"windows", out}, {"openCar", w.openCar}, {"missing", w.missing}, {"notes", w.notes}, {"others", rest}, {"strips", strips.go}, {"kept", strips.stay}, {"usual", {{"strip", usualStrip(car)}, {"guessPillar", usualMm(car, kPillar)}}}, {"guesses", guesses}};
   lap("told");
   if (log) q.value["log"] = told;
   return q;

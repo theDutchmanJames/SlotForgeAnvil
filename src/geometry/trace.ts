@@ -56,6 +56,9 @@ export interface FinderSettings {
   strip?: number;
   /** Strips that stay all the same, by id. */
   keepStrips?: string[];
+  /** For the suggestions of "windowset": the body left standing between two windows (mm), and how many side windows a side. Left out: by itself. */
+  guessPillar?: number;
+  guessSides?: number;
 }
 /** A strip between two panes, too slim to stand by itself. The same strip on both sides of the car is one. */
 export interface WindowStrip {
@@ -113,8 +116,10 @@ export interface WindowSet {
   strips?: WindowStrip[];
   /** Strips that stay because keepStrips says so. */
   kept?: WindowStrip[];
-  /** The starting value of the slimmest strip for this car, in mm. */
-  usual?: { strip: number };
+  /** The starting values for this car, in mm: the slimmest strip, and the body between two suggested windows. */
+  usual?: { strip: number; guessPillar?: number };
+  /** Where windows most likely go, by the form of the body, for the places without any window line. Never cut by themselves. */
+  guesses?: EngineWindow[];
 }
 /** The same for the page: pairs as one window. */
 export interface FoundWindows {

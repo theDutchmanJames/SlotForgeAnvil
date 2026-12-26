@@ -23,6 +23,7 @@
 #include <manifold/manifold.h>
 
 #include "glass.h"
+#include "masterheal.h"
 #include "mesh.h"
 #include "rays.h"
 #include "steps.h"
@@ -108,6 +109,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     std::vector<Manifold> adds, subs;
     glass::Surface surface;
     Polygons hole;  // what must be open afterwards
+    double over = 0;  // mm of its edge laid over something that stands up through the glass and stays
   };
   std::vector<Change> changes, opened;  // opened: by the Master Hollow; only their holes count here
   for (const auto& w : params["outlines"]) {
@@ -217,6 +219,11 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
       continue;
     }
     c.hole = outline;
+    for (size_t i = 0; i < pts.size(); ++i) {
+      const V3 &p = pts[i], &q = pts[(i + 1) % pts.size()];
+      const auto at = fr.flat(p);
+      if (s.front.at(at.x, at.y) < 1 && s.depth(at.x, at.y) - fr.depth(p) > 1) c.over += std::hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+    }
     if (overlap > 0) {
       const CrossSection smaller = cs.Offset(-overlap, JoinType::Round);
       if (!(smaller.Area() > cs.Area() * 0.1)) {
@@ -291,6 +298,29 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   int crumbs = 0;
   Mesh m = finishedSolid(body, crumbs, regions, &mesh);
 
+  // Rounding the corners to the mesh's own precision can fold a hairline over its neighbour: those corners are moved by
+  // hundredths. (What the model had itself is left as it is.)
+  if (master::Trouble now = master::troubleOf(m); now.crossing) {
+    const master::Trouble had = master::troubleOf(mesh);
+    const auto made = [&](const master::Trouble& all) {
+      master::Trouble o;
+      for (size_t i = 0; i < all.crossing; ++i) {
+        const auto& p = all.spots[i];
+        if (std::any_of(had.spots.begin(), had.spots.end(), [&](const auto& q) { return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.1; })) continue;
+        ++o.crossing, o.faces.insert(o.faces.end(), {all.faces[2 * i], all.faces[2 * i + 1]});
+      }
+      return o;
+    };
+    now = made(now);
+    for (int turn = 0; turn < 3 && now.crossing && now.crossing < 200; ++turn) {
+      Mesh trial = m;
+      master::untangle(trial, now, 0.04);
+      master::Trouble left = made(master::troubleOf(trial));
+      if (left.crossing >= now.crossing) break;
+      m = std::move(trial), now = std::move(left);
+    }
+  }
+
   took("finish");
   // What came out: is every opening clear, and did a piece come loose?
   const RayCaster after(m.pos, m.idx);
@@ -302,27 +332,49 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
     for (const SimplePolygon& r : clear)
       for (const auto& q : r) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
+    // How far into the glass the first skin lies, from as far out as the cut began (square to it, as the opening's own edges run).
+    const auto met = [&](double x, double y) {
+      const V3 n = s.inward(x, y), &u = s.fr.u, &v = s.fr.v, &w = s.fr.w;
+      const V3 d{n[0] * u[0] + n[1] * v[0] + n[2] * w[0], n[0] * u[1] + n[1] * v[1] + n[2] * w[1], n[0] * u[2] + n[1] * v[2] + n[2] * w[2]};
+      const V3 p = s.fr.at(x, y, s.depth(x, y));
+      const double from = s.front.at(x, y) - 0.1;
+      return after.first({p[0] - from * d[0], p[1] - from * d[1], p[2] - from * d[2]}, d) - from;
+    };
+    const auto kept = [&](double x, double y) { return s.front.at(x, y) < 1; };  // (a door mirror stays)
     int tried = 0, blocked = 0, behind = 0;
     for (int a = 0; a < 24; ++a)
       for (int b = 0; b < 24; ++b) {
         const double x = lo[0] + (hi[0] - lo[0]) * (a + 0.5) / 24, y = lo[1] + (hi[1] - lo[1]) * (b + 0.5) / 24;
-        if (glass::edgeDistance(clear, x, y) > 0 || s.front.at(x, y) < 1) continue;
+        if (glass::edgeDistance(clear, x, y) > 0 || kept(x, y)) continue;
         ++tried;
-        // (square to the glass, as the opening's own edges run)
-        const V3 n = s.inward(x, y), &u = s.fr.u, &v = s.fr.v, &w = s.fr.w;
-        const V3 d{n[0] * u[0] + n[1] * v[0] + n[2] * w[0], n[0] * u[1] + n[1] * v[1] + n[2] * w[1], n[0] * u[2] + n[1] * v[2] + n[2] * w[2]};
-        const V3 p = s.fr.at(x, y, s.depth(x, y));
-        const double met = after.first({p[0] - 0.3 * d[0], p[1] - 0.3 * d[1], p[2] - 0.3 * d[2]}, d);
-        if (met < 0.3 + s.wall) ++blocked;
-        if (met < 0.3 + s.wall + kBehind) ++behind;
+        const double t = met(x, y);
+        if (t < s.wall) ++blocked;
+        if (t < s.wall + kBehind) ++behind;
       }
+    // And all along the edge, corners too: more than a millimetre of skin on end is no clean cut.
+    double most = 0;
+    for (const SimplePolygon& r : CrossSection(c.hole).Offset(-0.35, JoinType::Round).ToPolygons()) {
+      double run = 0;
+      for (int round = 0; round < 2; ++round)  // (a stretch over its start counts whole)
+        for (size_t i = 0; i < r.size(); ++i) {
+          const auto &p = r[i], &q = r[(i + 1) % r.size()];
+          const double l = std::hypot(q.x - p.x, q.y - p.y);
+          const int steps = std::max(1, int(std::ceil(l / 0.2)));
+          for (int k = 0; k < steps; ++k) {
+            const double x = p.x + (q.x - p.x) * k / steps, y = p.y + (q.y - p.y) * k / steps;
+            run = !kept(x, y) && met(x, y) < s.wall ? run + l / steps : 0;
+            most = std::max(most, run);
+          }
+        }
+    }
     for (auto& r : report)
       if (r["name"] == c.name) {
         r["blocked"] = tried ? double(blocked) / tried : 0.0, r["behind"] = tried ? double(behind) / tried : 0.0;
         // Another skin all over the opening, close behind it (louvres cut away over the car's own glass): it is no window yet.
         if (tried && behind > 0.9 * tried) r["shut"] = true;
       }
-    if (tape.empty() && tried && blocked > 0.02 * tried) warnings.push_back(c.name + ": something is left in the opening");
+    if (tape.empty() && tried && (blocked > 0.02 * tried || most > 1)) warnings.push_back(c.name + ": something is left in the opening");
+    else if (c.over > 1) warnings.push_back(c.name + ": its edge runs over something that stands up there, which stays. Move the edge off it");
   }
   {
     const std::vector<Piece> now = piecesOf(m);

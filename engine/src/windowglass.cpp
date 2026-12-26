@@ -315,10 +315,21 @@ nlohmann::json glassOver(const Mesh& mesh, double scale, const std::vector<Vec3>
   // How far the body's skin lies from that surface there (+ inwards), the outermost of it: glass must not run under
   // a frame. NaN: nothing near. (Behind the rim of an opening lies a seat or a floor, which is no glass.)
   const double deepest = s.source == glass::Surface::Rim ? 0.15 : 0.6;
+  // (An outline laid further out than that, on a corner up on a wing: the body's own skin lies there, and is looked for from there.)
+  std::vector<std::array<double, 3>> raised;
+  for (const Vec3& p : ring) {
+    const vec2 q = fr.flat(p);
+    if (const double up = s.depth(q.x, q.y) - fr.depth(p); up > 0.8) raised.push_back({q.x, q.y, up});
+  }
+  const auto lift = [&](double x, double y) {
+    double most = 0;
+    for (const auto& r : raised) most = std::max(most, r[2] - std::hypot(r[0] - x, r[1] - y));
+    return most;
+  };
   const auto off = [&](double x, double y) {
-    const double f = s.depth(x, y);
-    const RayCaster::Hit h = cast.firstHit(fr.at(x, y, f - 1), fr.w);
-    return h.face >= 0 && h.t < 1 + deepest ? h.t - 1 : double(NAN);
+    const double f = s.depth(x, y), from = 1 + lift(x, y);
+    const RayCaster::Hit h = cast.firstHit(fr.at(x, y, f - from), fr.w);
+    return h.face >= 0 && h.t < from + deepest ? h.t - from : double(NAN);
   };
   const Hem hem(outline[0], [&](double x, double y) {
     double most = NAN;

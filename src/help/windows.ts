@@ -13,6 +13,7 @@ export default [
     <ul class="help-list">
       <li><b>Blue, ticked</b>: Anvil is sure. Take the tick away to leave a window closed.</li>
       <li><b>Amber, with a question</b>: Anvil is not sure, or did not find a window the car should have. Nothing amber is cut before you answer.</li>
+      <li><b>Amber, with a dashed line, on a smooth body</b>: there are no window lines to follow, so Anvil suggests where the windows go, by the form of the body. <b>Use it</b> takes it as it is, <b>Change it</b> lets you drag it to fit first, <b>Has none</b> leaves it out. <b>Use all</b> takes all of them at once.</li>
       <li><b>White on the car</b>: a thin strip between two panes. It goes with the glass, unless you choose <b>Keep the strip</b>.</li>
       <li><b>Lamps</b> shows the lamps. Tick one to open it; it gets a clear part of its own.</li>
     </ul>
@@ -38,6 +39,7 @@ export default [
     <h4>More</h4>
     <ul class="help-list">
       <li><b>Slimmest strip that stays</b>: a slimmer strip goes with the glass. Leave it empty to let Anvil choose.</li>
+      <li><b>Pillar between suggestions</b> and <b>Side windows a side</b>: only while Anvil suggests windows. How much of the body stays at least between two of them (more also leaves more under the roof), and whether a side gets 1, 2 or 3.</li>
       <li><b>Painted windows sink</b>: how deep the dent of a painted window is.</li>
       <li><b>Glass sits</b>: for all windows without a choice of their own.</li>
       <li><b>Grilles and other shapes</b>: other places Anvil saw an edge round. You can open those too.</li>
