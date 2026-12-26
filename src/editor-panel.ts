@@ -32,6 +32,10 @@ export interface EditorToolsApi {
   /** The panel's How it works section. */
   about(...notes: string[]): string;
   icon(id: string): string;
+  /** Windows were moved or repeated: said in the user's own choices for the windows, and built from those. */
+  /** Waits until the car is built as the steps say; throws when it is not. what: what follows then. */
+  ready(what: string): Promise<void>;
+  windowsArranged(was: FeatureItem[], now: FeatureItem[]): Promise<void>;
   /** Build these steps without keeping them. */
   preview(steps: Step[]): Promise<BuildResult>;
   showPreview(result: BuildResult): void;
@@ -191,7 +195,8 @@ export function createEditorTools(api: EditorToolsApi) {
   });
   document.addEventListener('click', async (e) => {
     const button = (e.target as Element).closest?.<HTMLElement>('[data-editor-act]');
-    if (!button || !api.project() || api.busy()) return;
+    // (The build sheet waits for a build itself.)
+    if (!button || !api.project() || (api.busy() && button.dataset.editorAct !== 'build-sheet')) return;
     const act = button.dataset.editorAct!;
     try {
       if (act === 'shape-cancel') return stopPreview();
@@ -243,7 +248,9 @@ export function createEditorTools(api: EditorToolsApi) {
           });
           steps = seatOnSurface(steps, layout.step, cast, changed).steps;
         }
-        api.commit(() => (p.steps = steps));
+        const items = (list: Step[]) => layoutItems(list.find((s) => s.id === layout.step)!);
+        if (source?.type === 'windows') await api.windowsArranged(items(p.steps), items(steps));
+        else api.commit(() => (p.steps = steps));
       } else if (act === 'step-save') {
         const step = api.editing();
         if (!step) return;
@@ -253,6 +260,7 @@ export function createEditorTools(api: EditorToolsApi) {
           else delete step.editor;
         }, false);
       } else if (act === 'build-sheet') {
+        await api.ready('The build sheet');
         const r = api.result();
         if (!r) return;
         api.download(buildSheet(api.project()!, r));

@@ -29,6 +29,7 @@
 #include "rays.h"
 #include "masteropen.h"
 #include "windowfind.h"
+#include "windowglass.h"
 
 namespace anvil {
 namespace {
@@ -562,7 +563,7 @@ QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
   nlohmann::json edges = nlohmann::json::array();
   const std::vector<Edge> met = edgesAt(mesh, cast, at, dir, t);
   // The window as the finder of the whole car has it comes first; what else has an edge there follows.
-  const nlohmann::json own = windowUnder(mesh, cast, from, dir, hit.face >= 0 ? hit.t : INFINITY, met);
+  const nlohmann::json own = windowUnder(mesh, cast, from, dir, hit.face >= 0 ? hit.t : INFINITY, met, params);
   if (own.is_object()) edges.push_back(own);
   for (const Edge& e : met) {
     if (own.is_object()) {
@@ -573,6 +574,8 @@ QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
     edges.push_back(tellEdge(e));
     edges.back().update(placeOf(mesh, cast, e));
   }
+  const double scale = glassScale(mesh);
+  tbb::parallel_for(size_t(0), edges.size(), [&](size_t i) { edges[i]["glass"] = glassOfEdge(mesh, scale, edges[i]); });
   q.value = {{"edges", edges}, {"at", {at[0], at[1], at[2]}}, {"met", hit.face >= 0}};
   return q;
 }

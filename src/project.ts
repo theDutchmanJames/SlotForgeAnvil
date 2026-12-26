@@ -4,6 +4,7 @@
 import { cleanGuide, type GuideState } from './guide.ts';
 import type { Variant } from './variants.ts';
 import type { Chassis } from './geometry/chassis.ts';
+import { cleanChoices, type WindowChoices } from './geometry/windowlist.ts';
 
 /** Lengths are kept in mm; this is only how they are shown and typed in. */
 export type Units = 'mm' | 'in';
@@ -78,6 +79,8 @@ export interface Project {
   blueprints?: Partial<Record<BlueprintView, Blueprint>>;
   source: ProjectFile;
   steps: Step[];
+  /** What the user answered and chose in the Windows panel (geometry/windowlist.ts). */
+  windows?: WindowChoices | null;
   /** The guided setup (guide.ts): where you are in it. Not part of undo. */
   guide?: GuideState;
 }
@@ -148,6 +151,7 @@ interface Snapshot {
   lenses?: LensSettings | null;
   variants?: Variant[];
   steps: Step[];
+  windows?: WindowChoices | null;
 }
 
 export const FORMAT = 'slotforge-anvil-project';
@@ -349,10 +353,10 @@ export function createHistory<T = string>(limit = 60): History<T> {
 
 // What undo restores: everything except the imported file.
 export const snapshot = (p: Project) =>
-  JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], steps: p.steps });
+  JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], steps: p.steps, windows: p.windows ?? null });
 export function restore(project: Project, snap: string): Project {
   const s: Snapshot = JSON.parse(snap);
-  return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, buck: s.buck ?? null, lenses: s.lenses ?? null, variants: s.variants ?? [], steps: s.steps };
+  return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, buck: s.buck ?? null, lenses: s.lenses ?? null, variants: s.variants ?? [], steps: s.steps, windows: s.windows ?? null };
 }
 
 // ------------------------------------------------------------ project files
@@ -388,6 +392,7 @@ export function encodeProjectFile(p: Project) {
     chassisMesh: p.chassisMesh ? { fileName: p.chassisMesh.fileName, stl: toBase64(new Uint8Array(p.chassisMesh.bytes)) } : null,
     source: { fileName: p.source.fileName, stl: toBase64(new Uint8Array(p.source.bytes)) },
     steps: p.steps,
+    windows: p.windows ?? null,
     guide: p.guide,
   });
 }
@@ -424,6 +429,7 @@ export function decodeProjectFile(text: string): Project {
     chassisMesh: data.chassisMesh?.stl ? { fileName: String(data.chassisMesh.fileName || 'chassis.stl'), bytes: fromBase64(data.chassisMesh.stl).buffer } : null,
     source: { fileName: String(data.source.fileName || 'model.stl'), bytes: fromBase64(data.source.stl).buffer },
     steps: data.steps,
+    windows: cleanChoices(data.windows),
     guide: cleanGuide(data.guide),
   };
 }
@@ -440,7 +446,7 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, guide: p.guide });
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
 const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
 export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {
@@ -534,7 +540,7 @@ export async function listLocal(): Promise<BodyListing[]> {
 export async function loadLocal(id: string): Promise<Project | null> {
   // untrusted: what is kept on this device may be from any Anvil, checked below.
   const p: any = await run([BODIES], 'readonly', (tx) => tx.objectStore(BODIES).get(id));
-  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id, guide: cleanGuide(p.guide) } : null;
+  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id, windows: cleanChoices(p.windows), guide: cleanGuide(p.guide) } : null;
 }
 export const touchLocal = (id: string) =>
   run([LIST], 'readwrite', (tx) => {

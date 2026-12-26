@@ -50,7 +50,7 @@ export const GUIDE_STEPS: GuideStep[] = [
   },
   {
     id: 'windows', name: 'Windows and glass', opt: true, tools: ['windows', 'lights', 'buck', 'lenses'],
-    todo: ['Choose <b>Find windows</b>, or <b>Click a window</b> and click inside it.', 'A smooth body without window edges? Place a <b>Ready shape</b> and drag its corners.', 'For each one, pick what happens to it: cut out, painted, closed or only an outline.', 'For moulded glass, make a <b>Glazing buck</b>, under this step at the left.'],
+    todo: ['Anvil looks for the windows and shows them as blue glass. Answer the amber ones.', 'Not right? Click the glass on the car and drag its edge. One missing? Choose <b>Add a window</b>.', 'Then follow the red button at the foot.', 'For moulded glass, make a <b>Glazing buck</b>, under this step at the left.'],
     tip: 'A body you will paint all over needs no windows.',
   },
   {

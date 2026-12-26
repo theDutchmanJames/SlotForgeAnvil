@@ -140,7 +140,7 @@ export default [
   <li><b>Erase, leave open</b> takes the triangles away and leaves the hole. <b>Erase and patch</b> closes it with a patch that carries the curve of the surface round it across.</li>
 </ul>
 <p>Each erase is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, both sides are erased.</p>
-<p class="help-tip"><b>Tip:</b> the eraser opens only the skin you pick. To open a headlight, taillight or window right through the wall with a clean edge, draw its outline under <b>Windows</b> and set it to <b>Open</b>; for a small LED, use <b>Windows › LED lights</b>.</p>`,
+<p class="help-tip"><b>Tip:</b> the eraser opens only the skin you pick. To open a headlight, taillight or window right through the wall with a clean edge, use <b>Windows</b>: click it, or put a ready shape on; for a small LED, use <b>Windows › LED lights</b>.</p>`,
   },
   {
     id: 'reduce',

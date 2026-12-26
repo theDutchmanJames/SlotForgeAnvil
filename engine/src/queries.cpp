@@ -2,6 +2,7 @@
 // listOpenings) with the same results; the symmetry report is Anvil 2.0's
 // (symmetry.cpp, bestMirrorPlane).
 #include "queries.h"
+#include "windowglass.h"
 
 #include <algorithm>
 #include <cmath>
@@ -187,6 +188,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"windowat", windowAt},  // Anvil 2.0 (windowfind.cpp)
       {"windowset", windowSet},  // the car's windows, for the Windows panel (masteropen.cpp)
       {"masteropenings", masterOpeningsQuery},  // Master Hollow's windows, arches and lower edge (masteropen.cpp)
+      {"windowglass", windowGlass},  // the glass shown for an outline (windowglass.cpp)
       {"cleanoutline", cleanEdge},
       {"along", alongSurface},  // Anvil 2.0 (windowcut.cpp)
       {"tyrefit", tyreFit},  // Anvil 2.0 (tyrefit.cpp)

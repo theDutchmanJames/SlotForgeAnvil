@@ -231,7 +231,7 @@ V3 Surface::inward(double x, double y) const {
   return unit({-gx, -gy, 1});
 }
 
-Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const std::vector<V3>& rim, const Polygons& outline, double reach) {
+Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const std::vector<V3>& rim, const Polygons& outline, double reach, bool only) {
   Surface s;
   s.fr = fr, s.outline = outline;
   double lo[2] = {kInf, kInf}, hi[2] = {-kInf, -kInf};
@@ -296,7 +296,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
     std::vector<double> M(size_t(N) * N, 0), b(N, 0);
     for (int i = 0; i < n; ++i) {
       for (int j = 0; j < n; ++j) M[i * N + j] = plateOf((s.px[i] - s.px[j]) * (s.px[i] - s.px[j]) + (s.py[i] - s.py[j]) * (s.py[i] - s.py[j]));
-      M[i * N + i] += 1e-3;  // (a rim's little steps are smoothed, not followed)
+      M[i * N + i] += only ? 0.1 : 1e-3;  // (a rim's little steps are smoothed, not followed; glass to be shown runs on smoothest)
       M[i * N + n] = M[n * N + i] = 1, M[i * N + n + 1] = M[(n + 1) * N + i] = s.px[i], M[i * N + n + 2] = M[(n + 2) * N + i] = s.py[i];
       b[i] = z[i];
     }
@@ -314,7 +314,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   for (const SimplePolygon& r : outline)
     for (size_t i = 0; i < r.size(); ++i) area += (r[i].x * r[(i + 1) % r.size()].y - r[(i + 1) % r.size()].x * r[i].y) / 2;
   // (a car not scaled down yet: wider steps, so it still ends)
-  const double g = std::max(std::clamp(std::sqrt(std::fabs(area)) / 25, 0.05, 0.3), std::sqrt((hi[0] - lo[0] + 3) * (hi[1] - lo[1] + 3) / 2e5));
+  const double g = std::max(std::clamp(std::sqrt(std::fabs(area)) / 25, 0.05, only ? 0.6 : 0.3), std::sqrt((hi[0] - lo[0] + 3) * (hi[1] - lo[1] + 3) / 2e5));
   Map grid;
   grid.g = g, grid.x0 = lo[0] - 1.5, grid.y0 = lo[1] - 1.5;
   grid.nx = (int)std::ceil((hi[0] - lo[0] + 3) / g) + 2, grid.ny = (int)std::ceil((hi[1] - lo[1] + 3) / g) + 2;
@@ -470,7 +470,7 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
           const double x = grid.x0 + (c % grid.nx) * g, y = grid.y0 + (c / grid.nx) * g, f = s.depth(x, y);
           v[c] = std::isfinite(z[c]) ? std::clamp(z[c], f - 0.6, f + 0.6) : f;
         }
-        const int k = std::max(1, int(std::lround(0.5 / g)));
+        const int k = std::max(1, int(std::lround((only ? 1.2 : 0.5) / g)));  // (glass to be shown: smoother)
         for (int pass = 0; pass < 6; ++pass) {
           std::vector<double> o(cells);
           const int dx = pass % 2 ? 0 : 1, dy = 1 - dx;
@@ -488,6 +488,8 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
     }
   }
   }
+
+  if (only) return s;
 
   // The wall behind the glass, square to it, up to the first way out of it.
   s.back = grid, s.front = grid, s.foot = grid;
@@ -554,11 +556,40 @@ Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const
   };
   const std::vector<double> deep = spread(wall, 1);
   std::vector<double> tall(cells, 0);
-  for (size_t c = 0; c < cells; ++c) {
-    tall[c] = high[c] > 1.5 ? 1 : 0;
-    if (high[c] > 0.3 && high[c] <= 1.5 && edge[c] < -0.8) s.standing += g * g;
-  }
+  for (size_t c = 0; c < cells; ++c) tall[c] = high[c] > 1.5 ? 1 : 0;
   tall = spread(tall, 0.5);
+  // What stands low on the glass and goes with it (a wiper), piece by piece. Not the window's own frame, where the outline
+  // runs over it: that lies along the outline. Nor glass that bulges out of the surface: nothing steps up there. Where no
+  // smooth glass was found it cannot be told what stands on it.
+  if (s.source == Surface::Pane) {
+    std::vector<uint8_t> low(cells, 0);
+    for (size_t c = 0; c < cells; ++c) low[c] = edge[c] <= 0 && high[c] > 0.12 && !(tall[c] > 0);  // (the glass leans towards the frame there)
+    const int nx = grid.nx, two = std::max(1, int(std::lround(0.4 / g)));
+    std::vector<size_t> piece;
+    for (size_t first = 0; first < cells; ++first) {
+      if (low[first] != 1) continue;
+      piece.assign(1, first), low[first] = 2;
+      double rim = 0, inner = 0;
+      int i0 = grid.nx, i1 = 0, j0 = grid.ny, j1 = 0, steps = 0, sides = 0;
+      for (size_t q = 0; q < piece.size(); ++q) {
+        const size_t c = piece[q];
+        const int i = int(c % nx), j = int(c / nx);
+        i0 = std::min(i0, i), i1 = std::max(i1, i), j0 = std::min(j0, j), j1 = std::max(j1, j);
+        if (edge[c] > -0.8) rim += g * g / 0.8;  // (how long it runs along the edge)
+        if (edge[c] < -0.8 && high[c] > 0.3) inner += g * g;
+        for (int d = 0; d < 4; ++d) {
+          const int dx = d < 2 ? 2 * d - 1 : 0, dy = d < 2 ? 0 : 2 * d - 5;
+          const auto to = [&](int k) { return i + k * dx >= 0 && i + k * dx < nx && j + k * dy >= 0 && j + k * dy < grid.ny ? size_t(j + k * dy) * nx + (i + k * dx) : cells; };
+          const size_t n = to(1), far_ = to(1 + two);
+          if (n < cells && low[n] == 1) low[n] = 2, piece.push_back(n);
+          if (n < cells && !low[n] && far_ < cells && edge[far_] <= 0 && !hits[far_].empty()) ++sides, steps += high[far_] < std::min(0.12, 0.5 * high[c]);
+        }
+      }
+      const double length = std::hypot(i1 - i0 + 1, j1 - j0 + 1) * g;
+      if (inner < 0.5 || (rim > 2.5 && (rim > 0.3 * length || inner < 0.2 * piece.size() * g * g)) || 2 * steps < sides) continue;
+      s.standing += inner;
+    }
+  }
   s.back.v.resize(cells), s.front.v.resize(cells), s.foot.v.assign(foot.begin(), foot.end());
   for (size_t c = 0; c < cells; ++c) {
     s.back.v[c] = (float)(std::clamp(std::max(deep[c], s.wall), 0.3, most) + 0.4);

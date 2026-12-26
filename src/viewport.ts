@@ -3,6 +3,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
 import type { MeshBVH } from 'three-mesh-bvh';
@@ -69,6 +72,23 @@ export interface CutterState {
   mirror?: boolean;
   mode?: 'translate' | 'rotate' | 'scale';
 }
+/** One window's glass as shown on the car (showPanes). */
+export interface PaneItem {
+  key: string;
+  side?: string;
+  mesh?: { v: number[]; t: number[] } | null;
+  /** Closed lines round it. */
+  lines?: Vec3[][];
+  color: number;
+  opacity: number;
+  /** The outline's colour, when it is another. */
+  line?: number;
+  dashed?: boolean;
+  /** Over the other glass (a strip). */
+  above?: boolean;
+  /** Not hidden by what sticks out of the body there. */
+  front?: boolean;
+}
 /** A line of the line tool, with its handles. */
 export interface CurveItem {
   points: Vec3[];
@@ -76,7 +96,6 @@ export interface CurveItem {
   closed?: boolean;
   active?: boolean;
   handles?: Vec3[];
-  corners?: boolean[];
   first?: boolean;
 }
 /** Where a point is on screen, in page pixels, and whether it is behind the camera. */
@@ -178,6 +197,10 @@ export class Viewport {
   declare buck: THREE.Group | null;
   declare hollowGroup: THREE.Group | null;
   declare ring: THREE.Mesh;
+  /** The windows' glass and outlines (the Windows panel). */
+  private panes: THREE.Group | null = null;
+  /** Called after each time the view is drawn: for what is laid over it. */
+  onDrawn: (() => void) | null = null;
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -222,6 +245,7 @@ export class Viewport {
       this.showBlueprints();
       this.renderer.render(this.scene, this.camera);
       for (const l of this.labels) this.placeLabel(l);
+      this.onDrawn?.();
     };
     loop();
   }
@@ -1559,8 +1583,7 @@ export class Viewport {
     this.render();
   }
 
-  // Window outlines from the line tool. list: [{ points: [[x,y,z]...], color,
-  // closed, handles: [[x,y,z]...], corners: [bool], active }]
+  // Lines on the car. list: [{ points: [[x,y,z]...], color, closed, handles: [[x,y,z]...], active }]
   curves(list: CurveItem[] | null) {
     if (this.curveGroup) {
       this.scene.remove(this.curveGroup);
@@ -1582,8 +1605,7 @@ export class Viewport {
           g.add(line);
         }
         (c.handles ?? []).forEach((p, i) => {
-          const corner = c.corners?.[i];
-          const geo = corner ? new THREE.BoxGeometry(s * 1.7, s * 1.7, s * 1.7) : new THREE.SphereGeometry(s, 12, 8);
+          const geo = new THREE.SphereGeometry(s, 12, 8);
           const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: i === 0 && c.first ? 0x3ddc84 : 0xffffff, depthTest: false }));
           m.position.set(...p);
           m.renderOrder = 15;
@@ -1594,6 +1616,108 @@ export class Viewport {
       this.scene.add(g);
     }
     this.render();
+  }
+
+  /** The windows as see-through glass on the car, with their outlines. The body hides what is behind it. */
+  showPanes(list: PaneItem[] | null) {
+    if (this.panes) {
+      this.scene.remove(this.panes);
+      this.panes.traverse((o: Disposable) => {
+        o.geometry?.dispose();
+        o.material?.dispose();
+      });
+      this.panes = null;
+    }
+    if (list?.length) {
+      const g = new THREE.Group();
+      for (const p of list) {
+        if (p.mesh?.t.length) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(p.mesh.v, 3));
+          geo.setIndex(p.mesh.t);
+          const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: p.color, transparent: true, opacity: p.opacity, depthWrite: false, depthTest: !p.front, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+          m.renderOrder = p.above ? 13 : 12;
+          m.userData.pane = p.key;
+          m.userData.side = p.side;
+          g.add(m);
+        }
+        for (const l of p.lines ?? []) {
+          if (l.length < 2) continue;
+          const geo = new LineGeometry().setPositions([...l, l[0]!].flat());
+          // (A dark edge under it, so it shows on any colour.)
+          for (const [color, width, opacity, order] of [[0x10151c, 4, 0.5, 14], [p.line ?? p.color, 2, 1, 15]] as const) {
+            const dark = order === 14;
+            const m = new Line2(dark ? geo : geo.clone(), new LineMaterial({ color, linewidth: width, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -40, dashed: !!p.dashed, dashSize: this.size * 0.009, gapSize: this.size * 0.006 }));
+            if (p.dashed) m.computeLineDistances();
+            m.renderOrder = order;
+            m.raycast = () => {};
+            g.add(m);
+          }
+        }
+      }
+      this.panes = g;
+      this.scene.add(g);
+    }
+    this.render();
+  }
+
+  /** The glass under the mouse, if the body is not in front of it. */
+  pickPane(event: { clientX: number; clientY: number }): { key: string; side: string; at: Vec3 } | null {
+    if (!this.panes) return null;
+    const hit = this.pick(event);
+    this.ray.firstHitOnly = false;
+    const o = this.ray.ray.origin;
+    const pane = this.ray.intersectObjects(this.panes.children, false).find((h) => h.object.userData.pane);
+    if (!pane || (hit && hit.point.distanceTo(o) < pane.distance - this.size * 0.004)) return null;
+    return { key: pane.object.userData.pane, side: pane.object.userData.side ?? '', at: pane.point.toArray() as Vec3 };
+  }
+
+  /** Can this spot on the outside be seen: it faces the view, and nothing of the body is in front. */
+  sees(p: Vec3, normal: Vec3, least = 0.1): boolean {
+    const n = new THREE.Vector3(...normal).normalize(), at = new THREE.Vector3(...p);
+    const to = new THREE.Vector3();
+    if (this.camera === this.ortho) this.camera.getWorldDirection(to).negate();
+    else to.copy(this.camera.position).sub(at).normalize();
+    if (n.dot(to) < least || !this.body) return n.dot(to) >= least;
+    const off = this.size * 0.007;
+    this.ray.set(at.addScaledVector(n, off * 0.7).addScaledVector(to, off * 0.5), to);
+    this.ray.firstHitOnly = true;
+    return !this.bothSides(() => this.ray.intersectObject(this.body!, false)).length;
+  }
+
+  /** The view square on to a place: half is what shows from the middle to the top (mm). */
+  squareOn(at: Vec3, normal: Vec3, half: number) {
+    const n = new THREE.Vector3(...normal).normalize(), to = new THREE.Vector3(...at);
+    if (Math.abs(n.z) > 0.995) n.set(-0.1, 0, Math.sign(n.z)).normalize();
+    this.setCamera(to, n, half);
+  }
+  private setCamera(to: THREE.Vector3, eye: THREE.Vector3, half: number) {
+    this.camera.up.set(0, 0, 1);
+    this.orthoHalf = half;
+    this.ortho.zoom = 1;
+    this.fitOrtho();
+    this.camera.position.copy(to).addScaledVector(eye, this.camera === this.ortho ? this.size * 4 : half / Math.tan(THREE.MathUtils.degToRad(this.perspective.fov / 2)));
+    this.camera.lookAt(to);
+    this.makeControls();
+    this.controls.target.copy(to);
+    this.controls.update();
+    this.render();
+  }
+  /** Where the view stands, to come back to with goBack. */
+  standing() {
+    const half = this.camera === this.ortho ? this.orthoHalf / this.ortho.zoom : this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.perspective.fov / 2));
+    return { to: this.controls.target.clone(), eye: this.camera.position.clone().sub(this.controls.target).normalize(), half };
+  }
+  goBack(v: { to: THREE.Vector3; eye: THREE.Vector3; half: number }) {
+    this.setCamera(v.to, v.eye, v.half);
+  }
+  /** Turn the car so that this way of facing shows, unless it does already. */
+  turnTo(facing: Vec3) {
+    const f = new THREE.Vector3(...facing).normalize(), v = this.standing();
+    if (f.dot(v.eye) > 0.35 || !this.box) return;
+    this.view('3d');
+    const now = this.standing();
+    this.setCamera(now.to, f, now.half);
   }
 
   // Where a point in the scene is on screen, in page pixels.

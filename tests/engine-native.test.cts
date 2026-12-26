@@ -656,6 +656,16 @@ test('Windows cut exactly: every glass kind on a hollow box stays one closed pie
   assert.equal(meshStats(frame).openEdges, 0);
   assert.equal(meshStats(frame).parts, 1);
   assert.ok(vol(frame) > v0, 'widening the frame adds material round the opening');
+  // Another shape where that hole is: the hole is closed level with the wall, and the new one cut, inside it and beside it.
+  const was = { points: open.points, normal: open.normal };
+  for (const [x0, x1] of [[16, 22], [8, 20]] as const) {
+    const r = await client.step('windows', { outlines: [{ id: 'o', name: 'Slot', points: rect(x0, x1, 7, 13, -15), normal: [0, -1, 0], state: 'open', kind: 'inside', was }], depth: 3, minWall: 0.6, pane: 1 }, [], body);
+    const st = meshStats(r), clear = (r.info as { windows: { blocked: number; shut?: boolean }[] }).windows[0]!;
+    assert.deepEqual([st.openEdges, st.parts, clear.blocked, clear.shut], [0, 1, 0, undefined], `${x0} to ${x1}: ${JSON.stringify(r.info)}`);
+    // (10 x 8 closed, the new one cut; the ring behind the old edge sticks out a little)
+    const change = vol(r) - v0 - (80 - (x1 - x0) * 6);
+    assert.ok(Math.abs(change) < 12, `${x0} to ${x1}: ${change}`);
+  }
 });
 
 test('Windows: a domed screen opens in one go; its wiper goes, the mirror and the dashboard stay, tape is kept', { skip: !built && 'engine not built' }, async () => {
@@ -699,6 +709,11 @@ test('Windows: a domed screen opens in one go; its wiper goes, the mirror and th
   assert.ok((await left(await block([-5, -1, R - 0.9], [3, 1, R + 2]))) < 0.01, 'the wiper');
   const top = await block([8, 3, R - 1], [13, 6, R + 4]);
   assert.ok((await left(top)) > 0.98 * (await client.info(await client.intersect([mirror, top]))).volume, 'the mirror');
+  assert.equal((info.windows[0] as { shut?: boolean }).shut, undefined, 'a dashboard across part of it leaves it open');
+  // A second skin all over it, close behind (louvres over the car's own glass): said to be closed still.
+  const double = await client.mesh(await client.union([plain, await client.subtract(await ball(R - 3), [await ball(R - 4)]), await block([-0.5, -0.5, -R + 0.2], [0.5, 0.5, -R + 5])]));
+  const two = await client.step('windows', { outlines: [outline], minWall: 0.6 }, [], { positions: Float32Array.from(double.positions), indices: double.triangles });
+  assert.equal((two.info as { windows: { shut?: boolean }[] }).windows[0]!.shut, true, JSON.stringify(two.info));
   // Tape over a spot of the glass: that spot stays.
   const taped = await client.step('windows', { outlines: [outline], minWall: 0.6 }, [{ at: [0, 9, Math.sqrt(R * R - 81)], r: 2 }], body);
   assert.ok(!(taped.info as { fallback?: boolean }).fallback);
@@ -1848,13 +1863,15 @@ test('Master Hollow: a thin shell is thickened and says which settings do not co
 
 // ------------------------------------------------------------ Windows: the whole car at once
 type WindowSet = import('../src/geometry/trace.ts').WindowSet;
-/** A made-up car: convex pieces joined on the lower body of carPieces, others taken off (its windscreen and front side windows with them). */
-async function carOf(add: Corners[], cut: Corners[], keep = ['screen', 'door-', 'door+']): Promise<Body> {
+/** A made-up car: convex pieces joined on the lower body of carPieces, others taken off (its windscreen and front side windows with them).
+ *  on: pieces put on it after that (a wiper, a mirror's foot). */
+async function carOf(add: Corners[], cut: Corners[], keep = ['screen', 'door-', 'door+'], on: Corners[] = []): Promise<Body> {
   const { carPieces }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
   const made = carPieces();
   const hulls = (list: readonly Corners[]) => client.hulls(Float64Array.from(list.flat(2)), Uint32Array.from(list.map((_, i) => list.slice(0, i).reduce((n, l) => n + l.length, 0))));
   const windows = keep.map((k) => made.cut.windows[k]!);
-  const m = await client.mesh(await client.subtract(await client.union(await hulls([made.add[0]!, ...add])), await hulls([...windows, ...made.cut.wells, made.cut.floor, ...cut])));
+  const bare = await client.subtract(await client.union(await hulls([made.add[0]!, ...add])), await hulls([...windows, ...made.cut.wells, made.cut.floor, ...cut]));
+  const m = await client.mesh(on.length ? await client.union([bare, ...(await hulls(on))]) : bare);
   return { positions: Float32Array.from(m.positions), indices: m.triangles };
 }
 const tan = (deg: number) => Math.tan((deg * Math.PI) / 180);
@@ -1956,4 +1973,184 @@ test('Windows: a lid with a groove round it is no rear window, and narrow bodies
     const t = Date.now(), r = await windowSet({ positions: Float32Array.from(m.positions), indices: m.triangles });
     assert.ok(!r.windows.some((q) => q.sure) && Date.now() - t < 25_000, `${l} x ${w} x ${h}: ${Date.now() - t} ms, ${JSON.stringify(told(r))}`);
   }
+});
+
+type GlassMesh = import('../src/geometry/trace.ts').GlassMesh;
+/** Glass as shown: its border is one closed line; how far it lies outside the body, the part of it over a hole, its size (mm2). */
+function glassOn(body: Body, g: GlassMesh, normal: readonly number[]) {
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const cast = rayCaster(body.positions, body.indices), V = (i: number) => [g.v[i * 3]!, g.v[i * 3 + 1]!, g.v[i * 3 + 2]!];
+  const next = new Map<string, number[]>(), gaps: number[] = [];
+  let free = 0, area = 0;
+  for (let i = 0; i < g.t.length; i += 3) {
+    const [a, b, c] = [V(g.t[i]!), V(g.t[i + 1]!), V(g.t[i + 2]!)] as [number[], number[], number[]];
+    const e = [0, 1, 2].map((k) => b[k]! - a[k]!), f = [0, 1, 2].map((k) => c[k]! - a[k]!);
+    area += ((e[1]! * f[2]! - e[2]! * f[1]!) * normal[0]! + (e[2]! * f[0]! - e[0]! * f[2]!) * normal[1]! + (e[0]! * f[1]! - e[1]! * f[0]!) * normal[2]!) / 2;
+    const t = cast([0, 1, 2].map((k) => (a[k]! + b[k]! + c[k]!) / 3 + 1.2 * normal[k]!), normal.map((v) => -v)) - 1.2;
+    if (t > 1.5) free++;
+    else gaps.push(t);
+    for (let k = 0; k < 3; k++) {
+      const p = g.t[i + k]!, q = g.t[i + ((k + 1) % 3)]!;
+      if (!next.delete(`${q}_${p}`)) next.set(`${p}_${q}`, [p, q]);
+    }
+  }
+  const to = new Map([...next.values()].map(([p, q]) => [p, q])), border: number[][] = [];
+  let at = [...to.keys()][0]!, steps = 0;
+  const from = at;
+  do border.push(V(at)), (at = to.get(at)!), steps++;
+  while (at !== from && steps < 1e5);
+  assert.equal(steps, next.size, 'one closed border, no gaps between its triangles');
+  gaps.sort((x, y) => x - y);
+  return { gap: (p: number) => gaps[Math.min(gaps.length - 1, Math.floor(p * gaps.length))]!, free: free / (g.t.length / 3), area, triangles: g.t.length / 3, border };
+}
+
+test('Windows: the glass shown follows the body, for found windows and for an outline of the user\'s own', { skip: !built && 'engine not built' }, async () => {
+  const car = await madeUpCar();
+  const r = await windowSet(car);
+  for (const w of r.windows) {
+    const g = glassOn(car, w.glass!, w.normal);
+    assert.ok(g.gap(0) > 0 && Math.abs(g.gap(0.5) - 0.1) < 0.03 && g.gap(0.99) < 0.7 && g.free === 0, `${w.id}: ${[0, 0.5, 0.99].map(g.gap)}, free ${g.free}`);
+    assert.ok(g.triangles > 100 && g.triangles < 2200 && Math.abs(g.area / w.area - 1) < 0.06, `${w.id}: ${g.triangles} triangles, ${g.area} of ${w.area}`);
+    // The same outline sent back gives the same glass; the mesh is known, so it is quick.
+    const ask = { id: w.id, points: w.clean.points, corners: w.clean.points.map((_, i) => i % 2 === 0), rounds: w.clean.rounds, normal: w.normal };
+    const { glass } = (await client.query('windowglass', car, { outlines: [ask, { ...ask, id: 'line', points: ask.points.slice(0, 2) }] })).value as import('../src/geometry/trace.ts').WindowGlass;
+    const again = glassOn(car, glass[0]!, w.normal);
+    assert.deepEqual([glass[0]!.id, glass[1]!.id, glass[1]!.t.length], [w.id, 'line', 0]);
+    assert.ok(Math.abs(again.area / g.area - 1) < 0.02, `${w.id}: ${again.area} for ${g.area}`);
+  }
+  for (const o of r.others) assert.ok(o.id && o.glass, 'the other shapes have an id and glass too');
+  // An opening: glass from rim to rim. And an outline on plain skin (the roof), its corners rounded.
+  const open = await carOf([cabinTo(6, 30, 32)], [paneOn(5, 36.2, 30, 3, 20, 13, 9)]);
+  const rear = (await windowSet(open)).windows.find((w) => w.role === 'rear')!;
+  const g = glassOn(open, rear.glass!, rear.normal);
+  assert.ok(rear.kind === 'opening' && g.free > 0.8 && Math.abs(g.area / rear.area - 1) < 0.06, `${g.free} free, ${g.area} of ${rear.area}`);
+  const own = { id: 'own', points: [[-4, -8, 37], [14, -8, 37], [14, 8, 37], [-4, 8, 37]], corners: [true, true, true, true], rounds: [3, 3, 3, 3], normal: [0, 0, 1] };
+  const drawn = ((await client.query('windowglass', car, { outlines: [own] })).value as import('../src/geometry/trace.ts').WindowGlass).glass[0]!;
+  const d = glassOn(car, drawn, own.normal);
+  assert.ok(Math.abs(d.gap(0) - 0.1) < 0.01 && Math.abs(d.gap(1) - 0.1) < 0.01 && Math.abs(d.area - (18 * 16 - (4 - Math.PI) * 9)) < 1.5, `${d.gap(0)} to ${d.gap(1)}, ${d.area} mm2`);
+});
+
+/** Something standing on the made-up car's windscreen: from a to b up the slope (shares of it) and y0 to y1 across, `high` over the frame. */
+const onScreen = (a: number, b: number, y0: number, y1: number, high: number): Corners => {
+  const l = Math.hypot(15, 17.5), n = [-17.5 / l, 0, 15 / l];
+  return [a, b].flatMap((t) => [y0, y1].flatMap((y) => [-1, high].map((h) => [-26 + 15 * t + h * n[0]!, y, 18 + 17.5 * t + h * n[2]!])));
+};
+const EVERY = ['screen', 'rear', 'door-', 'door+', 'back-', 'back+'];
+
+test('Windows: the edge of the glass runs on smoothly past a mirror foot, a wiper and a strip beside it', { skip: !built && 'engine not built' }, async () => {
+  const { carPieces }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const cabin = carPieces().add[1]!;
+  // Across the lower edge, just outside the upper one, and over the edge at the side.
+  const things = [onScreen(0.24, 0.45, -7, -6.4, 0.3), onScreen(0.885, 0.95, 3, 6, 0.4), onScreen(0.5, 0.6, 15, 19, 0.35)];
+  const car = await carOf([cabin], [], EVERY, things);
+  const w = (await windowSet(car)).windows.find((q) => q.id === 'screen')!;
+  const ask = { id: 'screen', points: [[-0.3, -20], [-0.3, 20], [0.88, 15], [0.88, -15]].map(([t, y]) => [-26 + 15 * Math.abs(t!), y!, 18 + 17.5 * Math.abs(t!)]), corners: [true, true, true, true], rounds: [2, 2, 2, 2], normal: w.normal };
+  const { glass } = (await client.query('windowglass', car, { outlines: [ask] })).value as import('../src/geometry/trace.ts').WindowGlass;
+  for (const [what, g] of [['found', w.glass!], ['own', glass[0]!]] as const) {
+    const on = glassOn(car, g, w.normal), n = w.normal, l = on.border;
+    assert.ok(l.length > 100, `${l.length} points in the ${what} border`);
+    // How far each spot of the edge lies out of the straight line between those 1.5 mm before and after it: a step of 0.3 mm shows here.
+    const high = l.map((p) => p[0]! * n[0] + p[1]! * n[1] + p[2]! * n[2]), far = [0];
+    for (let i = 0; i < l.length; i++) far.push(far[i]! + Math.hypot(...l[i]!.map((v, k) => v - l[(i + 1) % l.length]![k]!)));
+    const all = far[l.length]!, at = (s: number) => {
+      const q = ((s % all) + all) % all, i = Math.max(0, far.findIndex((f) => f > q) - 1);
+      return high[i]! + ((high[(i + 1) % l.length]! - high[i]!) * (q - far[i]!)) / (far[i + 1]! - far[i]! || 1);
+    };
+    let most = 0;
+    for (let s = 0; s < all; s += 0.25) most = Math.max(most, Math.abs(at(s) - (at(s - 1.5) + at(s + 1.5)) / 2));
+    assert.ok(most < 0.13, `${what}: the edge steps ${most.toFixed(3)} mm`);
+    assert.ok(Math.abs(on.gap(0.5) - 0.1) < 0.05, `${what}: ${on.gap(0.5)} over the glass`);
+  }
+});
+
+test('Windows: a wiper that went with the glass is told, the window\'s own frame is not', { skip: !built && 'engine not built' }, async () => {
+  const { carPieces }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const cabin = carPieces().add[1]!;
+  const hollow = async (m: Body) => (await client.step('hollow', masterSettings({ openWindows: false }), [], m)) as Body;
+  const wiped = await hollow(await carOf([cabin], [], EVERY, [onScreen(0.2, 0.7, -4, -3.2, 0.4)]));
+  const car = await madeUpCar(), bare = await hollow(car);
+  const { windows } = await windowSet(car);
+  const cut = async (body: Body, id: string, move: (p: readonly number[]) => number[] = (p) => [...p]) => {
+    const w = windows.find((q) => q.id === id)!;
+    const r = await client.step('windows', { outlines: [{ id, name: id, points: w.loop.filter((_, i) => i % 4 === 0).map(move), normal: w.normal, state: 'open', kind: 'inside' }], minWall: 0.6, depth: 3 }, [], body);
+    const info = r.info as unknown as { cut: number; warnings: string[] };
+    return [info.cut, info.warnings.filter((q) => /stood on the glass/.test(q)).length];
+  };
+  assert.deepEqual(await cut(wiped, 'screen'), [1, 1]);
+  assert.deepEqual(await cut(bare, 'screen'), [1, 0]);
+  // An outline that lies over a part of the frame, 0.4 mm above the glass.
+  for (const [id, by] of [['side2-', -3], ['side2-', 3], ['side1-', -4], ['screen', -3], ['screen', 3]] as const) assert.deepEqual(await cut(bare, id, (p) => [p[0]! + by, p[1]!, p[2]!]), [1, 0], `${id}, ${by} mm to the back`);
+});
+
+test('Windows: names stay with the windows when a strip is kept', { skip: !built && 'engine not built' }, async () => {
+  const { carPieces }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const { cut, add } = carPieces(), split: Corners[] = [];
+  // A small pane in front of each door's glass, a strip of 0.6 mm behind it.
+  for (const k of ['door-', 'door+']) {
+    const p = cut.windows[k]!, m = -8;
+    split.push(p.map((q) => [q[0] < -10 ? q[0] : m - 0.3, q[1], q[2]]), p.map((q) => [q[0] > 0 ? q[0] : m + 0.3, q[1], q[2]]));
+  }
+  const car = await carOf([add[1]!], split, ['screen', 'rear', 'back-', 'back+']);
+  const plain = (await client.query('windowset', car, { strip: 0 })).value as WindowSet;
+  const left = (r: WindowSet) => r.windows.filter((w) => w.side === 'left').map((w) => `${w.id} ${w.name}`);
+  assert.deepEqual(left(plain), ['side1- Front quarter window', 'side2- Front side window', 'side3- Rear side window']);
+});
+
+test('Windows: a slim strip is shown and can be kept by its id, in the finder, for a click and in the Master Hollow alike', { skip: !built && 'engine not built' }, async () => {
+  const { carPieces }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const { cut, add } = carPieces(), split: Corners[] = [];
+  for (const k of ['back-', 'back+']) {
+    const p = cut.windows[k]!, x0 = Math.min(...p.map((q) => q[0])), x1 = Math.max(...p.map((q) => q[0])), m = (x0 + x1) / 2;
+    split.push(p.map((q) => [q[0] < m ? q[0] : m - 0.3, q[1], q[2]]), p.map((q) => [q[0] > m ? q[0] : m + 0.3, q[1], q[2]]));
+  }
+  const car = await carOf([add[1]!], split, ['screen', 'rear', 'door-', 'door+']);
+  const ask = async (more: object) => (await client.query('windowset', car, more)).value as Required<WindowSet>;
+  const r = await ask({}), s = r.strips[0]!;
+  assert.deepEqual([r.strips.length, r.kept.length, s.sides, s.windows.sort()], [1, 0, 'both', ['side2+', 'side2-']]);
+  assert.ok(Math.abs(s.width - 0.6) < 0.15 && Math.abs(r.usual.strip - 0.7) < 0.02, `${s.width} wide, usually ${r.usual.strip}`);
+  const xs = s.points.map((p) => p[0]), zs = s.points.map((p) => p[2]);
+  assert.ok(Math.max(...xs) - Math.min(...xs) < 1.2 && Math.max(...zs) - Math.min(...zs) > 7 && s.points.every((p) => p[1] < 0) && s.glass.t.length > 6, JSON.stringify(s.points));
+  // Kept: two windows more, and the strip still there under the same id; the starting value sent back changes nothing.
+  const keep = { keepStrips: [s.id] }, k = await ask(keep);
+  assert.deepEqual([k.windows.length, k.strips.length, k.kept.map((x) => x.id), k.kept[0]!.windows.length], [r.windows.length + 2, 0, [s.id], 4]);
+  assert.deepEqual(k.windows.filter((w) => w.side === 'left').map((w) => w.name), ['Front side window', 'Middle side window', 'Rear side window']);
+  assert.deepEqual((await ask({ strip: 3, ...keep })).kept.map((x) => x.id), [s.id]);
+  assert.deepEqual(told(await ask({ strip: r.usual.strip })), told(r));
+  const ids = (w: { id: string }[]) => w.map((x) => x.id).sort();
+  const found = (await client.query('masteropenings', car, keep)).value as import('../src/geometry/masterhollow.ts').MasterOpenings;
+  assert.deepEqual([ids(found.windows), found.kept!.map((x) => x.id)], [ids(k.windows), [s.id]]);
+  // A click in front of the strip: the part there with it kept, the whole window without.
+  const click = async (more: object) => ((await client.query('windowat', car, { from: [12, -80, 28], dir: [0, 1, 0], ...more })).value as { edges: { id?: string; size: number; twin?: string; glass?: GlassMesh }[] }).edges[0]!;
+  const part = await click(keep), whole = await click({ keepStrips: [] });
+  assert.ok(part.id === 'side2-' && part.twin === 'side2+' && whole.id === 'side2-' && part.size < 0.8 * whole.size && part.glass!.t.length > 0, JSON.stringify([part.size, whole.size]));
+  const built = await client.step('hollow', masterSettings({ ...keep, windowsOff: ['rear'] }), [], car);
+  const said = (built.info as unknown as MasterSaid).windows;
+  assert.deepEqual(ids(said), ids(k.windows));
+  assert.deepEqual(said.filter((w) => !w.opened).map((w) => w.id), ['rear']);
+  // What the Master Hollow opened is not cut again by the Windows step, and stays free of what is painted beside it.
+  const of = (id: string) => k.windows.find((w) => w.id === id)!;
+  const outline = (id: string, more: object) => ({ id, name: id, points: of(id).loop.filter((_, i) => i % 4 === 0), normal: of(id).normal, state: 'open', kind: 'inside', ...more });
+  const passed = await client.step('windows', { outlines: [outline('screen', { openedBy: 'master' })], minWall: 0.6 }, [], built);
+  assert.deepEqual([(passed.info as { byMaster: number }).byMaster, (passed.info as { cut: number }).cut, (passed.info as { warnings: string[] }).warnings], [1, 0, []]);
+  assert.deepEqual([passed.positions.length, passed.indices.length], [built.positions.length, built.indices.length]);
+  const both = await client.step('windows', { outlines: [outline('screen', { openedBy: 'master' }), outline('rear', {})], minWall: 0.6 }, [], built);
+  assert.deepEqual([(both.info as { byMaster: number }).byMaster, (both.info as { cut: number }).cut], [1, 1]);
+  const shut = await client.step('windows', { outlines: [outline('rear', { openedBy: 'master' })], minWall: 0.6 }, [], built);
+  assert.match(String((shut.info as { warnings: string[] }).warnings), /not open/);
+});
+
+test('Windows: a click on louvres over the rear window, or on the roof, is never named Windscreen', { skip: !built && 'engine not built' }, async () => {
+  // Slats standing up out of the rear window's slope, their broad side to the front.
+  const slats = [0, 1, 2, 3].map((i): Corners => [-12, 12].flatMap((y) => [[10 + 5 * i, 30.5 - 2.9 * i], [11 + 5 * i, 30.5 - 2.9 * i], [14 + 5 * i, 37.5 - 2.9 * i], [15 + 5 * i, 37.5 - 2.9 * i]].map(([x, z]) => [x!, y, z!])));
+  const car = await carOf([cabinTo(6, 30, 32), ...slats], []);
+  const names = new Set<string>();
+  for (let i = 0; i < 8; i++)
+    for (const [dx, dz] of [[0, -1], [1, -0.6]]) {
+      const x = -2 + 4 * i, z = 34, l = Math.hypot(dx!, dz!);
+      const { edges } = (await client.query('windowat', car, { from: [x - (60 * dx!) / l, 1, z - (60 * dz!) / l], dir: [dx! / l, 0, dz! / l] })).value as { edges: { name: string; role: string }[] };
+      for (const e of edges) names.add(`${e.name} ${e.role}`);
+    }
+  assert.ok(names.size && ![...names].some((n) => /windscreen/i.test(n)), [...names].join(', '));
+  const screen = ((await client.query('windowat', car, { from: [-60, 1, 28], dir: [1, 0, 0] })).value as { edges: { name: string }[] }).edges[0];
+  assert.equal(screen?.name, 'Windscreen');
 });

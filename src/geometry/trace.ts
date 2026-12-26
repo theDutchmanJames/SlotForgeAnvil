@@ -32,6 +32,45 @@ export interface TracedWindow {
   size: number;
   edge: Vec3[][];
 }
+/** The glass shown on the car for one outline (engine/src/windowglass.cpp): v is x, y, z per corner, t three corners per triangle, facing out. */
+export interface GlassMesh {
+  v: number[];
+  t: number[];
+}
+/** What "windowglass" is asked: {outlines}. corners and rounds per point, as a window keeps them. */
+export interface GlassOutline {
+  id: string;
+  points: readonly Vec3[];
+  corners: readonly boolean[];
+  rounds?: readonly number[];
+  normal: Vec3;
+}
+/** The answer to "windowglass", in the order asked. */
+export interface WindowGlass {
+  glass: (GlassMesh & { id: string })[];
+}
+/** The settings that decide what is one window: for "windowset", "windowat", "masteropenings" and the Master Hollow alike.
+ *  "windowat" without either goes by what the car was last looked at with. */
+export interface FinderSettings {
+  /** The slimmest strip between two panes that stays (mm); left out: the car's own starting value. */
+  strip?: number;
+  /** Strips that stay all the same, by id. */
+  keepStrips?: string[];
+}
+/** A strip between two panes, too slim to stand by itself. The same strip on both sides of the car is one. */
+export interface WindowStrip {
+  /** From its place on the car, so it stays the same whatever the settings are. */
+  id: string;
+  /** The windows it lies in; of a kept one: the windows beside it. */
+  windows: string[];
+  width: number;
+  /** Round it, closed; of a pair the left one. */
+  points: Vec3[];
+  normal: Vec3;
+  sides: 'both' | 'left' | 'right' | 'centre';
+  /** To show it with: both sides in one mesh, 0.1 mm above the windows' glass. */
+  glass: GlassMesh;
+}
 /** An edge the engine found (engine/src/windowfind.cpp): an opening, or a pane ringed by creases or a step. */
 export interface EngineEdge {
   kind: 'opening' | 'pane';
@@ -48,6 +87,8 @@ export interface EngineEdge {
   name?: string;
   /** Degrees of the glass from horizontal. */
   slope?: number;
+  /** The glass to show for it. From "windowset" a pair's glass follows the outline windowFromEdge takes for both sides. */
+  glass?: GlassMesh;
 }
 /** One of the car's windows, as "windowset" gives it. twin: the id of the same window on the other side. */
 export interface EngineWindow extends EngineEdge {
@@ -66,7 +107,14 @@ export interface WindowSet {
   /** Places a closed car has a window, and none was found. */
   missing: WindowPlace[];
   notes: string[];
+  /** Each with an id ("shape1", ...) and, of a pair, the other's as twin. */
   others: (EngineEdge & Partial<EngineWindow>)[];
+  /** Strips that go with the glass as the settings are. (These three always come from the engine.) */
+  strips?: WindowStrip[];
+  /** Strips that stay because keepStrips says so. */
+  kept?: WindowStrip[];
+  /** The starting value of the slimmest strip for this car, in mm. */
+  usual?: { strip: number };
 }
 /** The same for the page: pairs as one window. */
 export interface FoundWindows {

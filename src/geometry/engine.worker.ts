@@ -4,14 +4,13 @@ import { angleMatrix, applyOrient, guessOrient, matrixAngles, meshStats, mul, sq
 import type { Matrix3, OrientAngles, OrientParams } from './engine.ts';
 import { checkModel, listOpenings } from './repair.ts';
 import { classifySkins, volume, wallThickness } from './shell.ts';
-import { rayCaster } from './rays.ts';
+import { nearestPoint, rayCaster } from './rays.ts';
+import type { NearestPoint, RayCast } from './rays.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
-import { makeLenses, makeWindowBucks, offsetOutline } from './lenses.ts';
-import { windowFromEdge, windowsFromSet } from './trace.ts';
-import type { EngineEdge, TracedWindow, WindowSet } from './trace.ts';
-import { cutter } from './windows.ts';
-import { glassCurve, glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
+import { makeLenses, makeWindowBucks } from './lenses.ts';
+import type { EngineEdge, EngineWindow, WindowGlass, WindowSet } from './trace.ts';
+import { CUTTING_STEPS, glassCurve, glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
 import { layOut } from './lenses.ts';
 const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
 import type { LensesResult } from './lenses.ts';
@@ -108,10 +107,24 @@ const ready = (async () => {
   }
 })();
 
-// The body before it was hollowed and before anything was cut or fitted, as Find windows looks at it.
+// The body before it was hollowed and before anything was cut or fitted, as the windows are looked for on it.
 async function wholeBody(): Promise<Mesh> {
-  const at = lastSteps!.findIndex((s) => ['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior'].includes(s.type) && s.enabled);
+  if (!source || !lastSteps) throw Error('No model is built yet.');
+  const at = lastSteps.findIndex((s) => CUTTING_STEPS.has(s.type) && s.enabled);
   return at < 0 ? current! : (await replayNative(source!, lastSteps!.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+}
+
+// Rays at a body and its nearest points: made once for each.
+const surfaces = new WeakMap<Mesh, { cast: RayCast; near: NearestPoint }>();
+function surfaceOf(m: Mesh) {
+  const known = surfaces.get(m) ?? { cast: rayCaster(m.positions, m.indices), near: nearestPoint(m.positions, m.indices) };
+  surfaces.set(m, known);
+  return known;
+}
+function windowsEngine() {
+  const engine = nativeEngine();
+  if (!engine) throw Error(`Looking for the windows needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+  return engine;
 }
 
 const methods = {
@@ -301,7 +314,7 @@ const methods = {
     }
     const own = windowOutlines(all.filter(each), 0.25).map((o) => ({ name: name(o), points: o.points, normal: o.normal, glass: glassFor(o.window, gp) }));
     const windows = own.length ? makeWindowBucks(uncut, own, opts) : null;
-    if (!cabin && !windows) throw Error('No window to make a buck for: find or draw the windows first (Windows), and set them to Cut out.');
+    if (!cabin && !windows) throw Error('No window to make a buck for: open the windows first (Windows).');
     const value = {
       positions: cabin?.mesh.positions ?? new Float32Array(0),
       indices: cabin?.mesh.indices ?? new Uint32Array(0),
@@ -311,27 +324,20 @@ const methods = {
     const bufs = (v: Mesh) => [v.positions.buffer, v.indices.buffer];
     return { value, transfer: (v: typeof value) => [...bufs(v), ...(v.windows ? [...bufs(v.windows.car), ...bufs(v.windows.print)] : [])] };
   },
-  // Find the windows, on the body as it was before it was hollowed (Hollow
-  // keeps the outside as it is, and the model's own openings are clean
-  // there) and before anything is cut or fitted.
-  async trace({ click, strip }: WorkerArgs['trace']) {
-    if (!source || !lastSteps) throw Error('No model is built yet.');
-    const before = await wholeBody();
-    const engine = nativeEngine();
-    if (!engine) throw Error('Finding windows needs the Anvil engine. Draw the window by hand instead.');
-    if (click) {
-      const { edges } = (await engine.query('windowat', before, click)).value as { edges: EngineEdge[] };
-      return { clicked: edges.map((e) => windowFromEdge(e)).filter((w): w is TracedWindow => !!w) };
-    }
-    return { set: windowsFromSet((await engine.query('windowset', before, strip == null ? {} : { strip })).value as WindowSet) };
+  // The Windows panel (src/windowspanel.ts): all on the body before Hollow, where the
+  // model's own edges are clean and nothing is cut yet.
+  async findWindows(settings: WorkerArgs['findWindows']) {
+    return (await windowsEngine().query('windowset', await wholeBody(), settings)).value as WindowSet;
   },
-  // A window outline made larger by `by` along the body (glass on the
-  // outside over an opening overlaps the body round it): moved out in the
-  // window's plane, then put back on the outside along its facing.
-  // A ready window shape, or one that was moved: its points back on the body.
-  drape({ points, normal }) {
-    if (!current) throw Error('No model is built yet.');
-    const cast = rayCaster(body?.positions ?? current.positions, body?.indices ?? current.indices);
+  async windowAt(args: WorkerArgs['windowAt']) {
+    return (await windowsEngine().query('windowat', await wholeBody(), args)).value as { edges: (EngineEdge & Partial<EngineWindow>)[] };
+  },
+  async windowGlass(args: WorkerArgs['windowGlass']) {
+    return (await windowsEngine().query('windowglass', await wholeBody(), args)).value as WindowGlass;
+  },
+  // A ready window shape, or one that was changed: its points back on the body.
+  async drape({ points, normal }) {
+    const { cast } = surfaceOf(await wholeBody());
     const far = 12;
     // Over an opening nothing is near: the points that did land tell how high the rest lie.
     const deep = points.map((p) => cast(p.map((q, k) => q + normal[k] * far), normal.map((q) => -q)) - far);
@@ -339,19 +345,27 @@ const methods = {
     const mid = landed[landed.length >> 1] ?? 0;
     return points.map((p, i) => p.map((q, k) => Math.round((q - normal[k] * (Math.abs(deep[i] - mid) < far / 2 ? deep[i] : mid)) * 1000) / 1000) as Vec3);
   },
-  growOutline({ points, normal, by }) {
-    if (!current) throw Error('No model is built yet.');
-    const c = cutter(points, normal, 1);
-    const cast = rayCaster(body?.positions ?? current.positions, body?.indices ?? current.indices);
-    const out = offsetOutline(c.poly, by).map(([x, y]) => {
-      const s = c.at(x, y);
-      const p = [0, 1, 2].map((k) => x * c.u[k] + y * c.v[k] + s * c.d[k]);
-      const n = normal;
-      const start = p.map((q, k) => q + n[k] * 5);
-      const t = cast(start, n.map((q) => -q));
-      return (t < 15 ? start.map((q, k) => q - n[k] * t) : p).map((q) => Math.round(q * 1000) / 1000);
+  // The body's own points under a shape, only where it lies on the car: they tell which way the car faces there.
+  async pointsUnder({ points, normal }) {
+    const { cast } = surfaceOf(await wholeBody());
+    const far = 30;
+    return points.flatMap((p) => {
+      const d = cast(p.map((q, k) => q + normal[k] * far), normal.map((q) => -q)) - far;
+      return Math.abs(d) < far ? [p.map((q, k) => q - normal[k] * d) as Vec3] : [];
     });
-    return out;
+  },
+  // After a step before the windows changed the body: how far the outlines lie off it now. The third furthest
+  // point tells it: one or two points may lie over an opening or a step beside the frame.
+  async outlinesOff({ outlines }) {
+    const { near } = surfaceOf(await wholeBody());
+    return outlines.map((points) => {
+      const d = points.map((p) => near(p)?.d ?? 0).sort((a, b) => b - a);
+      return d[Math.min(2, d.length - 1)] ?? 0;
+    });
+  },
+  async wholeBody() {
+    const { positions, indices } = await wholeBody();
+    return { value: { positions: copy(positions), indices: copy(indices) }, transfer: (v: Mesh) => [v.positions.buffer, v.indices.buffer] };
   },
   // Clear parts (printed, and bucks to vac-form the lights), from the body
   // before its windows are cut, for every open window not left out, each

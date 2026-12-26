@@ -7,6 +7,9 @@
 //   fill    a painted pane across an opening, joined to the body
 //   open    an opening right through the wall; glass on the outside gets a
 //           smaller one (overlap), flush and set-in glass a seat round it too
+//   was     the edge of a hole the model has, when the window gets another shape there:
+//           that hole is closed first, level with the body
+//   openedBy "master"  the Master Hollow opened it: not cut again, only told as open
 // What stands low on the glass (a wiper) goes with it; what stands high (a door
 // mirror) stays. Nothing under masking tape changes. A body that is not one
 // closed solid is handed back with info.fallback.
@@ -41,6 +44,7 @@ using manifold::vec3;
 using manifold::MeshGL64;
 
 namespace {
+constexpr double kBehind = 6;  // mm: how close behind an opening a skin all over it still closes it
 // The body as one closed solid; empty when it is not one.
 Manifold solidOf(const Mesh& mesh) {
   MeshGL64 gl;
@@ -87,21 +91,25 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     const auto now = std::chrono::steady_clock::now();
     times[what] = std::round(std::chrono::duration<double>(now - last).count() * 100) / 100, last = now;
   };
-  Manifold body = solidOf(mesh);
-  if (body.IsEmpty() || !(body.Volume() > 0)) return fallback("the body is not one closed solid");
+  // Windows the Master Hollow opened stay as it cut them. With nothing else to do the body is handed back as it is.
+  const auto byMaster = [](const nlohmann::json& w) { return w.value("openedBy", std::string()) == "master" && w.value("state", std::string("open")) == "open"; };
+  const auto& asked = params["outlines"];
+  const bool work = asked.empty() || std::any_of(asked.begin(), asked.end(), [&](const nlohmann::json& w) { return !byMaster(w); });
+  Manifold body = work ? solidOf(mesh) : Manifold();
+  if (work && (body.IsEmpty() || !(body.Volume() > 0))) return fallback("the body is not one closed solid");
 
   took("solid");
   const RayCaster cast(mesh.pos, mesh.idx);
   took("rays");
   nlohmann::json warnings = nlohmann::json::array(), report = nlohmann::json::array();
-  int cut = 0, already = 0, shut = 0, rebates = 0, recessed = 0, outside = 0, widened = 0, filled = 0;
+  int cut = 0, already = 0, passed = 0, shut = 0, rebates = 0, recessed = 0, outside = 0, widened = 0, filled = 0;
   struct Change {
     std::string name;
     std::vector<Manifold> adds, subs;
     glass::Surface surface;
     Polygons hole;  // what must be open afterwards
   };
-  std::vector<Change> changes;
+  std::vector<Change> changes, opened;  // opened: by the Master Hollow; only their holes count here
   for (const auto& w : params["outlines"]) {
     Change c;
     c.name = w.value("name", std::string("Window"));
@@ -109,7 +117,28 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     std::vector<V3> pts;
     for (const auto& p : w["points"]) pts.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()});
     if (pts.size() < 3) continue;
-    const glass::Frame fr = glass::frameOf(pts, {w["normal"][0].get<double>(), w["normal"][1].get<double>(), w["normal"][2].get<double>()});
+    // Another shape where the model has a hole: the hole is closed, and the window is made in that.
+    glass::Surface held;
+    bool refit = false;
+    if (w.contains("was") && w["was"].contains("points") && !byMaster(w)) {
+      const auto& h = w["was"];
+      std::vector<V3> rim;
+      for (const auto& p : h["points"]) rim.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>()});
+      if (rim.size() >= 3) {
+        const glass::Frame at = glass::frameOf(rim, {h["normal"][0].get<double>(), h["normal"][1].get<double>(), h["normal"][2].get<double>()});
+        SimplePolygon edge;
+        for (const V3& p : rim) edge.push_back(at.flat(p));
+        const CrossSection hole = glass::oneRing(CrossSection(glass::ccw(edge)));
+        if (hole.Area() > 0) held = glass::fitGlass(mesh, cast, at, rim, hole.ToPolygons(), num("depth", 0));
+        if (hole.Area() > 0 && held.open > 0.3) {
+          refit = true;
+          // (level with the body up to the edge, and a wider ring behind it that holds it in the frame)
+          c.adds.push_back(between(hole.Offset(0.15, JoinType::Round).ToPolygons(), held, glass::Depth([](double, double) { return 0.02; }), glass::Depth([pane](double, double) { return pane; })));
+          c.adds.push_back(between(hole.Offset(0.6, JoinType::Round).ToPolygons(), held, glass::Depth([](double, double) { return 0.15; }), glass::Depth([pane](double, double) { return pane; })));
+        }
+      }
+    }
+    const glass::Frame fr = refit ? held.fr : glass::frameOf(pts, {w["normal"][0].get<double>(), w["normal"][1].get<double>(), w["normal"][2].get<double>()});
     SimplePolygon ring;
     for (const V3& p : pts) ring.push_back(fr.flat(p));
     bool whole = true;
@@ -119,14 +148,27 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
       warnings.push_back(c.name + ": the outline crosses itself");
       continue;
     }
-    c.surface = glass::fitGlass(mesh, cast, fr, pts, outline, num("depth", 0));
+    if (refit) c.surface = held, c.surface.outline = outline, c.surface.wall = pane;
+    else c.surface = glass::fitGlass(mesh, cast, fr, pts, outline, num("depth", 0));
     const glass::Surface& s = c.surface;
     const auto flat = [](double d) { return glass::Depth([d](double, double) { return d; }); };
     const auto out = [&s](double x, double y) { return -s.front.at(x, y); };
-    const bool open = s.open > 0.3;
+    const bool open = !refit && s.open > 0.3;
     report.push_back({{"id", w.value("id", std::string())}, {"name", c.name}, {"surface", s.source == glass::Surface::Pane ? "pane" : s.source == glass::Surface::Rim ? "rim" : "measured"}, {"cover", s.cover}, {"err", s.err}, {"wall", s.wall}, {"open", s.open}, {"standing", s.standing}});
+    if (byMaster(w)) {
+      report.back()["openedBy"] = "master";
+      if (!open) {
+        warnings.push_back(c.name + ": it is not open in this body. Run Master Hollow again");
+        report.back()["shut"] = true;
+      }
+      c.hole = outline;
+      opened.push_back(std::move(c));
+      ++passed;
+      continue;
+    }
     if (open && s.onBody < 0.3) {
       warnings.push_back(c.name + ": the outline is not on the body. Move it, or remove it");
+      report.back()["shut"] = true;
       continue;
     }
 
@@ -193,14 +235,15 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
       ++rebates;
       if (open) ++widened;
     }
-    const double least = rebate ? seat + minWall + 0.4 : 0;
+    // (beside the old hole the body's own wall is still there: through that too)
+    const double least = std::max(rebate ? seat + minWall + 0.4 : 0.0, refit ? std::max(num("depth", 0), pane + 1.5) : 0.0);
     c.subs.push_back(between(c.hole, s, out, [&s, least](double x, double y) { return std::max(least, s.back.at(x, y)); }));
     if (s.standing > 0.5) warnings.push_back(c.name + ": what stood on the glass, such as a wiper, went with it");
     if (s.source == glass::Surface::Measured) warnings.push_back(c.name + ": its glass is not smooth. Check how it came out");
     ++cut;
     changes.push_back(std::move(c));
   }
-  nlohmann::json info{{"how", "exact"}, {"cut", cut}, {"alreadyOpen", already}, {"alreadyShut", shut}, {"recessed", recessed}, {"rebates", rebates}, {"outside", outside}, {"filled", filled}, {"crumbs", 0}, {"thickened", 0}, {"widened", widened}};
+  nlohmann::json info{{"how", "exact"}, {"cut", cut}, {"alreadyOpen", already}, {"byMaster", passed}, {"alreadyShut", shut}, {"recessed", recessed}, {"rebates", rebates}, {"outside", outside}, {"filled", filled}, {"crumbs", 0}, {"thickened", 0}, {"widened", widened}};
   if (changes.empty()) {
     info["warnings"] = warnings, info["windows"] = report;
     return {mesh, info};
@@ -209,7 +252,11 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   // What goes behind one window stays out of the opening of the next.
   for (Change& c : changes) {
     if (c.adds.empty()) continue;
-    for (const Change& o : changes) {
+    std::vector<const Change*> others;
+    for (const auto* list : {&changes, &opened})
+      for (const Change& o : *list) others.push_back(&o);
+    for (const Change* other : others) {
+      const Change& o = *other;
       if (&o == &c || o.hole.empty()) continue;
       const glass::Surface& s = o.surface;
       Manifold way;
@@ -255,7 +302,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
     double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
     for (const SimplePolygon& r : clear)
       for (const auto& q : r) lo[0] = std::min(lo[0], q.x), lo[1] = std::min(lo[1], q.y), hi[0] = std::max(hi[0], q.x), hi[1] = std::max(hi[1], q.y);
-    int tried = 0, blocked = 0;
+    int tried = 0, blocked = 0, behind = 0;
     for (int a = 0; a < 24; ++a)
       for (int b = 0; b < 24; ++b) {
         const double x = lo[0] + (hi[0] - lo[0]) * (a + 0.5) / 24, y = lo[1] + (hi[1] - lo[1]) * (b + 0.5) / 24;
@@ -265,10 +312,16 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
         const V3 n = s.inward(x, y), &u = s.fr.u, &v = s.fr.v, &w = s.fr.w;
         const V3 d{n[0] * u[0] + n[1] * v[0] + n[2] * w[0], n[0] * u[1] + n[1] * v[1] + n[2] * w[1], n[0] * u[2] + n[1] * v[2] + n[2] * w[2]};
         const V3 p = s.fr.at(x, y, s.depth(x, y));
-        if (after.first({p[0] - 0.3 * d[0], p[1] - 0.3 * d[1], p[2] - 0.3 * d[2]}, d) < 0.3 + s.wall) ++blocked;
+        const double met = after.first({p[0] - 0.3 * d[0], p[1] - 0.3 * d[1], p[2] - 0.3 * d[2]}, d);
+        if (met < 0.3 + s.wall) ++blocked;
+        if (met < 0.3 + s.wall + kBehind) ++behind;
       }
     for (auto& r : report)
-      if (r["name"] == c.name) r["blocked"] = tried ? double(blocked) / tried : 0.0;
+      if (r["name"] == c.name) {
+        r["blocked"] = tried ? double(blocked) / tried : 0.0, r["behind"] = tried ? double(behind) / tried : 0.0;
+        // Another skin all over the opening, close behind it (louvres cut away over the car's own glass): it is no window yet.
+        if (tried && behind > 0.9 * tried) r["shut"] = true;
+      }
     if (tape.empty() && tried && blocked > 0.02 * tried) warnings.push_back(c.name + ": something is left in the opening");
   }
   {

@@ -4,7 +4,7 @@ const assert: typeof import('node:assert/strict') = require('node:assert/strict'
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { applyFloor, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { applyWindows, pillarWarnings, windowOutlines }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { applyWindows, windowOutlines, windowsForEngine }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
@@ -55,15 +55,18 @@ test('an open window is cut through both skins and the cut edge is closed', () =
   assert.ok(Math.abs(bounds(out.positions).size[1] - 40) < 1e-4);
 });
 
-test('a solid window is only an outline, and close windows warn about the pillar', () => {
+test('a solid window is only an outline', () => {
   const body = shell();
   const out = applyWindows(body, { windows: [side(30, 60, { open: false })] });
   assert.equal(out.info.cut, 0);
   assert.equal(out.indices.length, body.indices.length);
-  const w = pillarWarnings([side(30, 60, { mirror: false }), side(61, 80, { id: 'w2', name: 'Rear side', mirror: false })]);
-  assert.equal(w.length, 1);
-  assert.ok(w[0].distance < 1.5);
   assert.equal(windowOutlines([side()]).length, 2);
+});
+
+test('the engine is told which windows Master Hollow opened, on both sides', () => {
+  const { params } = windowsForEngine({ windows: [side(30, 60, { openedBy: 'master' }), side(70, 90, { id: 'w2' })] });
+  const said = (params as { outlines: { openedBy?: string }[] }).outlines.map((o) => o.openedBy);
+  assert.deepEqual(said, ['master', 'master', undefined, undefined]);
 });
 
 test('a recessed window sinks the glass by its depth, sharp at the outline; the body stays closed', () => {

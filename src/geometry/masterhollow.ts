@@ -2,6 +2,7 @@
 // the engine (engine/src/masterhollow.cpp and masteropen.cpp).
 import type { WallStroke } from './shell.ts';
 import type { ShellChassis } from './shellhollow/types.ts';
+import type { WindowStrip } from './trace.ts';
 
 /** The measurements beside the wall, each a share of it until the user sets his own. */
 export type MasterSize = 'roof' | 'sill' | 'pillar' | 'least' | 'round';
@@ -28,6 +29,8 @@ export interface MasterParams {
   pockets: number;
   /** The slimmest strip between two panes that stays standing; left out: as the engine does it. */
   strip?: number | null;
+  /** Strips that stay all the same, by id (WindowSet's strips); left out: none. */
+  keepStrips?: string[];
   /** Found openings the user unticked, and unsure ones he ticked (by id). */
   windowsOff: string[];
   archesOff: string[];
@@ -54,6 +57,10 @@ export interface MasterOpenings {
   arches: FoundOpening[];
   edge?: { z: number; lowest?: number };
   notes?: string[];
+  /** As "windowset" gives them. */
+  strips?: WindowStrip[];
+  kept?: WindowStrip[];
+  usual?: { strip: number };
 }
 
 /** What a built Master Hollow reports. */
@@ -90,6 +97,8 @@ export interface MasterChoices extends MasterMeasures {
   openWindows: boolean;
   openArches: boolean;
   edgeAt: number | null;
+  /** Slim strips the user keeps, by id (none: left out). */
+  keepStrips?: string[];
   ticks: { windows: Record<string, boolean>; arches: Record<string, boolean> };
 }
 
@@ -133,6 +142,7 @@ export function masterParams(c: MasterChoices, rest: { chassis: ShellChassis | n
     chassis: rest.chassis,
     strokes: rest.strokes,
     ...(c.strip != null ? { strip: c.strip } : {}),
+    ...(c.keepStrips?.length ? { keepStrips: [...c.keepStrips] } : {}),
     ...(rest.detail ? { detail: rest.detail } : {}),
   };
 }
@@ -148,6 +158,7 @@ export function masterChoices(p: Partial<MasterParams> & { wall: number }): Mast
     edgeAt: p.edgeAt ?? null,
     pockets: p.pockets ?? 0,
     strip: p.strip ?? null,
+    ...(p.keepStrips?.length ? { keepStrips: [...p.keepStrips] } : {}),
     ticks: { windows: {}, arches: {} },
   };
   for (const k of MASTER_SIZES) if (p[k] != null) setMasterSize(c, k, p[k]);

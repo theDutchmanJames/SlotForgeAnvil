@@ -9,6 +9,7 @@ import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { OpeningChoice, SteppedTune } from './shellwall.ts';
+import type { FinderSettings, GlassOutline } from './trace.ts';
 
 /** The bucks' settings from the page: the cabin buck's (the engine's) and the window bucks' (makeWindowBucks). */
 export type BuckRequest = Omit<BuckParams, 'plate'> & LensParams & { mode?: string };
@@ -65,11 +66,19 @@ export interface WorkerArgs {
   /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
   tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
   buck: { opts: BuckRequest };
-  /** Find windows (strip: the slimmest strip between two panes that stays); with `click` (its ray), only the window clicked: every edge round it, the nearest first. */
-  trace: { click?: { from: Vec3; dir: Vec3 }; strip?: number | null };
-  /** Points laid back on the outside of the body along a facing: each with its own facing there (none: nothing under it). */
+  /** The car's windows (the engine's "windowset"). This and the next four work on the body before Hollow and before anything is cut. */
+  findWindows: FinderSettings;
+  /** The window under a click (its ray): every edge round it, the nearest first. */
+  windowAt: { from: Vec3; dir: Vec3 } & FinderSettings;
+  /** The glass to show for outlines the user made or changed. */
+  windowGlass: { outlines: GlassOutline[] };
+  /** Points laid on the outside of the body along a facing. */
   drape: { points: Vec3[]; normal: Vec3 };
-  growOutline: { points: Vec3[]; normal: Vec3; by: number };
+  pointsUnder: { points: Vec3[]; normal: Vec3 };
+  /** How far each outline now lies off the body (mm). */
+  outlinesOff: { outlines: Vec3[][] };
+  /** The body before Hollow and before anything was cut. */
+  wholeBody: undefined;
   lenses: { opts: LensRequest };
   setPart: { id: string; bytes: ArrayBuffer };
   skins: undefined;

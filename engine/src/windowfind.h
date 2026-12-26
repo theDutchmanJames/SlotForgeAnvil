@@ -30,7 +30,8 @@ std::vector<WindowEdge> edgesAt(const Mesh& mesh, const RayCaster& cast, const V
 /** An edge for the page, its outline cleaned. centred: a windscreen or a rear window; -1: judged here. */
 nlohmann::json tellEdge(const WindowEdge& e, int centred = -1);
 /** The window a click goes through, as windowset tells it: one found before, or one of the edges met looked at as the finder
- *  does (masteropen.cpp). Null when that gives no sure window. met: how far away the click met the body. */
-nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges);
+ *  does (masteropen.cpp). Null when that gives no sure window. met: how far away the click met the body. params: strip and
+ *  keepStrips as windowset takes them; left out: as the car was last looked at. */
+nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges, const nlohmann::json& params = nullptr);
 
 }  // namespace anvil

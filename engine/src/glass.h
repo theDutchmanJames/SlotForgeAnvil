@@ -78,8 +78,9 @@ struct Surface {
  private:
   double raw(double x, double y) const;
 };
-/** reach: how deep behind the glass the way through may go, at least (else 2 mm past the wall). outline: one ring. */
-Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const std::vector<V3>& rim, const manifold::Polygons& outline, double reach = 0);
+/** reach: how deep behind the glass the way through may go, at least (else 2 mm past the wall). outline: one ring.
+ *  only: the surface alone, looked at more coarsely, for glass to be shown (no wall, no maps). */
+Surface fitGlass(const Mesh& mesh, const RayCaster& cast, const Frame& fr, const std::vector<V3>& rim, const manifold::Polygons& outline, double reach = 0, bool only = false);
 
 using Depth = std::function<double(double, double)>;
 /** The solid inside `area` from `front` to `back`, both measured square to the glass, + into the body. */

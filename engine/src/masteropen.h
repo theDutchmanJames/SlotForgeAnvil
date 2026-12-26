@@ -70,16 +70,21 @@ struct MasterOpenings {
   MasterEdge edge;
   std::vector<uint8_t> wheels;     // per triangle of the model: 1 where it is a wheel (a part of its own); empty: none
   std::vector<std::string> notes;  // plain sentences for the panel
+  nlohmann::json strips = nlohmann::json::array(), kept = nlohmann::json::array();  // as windowset gives them
+  double usualStrip = 0;           // the starting value of strip for this car, in its own mm
   nlohmann::json log;              // params.log: every candidate looked at
 };
 
 /** The nose points to -x, z is up. params: openWindows, openArches, windowsOff [], archesOff [], windowsOn [], archesOn []
- *  (unsure ones to open all the same), edgeAt, strip (a strip in a window slimmer than this goes with the glass; absent: 0.7 on a car of 128 mm), log. Nothing here depends on the wall. */
+ *  (unsure ones to open all the same), edgeAt, strip (a strip in a window slimmer than this goes with the glass; absent: 0.7 on a car of 128 mm),
+ *  keepStrips [] (strips that stay all the same, by id), log. Nothing here depends on the wall. */
 MasterOpenings masterOpenings(const Mesh& mesh, const nlohmann::json& params);
 /** "masteropenings": the same for the panel. */
 QueryOut masterOpeningsQuery(const Mesh& mesh, const nlohmann::json& params);
 /** "windowset": every window of the car for the Windows panel, by the same finder. params: least (the smallest other shape, mm), strip (as above).
- *  windows [an edge as tellEdge gives it, with id, role, side, name, sure, why, twin, slope], openCar, missing, notes, others [edges with a role]. */
+ *  keepStrips (as above). windows [an edge as tellEdge gives it, with id, role, side, name, sure, why, twin, slope, glass {v, t}], openCar, missing,
+ *  notes, others [the same for shapes that are no windows], strips [{id, windows, width, points, sides, normal, glass}: they go with the glass],
+ *  kept [strips that stay, the same], usual {strip: the starting value in mm for this car}. */
 QueryOut windowSet(const Mesh& mesh, const nlohmann::json& params);
 /** One edge from a click: its role, name, side and slope by the same rule (and its id when it was found before). */
 nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e);

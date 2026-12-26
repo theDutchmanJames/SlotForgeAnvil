@@ -8,7 +8,7 @@ export default [
     note: 'A buck is a plug you vac-form clear sheet over, to make the windows. Anvil makes it from the inside of the body.',
     words: 'buck plug vacform vac-form vacuum form former plate holes clear sheet glazing windows insert trim line pane',
     related: ['windows', 'windows-glass', 'lenses', 'export'],
-    body: `<p>Find or draw the windows first in <b>Windows</b>, and set them to <b>Cut out</b>. The buck is not a step: you make it when you need it, with <b>Make the buck</b>.</p>
+    body: `<p>Open the windows first in <b>Windows</b>. A model that came with open windows needs no cut: Anvil takes them as they are. The buck is not a step: you make it when you need it, with <b>Make the buck</b>.</p>
     <ul>
       <li><b>One insert</b>: one plug for the whole cabin, the formed sheet glued in from the inside. Its shape is measured from the inside of the wall, with room for the sheet all round, and nothing on it hangs over, so the sheet always comes off.</li>
       <li>Where a window's glass can come off the plug that way, it stands <b>forward in its opening</b>, just under the outside of the body. Other glass, mostly in the doors, stays flat behind the wall. The panel says which is which.</li>
@@ -31,7 +31,7 @@ export default [
     note: 'Printed glass for every window and light, made from the same outline that cuts the opening, so it fits.',
     words: 'clear parts lens lenses printed glass headlight taillight window pane clear resin filament',
     related: ['windows', 'windows-glass', 'buck', 'lights'],
-    body: `<p>Draw a window or a light first: in <b>Windows</b>, draw its outline on the body and set it to <b>Cut out</b>. Every cut-out window can get a clear part. Like the buck, these are made when you choose <b>Make the clear parts</b>, not as a step.</p>
+    body: `<p>Open a window or a lamp first, in <b>Windows</b>. Every open window can get a clear part. Like the buck, these are made when you choose <b>Make the clear parts</b>, not as a step.</p>
     <ul class="help-list">
       <li><b>Make parts for</b> lists the open windows. Untick any you do not want a part for.</li>
       <li><b>Fit clearance</b> is how much smaller the part is than its opening.</li>

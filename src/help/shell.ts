@@ -89,7 +89,7 @@ export default [
   <li><b>Saved settings</b> keeps the wall, the measurements and the choice for the lower edge under a name of your own, to use on another car. The ticks and your own height for the edge belong to one car and are not kept.</li>
 </ul>
 <p>A small hole that goes right through the skin into the car, as some models have under a door handle, is always closed, with a level floor just under the outside. A model that is a thin shell already (a scan, a game model) is not hollowed: its walls are thickened from inside, and of the measurements only the wall and the lower edge count.</p>
-<p>When it is built, the panel shows what was opened, the weight in your material, the usual wall and the thinnest place, and tells you what could not be done. A window Anvil did not find can be drawn afterwards with the <b>Windows</b> menu. The glazing buck works from windows drawn or found there: for formed glass, leave <b>Open the windows</b> off and cut them with the <b>Windows</b> menu.</p>
+<p>When it is built, the panel shows what was opened, the weight in your material, the usual wall and the thinnest place, and tells you what could not be done. The windows are the same list as in <b>Windows</b>: ticks go along both ways, and a window you changed or added there is cut right after Master Hollow. The glazing buck and the clear parts use them too.</p>
 <h4>Which Hollow</h4>
 <p>Seven Hollows sit side by side: <b>Master</b>, <b>Stepped</b>, <b>Clay</b>, <b>Shell</b>, <b>Wrap</b>, <b>Scan</b> and <b>Classic</b> at the top of the panel switch between them. A Hollow step keeps the one it was made with.</p>
 <ul>

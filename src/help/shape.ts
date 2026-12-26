@@ -181,7 +181,7 @@ export default [
   <li><b>Window line (blue)</b> set it just under the side windows. Nothing below it moves.</li>
   <li><b>Roof edge (red)</b> set it just over the windows. Everything above it moves down whole.</li>
 </ul>
-<p>Look at the body from the side while you set them: the two levels show as lines across the car. <b>Find the lines</b> sets them just under and over the side windows (from the openings, or the windows traced in Windows).</p>
+<p>Look at the body from the side while you set them: the two levels show as lines across the car. <b>Find the lines</b> sets them just under and over the side windows (from the openings, or the windows found in Windows).</p>
 <h4>Lower the roof</h4>
 <ul class="help-list">
   <li><b>At the front</b> and <b>At the rear</b> how far the roof comes down at the nose and at the tail; in between it goes from one to the other. Lower the front more than the rear for a roof that slants down to the windscreen. <b>Rear the same as front</b> makes it even.</li>
@@ -193,7 +193,7 @@ export default [
   <li><b>Nose down</b> turns the whole body about the rear axle so the nose comes down by this much (minus brings it up). The axle comes from the wheel arches. The chassis stays where it is, so check the front wheels with <b>Clearance</b> afterwards.</li>
 </ul>
 <p>The body in the view moves exactly as the step will, while you slide. <b>Chop</b> adds the step before Hollow and the fitted details, so the wall is built on the chopped body; on a hollowed body the panel shows it without Hollow while it is open. Click the step in the Steps list to change it later, or switch it off.</p>
-<p class="help-tip"><b>Tip:</b> windows, lights and posts placed already do not follow the roof: chop first, then fit them. A rear wing above the roof edge comes down with the roof; put <b>Masking tape</b> on it first and it stays where it is.</p>`,
+<p class="help-tip"><b>Tip:</b> windows go along with the roof. Lights and posts placed already do not: chop first, then fit them. A rear wing above the roof edge comes down with the roof; put <b>Masking tape</b> on it first and it stays where it is.</p>`,
   },
   {
     id: 'linecut',

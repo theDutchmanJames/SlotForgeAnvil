@@ -61,7 +61,13 @@ export interface CarWindow extends WindowGlass {
   rounds?: number[];
   /** Corners at the even points, the sides' middles between them, moved along with them (a found window, a ready shape). */
   shape?: boolean;
+  /** The Master Hollow opened it: the Windows step passes it on without cutting. */
+  openedBy?: 'master';
+  /** The model has a hole here with this edge, and the window has another shape: the hole is closed first. */
+  was?: { points: Vec3[]; corners?: boolean[]; rounds?: number[]; normal: Vec3 };
 }
+/** The steps that cut or fit the body: the windows are looked for on the body as it is before the first of them. */
+export const CUTTING_STEPS: ReadonlySet<string> = new Set(['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior']);
 /** One outline that is really there: a window, or its mirror image. */
 export interface WindowOutline {
   window: CarWindow;
@@ -113,6 +119,8 @@ export interface WindowsParams extends Partial<GlassParams> {
   fine?: boolean;
   pane?: number;
   recess?: number;
+  /** The body the outlines were laid on (the page's own mark for it): on another one they are looked for again. */
+  on?: string;
 }
 export interface WindowsContext {
   tape?: Tape;
@@ -130,13 +138,6 @@ export interface WindowsInfo {
 }
 export interface WindowsResult extends Mesh {
   info: WindowsInfo;
-}
-/** Two windows too close together (see pillarWarnings). */
-export interface PillarWarning {
-  a: string;
-  b: string;
-  distance: number;
-  text: string;
 }
 /** The outline a patch is taken round: its points and facing. */
 type OutlineShape = Pick<WindowOutline, 'points' | 'normal'>;
@@ -680,12 +681,18 @@ export function applyWindows(mesh: Mesh, { windows = [], depth = 3, fine = false
 export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', ...rest }: WindowsParams): { params: object } {
   const gp: GlassParams = { ...GLASS_DEFAULTS, ...rest };
   const outlines: object[] = [];
-  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'recess'))) outlines.push({ name: o.window.name, state: 'recess', points: o.points, normal: o.normal });
+  const was = (o: WindowOutline) => {
+    const h = o.window.was;
+    if (!h) return {};
+    const points = roundedClosedCurve(h.points, h.corners, h.rounds, 0.4);
+    return { was: o.mirrored ? { points: points.map(mirrorPoint).reverse(), normal: mirrorPoint(h.normal) } : { points, normal: h.normal } };
+  };
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'recess'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'recess', points: o.points, normal: o.normal });
   for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'open'))) {
     const g = glassFor(o.window, gp);
-    outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal });
+    outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal, ...(o.window.openedBy ? { openedBy: o.window.openedBy } : {}), ...was(o) });
   }
-  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'fill', points: o.points, normal: o.normal });
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'fill', points: o.points, normal: o.normal, ...was(o) });
   return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat, pane } };
 }
 
@@ -882,21 +889,4 @@ export function zip(P: ArrayLike<number>, A: number[], Bloop: number[]): number[
     }
   }
   return faces;
-}
-
-// Pillars: where two window outlines come closer than `min`.
-export function pillarWarnings(windows: readonly CarWindow[], min = 1.5): PillarWarning[] {
-  const list = windowOutlines(windows, 0.6);
-  const out: PillarWarning[] = [];
-  for (let a = 0; a < list.length; a++)
-    for (let b = a + 1; b < list.length; b++) {
-      let d = Infinity;
-      for (const p of list[a].points)
-        for (const q of list[b].points) d = Math.min(d, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]));
-      if (d < min) {
-        const n = (o: WindowOutline) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
-        out.push({ a: list[a].window.id, b: list[b].window.id, distance: d, text: `Only ${d.toFixed(2)} mm between ${n(list[a])} and ${n(list[b])}` });
-      }
-    }
-  return out;
 }
