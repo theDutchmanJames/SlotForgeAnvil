@@ -165,7 +165,7 @@ export default [
     body: `<ul class="help-list">
       <li><b>Export STL</b> in the top bar saves the body, with every step that is switched on.</li>
       <li>Under <b>Final check › Printer and file</b>: <b>STL</b> or <b>3MF</b> (millimetres, and each piece, such as a clip-in tray, its own object), and how it is <b>placed</b>: as modelled, roof down (resin, so it drains) or open side down (FDM), sitting on the bed in the middle.</li>
-      <li>Parts that print on their own, such as a split-off wing, an interior tray or a glazing buck, export as their own files from their tools or from <b>Final check</b>.</li>
+      <li>Parts that print on their own, such as a split-off wing, an interior tray or the glass, export as their own files from their tools or from <b>Final check</b>.</li>
       <li>Have a look at <b>Final check</b> first, so nothing is missed.</li>
     </ul>
     <p class="help-tip"><b>Tip:</b> an exported STL has only the shape. Keep the project with <b>Save project</b> if you want to change the body later.</p>`,

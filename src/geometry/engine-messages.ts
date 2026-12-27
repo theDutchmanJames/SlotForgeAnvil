@@ -3,17 +3,15 @@
 import type { Progress } from './progress.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
 import type { MeshStats, OrientParams, StepReport } from './engine.ts';
-import type { BuckParams } from './buck.ts';
 import type { LensParams } from './lenses.ts';
+import type { GlassAsk } from './glass.ts';
 import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { OpeningChoice, SteppedTune } from './shellwall.ts';
 import type { FinderSettings, GlassOutline } from './trace.ts';
 
-/** The bucks' settings from the page: the cabin buck's (the engine's) and the window bucks' (makeWindowBucks). */
-export type BuckRequest = Omit<BuckParams, 'plate'> & LensParams & { mode?: string };
-/** The clear parts' settings from the page; skip: the ids of the windows left out. */
+/** The lamp glass's settings from the page; skip: the ids of the lamps left out. */
 export type LensRequest = LensParams & { skip?: string[] };
 
 /** What each method is sent (see call in main.ts): the method's name, and its arguments. */
@@ -65,7 +63,8 @@ export interface WorkerArgs {
   masterOpenings: { steps: Step[]; params: object };
   /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
   tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
-  buck: { opts: BuckRequest };
+  /** A question for the engine about the glass (geometry/glass.ts, GlassAsks): each on the body it needs. */
+  glass: { ask: GlassAsk; params: object };
   /** The car's windows (the engine's "windowset"). This and the next four work on the body before Hollow and before anything is cut. */
   findWindows: FinderSettings;
   /** The window under a click (its ray): every edge round it, the nearest first. */

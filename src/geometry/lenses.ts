@@ -1,11 +1,8 @@
-// Clear parts: printed glass for every open window, headlights and
-// taillights included, shaped for where its glass sits (see glassFor in
-// windows.js): inside fills the opening with a lip behind the wall (the light
-// lens); flush is a pane in the rebate, its face level with the body; on top
-// a pane lying on the body over the opening; set in a pane in the rebate
-// with a plug that fills the opening. Every face and back is the body's own
-// outside there, moved along the window's facing, so the part follows the
-// curve exactly. The rest of this note is about the inside lens.
+// Lamp glass: the clear parts of the open lamps, still made the old way until lamp glass
+// gets its own step (the windows' glass is made in the engine, see glass.ts). Where its glass
+// sits (glassFor in windows.ts) gives a lamp its part: the lens below inside; a pane in the
+// rebate, on top, or set in with a plug that fills the opening. Every face and back is the
+// body's own outside there, moved along the lamp's facing.
 //
 // Light lenses: a clear lens that fits a headlight or taillight opening
 // exactly. The opening is an open window marked Lens; both kinds of lens are
@@ -21,16 +18,12 @@
 //
 // Each is made in the light's own frame (see cutter): x, y across the
 // opening, h out of the car (along -d). Car frame: X along, Y across, Z up.
-import { bounds } from './bounds.ts';
-import { tube } from './buck.ts';
-import { onePlate } from './buckplate.ts';
 import { fillLoop } from './fill.ts';
 import { rayCaster } from './rays.ts';
 import { refine } from './detail.ts';
 import { applyReduce } from './reduce.ts';
 import { consistentFlips, joinMeshes, pairEdges } from './topology.ts';
 import { cutter, insetPoly } from './windows.ts';
-import type { PlateOptions, PlateResult } from './buckplate.ts';
 import type { RayCast } from './rays.ts';
 import type { Mesh, Vec2, Vec3 } from './types.ts';
 
@@ -38,7 +31,7 @@ export const LENS_DEFAULTS = { clearance: 0.1, minThick: 0.4, lip: 0.6, lipWidth
 /** The clear parts' settings, as LENS_DEFAULTS has them. */
 export type LensOptions = typeof LENS_DEFAULTS;
 
-/** What makeLenses and makeWindowBucks take: LENS_DEFAULTS, the wall, and the extras. */
+/** What makeLenses takes: LENS_DEFAULTS, the wall, and the extras. */
 export interface LensParams extends Partial<LensOptions> {
   /** The body's wall thickness (required: an error without it). */
   wall?: number;
@@ -46,26 +39,10 @@ export interface LensParams extends Partial<LensOptions> {
   cell?: number;
   /** false: leave the buck's height map dense. */
   reduce?: boolean;
-  /** Window bucks: how far past the outline the buck reaches (2). */
-  runoff?: number;
-  /** Window bucks: false lays every buck face-up. */
-  upright?: boolean;
-  /** Upright window bucks: how far the surface round the glass is sunk. */
-  step?: number;
-  /** Upright window bucks: how wide the sunk band round the glass is (3). */
-  band?: number;
-  /** Window bucks: the vacuum former's plate, to check each buck against (0: not checked). */
-  formerW?: number;
-  formerL?: number;
-  /** Window bucks: put them all on one plate (see PLATE_DEFAULTS). */
-  plate?: Partial<PlateOptions> | null;
 }
 /** The settings inside, once the defaults are in and the wall is checked. */
 interface LensSettings extends LensOptions, Omit<LensParams, keyof LensOptions | 'wall'> {
   wall: number;
-}
-interface WindowBuckSettings extends LensSettings {
-  runoff: number;
 }
 
 /** Where a window's glass sits (see glassFor in windows). */
@@ -117,32 +94,12 @@ interface LightFrame {
 /** Why a part could not be made (never empty, so a test of it tells the two apart). */
 type PartError = 'the outline is not all on the body' | `the window is too small for a ${number} mm overlap`;
 type PartResult = { error: PartError; mesh?: undefined; blocked?: undefined; narrowed?: undefined } | { error?: undefined; mesh: ArrayMesh; blocked?: number; narrowed?: number };
-/** A window's own buck (see windowBuck). */
-interface BuckSpec {
-  r: number;
-  grow: number;
-  trim: Poly;
-  step?: number;
-  band?: number;
-}
 type LensBuckResult = { error: 'the outline is not on the body'; mesh?: undefined; cell?: undefined; missed?: undefined } | { error?: undefined; mesh: Mesh; cell: number; missed: number };
 
 /** A closed outline as a line on a surface, or a piece of it. */
 export interface SurfaceRun {
   points: Vec3[];
   closed: boolean;
-}
-export interface WindowBuckInfo {
-  name: string;
-  kind: GlassKind;
-  upright: boolean;
-}
-export interface WindowBucksResult {
-  /** The bucks on the car, to look at. */
-  car: Mesh;
-  /** On one plate, or laid out in a row, to print. */
-  print: Mesh;
-  info: { windows: WindowBuckInfo[]; warnings: string[]; plate: PlateResult['info'] | null };
 }
 export interface LensLight {
   name: string;
@@ -611,23 +568,15 @@ function dropFallen(f: LightFrame, H: Float32Array, nx: number, ny: number, X: (
 }
 
 // The lens buck, in the light's frame (standing on its plinth).
-// spec (a window's own buck, see windowBuck): r, how far in the buck's
-// surface is; grow, how far past the outline it reaches; trim, the line
-// the formed sheet is cut along; glue, whether a glue margin line goes on;
-// step, band: round the glass the surface carries on `band` further, sunk
-// by `step`, so the formed sheet has a sharp edge to cut along (no guide line then).
-function lensBuck(f: LightFrame, o: LensSettings, spec: BuckSpec | null = null): LensBuckResult {
+function lensBuck(f: LightFrame, o: LensSettings): LensBuckResult {
   const { c, outside } = f;
-  const r = spec ? spec.r : o.wall + o.sheet + o.allowance;
-  const grow = spec ? spec.grow : o.margin;
-  // (spec?.step is undefined for a plain lens buck: the test is then false.)
-  const step = (spec?.step as number) > 0 ? spec!.step! : 0, band = step ? Math.max(0, spec!.band ?? 3) : 0;
+  const r = o.wall + o.sheet + o.allowance;
   const cell = o.cell ?? Math.min(0.12, Math.max(0.05, c.size / 100));
   const k = o.draft > 0 ? 1 / Math.tan((o.draft * Math.PI) / 180) : Infinity;
   const spread = Number.isFinite(k) ? (o.skirt + o.plinth) / k + 1 : 1;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [x, y] of c.poly) (minX = Math.min(minX, x)), (maxX = Math.max(maxX, x)), (minY = Math.min(minY, y)), (maxY = Math.max(maxY, y));
-  const pad = grow + band + r + spread + 2 * cell;
+  const pad = o.margin + r + spread + 2 * cell;
   const x0 = minX - pad, y0 = minY - pad;
   const nx = Math.ceil((maxX - minX + 2 * pad) / cell) + 1, ny = Math.ceil((maxY - minY + 2 * pad) / cell) + 1;
   const X = (i: number) => x0 + i * cell, Y = (j: number) => y0 + j * cell;
@@ -639,13 +588,13 @@ function lensBuck(f: LightFrame, o: LensSettings, spec: BuckSpec | null = null):
       H[i * ny + j] = Number.isFinite(h) ? h : -Infinity;
     }
   const reached = dropFallen(f, H, nx, ny, X, Y, o.wall);
-  // The lens: the opening and its glue margin (1); the sunk band round it (2).
+  // The lens: the opening and its glue margin.
   const inLens = new Uint8Array(nx * ny);
   const dist = distance2d(c.poly);
   for (let i = 0; i < nx; i++)
     for (let j = 0; j < ny; j++) {
       const d = dist(X(i), Y(j));
-      inLens[i * ny + j] = reached[i * ny + j] === 2 ? 0 : d > -grow ? 1 : band > 0 && d > -(grow + band) ? 2 : 0;
+      inLens[i * ny + j] = reached[i * ny + j] !== 2 && d > -o.margin ? 1 : 0;
     }
   // Moved in by r: the deepest a ball of radius r sits under the surface.
   const R = Math.ceil(r / cell);
@@ -662,9 +611,9 @@ function lensBuck(f: LightFrame, o: LensSettings, spec: BuckSpec | null = null):
   for (let i = 0; i < nx; i++)
     for (let j = 0; j < ny; j++) {
       if (!inLens[i * ny + j]) continue;
-      if (inLens[i * ny + j] === 1) cells++;
+      cells++;
       if (H[i * ny + j] === -Infinity) {
-        if (inLens[i * ny + j] === 1) missed++;
+        missed++;
         continue;
       }
       let m = Infinity;
@@ -674,14 +623,11 @@ function lensBuck(f: LightFrame, o: LensSettings, spec: BuckSpec | null = null):
         const v = H[a * ny + b] - h;
         if (v < m && v > -Infinity) m = v;
       }
-      Bh[i * ny + j] = inLens[i * ny + j] === 2 ? m - step : m;
-      if (inLens[i * ny + j] === 1) low = Math.min(low, m);
+      Bh[i * ny + j] = m;
+      low = Math.min(low, m);
     }
   if (!Number.isFinite(low)) return { error: 'the outline is not on the body' };
-  // The sunk band only where the body is no lower than the glass's lowest point
-  // (beside a pillar it can fall away down the car's side): the rest is plinth.
-  if (step) for (let q = 0; q < nx * ny; q++) if (inLens[q] === 2 && !(Bh[q] + step >= low)) inLens[q] = 0;
-  const base = low - step - o.skirt;
+  const base = low - o.skirt;
   const F = new Float32Array(nx * ny);
   for (let q = 0; q < nx * ny; q++) F[q] = inLens[q] && Bh[q] > base ? Bh[q] : base;
   // Draft: the sides lean out, so the sheet lets go.
@@ -755,87 +701,12 @@ function lensBuck(f: LightFrame, o: LensSettings, spec: BuckSpec | null = null):
   const lines = (poly: Poly) => {
     for (const run of surfaceRuns(poly, Fat, onSurface, Math.max(cell * 2, 0.25))) pieces.push(tube(run.points, o.guide, 6, run.closed));
   };
-  if (o.guide > 0 && spec && !step) lines(spec.trim);
-  else if (o.guide > 0 && !spec) {
+  if (o.guide > 0) {
     lines(c.poly);
     // Just inside the margin's edge, where the surface is still the lens.
     lines(offsetOutline(c.poly, o.margin - cell * 1.5));
   }
   return { mesh: joinMeshes(pieces.map((p) => ({ positions: Float32Array.from(p.positions), indices: Uint32Array.from(p.indices) }))), cell, missed: missed / cells };
-}
-
-// A window's own buck, for where its glass sits. Inside: the lens buck (the
-// sheet glued in from inside, with a glue margin). Outside: the formed
-// sheet's inside is the body's outside (on top), or that moved in by the
-// set-back and the sheet (flush, set in: a vac-formed set-in pane is a
-// flush pane); the buck reaches `runoff` past the outline so the sheet
-// forms right up to the trim line, which is the outline (on top) or the
-// outline the fit clearance smaller (in the rebate).
-// Upright (f seen from above, the window standing as on the car): no run-off past
-// the glass, but round it the surface carries on sunk by o.step, so the formed
-// sheet breaks sharply at the glass's edge.
-function windowBuck(f: LightFrame, o: WindowBuckSettings, g: Pick<LensGlass, 'kind' | 'depth'>, upright = false): LensBuckResult {
-  const top = g.kind === 'top';
-  // (o.step is undefined unless set: the test is then false.)
-  const steps = upright && (o.step as number) > 0 ? { step: o.step, band: o.band ?? 3 } : {};
-  if (g.kind === 'inside') return upright ? lensBuck(f, o, { r: o.wall + o.sheet + o.allowance, grow: o.margin, trim: f.c.poly, ...steps }) : lensBuck(f, o);
-  const r = top ? 0 : g.depth + o.sheet;
-  const trim = top ? f.c.poly : offsetOutline(f.c.poly, -o.clearance);
-  return lensBuck(f, o, { r, grow: upright ? 0 : o.runoff, trim, ...steps });
-}
-
-// A window across the car that faces up (a windscreen, a rear window, a roof
-// window) gets an upright buck: laid face-up its wrap-round sides would stand as
-// tall walls. Side windows, which face out to a side, are laid face-up.
-export const standsUpright = (normal: readonly number[]) => normal[2] >= 0.35 && Math.abs(normal[1]) < 0.5;
-
-// A buck per window: outlines as for makeLenses (with glass); opts as for
-// makeLenses plus runoff, and plate (see PLATE_DEFAULTS) to put them all on one
-// plate for the vacuum former. Returns the bucks on the car and laid out.
-export function makeWindowBucks(mesh: Mesh, outlines: readonly LensOutline[], opts: LensParams): WindowBucksResult {
-  // The wall is checked straight after.
-  const o = { ...LENS_DEFAULTS, runoff: 2, ...opts } as WindowBuckSettings;
-  if (!(o.wall > 0)) throw Error('Enter the wall thickness of the body.');
-  const cast = rayCaster(mesh.positions, mesh.indices);
-  const print: Mesh[] = [], car: Mesh[] = [], windows: WindowBuckInfo[] = [], warnings: string[] = [];
-  for (const ol of outlines) {
-    const g: Omit<LensGlass, 'minWall'> & { minWall?: number } = { kind: 'inside', thick: 1, depth: 0, overlap: 0, ...ol.glass };
-    const up = o.upright !== false && standsUpright(ol.normal);
-    const f = lightFrame(up ? { ...ol, normal: [0, 0, 1] } : ol, cast, o.margin + o.runoff + o.wall + o.sheet + o.allowance + 2 + g.depth);
-    const b = windowBuck(f, o, g, up);
-    if (b.error) {
-      warnings.push(`${ol.name}: ${b.error}, so it has no buck`);
-      continue;
-    }
-    if (!o.plate) {
-      const w = tooLarge(b.mesh, o.formerW, o.formerL);
-      if (w) warnings.push(`${ol.name}: its buck is ${w}, too large for your vacuum former's plate`);
-    }
-    if (b.missed > 0.02) warnings.push(`${ol.name}: ${Math.round(b.missed * 100)}% of the buck's edge is off the body; the buck is filled there`);
-    print.push(b.mesh);
-    car.push(onCar(f, b.mesh));
-    windows.push({ name: ol.name, kind: g.kind, upright: up });
-  }
-  const join = (l: Mesh[]) => (l.length ? joinMeshes(l) : EMPTY());
-  const plate = o.plate && print.length ? onePlate(print.map(standing), o.plate) : null;
-  if (plate) warnings.push(...plate.info.warnings);
-  return { car: join(car), print: plate?.mesh ?? layOut(print, o.gap) ?? EMPTY(), info: { windows, warnings, plate: plate?.info ?? null } };
-}
-
-// The size of a buck that does not fit the vacuum former's plate either way round ('' when it fits, or no plate is given).
-function tooLarge(m: Mesh, formerW = 0, formerL = 0): string {
-  const { min, max } = bounds(m.positions), x = max[0] - min[0], y = max[1] - min[1];
-  const fits = (a: number, b: number) => !(formerL > 0 && a > formerL) && !(formerW > 0 && b > formerW);
-  return fits(x, y) || fits(y, x) ? '' : `${Math.ceil(x)} by ${Math.ceil(y)} mm`;
-}
-
-// A piece moved to stand on z = 0, its middle on x = y = 0.
-function standing(m: Mesh): Mesh {
-  const P = Float32Array.from(m.positions);
-  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (let v = 0; v < P.length; v++) (lo[v % 3] = Math.min(lo[v % 3], P[v])), (hi[v % 3] = Math.max(hi[v % 3], P[v]));
-  for (let v = 0; v < P.length; v += 3) (P[v] -= (lo[0] + hi[0]) / 2), (P[v + 1] -= (lo[1] + hi[1]) / 2), (P[v + 2] -= lo[2]);
-  return { positions: P, indices: m.indices };
 }
 
 // A mesh in a light's frame, put on the car.
@@ -873,8 +744,7 @@ const EMPTY = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32
 // glass: { kind, thick, depth, overlap, minWall } (see glassFor in
 // windows.js; inside when left out). opts: LENS_DEFAULTS + wall. Returns
 // both kinds on the car (to look at) and laid out (to print). A lens buck
-// is made for glass inside; glass on the outside gets its own buck under
-// Glazing buck.
+// is made for glass inside; glass on the outside is printed only.
 export function makeLenses(mesh: Mesh, outlines: readonly LensOutline[], opts: LensParams): LensesResult {
   // The wall is checked straight after.
   const o = { ...LENS_DEFAULTS, ...opts } as LensSettings;
@@ -888,7 +758,7 @@ export function makeLenses(mesh: Mesh, outlines: readonly LensOutline[], opts: L
     const lens = g.kind === 'inside' ? printedLens(f, o, g.depth) : outsidePart(f, o, g);
     const plug = g.kind === 'inside' ? lensBuck(f, o) : null;
     if (lens.error || plug?.error) {
-      warnings.push(`${ol.name}: ${lens.error ?? plug!.error}, so it has no clear part`);
+      warnings.push(`${ol.name}: ${lens.error ?? plug!.error}, so it has no glass`);
       continue;
     }
     // (blocked and narrowed are undefined for glass on the outside: the tests are then false.)
@@ -911,4 +781,96 @@ export function makeLenses(mesh: Mesh, outlines: readonly LensOutline[], opts: L
     print: { lenses: layOut(lenses, o.gap) ?? EMPTY(), plugs: layOut(plugs, o.gap) ?? EMPTY() },
     info: { lights, warnings, notes, offset: o.wall + o.sheet + o.allowance },
   };
+}
+
+const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: readonly number[], b: readonly number[]): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: readonly number[]): readonly number[] => {
+  const l = Math.hypot(...a);
+  return l ? a.map((x) => x / l) : a;
+};
+
+// A thin closed tube along a line (closed, or open with its ends capped): a
+// raised guide line once it sits half in the buck's surface.
+function tube(points: readonly (readonly number[])[], radius: number, sides = 6, closed = true): ArrayMesh {
+  if (!closed) return openTube(points, radius, sides);
+  // Even spacing, so the rings do not bunch up.
+  const pts: (readonly number[])[] = [];
+  const spacing = Math.max(radius * 1.5, 0.2);
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (!pts.length || Math.hypot(a[0] - pts.at(-1)![0], a[1] - pts.at(-1)![1], a[2] - pts.at(-1)![2]) >= spacing) pts.push(a);
+    for (let s = spacing; s < L; s += spacing) {
+      const t = s / L;
+      const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      if (Math.hypot(q[0] - pts.at(-1)![0], q[1] - pts.at(-1)![1], q[2] - pts.at(-1)![2]) >= spacing) pts.push(q);
+    }
+  }
+  const n = pts.length;
+  const pos: number[] = [], idx: number[] = [];
+  let prevN: readonly number[] | null = null;
+  for (let i = 0; i < n; i++) {
+    const t = norm(pts[(i + 1) % n].map((x, k) => x - pts[(i - 1 + n) % n][k]));
+    let N: readonly number[] = prevN ? norm(prevN.map((x, k) => x - t[k] * dot(prevN!, t))) : norm(cross(t, Math.abs(t[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+    if (!Number.isFinite(N[0]) || Math.hypot(...N) < 0.5) N = norm(cross(t, [0, 1, 0]));
+    prevN = N;
+    const Bv = cross(t, N);
+    for (let s = 0; s < sides; s++) {
+      const a = (2 * Math.PI * s) / sides;
+      pos.push(...[0, 1, 2].map((k) => pts[i][k] + radius * (Math.cos(a) * N[k] + Math.sin(a) * Bv[k])));
+    }
+  }
+  for (let i = 0; i < n; i++)
+    for (let s = 0; s < sides; s++) {
+      const a0 = i * sides + s, a1 = i * sides + ((s + 1) % sides);
+      const b0 = ((i + 1) % n) * sides + s, b1 = ((i + 1) % n) * sides + ((s + 1) % sides);
+      idx.push(a0, b0, b1, a0, b1, a1);
+    }
+  return { positions: pos, indices: idx };
+}
+
+function openTube(points: readonly (readonly number[])[], radius: number, sides: number): ArrayMesh {
+  const pts: (readonly number[])[] = [points[0]];
+  const spacing = Math.max(radius * 1.5, 0.2);
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    for (let s = spacing; s <= L; s += spacing) {
+      const t = s / L;
+      pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+    }
+  }
+  if (Math.hypot(...pts.at(-1)!.map((x, k) => x - points.at(-1)![k])) > 1e-6) pts.push(points.at(-1)!);
+  const n = pts.length;
+  const pos: number[] = [], idx: number[] = [];
+  let prevN: readonly number[] | null = null;
+  for (let i = 0; i < n; i++) {
+    const t = norm(pts[Math.min(n - 1, i + 1)].map((x, k) => x - pts[Math.max(0, i - 1)][k]));
+    let N: readonly number[] = prevN ? norm(prevN.map((x, k) => x - t[k] * dot(prevN!, t))) : norm(cross(t, Math.abs(t[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+    if (!Number.isFinite(N[0]) || Math.hypot(...N) < 0.5) N = norm(cross(t, [0, 1, 0]));
+    prevN = N;
+    const Bv = cross(t, N);
+    for (let s = 0; s < sides; s++) {
+      const a = (2 * Math.PI * s) / sides;
+      pos.push(...[0, 1, 2].map((k) => pts[i][k] + radius * (Math.cos(a) * N[k] + Math.sin(a) * Bv[k])));
+    }
+  }
+  for (let i = 0; i + 1 < n; i++)
+    for (let s = 0; s < sides; s++) {
+      const a0 = i * sides + s, a1 = i * sides + ((s + 1) % sides);
+      const b0 = (i + 1) * sides + s, b1 = (i + 1) * sides + ((s + 1) % sides);
+      idx.push(a0, b0, b1, a0, b1, a1);
+    }
+  // The ends: a cap each, a fan to the line's end point.
+  pos.push(...pts[0]);
+  const c0 = pos.length / 3 - 1;
+  pos.push(...pts[n - 1]);
+  const c1 = pos.length / 3 - 1;
+  for (let s = 0; s < sides; s++) {
+    const s1 = (s + 1) % sides;
+    idx.push(c0, s1, s);
+    idx.push(c1, (n - 1) * sides + s, (n - 1) * sides + s1);
+  }
+  return { positions: pos, indices: idx };
 }

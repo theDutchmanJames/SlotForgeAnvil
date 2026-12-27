@@ -38,10 +38,17 @@ QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */
 QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
-/** The glazing buck: one plug for the whole cabin, from below (glassparts.cpp). */
-QueryOut cabinBuck(const Mesh& mesh, const nlohmann::json& params);
-/** Whether the insert goes in from below (glassparts.cpp). */
-QueryOut buckGoesIn(const Mesh& mesh, const nlohmann::json& params);
+/** The Glass panel. glasscar takes the body and keeps it; the others name it (params.car) and come without a mesh. */
+QueryOut glassCurve(const Mesh& mesh, const nlohmann::json& params);   // the glass the model had (glasscar.cpp)
+QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params);     // look at the body (glasscar.cpp)
+QueryOut glassFacts(const Mesh& mesh, const nlohmann::json& params);   // what each way would give (glasscabin.cpp)
+QueryOut glassCabin(const Mesh& mesh, const nlohmann::json& params);   // one glass for the cabin (glasscabin.cpp)
+QueryOut glassBuck(const Mesh& mesh, const nlohmann::json& params);    // a buck for each window (glassone.cpp)
+QueryOut glassFlat(const Mesh& mesh, const nlohmann::json& params);    // flat clear sheet (glassone.cpp)
+QueryOut glassPrint(const Mesh& mesh, const nlohmann::json& params);   // printed clear (glassone.cpp)
+QueryOut glassWindow(const Mesh& mesh, const nlohmann::json& params);  // every way for one window (glassone.cpp)
+QueryOut glassGoes(const Mesh& mesh, const nlohmann::json& params);    // does it go in (glassgoes.cpp)
+QueryOut glassLayout(const Mesh& mesh, const nlohmann::json& params);  // on the former, the bed or paper (glasslayout.cpp)
 /** Shell's wall, native (shellwall.cpp): keep, side, wall, h, layer, thin, blocks. */
 QueryOut shellWallQuery(const Mesh& mesh, const nlohmann::json& params);
 /** Shell's step 1, native (shelloutside.cpp): kind and side per face. */

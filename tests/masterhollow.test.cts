@@ -44,6 +44,12 @@ test('a step read back into the panel makes the same step again', () => {
   const p = masterParams(c, { ...rest, detail: 0.15 });
   assert.deepEqual(masterParams(masterChoices(p), { ...rest, detail: p.detail }), p);
   assert.deepEqual(masterChoices(p).own, { round: 1.5 });
+  // A level edge for the glass goes along; without one nothing is asked.
+  assert.equal('seat' in p, false);
+  c.seat = { width: 1.8, wall: 0.8, depth: 1.2 };
+  const q = masterParams(c, { ...rest, detail: 0.15 });
+  assert.deepEqual(q.seat, c.seat);
+  assert.deepEqual(masterParams(masterChoices(q), { ...rest, detail: q.detail }), q);
   // The model's own edge has no height to cut at.
   c.edge = 'keep';
   assert.equal(masterParams(c, rest).edgeAt, null);
@@ -73,6 +79,12 @@ test('measurements are saved under a name, replaced under the same name, and del
     assert.ok(sameMeasures(saved, { wall: 1, own: {}, edge: 'flat', pockets: 0, strip }));
   }
   assert.ok(sameMeasures({ wall: 1, own: {}, edge: 'flat', pockets: 0, strip: null }, { wall: 1, own: {}, edge: 'flat', pockets: 0 }));
+  // So does the level edge; one that cannot be made is left out.
+  const seat = { width: 2, wall: 0.7 };
+  saveHollowSet(db, 'Strip', { wall: 1, own: {}, edge: 'flat', pockets: 0, seat });
+  assert.deepEqual(listHollowSets(db)[0]!.seat, seat);
+  assert.ok(!sameMeasures(listHollowSets(db)[0]!, { wall: 1, own: {}, edge: 'flat', pockets: 0 }));
+  assert.equal(readMeasures({ wall: 1, seat: { width: 90, wall: 0.7 } })!.seat, undefined);
   assert.equal(readMeasures({ wall: 'x' }), null);
   assert.deepEqual(readMeasures({ wall: 1, own: { roof: -1, sill: 2 } }), { wall: 1, own: { sill: 2 }, edge: 'flat', pockets: 0 });
 });

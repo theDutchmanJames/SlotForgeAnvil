@@ -1,7 +1,7 @@
 // Windows: outlines drawn on the body with the surface curve tool. An open
 // window is cut straight through the wall, along the direction the window
 // faces, and the cut is closed with a strip between the outer and the inner
-// skin. A solid window is only an outline (for the buck's trim guides).
+// skin. A solid window is only an outline (it is not cut).
 // Where an open window's glass sits (see glassOf) changes the cut: glass on
 // the outside overlaps the body, so the hole is the outline made smaller by
 // the overlap; flush and set-in glass also gets a rebate, the outside inside
@@ -11,7 +11,6 @@
 import { clip } from './arches.ts';
 import { offsetOutline } from './lenses.ts';
 import { rayCaster } from './rays.ts';
-import type { RayCast } from './rays.ts';
 import { mirrorPoint, roundedClosedCurve } from './curve.ts';
 import { applyText, refine } from './detail.ts';
 import { fillLoop } from './fill.ts';
@@ -109,8 +108,27 @@ export interface Cutter {
   size: number;
   poly: Vec2[];
 }
+/** A level edge round the windows, inside the body, for the glass to lie on (engine/src/windowseat.cpp). mm. */
+export interface LevelEdge {
+  width: number;
+  /** The thinnest wall it leaves. */
+  wall: number;
+  /** How far behind the glass; none: as shallow as the wall allows. */
+  depth?: number;
+}
+/** To start with; a large body (1:24) gets a wider one. */
+export const usualEdge = (length: number): LevelEdge => ({ width: length > 160 ? 2.3 : 1.8, wall: 0.8 });
+// v: untrusted (a file, the library).
+export function readEdge(v: unknown): LevelEdge | null {
+  const e = v as Partial<LevelEdge> | null, good = (n: unknown, lo: number, hi: number): n is number => typeof n === 'number' && n >= lo && n <= hi;
+  if (!e || typeof e !== 'object' || !good(e.width, 0.8, 5) || !good(e.wall, 0.3, 3)) return null;
+  return { width: e.width, wall: e.wall, ...(good(e.depth, 0.3, 6) ? { depth: e.depth } : {}) };
+}
+export const sameEdge = (a?: LevelEdge | null, b?: LevelEdge | null) => (!a || !b ? !a === !b : (['width', 'wall', 'depth'] as const).every((k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < 0.0015));
 export interface WindowsParams extends Partial<GlassParams> {
   windows?: CarWindow[];
+  /** Round the windows this step opens, and holes the model has; those of the Master Hollow have their own. */
+  seat?: LevelEdge | null;
   /** Anvil 2.0's exact cut: a round relief this wide at each sharp corner of a rebate, so square glass seats (0: none). */
   relief?: number;
   /** Anvil 2.0: flush or set-in glass round an opening the model already has: on its lip (the body stays), or the frame widened first. */
@@ -170,24 +188,6 @@ export function windowOutlines(windows: readonly CarWindow[] = [], step = 0.4): 
     if (w.mirror) out.push({ window: w, mirrored: true, points: points.map(mirrorPoint).reverse(), normal: mirrorPoint(w.normal) });
   }
   return out;
-}
-
-/** The model's own glass inside an outline: spots on it, for the curve the buck gives its glass. Empty where the model has a hole. */
-export function glassCurve(cast: RayCast, points: readonly Vec3[], normal: Vec3): Vec3[] {
-  const c = cutter(points, normal, 1), out: Vec3[] = [];
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const [x, y] of c.poly) (x0 = Math.min(x0, x)), (x1 = Math.max(x1, x)), (y0 = Math.min(y0, y)), (y1 = Math.max(y1, y));
-  const across = 28, far = 0.2 * Math.max(x1 - x0, y1 - y0) + 1;
-  let all = 0;
-  for (let i = 0; i < across; i++)
-    for (let j = 0; j < across; j++) {
-      const x = x0 + ((x1 - x0) * (i + 0.5)) / across, y = y0 + ((y1 - y0) * (j + 0.5)) / across;
-      if (!(c.inside2d(x, y) > 0)) continue;
-      all++;
-      const s = c.at(x, y) - far, from = [0, 1, 2].map((k) => x * c.u[k]! + y * c.v[k]! + s * c.d[k]!) as Vec3, t = cast(from, c.d);
-      if (t < 2 * far) out.push(from.map((q, k) => q + t * c.d[k]!) as Vec3);
-    }
-  return out.length > 0.7 * all ? out : [];
 }
 
 // The cutter of one outline: a 2D shape across the cutting direction d, and
@@ -280,7 +280,7 @@ function solve3(M: number[][], r: number[]): number[] | null {
 
 // What a window does. Saved before `state` existed: open, or solid (open: false).
 //   open:   cut through the wall
-//   solid:  only an outline (for the buck)
+//   solid:  only an outline
 //   fill:   close an opening the model came with: a pane in the outline
 //   recess: sink the glass a fraction, for a crisp painted window
 export const windowState = (w: Pick<CarWindow, 'state' | 'open'>): WindowState => w.state ?? (w.open === false ? 'solid' : 'open');
@@ -678,7 +678,7 @@ export function applyWindows(mesh: Mesh, { windows = [], depth = 3, fine = false
 // Anvil 2.0: what the engine's exact cut needs (engine/src/windowcut.cpp):
 // each open or recessed window's outline, facing and glass, sampled here.
 // The filled windows' panes are made here too, to join to its result.
-export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', ...rest }: WindowsParams): { params: object } {
+export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', seat = null, ...rest }: WindowsParams): { params: object } {
   const gp: GlassParams = { ...GLASS_DEFAULTS, ...rest };
   const outlines: object[] = [];
   const was = (o: WindowOutline) => {
@@ -693,7 +693,7 @@ export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0
     outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal, ...(o.window.openedBy ? { openedBy: o.window.openedBy } : {}), ...was(o) });
   }
   for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'fill', points: o.points, normal: o.normal, ...was(o) });
-  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat, pane } };
+  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat, pane, ...(seat ? { seat } : {}) } };
 }
 
 function paneIn(points: readonly Vec3[], normal: Vec3, thick: number): Mesh {

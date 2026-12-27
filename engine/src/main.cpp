@@ -196,10 +196,13 @@ Frame opQuery(const Frame& req) {
   mesh.pos.assign(pos.as<float>(), pos.as<float>() + pos.count<float>());
   mesh.idx.assign(tri.as<uint32_t>(), tri.as<uint32_t>() + tri.count<uint32_t>());
   if (mesh.pos.size() % 3 || mesh.idx.size() % 3) throw std::runtime_error("damaged mesh");
-  if (mesh.idx.empty()) throw anvil::StepError("The body is empty: an earlier step left nothing.");
+  const json params = req.header.value("params", json::object());
+  // (the Glass panel's queries name a body the engine already has)
+  const bool kept = params.is_object() && params.contains("car") && params["car"].is_string();
+  if (mesh.idx.empty() && !kept) throw anvil::StepError("The body is empty: an earlier step left nothing.");
   for (uint32_t v : mesh.idx)
     if (v >= mesh.vertexCount()) throw std::runtime_error("a triangle names a vertex that does not exist");
-  anvil::QueryOut out = it->second(mesh, req.header.value("params", json::object()));
+  anvil::QueryOut out = it->second(mesh, params);
   Frame reply;
   reply.header = {{"value", out.value}};
   reply.buffers = std::move(out.buffers);

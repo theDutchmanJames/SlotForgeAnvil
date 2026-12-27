@@ -6,7 +6,7 @@
 import { fromUnits, toUnits } from './project.ts';
 import { escapeHTML as esc } from './build-sheet.ts';
 import { mirrorPoint, roundedClosedCurve } from './geometry/curve.ts';
-import { CUTTING_STEPS } from './geometry/windows.ts';
+import { CUTTING_STEPS, readEdge, usualEdge } from './geometry/windows.ts';
 import * as W from './geometry/windowlist.ts';
 import * as C from './geometry/windowcarry.ts';
 import { PLACE_NAMES } from './geometry/trace.ts';
@@ -585,6 +585,8 @@ export function createWindowsPanel(api: WindowsPanelApi) {
   const field = (label: string, control: string, tip = '') => `<label class="set"${tip ? ` title="${esc(tip)}"` : ''}>${label}${control}</label>`;
   const glassSelect = (name: string, now: string, first = '') => `<select data-field="${name}">${first ? `<option value="">${first}</option>` : ''}${GLASS.map(([k, n, t]) => `<option value="${k}" title="${t}"${k === now ? ' selected' : ''}>${n}</option>`).join('')}</select>`;
   const outside = (list: WindowList) => list.windows.some((w) => w.state === 'ticked' && w.make === 'open' && (w.seat.glass ?? list.choices.sits) !== 'inside');
+  // Windows the Windows step cuts, or the model came with: Master Hollow makes the level edge of its own.
+  const ownCut = (list: WindowList) => list.windows.some((w) => w.state === 'ticked' && w.make === 'open' && !w.lamp && (w.seat.glass ?? list.choices.sits) === 'inside' && !w.opened.length);
   function moreBody(list: WindowList) {
     const c = list.choices, z = { ...api.sizes(), ...c.sizes }, u = units();
     const size = (k: keyof WindowSizes, label: string, tip = '') => field(label, api.num(`wn-size-${k}`, shown(z[k] as number, 2), u, 'any', 'min="0"'), tip);
@@ -595,6 +597,8 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       ${field('Glass sits', glassSelect('wn-sits', c.sits))}
       ${outside(list) ? `${size('glassThick', 'Glass thickness', 'Of the clear sheet or printed glass you use')}${size('overlap', 'Glass overlaps the body')}${size('minWall', 'Thinnest wall behind it')}${size('relief', 'Pocket at sharp corners', 'A small round pocket, so glass with square corners fits. 0: none')}
       <div class="set">Round a hole in the model${segs([{ on: z.openSeat !== 'frame', text: 'On its lip', a: act('seat', 'lip'), tip: 'The body stays as it is' }, { on: z.openSeat === 'frame', text: 'Wider frame', a: act('seat', 'frame'), tip: 'The hole is made smaller first, so the glass sits flush' }])}</div>` : ''}
+      ${ownCut(list) ? `<div class="set" title="Leaves the wall inside level round each window, so flat sheet lies on it all round and sits less deep. The outside does not change; the posts between the windows get weaker.">Level edge for the glass<label class="sw"><input type="checkbox" aria-label="Level edge for the glass" ${act('edge')} ${z.seat ? 'checked' : ''}><i></i></label></div>
+      ${z.seat ? `${field('Its width', api.num('wn-edge-width', shown(z.seat.width, 2), u, 'any', 'min="0"'))}${field('Thinnest wall there', api.num('wn-edge-wall', shown(z.seat.wall, 2), u, 'any', 'min="0"'))}${field('Its depth', api.num('wn-edge-depth', z.seat.depth ? shown(z.seat.depth, 2) : '', u, 'any', 'min="0" placeholder="auto"'), 'How far behind the outside of the glass it lies. Empty: as shallow as the wall allows')}` : ''}` : ''}
       <div class="set">Names on the car<label class="sw"><input type="checkbox" aria-label="Names on the car" ${act('names')} ${names ? 'checked' : ''}><i></i></label></div>
       <div class="set">Grilles and other shapes${list.others.length ? btn(`Show ${list.others.length}`, act('others'), 'sm ghost') : '<span class="muted">none</span>'}</div>
       <div class="set">Look for windows again${btn('Look', act('look'), 'sm ghost')}</div>`;
@@ -672,7 +676,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       ...own.map((w) => `<div class="wr"><input type="checkbox" aria-label="${esc(w.name)}" ${act(w.own ? 'unlamp' : 'tick', w.key)} ${w.state === 'ticked' ? 'checked' : ''}><button class="op" ${act('page', w.key)} title="Change it"><b>${esc(w.name)}</b><span class="r">${w.done && w.make === 'open' ? 'open' : ''}${w.sides === 'both' ? `${w.done ? ', ' : ''}both sides` : ''}</span><span class="go">›</span></button></div>`),
       ...l.map((w, i) => `<label class="wr"><input type="checkbox" ${act('shapeon', which, i)}><b>${esc(shapeName(l, i))}</b><span class="r">${w.mirror ? 'both sides' : ''}</span></label>`),
     ].join('');
-    return `${back}${api.head(lamps ? 'Lamps' : 'Other shapes', lamps ? 'Tick a lamp to open it. It gets a clear part of its own.' : 'Grilles, plates and other shapes Anvil saw an edge round. Tick one to open it.')}
+    return `${back}${api.head(lamps ? 'Lamps' : 'Other shapes', lamps ? 'Tick a lamp to open it. Its glass is made under Glass, with Lamp glass.' : 'Grilles, plates and other shapes Anvil saw an edge round. Tick one to open it.')}
       ${rows ? `<div class="wl">${rows}</div>` : `<div class="hint">${lamps ? 'Anvil sees no lamps with an edge on this body. Add one yourself: click it on the car, or put a ready lamp on.' : 'There are none.'}</div>`}
       ${lamps ? `<div class="row">${btn('+ Add a lamp', act('add'), 'sm ghost')}</div>` : ''}
       ${foot('', btn('Done', act('back'), 'primary'))}`;
@@ -732,6 +736,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       if (s) keep(W.keepStrip(l.choices, s.ids, how === 'keep'));
     },
     seat: (l, _w, [v]) => resize(l.choices, { openSeat: v === 'frame' ? 'frame' : 'lip' }),
+    edge: (l) => resize(l.choices, { seat: { ...api.sizes(), ...l.choices.sizes }.seat ? null : usualEdge(api.result()!.stats.bounds.size[0]!) }),
     names: () => {
       names = !names;
       api.renderPanel();
@@ -915,7 +920,11 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     if (name === 'wn-pillar') return keep(W.setGuessing(c, { pillar: Number.isFinite(mm) ? mm : null }));
     if (name === 'wn-sides') return keep(W.setGuessing(c, { sides: Number.isFinite(v) ? v : null }));
     if (name === 'wn-sits') return keep(W.setSits(c, value as GlassKind));
-    const size = /^wn-size-(\w+)$/.exec(name)?.[1] as Exclude<keyof WindowSizes, 'openSeat'> | undefined;
+    if (name.startsWith('wn-edge-')) {
+      const seat = readEdge({ ...api.sizes().seat, ...c.sizes?.seat, [name.slice(8)]: mm > 0 ? mm : undefined });
+      return seat ? resize(c, { seat }) : (api.toast('That size does not work for a level edge.', 'bad'), api.renderPanel());
+    }
+    const size = /^wn-size-(\w+)$/.exec(name)?.[1] as Exclude<keyof WindowSizes, 'openSeat' | 'seat'> | undefined;
     if (size) return Number.isFinite(mm) && (mm > 0 || (size === 'relief' && mm === 0)) ? resize(c, { [size]: mm }) : (api.toast('Enter a size above 0.', 'bad'), api.renderPanel());
   }
   // The corner slider while it is dragged: shown at once, saved when it is let go.
@@ -1136,7 +1145,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     if (p.at === 'corners' && p.points.length >= 3) { const [x, y] = at2(p.points[0]!); tag(x, y + 30, 'Click here to finish', ''); }
     tags.innerHTML = html;
   }
-  viewport.onDrawn = frame;
+  viewport.onDrawn.push(frame);
   const ring = ([x, y]: Vec2) => `<circle cx="${x}" cy="${y}" r="13" fill="none" stroke="#e6b84f" stroke-width="2" stroke-dasharray="4 3"/><circle cx="${x}" cy="${y}" r="4" fill="#e6b84f"/>`;
   const dot = ([x, y]: Vec2, on: boolean, fill = '#fff') => `<circle cx="${x}" cy="${y}" r="${on ? 11 : 8.5}" fill="${on ? '#4c9aff' : fill}" stroke="${on || fill !== '#fff' ? '#fff' : '#1b4f94'}" stroke-width="${on ? 3 : 2.2}"/>`;
   const path = (l: Vec2[]) => l.map((q) => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join(' ');

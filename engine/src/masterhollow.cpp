@@ -14,11 +14,12 @@
 //     from just under the skin inwards.
 //  6. Exact cuts: the inner shape, the windows, the arches, the lower edge. One piece
 //     stays. Spots where the surface still crosses itself are made again.
+//  7. The clean finish; then, when asked for (seat): a level edge inside round the windows, for the glass (windowseat.cpp).
 //
 // params, in mm of the printed body: wall (1), roof (0.9 wall), sill (1.08 wall), pillar
 // (1.35 wall), least (0.88 wall), round (0.8 wall: the ball), edge "flat" | "keep",
 // pockets (0: as the model has them, else deep pockets get a floor this far down),
-// edgeAt, openWindows, openArches, windowsOff, archesOff, windowsOn, strokes, detail (the
+// seat {width, wall, depth} (none: no level edge), edgeAt, openWindows, openArches, windowsOff, archesOff, windowsOn, strokes, detail (the
 // grid, wall / 5). Lengths that are no setting go with the wall.
 //
 // A model that is a thin shell already has no inside to take out: its walls are brought to
@@ -54,6 +55,7 @@
 #include "queries.h"
 #include "rays.h"
 #include "winding.h"
+#include "windowseat.h"
 
 #undef near  // (Windows' own headers, which TBB brings along)
 #undef far
@@ -1427,6 +1429,26 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
   }
   lap("finish");
 
+  // ---------------------------------------------------------------- 8. the level edge round the windows
+  nlohmann::json seats;
+  if (params.contains("seat") && params["seat"].is_object() && opened) {
+    std::vector<EdgeWindow> to;
+    for (size_t i = 0; i < found.windows.size(); ++i) {
+      const MasterWindow& W = found.windows[i];
+      if (!tellW[i]["opened"].get<bool>()) continue;
+      EdgeWindow e{W.id, {}, {-W.d[0], -W.d[1], -W.d[2]}};
+      for (size_t k = 0; k < W.poly.size(); ++k) {
+        const double x = W.poly[k][0], y = W.poly[k][1], z = k < W.pane.size() ? W.pane[k] : 0;
+        e.points.push_back({W.o[0] + x * W.u[0] + y * W.v[0] + z * W.d[0], W.o[1] + x * W.u[1] + y * W.v[1] + z * W.d[1], W.o[2] + x * W.u[2] + y * W.v[2] + z * W.d[2]});
+      }
+      to.push_back(std::move(e));
+    }
+    StepOut done = levelEdges(out.mesh, car.model, to, params["seat"]);
+    out.mesh = std::move(done.mesh), seats = done.info["windows"];
+    bad = troubleOf(out.mesh);
+    lap("level edge");
+  }
+
   // ---------------------------------------------------------------- what to say about it
   double volume = 0;
   for (size_t f = 0; f < out.mesh.faceCount(); ++f) {
@@ -1452,6 +1474,7 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
               {"median", walls.value("median", 0.0)}, {"thinnest", thinnest}, {"thinArea", walls.value("area", 0.0)}, {"volume", volume}, {"weightG", round2(volume * 1.15e-3)},
               {"crossings", bad.crossing}, {"healed", healed}, {"pockets", levelled}, {"deepPockets", s.pockets > 0 ? 0 : floors.pockets}, {"loose", loose}, {"parts", parts}, {"joinedParts", joined}, {"grid", grid}, {"shell", shell}, {"notes", notes}, {"times", times}};
   if (!thinAt.is_null()) out.info["thinnestAt"] = thinAt;
+  if (!seats.is_null()) out.info["seat"] = seats;
   return out;
 }
 

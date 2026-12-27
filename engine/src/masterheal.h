@@ -29,6 +29,9 @@ Healed healOnce(const manifold::Manifold& body, const Mesh& surface, const Troub
 
 /** The last hairline crossings: single corners moved or joined by hundredths. */
 void untangle(Mesh& m, const Trouble& trouble, double reach);
+/** After a cut: rounding the corners to the mesh's own precision can fold a hairline over its neighbour. Those that
+ *  `before` did not have are untangled (no more than `most`); what the model had itself is left as it is. */
+void cleanCut(Mesh& m, const Mesh& before, size_t most = 200);
 
 }  // namespace master
 }  // namespace anvil

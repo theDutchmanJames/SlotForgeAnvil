@@ -139,7 +139,7 @@ test('clear parts follow where the glass sits: their face and back on the body, 
   near(b.min[1], -20, 'flush face');
   near(b.max[1], -19, 'flush back');
   near(b.min[0], 30.1, 'flush clearance');
-  assert.equal(r.car.plugs.indices.length, 0, 'glass outside gets its buck under Glazing buck');
+  assert.equal(r.car.plugs.indices.length, 0, 'glass outside is printed only');
   // On top: lies on the body, the glass thickness proud, the outline's size.
   ({ b } = part('top'));
   near(b.min[1], -21, 'top face');
@@ -152,39 +152,6 @@ test('clear parts follow where the glass sits: their face and back on the body, 
   // Inside, set back 0.2: the lens's face that far in.
   ({ b } = part('inside', { depth: 0.2 }));
   near(b.min[1], -19.8, 'inside face');
-});
-
-// The roof of the shell (z = 30) with a window drawn on it, facing up.
-const roofWindow = (extra: Partial<CarWindow> = {}): CarWindow => ({
-  id: 'r',
-  name: 'Roof window',
-  points: [[35, -10, 30], [65, -10, 30], [65, 10, 30], [35, 10, 30]],
-  corners: [true, true, true, true],
-  normal: [0, 0, 1],
-  mirror: false,
-  state: 'open',
-  ...extra,
-});
-const heightOf = (mesh: Mesh) => {
-  const cast = rayCaster(mesh.positions, mesh.indices);
-  return (x: number, y: number) => 100 - cast([x, y, 100], [0, 0, -1]);
-};
-
-test('a buck per window: its surface where the formed pane fits the glass', async () => {
-  const { makeWindowBucks } = await import('../src/geometry/lenses.ts');
-  const { windowOutlines } = await import('../src/geometry/windows.ts');
-  const surface = (kind: GlassKind, depth = 0) => {
-    const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind, thick: 1, depth, overlap: 1.5 } }));
-    const r = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1 });
-    assert.deepEqual(r.info.warnings, []);
-    assert.equal(meshStats(r.car).openEdges, 0);
-    assert.equal(meshStats(r.print).openEdges, 0);
-    return -40 + rayCaster(r.car.positions, r.car.indices)([45, -40, 16], [0, 1, 0]);
-  };
-  assert.ok(Math.abs(surface('inside') + 18.4) < 0.02, 'inside: wall + sheet + allowance in');
-  assert.ok(Math.abs(surface('flush') + 19.5) < 0.02, 'flush: a sheet in, so the pane is level');
-  assert.ok(Math.abs(surface('top') + 20) < 0.02, 'on top: on the body');
-  assert.ok(Math.abs(surface('setin', 0.3) + 19.2) < 0.02, 'set in: set-back and sheet in');
 });
 
 test('a window over an opening the model already has is left uncut, and its clear part spans the opening', async () => {
@@ -257,31 +224,6 @@ test('a clear part\'s lip is narrower where it would run into the body behind th
   assert.deepEqual(r.info.warnings, []);
   assert.ok(r.info.notes.some((n) => /lip is narrower/.test(n)), JSON.stringify(r.info.notes));
   assert.equal(meshStats(r.car.lenses).openEdges, 0);
-});
-
-test('a buck per window: a window facing up stands as on the car, with the surface round it sunk by a step', async () => {
-  const { makeWindowBucks, standsUpright } = await import('../src/geometry/lenses.ts');
-  const { windowOutlines } = await import('../src/geometry/windows.ts');
-  assert.equal(standsUpright([0, 0, 1]), true);
-  assert.equal(standsUpright([0.7, 0, 0.7]), true, 'a raked windscreen');
-  assert.equal(standsUpright([0, -0.8, 0.6]), false, 'a side window leaning in');
-  assert.equal(standsUpright([0, -1, 0]), false);
-  const ol = windowOutlines([roofWindow()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: { kind: 'top' as const, thick: 1, depth: 0, overlap: 0 } }));
-  const r = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1, upright: true, step: 2, guide: 0.1 });
-  assert.deepEqual(r.info.warnings, []);
-  assert.equal(r.info.windows[0].upright, true);
-  assert.equal(meshStats(r.car).openEdges, 0);
-  // On the car: the glass on the roof (z = 30), round it the roof 2 lower, and no guide line (the step is the edge).
-  const h = heightOf(r.car);
-  assert.ok(Math.abs(h(50, 0) - 30) < 0.02, `glass ${h(50, 0)}`);
-  assert.ok(Math.abs(h(66.5, 0) - 28) < 0.05, `sunk round it ${h(66.5, 0)}`);
-  assert.ok(Math.abs(h(50, 11.5) - 28) < 0.05, `sunk round it ${h(50, 11.5)}`);
-  // Laid out: glass, step, skirt and plinth, standing on z = 0.
-  const zs = r.print.positions.filter((_, i) => i % 3 === 2);
-  assert.ok(Math.abs(Math.max(...zs) - (2 + 2 + 2)) < 0.05, `height ${Math.max(...zs)}`);
-  // Switched off, the same window is laid face-up as before (here the same way up), with a guide line.
-  const flat = makeWindowBucks(body, ol, { wall: 1, sheet: 0.5, allowance: 0.1, upright: false, guide: 0.1 });
-  assert.equal(flat.info.windows[0].upright, false);
 });
 
 test('guide lines stay on the surface: broken where they would leave it or drop down a side', async () => {

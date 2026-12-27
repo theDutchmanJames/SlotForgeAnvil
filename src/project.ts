@@ -4,6 +4,7 @@
 import { cleanGuide, type GuideState } from './guide.ts';
 import type { Variant } from './variants.ts';
 import type { Chassis } from './geometry/chassis.ts';
+import { cleanGlass, type GlassChoices } from './geometry/glass.ts';
 import { cleanChoices, type WindowChoices } from './geometry/windowlist.ts';
 
 /** Lengths are kept in mm; this is only how they are shown and typed in. */
@@ -53,8 +54,7 @@ export interface PrintSettings {
 // The chassis the body fits: its type lives with the chassis geometry.
 export type { Chassis, Wheels } from './geometry/chassis.ts';
 
-/** Buck and light lens settings: their modules define them (the buck and lenses are made on request, never stored). */
-export type BuckSettings = Record<string, unknown>;
+/** Lamp glass settings: geometry/lenses.ts defines them (the parts are made on request, never stored). */
 export type LensSettings = Record<string, unknown>;
 
 /** A project: the imported file plus the list of steps taken on it. */
@@ -72,7 +72,8 @@ export interface Project {
   chassisMesh: ProjectFile | null;
   /** Added parts' files, by id. */
   parts: Record<string, ProjectFile>;
-  buck: BuckSettings | null;
+  /** How the glass is made, and the sizes typed for it (the glass itself is made when it is asked for, never stored). */
+  glass: GlassChoices | null;
   lenses: LensSettings | null;
   variants?: Variant[];
   /** Pictures of the real car behind the body, by view (side, top, front, rear). They never change the body. */
@@ -147,7 +148,7 @@ interface Snapshot {
   protect: boolean;
   print?: PrintSettings;
   chassis?: Chassis | null;
-  buck?: BuckSettings | null;
+  glass?: GlassChoices | null;
   lenses?: LensSettings | null;
   variants?: Variant[];
   steps: Step[];
@@ -167,9 +168,10 @@ export const FORMAT = 'slotforge-anvil-project';
 // Version 11 is Anvil 2.0's: Make printable, the Wrap and Scan Hollows, and the settings
 // only its engine knows (an Anvil 1 would skip or misread them and export the wrong shape).
 // Version 12 is Anvil 2.2's: Arch extensions, Remove posts, Remove axle ends, and windows rounded by a radius.
-// Version 13 adds Thicken, the Master Hollow, and windows with a rounding for each corner.
-export const VERSION = 13;
-const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'hollow' && s.params.method === 'master') || (s.type === 'windows' && ((s.params.windows ?? []) as { rounds?: number[] }[]).some((w) => w.rounds?.some((r) => r > 0)));
+// Version 13 adds Thicken, the Master Hollow, and windows with a rounding for each corner or a level edge for the glass.
+// Version 14 adds how the car's glass is made, which an older Anvil would lose.
+export const VERSION = 14;
+const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'hollow' && s.params.method === 'master') || (s.type === 'windows' && (!!s.params.seat || ((s.params.windows ?? []) as { rounds?: number[] }[]).some((w) => w.rounds?.some((r) => r > 0))));
 const anvil22 = (s: Step) =>
   s.type === 'unpost' ||
   s.type === 'unaxle' ||
@@ -196,8 +198,8 @@ const anvil2 = (s: Step) => {
 };
 const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
-export const fileVersion = (p: Pick<Project, 'steps'>) =>
-  p.steps.some(after22) ? 13 : p.steps.some(anvil22)
+export const fileVersion = (p: Pick<Project, 'steps'> & { glass?: GlassChoices | null }) =>
+  p.glass ? 14 : p.steps.some(after22) ? 13 : p.steps.some(anvil22)
     ? 12
     : p.steps.some(anvil2)
     ? 11
@@ -234,8 +236,8 @@ export function newProject(fileName: string, bytes: ArrayBuffer, guess: OrientGu
     chassis: null,
     chassisMesh: null, // { fileName, bytes }: a chassis STL shown as the ghost
     parts: {}, // added parts' files: { [id]: { fileName, bytes } }
-    buck: null, // buck settings (the buck itself is made on request, never stored)
-    lenses: null, // light lens settings (the same)
+    glass: null, // the Glass panel's choices (the glass itself is made on request, never stored)
+    lenses: null, // lamp glass settings (the same)
     source: { fileName, bytes },
     steps: [{ id: newId(), type: 'orient', enabled: true, params: { front: guess.front, up: guess.up, turn: guess.turn ?? 0, tilt: guess.tilt ?? 0, lean: guess.lean ?? 0 } }],
   };
@@ -353,10 +355,10 @@ export function createHistory<T = string>(limit = 60): History<T> {
 
 // What undo restores: everything except the imported file.
 export const snapshot = (p: Project) =>
-  JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], steps: p.steps, windows: p.windows ?? null });
+  JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, glass: p.glass ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], steps: p.steps, windows: p.windows ?? null });
 export function restore(project: Project, snap: string): Project {
   const s: Snapshot = JSON.parse(snap);
-  return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, buck: s.buck ?? null, lenses: s.lenses ?? null, variants: s.variants ?? [], steps: s.steps, windows: s.windows ?? null };
+  return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, glass: s.glass ?? null, lenses: s.lenses ?? null, variants: s.variants ?? [], steps: s.steps, windows: s.windows ?? null };
 }
 
 // ------------------------------------------------------------ project files
@@ -384,7 +386,7 @@ export function encodeProjectFile(p: Project) {
     protect: p.protect !== false,
     print: p.print,
     chassis: p.chassis ?? null,
-    buck: p.buck ?? null,
+    glass: p.glass ?? null,
     lenses: p.lenses ?? null,
     variants: p.variants ?? [],
     blueprints: Object.fromEntries(Object.entries(p.blueprints ?? {}).map(([v, b]) => [v, { ...b, bytes: undefined, data: toBase64(new Uint8Array(b!.bytes)) }])),
@@ -417,7 +419,7 @@ export function decodeProjectFile(text: string): Project {
     protect: data.protect !== false,
     print: { ...DEFAULT_PRINT, ...(data.print ?? {}) },
     chassis: data.chassis ?? null,
-    buck: data.buck ?? null,
+    glass: cleanGlass(data.glass),
     lenses: data.lenses ?? null,
     variants: Array.isArray(data.variants) ? data.variants : [],
     blueprints: Object.fromEntries(
@@ -446,7 +448,7 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, buck: p.buck ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, glass: p.glass ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
 const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
 export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {

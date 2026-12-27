@@ -60,17 +60,20 @@ import {
   saveChassis,
   savePart,
   saveHollowSet,
+  saveGlassSet,
+  listGlassSets,
+  deleteGlassSet,
   savePostType,
 } from './library-db.ts';
 import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
 import { inDoubt, movingSteps } from './geometry/windowcarry.ts';
-import { CUTTING_STEPS, GLASS_DEFAULTS, glassOf, windowOutlines, windowState } from './geometry/windows.ts';
+import { CUTTING_STEPS, GLASS_DEFAULTS, glassOf, readEdge, usualEdge, windowOutlines, windowState } from './geometry/windows.ts';
 import { mirrorPoint } from './geometry/curve.ts';
-import { createWindowsPanel } from './windowspanel.ts';
+import { createWindowsPanel, type WindowsPanelApi } from './windowspanel.ts';
 import { layoutChoices, masterWindows, newChoices, notForMaster, openGuesses, readMaster, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
-import { BUCK_DEFAULTS } from './geometry/buck.ts';
-import { LENS_DEFAULTS, standsUpright } from './geometry/lenses.ts';
+import { createGlassPanel } from './glasspanel.ts';
+import { LENS_DEFAULTS } from './geometry/lenses.ts';
 import { joinMeshes } from './geometry/topology.ts';
 import { tapeField, touchedFaces } from './geometry/tape.ts';
 import {
@@ -111,19 +114,19 @@ import type { ThemeKey } from './app-theme.ts';
 import type { Variant } from './variants.ts';
 import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
-import type { BuckRequest, OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
-import type { ChassisPlacement, HollowSet } from './library-db.ts';
+import type { ChassisPlacement, GlassSet, HollowSet } from './library-db.ts';
 import { MASTER_SIZES, isTicked, masterChoices, masterOpened, masterParams, masterPocket, masterSize, masterWeight, sameMeasures, setMasterSize, tickOpening } from './geometry/masterhollow.ts';
 import type { MasterChoices, MasterInfo, MasterMeasures, MasterOpenings, MasterParams, MasterSize } from './geometry/masterhollow.ts';
 import type { ModelCheck, Opening } from './geometry/repair.ts';
 import type { SolidPreview } from './geometry/solid.ts';
 import type { SymmetryReport, SymmetrySide } from './geometry/symmetry.ts';
-import type { BuckInfo } from './geometry/buck.ts';
-import type { LensesResult, WindowBucksResult } from './geometry/lenses.ts';
+import type { GlassAsk, GlassAsks, KnownThing, PrintIn } from './geometry/glass.ts';
+import type { LensesResult } from './geometry/lenses.ts';
 import type { EngineEdge, EngineWindow, WindowGlass, WindowSet } from './geometry/trace.ts';
-import type { CarWindow, WindowsParams } from './geometry/windows.ts';
+import type { CarWindow, LevelEdge, WindowsParams } from './geometry/windows.ts';
 import type { Cut, CutGlue, CutGlueTab, CutoffParams, CutoffPreview, SplitOptions } from './geometry/cutoff.ts';
 import type { ClearanceHit } from './geometry/clearance.ts';
 import type { InteriorParams } from './geometry/interior.ts';
@@ -226,11 +229,6 @@ interface Build extends BuildResult {
   stats: BuildStats & Omit<MeshStats, 'twins'>;
   results: BuildOutcome[];
 }
-/** The glazing buck as the worker sends it: the cabin insert (empty without one) and the window bucks. */
-interface BuckAnswer extends Mesh {
-  info: BuckInfo | null;
-  windows: WindowBucksResult | null;
-}
 /** What each of the geometry worker's methods answers (WorkerArgs in engine-messages.ts is what each is sent). */
 interface EngineAnswers {
   previewSteps: Build;
@@ -243,7 +241,7 @@ interface EngineAnswers {
   arches: Arches;
   tyrefit: TyreFit | null;
   engineQuery: { value: unknown; numbers: Float32Array | null; bytes?: Uint8Array | null } | null;
-  buck: BuckAnswer;
+  glass: GlassAsks[GlassAsk][1];
   findWindows: WindowSet;
   windowAt: { edges: (EngineEdge & Partial<EngineWindow>)[] };
   windowGlass: WindowGlass;
@@ -275,12 +273,8 @@ interface Job {
   work: number;
 }
 
-/** The buck's settings: BUCK_DEFAULTS, the project's, and the defaults worked out from the body. */
-type BuckSettings = typeof BUCK_DEFAULTS & { wall?: number; trimFront?: number; trimRear?: number; cabinFrom?: number; cabinTo?: number; mode?: string } & Record<string, unknown>;
-/** The clear parts' settings: LENS_DEFAULTS and the project's. */
+/** The lamp glass's settings: LENS_DEFAULTS and the project's. */
 type LensSettings = typeof LENS_DEFAULTS & { wall?: number; skip?: string[] } & Record<string, unknown>;
-/** The buck's settings once buckSettings has filled in the wall, the trim line and the cabin. */
-type FilledBuck = BuckSettings & { wall: number; trimFront: number; trimRear: number; cabinFrom: number; cabinTo: number };
 
 /** A chassis post spot, kept with the chassis: along from the front axle, out from the centre. */
 /** The chassis as the panels read it: with the post spots kept on it. */
@@ -728,6 +722,7 @@ const viewport = new Viewport($('#view'));
 (window as unknown as { __anvilPick?: (x: number, y: number) => number[] | null }).__anvilPick = (x, y) => viewport.pick({ clientX: x, clientY: y })?.point.toArray() ?? null;
 // (and the steps as they stand, as text, and the line being drawn: read only)
 (window as unknown as { __anvilSteps?: () => string }).__anvilSteps = () => JSON.stringify({ steps: project?.steps ?? [], drawing: ui.linecut?.points ?? null });
+(window as unknown as { __anvilGlass?: () => string }).__anvilGlass = () => JSON.stringify(glassPanel.state());
 // Body shaping, Feature layout, step names and notes, and the build sheet.
 // Feature layout's onto the surface: the built body's facing ray caster, made once per build.
 let surfaceCastFor: { token: number; cast: ((o: number[], d: number[]) => { t: number; n: number[] } | null) | null } = { token: -1, cast: null };
@@ -799,7 +794,8 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
   }
   return new Promise<EngineAnswers[M]>((resolve, reject) => {
     const id = ++jobId;
-    jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, work: work.start(WORK_LABEL[method] ?? 'Working') });
+    // (The Glass panel shows its own progress, and leaves the view free.)
+    jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, work: method === 'glass' ? 0 : work.start(WORK_LABEL[method] ?? 'Working') });
     worker!.postMessage({ id, method, args });
   });
 }
@@ -1186,11 +1182,10 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   arches: 'Finding the wheel arches',
   tyrefit: 'Measuring the tyres against the body',
   engineQuery: 'Asking the engine',
-  buck: 'Building the buck',
   findWindows: 'Looking for the windows',
   windowAt: 'Following the edge',
   wholeBody: 'Showing the body before the cut',
-  lenses: 'Finding the lenses',
+  lenses: 'Making the lamp glass',
   skins: 'Finding the outer skin',
   grooves: 'Finding the panel lines',
   symmetry: 'Checking the symmetry',
@@ -1257,7 +1252,7 @@ function resetTools(panel: string) {
   ui.partsDrop = null;
   ui.closeLoops = new Set();
   winPanel.reset();
-  buck.result = buck.error = null;
+  glassPanel.reset();
   lensJob.result = lensJob.error = null;
   partMeshes.clear();
   partsShown = null;
@@ -1490,7 +1485,7 @@ const MENUS: Menu[] = [
     tools: [['windows', 'window', 'Windows'], ['lights', 'bulb', 'LED lights']],
   },
   { id: 'posts', name: 'Posts', tools: [['posts', 'post', 'Posts', 'Place'], ['tabs', 'tab', 'Tabs', 'Place'], ['posteditor', 'wrench', 'Post editor', 'Your own'], ['unpost', 'trash', 'Remove posts', 'The model’s own']] },
-  { id: 'buck', name: 'Glass', tools: [['buck', 'buck', 'Glazing buck'], ['lenses', 'bulb', 'Clear parts']] },
+  { id: 'buck', name: 'Glass', tools: [['buck', 'buck', 'Glass'], ['lenses', 'bulb', 'Lamp glass']] },
 ];
 
 // The rail on the view: the pointer's tools in groups, each with its key.
@@ -1669,7 +1664,7 @@ function renderGuide() {
     GUIDE_STEPS.map((x, i) => `<button class="gs ${states[i]}${x.opt ? ' opt' : ''}" data-act="gstep" data-v="${i}"${i === g.step ? ' aria-current="step"' : ''}><span class="n">${states[i] === 'done' ? icon('check') : states[i] === 'look' ? '!' : i + 1}</span><span class="t">${x.name}${x.opt ? ' <i>optional</i>' : ''}<small>${i <= g.furthest ? esc(guideLine(x.id)) : '–'}</small></span></button>${i === g.step ? sub : ''}`).join('');
   list.scrollTop = top;
   $('#gfoot').innerHTML = (g.came !== null ? `<button class="btn primary gret" data-act="gstep" data-v="${g.came}|return">Return to ${GUIDE_STEPS[g.came]!.name} (step ${g.came + 1}) ›</button>` : '') +
-    `<div class="grow"><button class="btn ghost" data-act="gback"${g.step ? '' : ' disabled'}>‹ Back</button>${next ? `<button class="btn${g.came !== null ? '' : ' primary'} gnext" data-act="gnext">${s.opt && !g.done.includes(s.id) ? 'Skip' : 'Next'}: ${next.name} ›</button>` : ''}</div>` +
+    `<div class="grow"><button class="btn ghost" data-act="gback"${g.step ? '' : ' disabled'}>‹ Back</button>${next ? `<button class="btn${g.came !== null || (s.opt && !g.done.includes(s.id)) ? '' : ' primary'} gnext" data-act="gnext">${s.opt && !g.done.includes(s.id) ? 'Skip' : 'Next'}: ${next.name} ›</button>` : ''}</div>` +
     (marks[g.step] && next && g.furthest > g.step ? '<small>Something here needs a look. You can still go on, and fix it later.</small>' : '');
 }
 
@@ -1797,7 +1792,7 @@ function applySection() {
     const [lo, hi] = axisRange(ui.section.axis);
     ui.section.at = Math.min(hi, Math.max(lo, ui.section.at));
     viewport.setSection(ui.section);
-  } else viewport.setSection(null);
+  } else viewport.setSection(glassPanel.section());
 }
 
 // ------------------------------------------------------------ the side panel
@@ -1905,7 +1900,7 @@ function renderPanel() {
     posteditor: panelPostEditor,
     unpost: panelUnpost,
     windows: () => winPanel.panel(),
-    buck: panelBuck,
+    buck: () => glassPanel.panel(),
     lenses: panelLenses,
     smooth: panelSmooth,
     eraser: panelEraser,
@@ -1927,9 +1922,15 @@ function renderPanel() {
   renderGuide();
   drawSeparateParts();
   drawPostMarks(panel === 'posts');
-  drawWindowLines(panel === 'buck' || panel === 'lenses');
+  drawWindowLines(panel === 'lenses');
+  // (The panel that closes goes first: both draw on the car.)
+  if (panel !== 'buck') glassPanel.sync(false);
   showWindowsPanel(panel === 'windows');
-  drawBuck(panel === 'buck', panel === 'lenses' ? lensPreview() : null);
+  const clear = panel === 'buck' || panel === 'lenses';
+  if (clear && !glassOpen && ui.look.thickness) actions.look('thickness');
+  glassOpen = clear;
+  if (panel === 'buck') glassPanel.sync(true);
+  drawLenses(panel === 'lenses' ? lensPreview() : null);
   drawStepped(panel === 'hollow');
   drawMaster(masterOpen());
   applyGuide();
@@ -1944,7 +1945,8 @@ function renderPanel() {
 }
 
 // The Windows panel comes or goes: its glass, names and dots on the car with it.
-let windowsOpen = false;
+let windowsOpen = false,
+  glassOpen = false;
 function showWindowsPanel(on: boolean) {
   if (on && !windowsOpen && ui.look.thickness) actions.look('thickness'); // (the wall's colours would hide the glass)
   windowsOpen = on;
@@ -2670,7 +2672,7 @@ function panelCheck() {
   if (c.kind === 'skin')
     expect = '<div class="note warn"><b>This surface has no thickness.</b><br>It cannot be printed as it is. Thickening it inwards comes with the Shell tools.</div>';
   else if (c.kind === 'many' && !c.overlap)
-    expect = '<div class="note"><b>Separate pieces, side by side.</b><br>Fine as a set to print, such as clear parts or bucks. To work on one of them as a body, keep it under <button class="btn sm ghost" data-act="tool" data-v="parts">Parts</button>.</div>';
+    expect = '<div class="note"><b>Separate pieces, side by side.</b><br>Fine as a set to print, such as glass pieces or bucks. To work on one of them as a body, keep it under <button class="btn sm ghost" data-act="tool" data-v="parts">Parts</button>.</div>';
   else if (c.kind === 'many')
     expect = '<div class="note warn"><b>The parts overlap.</b><br>Keep the body under Parts, or merge everything into one clean piece with <button class="btn sm ghost" data-act="final-go" data-v="rebuild">Rebuild</button>.</div>';
   else expect = '<div class="note ok"><b>The outer surface stays exactly as it is.</b><br>' + (fixable ? 'The light fix only removes and untangles faults.' : 'This model needs no repair.') + '</div>';
@@ -3431,7 +3433,7 @@ function panelMaster(editing?: Step) {
   const found = masterFind.key === masterFind.now ? masterFind.value : null;
   const chosen = (kind: 'windows' | 'arches', on: boolean) => (on ? (found?.[kind] ?? []).filter((x) => isTicked(o, kind, x)).length : 0);
   const low = found?.edge?.lowest ?? 0;
-  const own = MASTER_SIZES.filter((k) => o.own[k] != null).length + (o.edge === 'flat' && o.edgeAt != null ? 1 : 0) + (o.pockets ? 1 : 0) + (o.strip != null ? 1 : 0);
+  const own = MASTER_SIZES.filter((k) => o.own[k] != null).length + (o.edge === 'flat' && o.edgeAt != null ? 1 : 0) + (o.pockets ? 1 : 0) + (o.strip != null ? 1 : 0) + (o.seat ? 1 : 0);
   // (Only a thin shell's wheel wells are made round the chassis's tyres.)
   const stale = !!step && !!info?.shell && !sameChassis(step.params.chassis, shellChassis());
   const set = masterSetNow(o);
@@ -3443,6 +3445,9 @@ function panelMaster(editing?: Step) {
   const more = `<div class="g2">${MASTER_SIZES.map((k) => `<span class="fx" title="${MASTER_TEXT[k][1]}">${MASTER_TEXT[k][0]}${numField(`ms-${k}`, round(toUnits(masterSize(o, k), u), 3), u)}</span>`).join('')}</div>
     <div class="hint">These follow the wall until you set your own. <b>Pillars</b> is their depth inwards: from outside they stay as slim as the car has them. <b>Roundness inside</b> is the radius of a ball that fits everywhere inside.</div>
     <div class="f"><span class="fx" title="A strip between two panes that is slimmer than this goes with the glass, and the two become one window. Empty: as Anvil does it">Slimmest strip between windows${numField('ms-strip', o.strip == null ? '' : round(toUnits(o.strip, u), 3), u, 'any', 'placeholder="usual" min="0"')}</span></div>
+    <label class="chk"><input type="checkbox" data-act="ms-seat" ${o.seat ? 'checked' : ''}>Level edge for the glass</label>
+    ${o.seat ? `<div class="g2"><span class="fx" title="How wide it runs round each window">Width${numField('ms-seat-width', round(toUnits(o.seat.width, u), 3), u)}</span><span class="fx" title="It never makes the wall thinner than this, but for the very edge of the opening">Thinnest wall there${numField('ms-seat-wall', round(toUnits(o.seat.wall, u), 3), u)}</span><span class="fx" title="How far behind the outside of the glass it lies. Empty: as shallow as the wall allows">Depth${numField('ms-seat-depth', o.seat.depth ? round(toUnits(o.seat.depth, u), 3) : '', u, 'any', 'placeholder="auto" min="0"')}</span></div>` : ''}
+    <div class="hint">Leaves the wall inside level round each window, so flat sheet lies on it all round and sits less deep. The outside does not change; the posts between the windows get weaker.</div>
     ${masterSize(o, 'least') < min ? `<div class="note warn" style="font-weight:400">A thinnest spot under ${fmtLen(min, u)} may not print or survive a crash.</div>` : ''}
     ${o.edge === 'flat' ? `<label class="chk"><input type="checkbox" data-act="ms-edgeown" ${o.edgeAt != null ? 'checked' : ''} ${found?.edge || o.edgeAt != null ? '' : 'disabled'}>Own height for the lower edge</label>
       ${o.edgeAt != null ? `<div class="f">Lower edge at<div class="row">${numField('ms-edgeat', round(toUnits(o.edgeAt - low, u), 3), u)}<span class="muted">above the lowest point of the car</span></div></div>` : ''}` : ''}
@@ -5896,10 +5901,13 @@ function glassSettings(step = windowsStep()) {
 /** All measurements of the Windows panel, where the user gave none. */
 function windowSizes(step = windowsStep()) {
   const p: WindowsParams = step?.params ?? {};
-  return { ...glassSettings(step), recess: p.recess ?? 0.3, relief: p.relief ?? 0, openSeat: p.openSeat === 'frame' ? ('frame' as const) : ('lip' as const) };
+  return { ...glassSettings(step), recess: p.recess ?? 0.3, relief: p.relief ?? 0, openSeat: p.openSeat === 'frame' ? ('frame' as const) : ('lip' as const), seat: project!.windows?.sizes?.seat !== undefined ? project!.windows.sizes.seat : masterEdge() };
 }
+const masterStepNow = () => project!.steps.find((s) => s.enabled && s.type === 'hollow' && methodOf(s) === 'master') as unknown as Step<MasterParams> | undefined;
+/** The level edge of the Master Hollow: the other windows get the same, unless told otherwise in Windows. */
+const masterEdge = (): LevelEdge | null => masterStepNow()?.params.seat ?? null;
 
-// The outlines of the Windows step on the car, for the buck and the clear parts.
+// The outlines of the Windows step on the car, for the lamp glass.
 let windowsShown = false;
 function drawWindowLines(show: boolean) {
   if (!show || !result) {
@@ -5919,7 +5927,7 @@ function scaleWindows(factor: number) {
 // The Windows panel itself is in windowspanel.ts.
 let builtSteps: readonly Step[] = [],
   viewBefore = '';
-const winPanel = createWindowsPanel({
+const winPanelApi: WindowsPanelApi = {
   project: () => project,
   result: () => result,
   built: () => builtSteps,
@@ -5990,68 +5998,11 @@ const winPanel = createWindowsPanel({
     if (back) viewBefore = '';
     renderViewChrome();
   },
-});
+};
+const winPanel = createWindowsPanel(winPanelApi);
 
-// ------------------------------------------------------------ buck
+// ------------------------------------------------------------ glass
 
-function buckSettings() {
-  const s = { ...BUCK_DEFAULTS, ...(project!.buck ?? {}) } as BuckSettings;
-  s.wall ??= hollowWall() ?? 1;
-  // Not set by hand: what the engine chose for the last buck, else about what it will choose.
-  const b = result!.stats.bounds, nose = b.min[0], made = buck.key === buckKey() ? buck.result?.info : undefined;
-  const pts = windowOutlines(cabinWindows(), 1).flatMap((o) => o.points);
-  if (!Number.isFinite(s.trimFront) || !Number.isFinite(s.trimRear)) {
-    const mid = nose + b.size[0] / 2;
-    const low = (front: boolean) => {
-      const zs = pts.filter((p) => (p[0] < mid) === front).map((p) => p[2]);
-      return zs.length ? Math.min(...zs) - s.margin : b.min[2] + b.size[2] * 0.55;
-    };
-    s.trimFront = round(made?.trim.front ?? low(true), 2);
-    s.trimRear = round(made?.trim.rear ?? low(false), 2);
-  }
-  if (!Number.isFinite(s.cabinFrom) || !Number.isFinite(s.cabinTo)) {
-    const xs = pts.map((p) => p[0]);
-    s.cabinFrom = round((made?.cabin.from ?? (xs.length ? Math.min(...xs) - s.margin - s.wall : nose + b.size[0] * 0.25)) - nose, 1);
-    s.cabinTo = round((made?.cabin.to ?? (xs.length ? Math.max(...xs) + s.margin + s.wall : nose + b.size[0] * 0.8)) - nose, 1);
-  }
-  return s as FilledBuck;
-}
-// The windows the one-piece insert is for: not the lights, nor glass on the outside.
-function cabinWindows() {
-  return allWindows().filter((w) => !w.lens && windowState(w) === 'open' && glassOf(w) === 'inside');
-}
-function setBuckSetting(key: string, value: unknown) {
-  // (only what is set by hand is kept: the rest follows the windows; the trim line and the cabin go in pairs)
-  const s = buckSettings();
-  const pair = key.startsWith('trim') ? { trimFront: s.trimFront, trimRear: s.trimRear } : key.startsWith('cabin') ? { cabinFrom: s.cabinFrom, cabinTo: s.cabinTo } : {};
-  commit(() => (project!.buck = { ...(project!.buck ?? {}), ...pair, [key]: value }), false);
-}
-
-function resetBuckPair(pair: 'trim' | 'cabin') {
-  const { [`${pair}${pair === 'trim' ? 'Front' : 'From'}`]: _a, [`${pair}${pair === 'trim' ? 'Rear' : 'To'}`]: _b, ...rest } = (project!.buck ?? {}) as Record<string, unknown>;
-  commit(() => (project!.buck = rest), false);
-}
-/** What to look at on the insert's buck: the same list in the panel and in the Final check. */
-// Where a dent is, in words: along the car and across it.
-function dentPlace(at: Vec3) {
-  const { min, size } = result!.stats.bounds;
-  const y = (at[1] - min[1] - size[1] / 2) / size[1];
-  return `${fmtLen(at[0] - min[0], project!.units, 0)} from the front${Math.abs(y) > 0.05 ? `, on the ${y < 0 ? 'left' : 'right'}` : ''}`;
-}
-function buckWarnings(i: BuckInfo): string[] {
-  const { shut, small } = i.goesIn, dented = i.windows.filter((w) => w.clear < 0.93).map((w) => w.name).join(', ');
-  return [
-    ...i.warnings,
-    ...(shut > 0.05 ? [`The insert does not go in from below: something in the body is in the way under ${Math.round(shut * 100)}% of it. If the floor is closed, open it. If it is the wheel tubs, make a buck per window`] : []),
-    ...(small.length ? [`${small.length} small thing${small.length === 1 ? ' stands' : 's stand'} in the insert's way, such as a post: cut the formed sheet out there`] : []),
-    ...i.windows.filter((w) => w.dent && w.clear >= 0.93).map((w) => `${w.name}: the sheet gets a dent ${fmtLen(w.dent!.deep, project!.units, 1)} deep near ${dentPlace(w.dent!.at)}. Something of the body hangs into the opening there: look at it, and take it off before you form the glass`),
-    ...(dented ? [`Something in the car stands right behind ${dented}, such as a mirror or a sun visor. The sheet gets a dent there: take it off the body first for clear glass`] : []),
-  ];
-}
-
-// The last buck made: kept until the body or the settings change.
-const buck: { result: BuckAnswer | null; key: string | null; busy: boolean; error: string | null } = { result: null, key: null, busy: false, error: null };
-const buckKey = () => JSON.stringify([buildToken, project!.buck ?? null, hollowWall() ?? 1, lensSettings().clearance]);
 // A model that came with its windows open needs no cut, so it may have no Windows step yet: Glass takes the open windows from the panel.
 async function windowsForGlass() {
   if (windowsStep()) return;
@@ -6059,143 +6010,137 @@ async function windowsForGlass() {
   if (!list || project !== from || ui.busy || windowsStep()) return;
   const plan = windowPlan(list), open = plan.step.filter((w) => w.state === 'open' && !plan.open.some((x) => x.key === w.id || w.id.startsWith(`${x.key}/`)));
   if (!list.body.hollow || plan.again || !open.length) return;
-  commit(() => setWindowsStep(open));
+  // (Not the user's own step: no stop for Undo, and what Redo holds stays.)
+  setWindowsStep(open);
+  scheduleSave();
+  rebuild('undo');
   await building;
 }
-async function makeBuckNow() {
-  buck.busy = true;
-  buck.error = null;
-  renderPanel();
-  await windowsForGlass();
-  const s = buckSettings(), key = buckKey();
-  try {
-    const nose = result!.stats.bounds.min[0];
-    const opts = { wall: s.wall, sheet: s.sheet, allowance: s.allowance, margin: s.margin, skirt: s.skirt, plinth: s.plinth, draft: s.draft, guide: s.guide, formerW: s.formerW, formerL: s.formerL } as BuckRequest;
-    if (Number.isFinite(project!.buck?.trimFront)) opts.trim = { front: s.trimFront, rear: s.trimRear };
-    if (Number.isFinite(project!.buck?.cabinFrom)) opts.cabin = { from: nose + s.cabinFrom, to: nose + s.cabinTo };
-    Object.assign(opts, { mode: s.mode, clearance: lensSettings().clearance });
-    Object.assign(opts, { upright: s.upright !== false, step: s.step });
-    if (s.plate) opts.plate = { thick: s.plateThick, border: s.plateBorder, gap: s.plateGap, hole: s.plateHole, formerW: s.formerW, formerL: s.formerL };
-    const out = await call('buck', { opts });
-    buck.result = out;
-    buck.key = key;
-  } catch (e) {
-    buck.error = (e as Error).message;
-    buck.result = null;
+// A point in words: along the car and across it.
+function placeInWords(at: Vec3) {
+  const { min, size } = result!.stats.bounds;
+  const y = (at[1] - min[1] - size[1] / 2) / size[1];
+  return `${fmtLen(at[0] - min[0], project!.units, project!.units === 'in' ? 1 : 0)} from the front${Math.abs(y) > 0.05 ? `, on the ${y < 0 ? 'left' : 'right'}` : ''}`;
+}
+/** The steps that opened a window for glass from inside: they can leave a level edge round it. */
+function edgeSteps(): Step[] {
+  const hollow = masterStepNow(), step = windowsStep(), open = (step?.params.windows ?? []).filter((w) => windowState(w) === 'open' && !w.lens && (w.glass ?? 'inside') === 'inside');
+  return [...(hollow && open.some((w) => w.openedBy) ? [hollow] : []), ...(open.some((w) => !w.openedBy) ? [step!] : [])] as unknown as Step[];
+}
+/** What stands in the car, with the step that put it there. */
+function knownThings(): KnownThing[] {
+  const { min, size } = result!.stats.bounds, out: KnownThing[] = [], middle = min[1] + size[1] / 2;
+  for (const s of builtSteps) {
+    if (!s.enabled) continue;
+    if (s.type === 'posts') {
+      const p = s.params as unknown as PostsParams;
+      (p.posts ?? []).forEach((q, i) => out.push({ id: `posts:${s.id}:${i}`, what: 'post', name: `Post ${i + 1}`, at: [q.x, q.y, q.base ?? p.base ?? min[2]], r: (p.type?.outer ?? 5) / 2 }));
+    } else if (s.type === 'mounts') ((s.params as unknown as MountsParams).tabs ?? []).forEach((t, i) => out.push({ id: `mounts:${s.id}:${i}`, what: 'mount', name: `${TAB_NAMES[t.kind] ?? 'Mount'} ${i + 1}`, at: [t.x, middle + (t.side * size[1]) / 2, min[2]], r: 5 }));
+    else if (s.type === 'interior') {
+      const p = s.params as unknown as InteriorParams;
+      out.push({ id: `interior:${s.id}`, what: 'interior', name: 'The interior', at: [(p.x0 + p.x1) / 2, middle, p.z], r: (p.x1 - p.x0) / 2 });
+    }
   }
-  buck.busy = false;
-  renderPanel();
+  return out;
 }
 
-let buckMarks = false,
-  buckShown: object | null = null;
-// other: something to show in the buck's place (the light lenses).
-function drawBuck(show: boolean, other: Mesh | null = null) {
-  const r: (Mesh & { info?: BuckInfo | null; windows?: WindowBucksResult | null }) | null = (show && buck.result) || other || null;
-  if (r !== buckShown) {
-    // The cabin insert and the window bucks together.
-    const list = r ? [{ positions: r.positions, indices: r.indices }, ...(r.windows ? [r.windows.car] : [])].filter((m) => m.indices.length) : [];
-    viewport.setBuck(list.length ? joinMeshes(list) : null);
-  }
-  buckShown = r;
-  if (show && result) {
-    viewport.clearOverlay();
-    // The trim line, front to back, on both sides of the body.
-    const s = buckSettings(), b = result!.stats.bounds;
-    for (const y of [b.min[1], b.max[1]]) viewport.segment({ x: b.min[0], y, z: s.trimFront }, { x: b.max[0], y, z: s.trimRear }, 0x3ddc84);
-    // The ends of the cabin, across the car.
-    const zAt = (x: number) => s.trimFront + ((s.trimRear - s.trimFront) * (x - b.min[0])) / b.size[0];
-    for (const x of [b.min[0] + s.cabinFrom, b.min[0] + s.cabinTo])
-      viewport.segment({ x, y: b.min[1], z: zAt(x) }, { x, y: b.max[1], z: zAt(x) }, 0x3ddc84);
-    buckMarks = true;
-  } else if (buckMarks) {
-    viewport.clearOverlay();
-    buckMarks = false;
-  }
+// Your own saved sets of the glass, from the library.
+const glassSets: { list: GlassSet[] | null; busy: boolean } = { list: null, busy: false };
+function glassSetList(): GlassSet[] {
+  if (glassSets.list || glassSets.busy) return glassSets.list ?? [];
+  glassSets.busy = true;
+  library()
+    .then((db) => (glassSets.list = listGlassSets(db)))
+    .catch(() => (glassSets.list = []))
+    .finally(() => {
+      glassSets.busy = false;
+      if (project && glassPanel.open) renderPanel();
+    });
+  return [];
 }
 
-function panelBuck() {
-  const s = buckSettings(),
-    u = project!.units;
-  const r = buck.result,
-    stale = r && buck.key !== buckKey();
-  const f = (k: string, label: string, digits = 2) => `<span class="fx">${label}${numField(`bk-${k}`, round(toUnits(s[k] as number, u), digits), u)}</span>`;
-  const wins = allWindows();
-  const each = s.mode === 'each';
-  const own = wins.filter((w) => windowState(w) === 'open' && (glassOf(w) !== 'inside' || (each && !w.lens)));
-  const gname = (w: CarWindow) => GLASS_NAMES.find((g) => g[0] === glassOf(w))![1].toLowerCase();
-  const forward = r?.info?.windows.filter((w) => w.forward) ?? [], behind = r?.info?.windows.filter((w) => !w.forward) ?? [];
-  const names = (list: { name: string }[]) => esc(list.map((w) => w.name).join(', '));
-  return `${head('Glazing buck', 'Plugs to vac-form clear sheet over, for the windows.')}
-    ${wins.length ? '' : '<div class="hint">The buck and its trim line follow the open windows. Does the model have them already? Then Anvil takes them when you press the button. Else open them first, in Windows.</div>'}
-    <div class="f">Make<span class="seg">${[['cabin', 'One insert', 'One plug for the whole cabin, glued in from inside'], ['each', 'A buck per window', 'Each window its own plug and pane']].map(([k, n, t]) => `<button data-act="buck-mode" data-v="${k}" class="${(s.mode ?? 'cabin') === k ? 'on' : ''}" title="${t}">${n}</button>`).join('')}</span>
-      ${own.length ? `<span class="hint">Own bucks: ${own.map((w) => `${esc(w.name)}${w.mirror ? ' (both sides)' : ''} (glass ${gname(w)})`).join(', ')}.${each ? '' : ' Glass on the outside cannot go in the one insert.'}</span>` : ''}</div>
-    ${
-      each
-        ? ''
-        : S(
-            'trim',
-            'Trim line and cabin',
-            `${fmtLen(s.trimFront, u, 1)} → ${fmtLen(s.trimRear, u, 1)}`,
-            `<div class="f">Trim line (green on the car)<div class="g2">${f('trimFront', 'Height at the front')}${f('trimRear', 'Height at the back')}</div>
-      <span class="hint">The formed sheet is cut off here, along the small step on the buck. Left alone, it runs the glue margin below the lowest window.</span>${Number.isFinite(project!.buck?.trimFront) ? '<div class="row"><button class="btn sm ghost" data-act="buck-auto" data-v="trim">Follow the windows again</button></div>' : ''}</div>
-    <div class="f">Cabin, measured from the nose<div class="g2">${f('cabinFrom', 'From', 1)}${f('cabinTo', 'To', 1)}</div>
-      <span class="hint">Keeps the bonnet and boot off the buck when they stand above the trim line.</span>${Number.isFinite(project!.buck?.cabinFrom) ? '<div class="row"><button class="btn sm ghost" data-act="buck-auto" data-v="cabin">Follow the windows again</button></div>' : ''}</div>`,
-            { open: true },
-          )
-    }
-    ${
-      windowOutlines(own, 1).some((o) => standsUpright(o.normal))
-        ? S(
-            'upright',
-            'Windscreen and rear window',
-            s.upright !== false ? `as on the car · ${fmtLen(s.step, u, 1)} step` : 'laid face-up',
-            `<div class="hint">Windows that wrap round and face up stand as on the car: the glass on a low dome that runs down to the plinth, and round it the surface sunk by the step, so the formed sheet breaks sharply at the glass's edge to cut along. Laid face-up instead, their sides become tall walls.</div>
-      <div class="g2">${f('step', 'Step round the glass', 1)}</div>`,
-            { sw: { on: s.upright !== false, act: 'buck-upright' } },
-          )
-        : ''
-    }
-    ${
-      own.length
-        ? S(
-            'plate',
-            'On one plate',
-            s.plate ? '' : 'off',
-            `<div class="hint">All the window bucks on one base plate for the vacuum former, packed in rows with a window and its mirrored twin side by side, and holes through the plate beside each buck for the vacuum.</div>
-      <div class="g2">${f('plateThick', 'Plate thickness')}${f('plateBorder', 'Border round the bucks', 1)}${f('plateGap', 'Space between bucks', 1)}${f('plateHole', 'Vacuum holes, across')}</div>`,
-            { sw: { on: !!s.plate, act: 'buck-plate' } },
-          )
-        : ''
-    }
-    ${S(
-      'sizes',
-      'Sheet and sizes',
-      `${fmtLen(s.sheet, u, 2)} sheet · ${fmtLen(s.margin, u, 1)} margin`,
-      `<div class="g2">${f('margin', 'Glue margin', 1)}${f('wall', 'Body wall')}${f('sheet', 'Sheet thickness')}${f('allowance', 'Room to the wall')}${f('skirt', 'Skirt below the trim', 1)}${f('plinth', 'Plate', 1)}
-      <span class="fx">Skirt leans${numField('bk-draft', s.draft, '°')}</span>${own.length ? f('guide', 'Guide line height') : ''}</div>
-      <div class="f">Your vacuum former's plate<div class="g2">${f('formerW', 'Width', 0)}${f('formerL', 'Length', 0)}</div><span class="hint">Anvil checks that the bucks fit on it. 0: not checked.</span></div>`,
-    )}
-    ${buck.error ? `<div class="note bad">${esc(buck.error)}</div>` : ''}
-    ${stale ? '<div class="note warn">The body or the settings changed since this buck was made. Make it again before exporting.</div>' : ''}
-    ${r?.windows ? `<div class="note">Window bucks: ${r.windows.info.windows.map((w) => esc(w.name)).join(', ')}. Each stands on its plinth; trim the formed pane along the raised line${r.windows.info.windows.some((w) => w.upright) ? `, or for ${r.windows.info.windows.filter((w) => w.upright).map((w) => esc(w.name)).join(' and ')} (standing as on the car) along the step round the glass` : ''}.${r.windows.info.plate ? `<br><span class="muted">On one plate: ${fmtLen(r.windows.info.plate.size[0], u, 1)} × ${fmtLen(r.windows.info.plate.size[1], u, 1)}, ${r.windows.info.plate.holes} vacuum hole${r.windows.info.plate.holes === 1 ? '' : 's'}${r.windows.info.plate.fits ? ', fits your former' : ''}.</span>` : ''}</div>${r.windows.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}` : ''}
-    ${
-      r?.info
-        ? `<div class="note">${fmtLen(r.info.size[0], u, 1)} × ${fmtLen(r.info.size[1], u, 1)} × ${fmtLen(r.info.size[2], u, 1)}, in one piece. The sheet comes off everywhere.<br>
-            <span class="muted">Room between the formed sheet and the wall: ${fmtLen(r.info.room.median, u, 2)}. The sheet thins to about ${fmtLen(r.info.thin, u, 2)}.</span></div>
-          <div class="note">${forward.length ? `Glass forward in its opening: ${names(forward)}.` : ''}${forward.length && behind.length ? '<br>' : ''}${behind.length ? `Glass behind the wall, where the sheet could not come off otherwise: ${names(behind)}.` : ''}</div>
-          ${buckWarnings(r.info).map((w) => `<div class="note warn">${esc(w)}.</div>`).join('')}`
-        : ''
-    }
-    <div class="row"><button class="btn primary sm" data-act="buck-make"${buck.busy ? ' disabled' : ''}>${icon('buck')}${buck.busy ? 'Making the buck…' : r ? 'Make it again' : 'Make the buck'}</button>
-      ${r && !stale && r.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export insert buck</button>` : ''}${r && !stale && r.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window ${r.windows.info.plate ? 'buck plate' : 'bucks'}</button>` : ''}</div>
-    ${about(
-      '<div class="hint">One insert: a single plug for the whole cabin, the formed sheet glued in from the inside. A buck per window: each window its own plug, shaped for where its glass sits (set under Windows). The insert is made from the body with its windows cut.</div>',
-      '<div class="hint">Print the buck solid, in fine layers, and smooth it: layer lines show through the formed sheet.</div>',
-    )}`;
-}
+// The Glass panel itself is in glasspanel.ts.
+const glassPanel = createGlassPanel({
+  project: () => project,
+  result: () => result,
+  built: () => builtSteps,
+  token: () => buildToken,
+  // (On a changed body the windows are looked for first.)
+  busy: () => ui.busy || windowsFollow(),
+  looking: () => ui.pointer === 'look',
+  viewport,
+  ask: <K extends GlassAsk>(ask: K, params: GlassAsks[K][0]) => onBody('glass', { ask, params }) as Promise<GlassAsks[K][1]>,
+  takeWindows: windowsForGlass,
+  carKind: () => winPanel.list()?.kind ?? null,
+  hollow: () => builtSteps.some((s) => s.enabled && s.type === 'hollow') || !!winPanel.list()?.body.hollow,
+  wall: () => hollowWall() ?? 1,
+  known: knownThings,
+  edge() {
+    const l = edgeSteps();
+    return !l.length ? null : l.every((s) => (s.params as { seat?: unknown }).seat) ? 'on' : 'off';
+  },
+  makeEdge() {
+    const seat = usualEdge(result!.stats.bounds.size[0]!), hollow = masterStepNow();
+    commit(() => {
+      if (hollow && edgeSteps().includes(hollow as unknown as Step)) hollow.params = { ...hollow.params, seat };
+      project!.windows = { ...(project!.windows ?? newChoices()), sizes: { ...project!.windows?.sizes, seat } };
+      const step = windowsStep();
+      if (step) step.params = { ...step.params, seat };
+      ui.master = null;
+    }, true);
+  },
+  goKnown(id) {
+    const [what = '', , no] = id.split(':');
+    actions['final-go']!({ posts: 'posts', mounts: 'tabs', interior: 'interior' }[what] ?? 'posts');
+    // (To that post itself, down the list.)
+    if (what !== 'posts') return;
+    const line = document.querySelector(`#panel [data-act="post-move"][data-v^="${no}|"]`)?.closest<HTMLElement>('.prow');
+    line?.scrollIntoView({ block: 'center' });
+    line?.classList.add('asked');
+  },
+  process: () => printOf().process as PrintIn,
+  bed: () => {
+    const bed = printOf().bed;
+    return bed ? [bed[0], bed[1]] : null;
+  },
+  lamps: () => lensLights().length,
+  place: placeInWords,
+  stepName: (step) => STEP_NAMES[step.type] ?? step.type,
+  commit,
+  renderPanel: () => renderPanel(),
+  section: () => applySection(),
+  head,
+  sec: (id, title, sum, body) => S(id, title, sum, body, { open: false }),
+  num: numField,
+  icon,
+  fmt: (mm, digits) => fmtLen(mm, project!.units, digits),
+  toast,
+  onward: () => (guided() ? 'Go on' : 'Go on to Final check'),
+  go(to) {
+    if (to === 'master') return winPanelApi.goMaster();
+    if (to === 'on') return guided() ? actions.gnext('') : actions.final();
+    actions['final-go']!({ windows: 'windows', repair: 'fix', scale: 'scale', shell: 'floor', lenses: 'lenses' }[to]);
+  },
+  sets: {
+    list: glassSetList,
+    async save(name, set) {
+      await changeLibrary((db) => saveGlassSet(db, name, set));
+      glassSets.list = listGlassSets(await library());
+    },
+    async remove(id) {
+      await changeLibrary((db) => deleteGlassSet(db, id));
+      glassSets.list = listGlassSets(await library());
+    },
+  },
+  save(name, data, type) {
+    const file = `${fileName('stl').replace(/\.stl$/, '')} ${name}`;
+    download(file, data instanceof Uint8Array ? data : encodeSTL(data, `SlotForge Anvil · ${name.replace(/\.\w+$/, '')} · ${project!.name}`), type);
+  },
+  viewTurned: (back) => winPanelApi.viewTurned(back),
+});
 
-// ------------------------------------------------------------ clear parts
+// ------------------------------------------------------------ lamp glass
+// (Still made the old way, by geometry/lenses.ts and the engine's clearparts: it gets its own step.)
 
 function lensSettings() {
   const s = { ...LENS_DEFAULTS, ...(project!.lenses ?? {}) } as LensSettings;
@@ -6205,18 +6150,15 @@ function lensSettings() {
 function setLensSetting(key: string, value: unknown) {
   commit(() => (project!.lenses = { ...lensSettings(), [key]: value }), false);
 }
-// The open windows marked Lens (the lights).
+// The open lamps.
 const lensLights = () => allWindows().filter((w) => w.lens && windowState(w) === 'open');
-// The open windows that get a clear part (all, unless left out).
-const clearWindows = () => allWindows().filter((w) => windowState(w) === 'open');
-// The last lenses made: kept until the body or the settings change.
+// The last ones made: kept until the body or the settings change.
 const lensJob: { result: LensesResult | null; key: string | null; busy: boolean; error: string | null; show: string } = { result: null, key: null, busy: false, error: null, show: 'lens' };
 const lensKey = () => JSON.stringify([buildToken, lensSettings()]);
 async function makeLensesNow() {
   lensJob.busy = true;
   lensJob.error = null;
   renderPanel();
-  await windowsForGlass();
   try {
     lensJob.result = await call('lenses', { opts: lensSettings() });
     lensJob.key = lensKey();
@@ -6234,13 +6176,19 @@ function lensPreview() {
   return m.indices.length ? m : null;
 }
 
+let lensesShown: Mesh | null = null;
+function drawLenses(m: Mesh | null) {
+  if (m !== lensesShown) viewport.setBuck(m);
+  lensesShown = m;
+}
+
 function panelLenses() {
   const s = lensSettings(),
     u = project!.units;
   const r = lensJob.result,
     stale = r && lensJob.key !== lensKey();
   const f = (k: string, label: string, digits = 2) => `<span class="fx">${label}${numField(`ln-${k}`, round(toUnits(s[k] as number, u), digits), u)}</span>`;
-  const wins = clearWindows();
+  const wins = lensLights();
   const skip = new Set(s.skip ?? []);
   const chosen = wins.filter((w) => !skip.has(w.id));
   const kinds = new Set(chosen.map(glassOf));
@@ -6253,31 +6201,31 @@ function panelLenses() {
     .join('');
   const done = r && !stale;
   const bucks = done && r.print.plugs.indices.length;
-  return `${head('Clear parts', 'Printed glass for every window and light.')}
-    ${wins.length ? '' : '<div class="hint">Does the model have open windows already? Then Anvil takes them when you press the button. Else open a window or a lamp first, in Windows.</div>'}
-    ${wins.length ? S('for', 'Make parts for', `${chosen.length} of ${wins.length}`, `<div class="f">Make parts for<div>${list}</div></div>`) : ''}
-    ${S(
+  return `${head('Lamp glass', 'Clear glass for the open lamps. The windows have their own, under Glass.')}
+    ${wins.length ? '' : '<div class="hint">No open lamps on this body. Open one in Windows first.</div>'}
+    ${wins.length ? S('for', 'Lamps', `${chosen.length} of ${wins.length}`, `<div class="f">Make glass for<div>${list}</div></div>`) : ''}
+    ${wins.length ? S(
       'parts',
       'Printed parts',
       `${fmtLen(s.clearance, u, 2)} clearance`,
       `<div class="f">Printed parts<div class="g2">${f('clearance', 'Fit clearance')}${kinds.has('inside') ? `${f('lipWidth', 'Lip width')}${f('lip', 'Lip thickness')}` : ''}${f('wall', 'Body wall')}${f('minThick', 'Thinnest printable')}</div>
       <span class="hint">With the engine each part is made from the same surfaces that cut its opening and fitted to the cut body, so it cannot run into it. A part thinner than <b>Thinnest printable</b> anywhere is warned about. ${kinds.has('inside') ? 'Glass inside: the part fills the opening, the fit clearance smaller, with a lip behind the wall so it cannot be pushed through. ' : ''}${kinds.size && [...kinds].some((k) => k !== 'inside') ? `Glass on the outside is ${fmtLen(gs.glassThick, u, 2)} thick (or the window's own thickness), as set under Windows.` : ''}</span></div>`,
       { open: true },
-    )}
+    ) : ''}
     ${
       kinds.has('inside')
         ? S(
             'buck',
             'Lens buck',
             `${fmtLen(s.sheet, u, 2)} sheet`,
-            `<div class="f">Lens buck, for glass inside<span class="hint">Vac-form clear sheet over it and glue the lens in from the inside. Glass on the outside gets its buck under Glazing buck.</span>
+            `<div class="f">Lens buck, for glass inside<span class="hint">Vac-form clear sheet over it and glue the lens in from the inside.</span>
       <div class="g2">${f('sheet', 'Sheet thickness')}${f('allowance', 'Fit allowance')}${f('margin', 'Glue margin', 1)}${f('skirt', 'Skirt', 1)}${f('plinth', 'Plinth', 1)}
       <span class="fx">Draft${numField('ln-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div></div>`,
           )
         : ''
     }
     ${lensJob.error ? `<div class="note bad">${esc(lensJob.error)}</div>` : ''}
-    ${stale ? '<div class="note warn">The body or the settings changed since these were made. Make them again before exporting.</div>' : ''}
+    ${stale ? '<div class="note warn">The body or the settings changed since it was made. Make it again before exporting.</div>' : ''}
     ${
       done
         ? `${r.car.plugs.indices.length ? `<div class="f">Show on the car<span class="seg">${[['lens', 'Printed parts'], ['buck', 'Lens bucks']].map(([k, n]) => `<button data-act="lens-show" data-v="${k}" class="${lensJob.show === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>` : ''}
@@ -6286,7 +6234,7 @@ function panelLenses() {
           ${(r.info.notes ?? []).map((w) => `<div class="note">${esc(w)}</div>`).join('')}`
         : ''
     }
-    <div class="row"><button class="btn primary sm" data-act="lens-make"${lensJob.busy || (wins.length && !chosen.length) ? ' disabled' : ''}>${icon('bulb')}${lensJob.busy ? 'Making the clear parts…' : r ? 'Make them again' : 'Make the clear parts'}</button>${done ? `<button class="btn sm" data-act="lens-export" data-v="lens">${icon('export')}Export clear parts</button>${bucks ? `<button class="btn sm" data-act="lens-export" data-v="buck">${icon('export')}Export lens bucks</button>` : ''}` : ''}</div>
+    <div class="row"><button class="btn primary sm" data-act="lens-make"${lensJob.busy || !chosen.length ? ' disabled' : ''}>${icon('bulb')}${lensJob.busy ? 'Making the lamp glass…' : r ? 'Make it again' : 'Make the lamp glass'}</button>${done ? `<button class="btn sm" data-act="lens-export" data-v="lens">${icon('export')}Export lamp glass</button>${bucks ? `<button class="btn sm" data-act="lens-export" data-v="buck">${icon('export')}Export lens bucks</button>` : ''}` : ''}</div>
     ${about(
       '<div class="hint">Each part is made from the same outline that cuts the opening, and shaped for where its glass sits (set under Windows): inside fills the opening with a lip behind the wall, flush sits in the rebate level with the body, on top lies on the body over the opening, set in fills the rebate and the opening. The face and the back follow the body exactly. Print them in clear resin or clear filament.</div>',
       `<div class="hint">Print the parts outside up, in fine layers; polish or clear-coat them for the clearest glass. Clear filament comes out see-through but a little milky; sanding and a clear coat help.${bucks ? ' Print the bucks solid in fine layers and smooth them: layer lines show through the formed sheet.' : ''}</div>`,
@@ -7671,18 +7619,15 @@ function finalRows(): FinalRow[] {
     const byMaster = Number((winInfo as { byMaster?: number } | undefined)?.byMaster ?? 0);
     const warns = winInfo?.warnings ?? [];
     row(warns.length ? 'warn' : 'ok', 'Windows', warns.length ? warns.join('; ') : `${allWindows().length} window${allWindows().length === 1 ? '' : 's'}, ${winInfo?.cut ?? 0} opening${winInfo?.cut === 1 ? '' : 's'} cut cleanly${byMaster ? `, ${byMaster} opened by Master Hollow` : ''}${winInfo?.alreadyOpen ? `, ${winInfo.alreadyOpen} open in the model already` : ''}.`, 'windows', 'Look');
-    const bk = buck.result;
-    if (!bk) row('warn', 'Glazing buck', 'Not made yet.', 'buck', 'Make it');
-    else if (buck.key !== buckKey()) row('warn', 'Glazing buck', 'Made before the last change: make it again.', 'buck', 'Make it');
-    else if ([...(bk.info ? buckWarnings(bk.info) : []), ...(bk.windows?.info.warnings ?? [])].length) row('warn', 'Glazing buck', [...(bk.info ? buckWarnings(bk.info) : []), ...(bk.windows?.info.warnings ?? [])].join('; '), 'buck', 'Look');
-    else row('ok', 'Glazing buck', bk.info ? `Ready, glue margin ${fmtLen(buckSettings().margin, u, 1)}.` : 'Ready: a buck per window.');
+    const glass = glassPanel.finalRow();
+    if (glass) row(glass.state, 'Glass', glass.text, 'buck', glass.label);
     if (lensLights().length) {
       const lr = lensJob.result;
-      if (!lr) row('warn', 'Clear parts', 'Not made yet.', 'lenses', 'Make them');
-      else if (lensJob.key !== lensKey()) row('warn', 'Clear parts', 'Made before the last change: make them again.', 'lenses', 'Make them');
-      else if (lr.info.warnings.length) row('warn', 'Clear parts', lr.info.warnings.join('; '), 'lenses', 'Look');
-      else row('ok', 'Clear parts', `${lr.info.lights.length} clear part${lr.info.lights.length === 1 ? '' : 's'} ready.`);
-    } else if (lensJob.result && lensJob.key !== lensKey()) row('warn', 'Clear parts', 'Made before the last change: make them again.', 'lenses', 'Make them');
+      if (!lr) row('warn', 'Lamp glass', 'Not made yet.', 'lenses', 'Make it');
+      else if (lensJob.key !== lensKey()) row('warn', 'Lamp glass', 'Made before the last change: make it again.', 'lenses', 'Make it');
+      else if (lr.info.warnings.length) row('warn', 'Lamp glass', lr.info.warnings.join('; '), 'lenses', 'Look');
+      else row('ok', 'Lamp glass', `Ready for ${lr.info.lights.length} lamp${lr.info.lights.length === 1 ? '' : 's'}.`);
+    }
   } else if (masterWindows) row('ok', 'Windows', `${masterWindows} opened by the Master Hollow.`);
   else if (winPanel.list()?.kind === 'opencar') row('ok', 'Windows', 'An open car: it needs none.');
   else {
@@ -7749,7 +7694,7 @@ function panelFinal() {
   return `${head('Final check', bad ? `${bad} thing${bad === 1 ? '' : 's'} to fix before printing${warn ? `, ${warn} to look at` : ''}.` : warn ? `Printable. ${warn} thing${warn === 1 ? '' : 's'} worth a look.` : 'Everything checks out. Ready to export.')}
     ${groups}
     ${printerSection()}
-    <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export ${(printOf().format ?? 'stl').toUpperCase()}</button>${buck.result?.info ? `<button class="btn sm" data-act="buck-export">${icon('export')}Export buck</button>` : ''}${buck.result?.windows?.print.indices.length ? `<button class="btn sm" data-act="buck-export" data-v="each">${icon('export')}Export window bucks</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
+    <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export ${(printOf().format ?? 'stl').toUpperCase()}</button>${glassPanel.made ? `<button class="btn sm" data-act="gl" data-v="export">${icon('export')}Export glass</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
 }
 
 const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', unpost: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
@@ -8795,7 +8740,7 @@ const actions: Record<string, Action> = {
       editor.reset();
       resetTools('check');
       viewport.clear();
-      commit(() => Object.assign(project!, { mirror: fresh.mirror, protect: fresh.protect, chassis: null, buck: null, lenses: null, windows: null, variants: [], steps: fresh.steps }));
+      commit(() => Object.assign(project!, { mirror: fresh.mirror, protect: fresh.protect, chassis: null, glass: null, lenses: null, windows: null, variants: [], steps: fresh.steps }));
       toast('Started over with the original model. Undo (Ctrl+Z) brings your steps back.');
     } catch (e) {
       setBusy(false);
@@ -9562,8 +9507,13 @@ const actions: Record<string, Action> = {
     renderPanel();
   },
   'ms-reset'() {
-    Object.assign(masterOptions(), { own: {}, edgeAt: null, pockets: 0, strip: null, keepStrips: [] });
+    Object.assign(masterOptions(), { own: {}, edgeAt: null, pockets: 0, strip: null, keepStrips: [], seat: null });
     masterFind.now = '';
+    renderPanel();
+  },
+  'ms-seat'() {
+    const o = masterOptions();
+    o.seat = o.seat ? null : usualEdge(result!.stats.bounds.size[0]!);
     renderPanel();
   },
   'ms-pockets'() {
@@ -10185,7 +10135,8 @@ const actions: Record<string, Action> = {
   },
   // Everything in the Windows panel (windowspanel.ts).
   wn: (v: string) => winPanel.act(v),
-  'buck-make': () => makeBuckNow(),
+  // Everything in the Glass panel (glasspanel.ts); a file waits for the car.
+  gl: (v: string) => (v === 'export' ? whenReady('The glass', () => glassPanel.exportAll()) : glassPanel.act(v)),
   'lens-make': () => makeLensesNow(),
   'lens-show'(v: string) {
     lensJob.show = v;
@@ -10195,38 +10146,12 @@ const actions: Record<string, Action> = {
     if (!lensJob.result) return;
     if (lensJob.key !== lensKey()) toast('The car changed since these were made, so they are made again first.'), await makeLensesNow();
     const r = lensJob.result;
-    if (!r) return toast(lensJob.error ?? 'The clear parts could not be made.', 'bad');
+    if (!r) return toast(lensJob.error ?? 'The lamp glass could not be made.', 'bad');
     const m = kind === 'buck' ? r.print.plugs : r.print.lenses;
-    const what = kind === 'buck' ? 'lens bucks' : 'clear parts';
+    const what = kind === 'buck' ? 'lamp glass bucks' : 'lamp glass';
     download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(m, `SlotForge Anvil · ${what} · ${project!.name}`), 'model/stl');
-    toast(kind === 'buck' ? 'Lens bucks exported. Print them solid and smooth them before forming.' : 'Clear parts exported, outside up. Print them in clear resin or clear filament.');
+    toast(kind === 'buck' ? 'Lamp glass bucks exported. Print them solid and smooth them before forming.' : 'Lamp glass exported, outside up. Print it in clear resin or clear filament.');
   }),
-  'buck-export': (v: string) => whenReady('The buck', async () => {
-    if (!buck.result) return;
-    if (buck.key !== buckKey()) toast('The car changed since the buck was made, so it is made again first.'), await makeBuckNow();
-    const r = buck.result;
-    if (!r) return toast(buck.error ?? 'The buck could not be made.', 'bad');
-    if (v === 'each' && r.windows) {
-      const what = r.windows.info.plate ? 'window buck plate' : 'window bucks';
-      download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(r.windows.print, `SlotForge Anvil · ${what} · ${project!.name}`), 'model/stl');
-      return toast(r.windows.info.plate ? 'Window buck plate exported. Print it solid, keep the holes open, and smooth the bucks before forming.' : 'Window bucks exported. Print them solid and smooth them before forming.');
-    }
-    if (!r.info) return;
-    download(fileName('stl').replace(/\.stl$/, ' buck.stl'), encodeSTL({ positions: r.positions, indices: r.indices }, `SlotForge Anvil · buck · ${project!.name}`), 'model/stl');
-    toast('Buck exported. Print it solid and smooth it before forming.');
-  }),
-  'buck-mode'(v: string) {
-    setBuckSetting('mode', v);
-  },
-  'buck-auto'(v: string) {
-    resetBuckPair(v as 'trim' | 'cabin');
-  },
-  'buck-upright'() {
-    setBuckSetting('upright', buckSettings().upright === false);
-  },
-  'buck-plate'() {
-    setBuckSetting('plate', !buckSettings().plate);
-  },
   'post-fixed'(v: string) {
     postOptions().fixed = v === '1';
     refreshPosts();
@@ -10900,16 +10825,7 @@ document.addEventListener('change', (e) => {
     if (!Number.isFinite(v) || v < 0 || (key === 'wall' && v === 0)) return renderPanel();
     return setLensSetting(key, round(v, 3));
   }
-  if (f.startsWith('bk-')) {
-    const key = f.slice(3);
-    const typed = (e.target as HTMLInputElement).value.trim();
-    // Emptied: the trim line or the cabin follows the windows again.
-    if (!typed && /^(trim|cabin)/.test(key)) return resetBuckPair(key.startsWith('trim') ? 'trim' : 'cabin');
-    const raw = Number(typed);
-    const v = key === 'draft' ? raw : fromUnits(raw, project!.units);
-    if (!typed || !Number.isFinite(v) || (v < 0 && !key.startsWith('trim') && !key.startsWith('cabin'))) return renderPanel();
-    return setBuckSetting(key, round(v, 3));
-  }
+  if (f.startsWith('gl-')) return glassPanel.field(f, (e.target as HTMLInputElement).value, (e.target as HTMLInputElement).checked);
   if (f === 'post-type') {
     postOptions().type = (e.target as HTMLInputElement).value;
     return refreshPosts();
@@ -11006,7 +10922,7 @@ document.addEventListener('change', (e) => {
   } else if (f === 'ms-set') {
     const id = (e.target as HTMLSelectElement).value;
     const s = id === 'usual' ? masterStart() : masterSetList().find((x) => x.id === id);
-    if (s) Object.assign(masterOptions(), { wall: s.wall, own: { ...s.own }, edge: s.edge, pockets: s.pockets, strip: s.strip ?? null });
+    if (s) Object.assign(masterOptions(), { wall: s.wall, own: { ...s.own }, edge: s.edge, pockets: s.pockets, strip: s.strip ?? null, seat: s.seat ?? null });
     masterFind.now = '';
     return renderPanel();
   } else if (f === 'ms-wall') {
@@ -11017,6 +10933,11 @@ document.addEventListener('change', (e) => {
     return renderPanel();
   } else if (f === 'ms-pocketat') {
     if (v > 0) masterOptions().pockets = round(fromUnits(v, u), 3);
+    return renderPanel();
+  } else if (f.startsWith('ms-seat-')) {
+    const o = masterOptions(), k = f.slice(8), seat = readEdge({ ...o.seat, [k]: v > 0 ? round(fromUnits(v, u), 3) : undefined });
+    if (seat) o.seat = seat;
+    else toast('That size does not work for a level edge.', 'bad');
     return renderPanel();
   } else if (f.startsWith('ms-')) {
     if (v > 0) setMasterSize(masterOptions(), f.slice(3) as MasterSize, fromUnits(v, u));
@@ -11568,6 +11489,8 @@ document.addEventListener('keydown', (e) => {
 
 function toast(text: string, kind = '') {
   if (kind === 'bad' && text === STOPPED) return;
+  // (Said twice is shown once.)
+  for (const old of $('#toasts').children) if (old.textContent === text) old.remove();
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = text;

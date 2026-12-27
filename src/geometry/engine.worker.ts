@@ -8,12 +8,13 @@ import { nearestPoint, rayCaster } from './rays.ts';
 import type { NearestPoint, RayCast } from './rays.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
-import { makeLenses, makeWindowBucks } from './lenses.ts';
+import { makeLenses } from './lenses.ts';
 import type { EngineEdge, EngineWindow, WindowGlass, WindowSet } from './trace.ts';
-import { CUTTING_STEPS, glassCurve, glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
+import { CUTTING_STEPS, glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
 import { layOut } from './lenses.ts';
 const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
 import type { LensesResult } from './lenses.ts';
+import type { GlassMeshPart } from './glass.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import { grooves } from './detail.ts';
@@ -28,14 +29,13 @@ import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache } from './engine.ts';
 import type { ModelCheck, Opening } from './repair.ts';
-import type { BuckInfo } from './buck.ts';
 import type { SolidPreview } from './solid.ts';
 import type { SymmetryReport } from './symmetry.ts';
-import type { CarWindow, WindowsParams } from './windows.ts';
+import type { WindowsParams } from './windows.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { BuiltShape, WorkerArgs, WorkerMethod, WorkerRequest } from './engine-messages.ts';
-export type { BuckRequest, BuiltShape, LensRequest, WorkerArgs, WorkerMethod, WorkerRequest, WorkerResponse } from './engine-messages.ts';
+export type { BuiltShape, LensRequest, WorkerArgs, WorkerMethod, WorkerRequest, WorkerResponse } from './engine-messages.ts';
 
 /** A value with the buffers to hand over with it (they are not copied). */
 interface Sent<T> {
@@ -121,6 +121,10 @@ function surfaceOf(m: Mesh) {
   surfaces.set(m, known);
   return known;
 }
+// The glass: the body it is made for, and the curve of the glass the model had.
+const FITTED_LATER = new Set(['posts', 'mounts', 'lights', 'interior']);
+let glassCar: { car: string; mesh: Mesh; params: object } | null = null;
+const curves = new WeakMap<Mesh, Map<string, unknown>>();
 function windowsEngine() {
   const engine = nativeEngine();
   if (!engine) throw Error(`Looking for the windows needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
@@ -152,6 +156,7 @@ const methods = {
     ++buildSeq;
     source = readSTLMesh(bytes);
     cache = new Map();
+    glassCar = null;
     current = body = lastSteps = checked = openings = walls = skins = solidView = symmetryView = null;
     ctx.parts.clear();
     const mesh = source;
@@ -277,52 +282,39 @@ const methods = {
       return findArches(mesh);
     }
   },
-  // The glazing buck, from the body before its windows are cut and its posts
-  // added. The windows and posts of the last build go in as outlines and
-  // checks. opts.mode: 'cabin' (one insert for the windows with their glass
-  // inside; glass on the outside gets a buck per window) or 'each' (a buck
-  // per window; lights with glass inside get theirs under Clear parts).
-  async buck({ opts }) {
-    if (!source || !lastSteps) throw Error('No model is built yet.');
-    const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
-    const uncut = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
-    const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
-    const gp = win?.params ?? {};
-    const name = (o: { window: { name: string }; mirrored?: boolean }) => `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`;
-    const outside = (w: CarWindow) => windowState(w) === 'open' && glassFor(w, gp).kind !== 'inside';
-    const each = (w: CarWindow) => windowState(w) === 'open' && (outside(w) || (opts.mode === 'each' && !w.lens));
-    const all = win?.params.windows ?? [];
-    // The insert: for the open windows with their glass inside, made by the engine from
-    // the body as the windows left it.
-    const cabinWins = opts.mode === 'each' ? [] : all.filter((w) => windowState(w) === 'open' && !outside(w) && !w.lens);
-    let cabin: { mesh: Mesh; info: BuckInfo } | null = null;
-    if (cabinWins.length) {
-      const engine = nativeEngine();
-      if (!engine) throw Error('The glazing buck needs the Anvil engine.');
-      const last = lastSteps.findIndex((s) => s.id === win!.id);
-      const cut = (await replayNative(source, lastSteps.slice(0, last + 1), cache, ctx, engine, await nativeSteps())).mesh;
-      // (The Master Hollow cuts the model's glass out: its curve is read from the body as it was before.)
-      const whole = await wholeBody(), glass = rayCaster(whole.positions, whole.indices);
-      const outlines = windowOutlines(cabinWins, 0.4).map((o) => ({ name: name(o), points: o.points, normal: o.normal, curve: glassCurve(glass, o.points, o.normal) }));
-      const { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL } = opts;
-      // (the other windows cut out: their glass is made another way, so they are no opening forgotten)
-      const elsewhere = windowOutlines(all.filter((w) => windowState(w) === 'open' && !cabinWins.includes(w)), 1).map((o) => o.points);
-      const r = await engine.query('cabinbuck', cut, { sheet, allowance, margin, skirt, plinth, draft, wall, trim, cabin: ends, formerW, formerL, outlines, elsewhere });
-      cabin = { mesh: { positions: new Float32Array(r.buffers[0]), indices: new Uint32Array(r.buffers[1]) }, info: r.value as BuckInfo };
-      // (on the finished body: with its posts, mounts and arches)
-      cabin.info.goesIn = (await engine.query('buckgoesin', current!, { foot: cabin.info.foot, trim: cabin.info.trim })).value as BuckInfo['goesIn'];
+  // The Glass panel (src/glasspanel.ts). The car is looked at once, as the Windows step left it; the
+  // questions after that only name it, and the engine works on what it kept.
+  async glass({ ask, params }) {
+    const engine = nativeEngine();
+    if (!engine) throw Error(`Making the glass needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    if (!current || !source || !lastSteps) throw Error('No model is built yet.');
+    const send = (name: string, mesh: Mesh, p: object) => engine.query(`glass${name}`, mesh, p) as Promise<{ value: Record<string, unknown>; buffers: ArrayBuffer[] }>;
+    let r;
+    if (ask === 'curve') {
+      const whole = await wholeBody(), known = curves.get(whole) ?? new Map<string, unknown>(), key = JSON.stringify(params);
+      curves.set(whole, known);
+      if (!known.has(key)) known.set(key, (await send(ask, whole, params)).value);
+      return { value: known.get(key), transfer: () => [] };
     }
-    const own = windowOutlines(all.filter(each), 0.25).map((o) => ({ name: name(o), points: o.points, normal: o.normal, glass: glassFor(o.window, gp) }));
-    const windows = own.length ? makeWindowBucks(uncut, own, opts) : null;
-    if (!cabin && !windows) throw Error('No window to make a buck for: open the windows first (Windows).');
-    const value = {
-      positions: cabin?.mesh.positions ?? new Float32Array(0),
-      indices: cabin?.mesh.indices ?? new Uint32Array(0),
-      info: cabin?.info ?? null,
-      windows,
-    };
-    const bufs = (v: Mesh) => [v.positions.buffer, v.indices.buffer];
-    return { value, transfer: (v: typeof value) => [...bufs(v), ...(v.windows ? [...bufs(v.windows.car), ...bufs(v.windows.print)] : [])] };
+    if (ask === 'car') {
+      const last = lastSteps.findLastIndex((s) => s.type === 'windows' && s.enabled), later = lastSteps.findIndex((s) => FITTED_LATER.has(s.type) && s.enabled);
+      const to = last >= 0 ? last + 1 : later >= 0 ? later : lastSteps.length;
+      const mesh = to === lastSteps.length ? current : (await replayNative(source, lastSteps.slice(0, to), cache, ctx, engine, await nativeSteps())).mesh;
+      r = await send(ask, mesh, params);
+      glassCar = { car: String(r.value.car), mesh, params };
+    } else {
+      const mesh = ask === 'goes' ? current : EMPTY_MESH();
+      r = await send(ask, mesh, params);
+      // (The engine keeps the last two cars: an older one is looked at again.)
+      if (r.value.gone && glassCar && glassCar.car === (params as { car?: string }).car) {
+        await send('car', glassCar.mesh, glassCar.params);
+        r = await send(ask, mesh, params);
+      }
+      if (r.value.gone) throw Error('The engine no longer knows this body. Open the Glass panel again.');
+    }
+    const { value, buffers } = r, parts = value.meshes as { piece: string; what: GlassMeshPart['what'] }[] | undefined;
+    if (parts) value.meshes = parts.map((m, i): GlassMeshPart => ({ piece: m.piece, what: m.what, positions: new Float32Array(buffers[i * 2]!), indices: new Uint32Array(buffers[i * 2 + 1]!) }));
+    return { value: value as unknown, transfer: () => (parts ? buffers : []) };
   },
   // The Windows panel (src/windowspanel.ts): all on the body before Hollow, where the
   // model's own edges are clean and nothing is cut yet.
@@ -367,15 +359,14 @@ const methods = {
     const { positions, indices } = await wholeBody();
     return { value: { positions: copy(positions), indices: copy(indices) }, transfer: (v: Mesh) => [v.positions.buffer, v.indices.buffer] };
   },
-  // Clear parts (printed, and bucks to vac-form the lights), from the body
-  // before its windows are cut, for every open window not left out, each
-  // shaped for where its glass sits.
+  // Lamp glass (printed, and bucks to vac-form it), from the body before its windows are
+  // cut, for every open lamp not left out, each shaped for where its glass sits.
   async lenses({ opts }) {
     if (!source || !lastSteps) throw Error('No model is built yet.');
     const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
     const uncut = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
     const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
-    const lights = (win?.params.windows ?? []).filter((w) => !(opts.skip ?? []).includes(w.id) && windowState(w) === 'open');
+    const lights = (win?.params.windows ?? []).filter((w) => !(opts.skip ?? []).includes(w.id) && w.lens && windowState(w) === 'open');
     const gp = win?.params ?? {};
     const outlines = windowOutlines(lights, 0.25).map((o) => ({
       name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`,

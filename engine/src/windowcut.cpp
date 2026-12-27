@@ -408,7 +408,7 @@ Polygons ccw(Polygons p) {
 // rounded to the mesh's own precision (rounded, a sliver can fold through its
 // neighbours), and specks a cut left loose dropped (counted in crumbs): only
 // inside the regions a cut or join touched, never the model's own small parts.
-static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before = nullptr) {
+static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before = nullptr, double even = 1e-3) {
   // The model's own small pieces, by their boxes: never taken for specks a cut made.
   std::vector<std::array<double, 6>> own;
   if (before && !regions.empty()) {
@@ -422,7 +422,7 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
         }
     own = std::move(b0);
   }
-  const Manifold clean = body.Simplify(1e-3);
+  const Manifold clean = even > 0 ? body.Simplify(even) : body;
   const MeshGL64 out = clean.GetMeshGL64();
   Mesh m;
   m.pos.resize(out.NumVert() * 3);
@@ -498,6 +498,8 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
 }
 /** finishSolid, for the other steps that cut solids (unpost.cpp). */
 Mesh finishedSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before) { return finishSolid(body, crumbs, regions, before); }
+/** The same with every triangle the cuts did not reach left as it was, to the last bit (windowseat.cpp). */
+Mesh finishedAsIs(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before) { return finishSolid(body, crumbs, regions, before, 0); }
 
 // ------------------------------------------------------------ LED lights
 // A pocket for a real LED behind each headlight and taillight (Anvil 2.0), cut

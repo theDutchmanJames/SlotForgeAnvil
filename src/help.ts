@@ -42,7 +42,7 @@ export const GROUPS: HelpGroup[] = [
   { id: 'shape', title: 'Shape', words: 'Cutting, smoothing, panel lines, text and parts', topics: SHAPE },
   { id: 'windows', title: 'Windows', words: 'Window openings and LED lights', topics: WINDOWS },
   { id: 'posts', title: 'Posts', words: 'Body posts and tabs to fix the body down', topics: POSTS },
-  { id: 'buck', title: 'Glass', words: 'Glazing bucks and clear parts', topics: GLASS },
+  { id: 'buck', title: 'Glass', words: 'Clear windows, lamp glass and variants', topics: GLASS },
 ];
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);

@@ -36,6 +36,8 @@ export interface SectionCut {
   axis: Axis;
   at: number;
   flip?: boolean;
+  /** The cut in grey, as part of a picture, instead of the red of the section tool. */
+  plain?: boolean;
 }
 /** The colour scale of wall thickness. */
 export interface HeatScale {
@@ -79,6 +81,10 @@ export interface PaneItem {
   mesh?: { v: number[]; t: number[] } | null;
   /** Closed lines round it. */
   lines?: Vec3[][];
+  /** The lines are stretches, not closed. */
+  open?: boolean;
+  /** How wide the lines are drawn (px); 2 when not given. */
+  wide?: number;
   color: number;
   opacity: number;
   /** The outline's colour, when it is another. */
@@ -88,6 +94,22 @@ export interface PaneItem {
   above?: boolean;
   /** Not hidden by what sticks out of the body there. */
   front?: boolean;
+}
+/** A piece of the Glass panel in the view (setGlass). */
+export interface GlassItem {
+  key: string;
+  mesh: Mesh;
+  color: number;
+  /** Below 1: seen through, and only its nearest face is drawn. */
+  opacity: number;
+  /** The windows it is glass of, to click on; none: it cannot be clicked. */
+  pick?: boolean;
+  /** Cut open where the body is. */
+  cut?: boolean;
+  /** Hidden by nothing (a buck inside the body). */
+  front?: boolean;
+  /** Moved: 3 × 4 by rows. */
+  pose?: number[];
 }
 /** A line of the line tool, with its handles. */
 export interface CurveItem {
@@ -199,8 +221,12 @@ export class Viewport {
   declare ring: THREE.Mesh;
   /** The windows' glass and outlines (the Windows panel). */
   private panes: THREE.Group | null = null;
+  /** Only the glass and its bucks show, not the car. */
+  private glassAlone = false;
+  /** The glass, its bucks and templates (the Glass panel). */
+  private glassGroup: THREE.Group | null = null;
   /** Called after each time the view is drawn: for what is laid over it. */
-  onDrawn: (() => void) | null = null;
+  readonly onDrawn: (() => void)[] = [];
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -245,7 +271,7 @@ export class Viewport {
       this.showBlueprints();
       this.renderer.render(this.scene, this.camera);
       for (const l of this.labels) this.placeLabel(l);
-      this.onDrawn?.();
+      for (const f of this.onDrawn) f();
     };
     loop();
   }
@@ -361,8 +387,8 @@ export class Viewport {
     // Outline only: the body hidden, its outline as seen from this view drawn instead.
     if (outline && this.outlineFor !== outline) this.buildOutline(outline);
     if (this.outlineLines) this.outlineLines.visible = !!outline;
-    if (this.body) this.body.visible = !outline;
-    if (this.inside) this.inside.visible = !outline;
+    if (this.body) this.body.visible = !outline && !this.glassAlone;
+    if (this.inside) this.inside.visible = !outline && !this.glassAlone;
   }
   private outlineFor: string | null = null;
   private outlineLines: THREE.LineSegments | null = null;
@@ -809,7 +835,7 @@ export class Viewport {
       normal.setComponent(k, section.flip ? 1 : -1);
       this.clip.set(normal, section.flip ? -section.at : section.at);
       this.clipping.push(this.clip);
-      if (this.insideMaterial) this.insideMaterial.color.set(0xd6383e);
+      if (this.insideMaterial) this.insideMaterial.color.set(section.plain ? 0x8a929d : 0xd6383e);
     } else if (this.insideMaterial) this.insideMaterial.color.set(0x5d6570);
     for (const m of [this.bodyMaterial, this.insideMaterial, this.original?.material])
       if (m) m.needsUpdate = true;
@@ -1643,9 +1669,9 @@ export class Viewport {
         }
         for (const l of p.lines ?? []) {
           if (l.length < 2) continue;
-          const geo = new LineGeometry().setPositions([...l, l[0]!].flat());
+          const geo = new LineGeometry().setPositions((p.open ? l : [...l, l[0]!]).flat());
           // (A dark edge under it, so it shows on any colour.)
-          for (const [color, width, opacity, order] of [[0x10151c, 4, 0.5, 14], [p.line ?? p.color, 2, 1, 15]] as const) {
+          for (const [color, width, opacity, order] of [[0x10151c, (p.wide ?? 2) + 2, 0.5, 14], [p.line ?? p.color, p.wide ?? 2, 1, 15]] as const) {
             const dark = order === 14;
             const m = new Line2(dark ? geo : geo.clone(), new LineMaterial({ color, linewidth: width, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -40, dashed: !!p.dashed, dashSize: this.size * 0.009, gapSize: this.size * 0.006 }));
             if (p.dashed) m.computeLineDistances();
@@ -1659,6 +1685,75 @@ export class Viewport {
       this.scene.add(g);
     }
     this.render();
+  }
+
+  /** The glass and what it is made with. alone: the car itself is not shown (a buck on its plate). */
+  setGlass(list: GlassItem[] | null, alone = false) {
+    if (this.glassGroup) {
+      this.scene.remove(this.glassGroup);
+      this.glassGroup.traverse((o: Disposable) => {
+        o.geometry?.dispose();
+        o.material?.dispose();
+      });
+      this.glassGroup = null;
+    }
+    this.glassAlone = alone;
+    for (const m of [this.body, this.inside]) if (m) m.visible = !alone;
+    if (list?.length) {
+      const g = new THREE.Group();
+      for (const it of list) {
+        const flat = new THREE.BufferGeometry();
+        flat.setAttribute('position', new THREE.BufferAttribute(it.mesh.positions, 3));
+        flat.setIndex(new THREE.BufferAttribute(it.mesh.indices, 1));
+        const geo = toCreasedNormals(flat, THREE.MathUtils.degToRad(32)), clear = it.opacity < 1, clippingPlanes = it.cut ? this.clipping : null;
+        flat.dispose();
+        const one = new THREE.Group();
+        one.name = it.key;
+        one.matrixAutoUpdate = false;
+        // (Its depth first: of clear glass only the face nearest the eye is drawn, once.)
+        if (clear && !it.front) {
+          const depth = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, clippingPlanes }));
+          depth.renderOrder = 16;
+          depth.raycast = () => {};
+          one.add(depth);
+        }
+        const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: it.color, roughness: clear ? 0.25 : 0.7, transparent: clear, opacity: it.opacity, depthWrite: !clear, depthTest: !it.front, side: THREE.DoubleSide, clippingPlanes }));
+        m.renderOrder = it.front ? 18 : 17;
+        if (it.pick) m.userData.glass = it.key;
+        else m.raycast = () => {};
+        one.add(m);
+        g.add(one);
+        if (it.pose) this.placeGlass(one, it.pose);
+      }
+      this.glassGroup = g;
+      this.scene.add(g);
+    }
+    this.render();
+  }
+  private placeGlass(o: THREE.Object3D, m: readonly number[]) {
+    o.matrix.set(...([...m, 0, 0, 0, 1] as Parameters<THREE.Matrix4['set']>));
+    o.matrixWorldNeedsUpdate = true;
+  }
+  /** One piece moved: 3 × 4 by rows. */
+  poseGlass(key: string, m: readonly number[]) {
+    const o = this.glassGroup?.children.find((c) => c.name === key);
+    if (o) this.placeGlass(o, m), this.render();
+  }
+  /** Everything setGlass shows, in view: its middle, square on to a side when asked. */
+  frameGlass(eye: Vec3) {
+    if (!this.glassGroup) return;
+    const box = new THREE.Box3().setFromObject(this.glassGroup), size = box.getSize(new THREE.Vector3());
+    const across = this.canvas.clientHeight / Math.max(1, this.canvas.clientWidth);
+    this.setCamera(box.getCenter(new THREE.Vector3()), new THREE.Vector3(...eye).normalize(), Math.max(size.length() * 0.42, size.length() * 0.62 * across));
+  }
+  /** The glass under the mouse, if the body is not in front of it. */
+  pickGlass(event: { clientX: number; clientY: number }): { key: string; at: Vec3 } | null {
+    if (!this.glassGroup) return null;
+    const hit = this.pick(event);
+    this.ray.firstHitOnly = false;
+    const o = this.ray.ray.origin, glass = this.ray.intersectObjects(this.glassGroup.children, true).find((h) => h.object.userData.glass);
+    if (!glass || (hit && hit.point.distanceTo(o) < glass.distance - 0.01)) return null;
+    return { key: glass.object.userData.glass, at: glass.point.toArray() as Vec3 };
   }
 
   /** The glass under the mouse, if the body is not in front of it. */

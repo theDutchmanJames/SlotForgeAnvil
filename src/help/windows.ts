@@ -15,7 +15,7 @@ export default [
       <li><b>Amber, with a question</b>: Anvil is not sure, or did not find a window the car should have. Nothing amber is cut before you answer.</li>
       <li><b>Amber, with a dashed line, on a smooth body</b>: there are no window lines to follow, so Anvil suggests where the windows go, by the form of the body. <b>Use it</b> takes it as it is, <b>Change it</b> lets you drag it to fit first, <b>Has none</b> leaves it out. <b>Use all</b> takes all of them at once.</li>
       <li><b>White on the car</b>: a thin strip between two panes. It goes with the glass, unless you choose <b>Keep the strip</b>.</li>
-      <li><b>Lamps</b> shows the lamps. Tick one to open it; it gets a clear part of its own.</li>
+      <li><b>Lamps</b> shows the lamps. Tick one to open it; its glass is under <b>Glass › Lamp glass</b>.</li>
     </ul>
     <h4>The red button</h4>
     <p>It always does the next thing. While the body is still solid it takes you to <b>Shell › Hollow › Master</b>, which makes the body hollow and opens the windows in one go; the ticks go along both ways. On a hollow body it cuts what is not open yet. When all is done it goes on to <b>Glass</b>.</p>
@@ -39,6 +39,7 @@ export default [
     <h4>More</h4>
     <ul class="help-list">
       <li><b>Slimmest strip that stays</b>: a slimmer strip goes with the glass. Leave it empty to let Anvil choose.</li>
+      <li><b>Level edge for the glass</b>: makes the wall inside even round the windows, so flat sheet lies on it all round. Off to start with. Windows that Master Hollow opened get it in <b>Hollow</b>.</li>
       <li><b>Pillar between suggestions</b> and <b>Side windows a side</b>: only while Anvil suggests windows. How much of the body stays at least between two of them (more also leaves more under the roof), and whether a side gets 1, 2 or 3.</li>
       <li><b>Painted windows sink</b>: how deep the dent of a painted window is.</li>
       <li><b>Glass sits</b>: for all windows without a choice of their own.</li>
@@ -53,7 +54,7 @@ export default [
     note: 'Choose where the glass goes: behind the wall, flush in a rebate, on top, or set into a stepped seat.',
     words: 'glass glazing rebate flush inside outside on top set in press fit set back thickness overlap pane clear sheet',
     related: ['windows', 'lenses', 'buck'],
-    body: `<p>In <b>Windows</b>, <b>More</b> under the list sets it for all windows, and <b>More</b> on a window's own page for that one. It shapes the opening, the clear parts and the glazing buck.</p>
+    body: `<p>In <b>Windows</b>, <b>More</b> under the list sets it for all windows, and <b>More</b> on a window's own page for that one. It shapes the opening and the glass.</p>
     <ul class="help-list">
       <li><b>Inside</b> puts the glass behind the wall, glued in from inside. The opening is the outline.</li>
       <li><b>Outside, flush</b> puts the glass in a rebate on the outside, its face level with the body.</li>
@@ -95,6 +96,6 @@ export default [
     </ul>
     <p>Once the body is hollow (one closed solid), each pocket is cut exactly: the socket or light box is fused to the wall and never reaches out of the body, and a thin window's skin is an even thickness, measured square to the surface.</p>
     <p class="help-tip"><b>Tip:</b> the settings are used for the next light you place. Lights already placed keep their size, so set the LED first, then place.</p>
-    <details class="help-more"><summary>LED lights or a light in Windows?</summary><p>LED lights makes the pocket and socket for a real LED. A lamp you open in <b>Windows › Lamps</b> is an opening that gets a clear printed lens from <b>Glass › Clear parts</b>.</p></details>`,
+    <details class="help-more"><summary>LED lights or a light in Windows?</summary><p>LED lights makes the pocket and socket for a real LED. A lamp you open in <b>Windows › Lamps</b> is an opening that gets a clear printed lens from <b>Glass › Lamp glass</b>.</p></details>`,
   },
 ] satisfies HelpArticle[];

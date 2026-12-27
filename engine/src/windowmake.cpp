@@ -9,6 +9,7 @@
 //           smaller one (overlap), flush and set-in glass a seat round it too
 //   was     the edge of a hole the model has, when the window gets another shape there:
 //           that hole is closed first, level with the body
+//   seat    {width, wall, depth}: a level edge inside round the open windows (windowseat.h)
 //   openedBy "master"  the Master Hollow opened it: not cut again, only told as open
 // What stands low on the glass (a wiper) goes with it; what stands high (a door
 // mirror) stays. Nothing under masking tape changes. A body that is not one
@@ -27,6 +28,7 @@
 #include "mesh.h"
 #include "rays.h"
 #include "steps.h"
+#include "windowseat.h"
 #undef near
 #undef far
 
@@ -80,7 +82,7 @@ std::vector<Piece> piecesOf(const Mesh& m) {
 }
 }  // namespace
 
-StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto fallback = [&](const std::string& why) { return StepOut{mesh, {{"fallback", true}, {"why", why}}}; };
   if (!params.contains("outlines") || !params["outlines"].is_array()) return fallback("no outlines");
   const auto num = [&](const char* k, double d) { return params.contains(k) && params[k].is_number() ? params[k].get<double>() : d; };
@@ -298,29 +300,7 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   int crumbs = 0;
   Mesh m = finishedSolid(body, crumbs, regions, &mesh);
 
-  // Rounding the corners to the mesh's own precision can fold a hairline over its neighbour: those corners are moved by
-  // hundredths. (What the model had itself is left as it is.)
-  if (master::Trouble now = master::troubleOf(m); now.crossing) {
-    const master::Trouble had = master::troubleOf(mesh);
-    const auto made = [&](const master::Trouble& all) {
-      master::Trouble o;
-      for (size_t i = 0; i < all.crossing; ++i) {
-        const auto& p = all.spots[i];
-        if (std::any_of(had.spots.begin(), had.spots.end(), [&](const auto& q) { return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.1; })) continue;
-        ++o.crossing, o.faces.insert(o.faces.end(), {all.faces[2 * i], all.faces[2 * i + 1]});
-      }
-      return o;
-    };
-    now = made(now);
-    for (int turn = 0; turn < 3 && now.crossing && now.crossing < 200; ++turn) {
-      Mesh trial = m;
-      master::untangle(trial, now, 0.04);
-      master::Trouble left = made(master::troubleOf(trial));
-      if (left.crossing >= now.crossing) break;
-      m = std::move(trial), now = std::move(left);
-    }
-  }
-
+  master::cleanCut(m, mesh);
   took("finish");
   // What came out: is every opening clear, and did a piece come loose?
   const RayCaster after(m.pos, m.idx);
@@ -402,6 +382,20 @@ StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const 
   info["times"] = times;
   info["crumbs"] = crumbs, info["warnings"] = warnings, info["windows"] = report;
   return {std::move(m), info};
+}
+
+StepOut applyWindowsExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  StepOut out = cutWindows(mesh, params, tape);
+  if (!params.contains("seat") || !params["seat"].is_object() || out.info.contains("fallback")) return out;
+  // The level edge, for glass from inside; the Master Hollow made its own windows'.
+  std::vector<EdgeWindow> to;
+  for (const auto& w : params["outlines"])
+    if (w.value("state", std::string("open")) == "open" && w.value("kind", std::string("inside")) == "inside" && w.value("openedBy", std::string()) != "master")
+      to.push_back({w.value("id", std::string()), w["points"].get<std::vector<V3>>(), w["normal"].get<V3>()});
+  if (to.empty()) return out;
+  StepOut done = levelEdges(out.mesh, mesh, to, params["seat"], tape);
+  out.mesh = std::move(done.mesh), out.info["seat"] = done.info["windows"];
+  return out;
 }
 
 }  // namespace anvil

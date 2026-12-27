@@ -7,7 +7,8 @@
 import { mirrorPoint, roundedClosedCurve } from './curve.ts';
 import { PLACE_NAMES, isLamp, windowFromEdge, windowsFromSet } from './trace.ts';
 import type { EngineEdge, EngineWindow, FinderSettings, GlassMesh, TracedWindow, WindowPlace, WindowRole, WindowSet } from './trace.ts';
-import type { CarWindow, GlassKind, WindowState } from './windows.ts';
+import { readEdge } from './windows.ts';
+import type { CarWindow, GlassKind, LevelEdge, WindowState } from './windows.ts';
 import type { MasterInfo } from './masterhollow.ts';
 import type { Vec2, Vec3 } from './types.ts';
 
@@ -114,6 +115,8 @@ export interface WindowSizes {
   relief?: number;
   /** Outside glass round a hole the model has: on its lip, or the frame made wider. */
   openSeat?: 'lip' | 'frame';
+  /** A level edge inside round the windows this step opens; null: none; left out: as Master Hollow has it. */
+  seat?: LevelEdge | null;
 }
 
 /** A window for the Windows step. openedBy: Master Hollow cut it, so it is only passed on. */
@@ -433,6 +436,7 @@ export function cleanChoices(d: unknown): WindowChoices | null {
   const sizes: WindowSizes = {};
   for (const k of ['recess', 'glassThick', 'overlap', 'minWall', 'relief'] as const) if (good(q.sizes?.[k]) && (k === 'relief' ? q.sizes[k] >= 0 : q.sizes[k] > 0)) sizes[k] = q.sizes[k];
   if (q.sizes?.openSeat === 'frame') sizes.openSeat = 'frame';
+  if (q.sizes && 'seat' in q.sizes) sizes.seat = readEdge(q.sizes.seat);
   if (Object.keys(sizes).length) c.sizes = sizes;
   return c.windows.length || c.none.length || c.keepStrips.length || c.strip != null || c.sits !== 'inside' || c.sizes || c.guessPillar || c.guessSides ? c : null;
 }

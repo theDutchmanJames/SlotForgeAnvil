@@ -69,6 +69,13 @@ test('the engine is told which windows Master Hollow opened, on both sides', () 
   assert.deepEqual(said, ['master', 'master', undefined, undefined]);
 });
 
+test('a level edge goes to the engine only when it is asked for', () => {
+  const said = (extra: object) => windowsForEngine({ windows: [side(30, 60)], ...extra }).params as { seat?: object };
+  assert.equal('seat' in said({}), false);
+  assert.equal('seat' in said({ seat: null }), false);
+  assert.deepEqual(said({ seat: { width: 1.8, wall: 0.8 } }).seat, { width: 1.8, wall: 0.8 });
+});
+
 test('a recessed window sinks the glass by its depth, sharp at the outline; the body stays closed', () => {
   const body = shell();
   const out = applyWindows(body, { windows: [side(30.3, 60.3, { state: 'recess' })], recess: 0.3 });

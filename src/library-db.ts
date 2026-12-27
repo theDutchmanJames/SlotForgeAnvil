@@ -3,6 +3,8 @@
 // sql.js database, so the same code runs in the app and in Node tests.
 
 import type { Database, SqlJsStatic } from 'sql.js';
+import { readGlassSet } from './geometry/glass.ts';
+import type { GlassSetData } from './geometry/glass.ts';
 import { readMeasures } from './geometry/masterhollow.ts';
 import type { MasterMeasures } from './geometry/masterhollow.ts';
 import type { Chassis } from './project.ts';
@@ -56,6 +58,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS post_types (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Your own measurements for the Master Hollow, under a name. data: MasterMeasures as JSON.
   'CREATE TABLE IF NOT EXISTS hollow_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
+  // Your own sizes for the glass, under a name. data: GlassSetData as JSON.
+  'CREATE TABLE IF NOT EXISTS glass_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Add-on parts (wings, scoops, drivers): their STL and how they were last placed.
   'CREATE TABLE IF NOT EXISTS parts (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, stl BLOB NOT NULL, stl_name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Folders, also empty ones. root: '' for the library itself (inside Anvil,
@@ -188,18 +192,49 @@ export function listHollowSets(db: Database): HollowSet[] {
     return m ? [{ ...m, id, name }] : [];
   });
 }
-// Saved again under a name that is there already, it replaces that one.
-export function saveHollowSet(db: Database, name: string, { wall, own, edge, pockets, strip }: MasterMeasures) {
+const setName = (name: string) => {
   const n = name.trim().replace(/\s+/g, ' ');
   if (!n) throw Error('Give the settings a name.');
   if (n.toLowerCase() === 'usual') throw Error('Usual is the name of the settings Anvil starts with. Choose another name.');
   if (n.length > 60) throw Error('That name is too long.');
+  return n;
+};
+// Saved again under a name that is there already, it replaces that one.
+export function saveHollowSet(db: Database, name: string, { wall, own, edge, pockets, strip, seat }: MasterMeasures) {
+  const n = setName(name);
   const id = listHollowSets(db).find((s) => s.name.toLowerCase() === n.toLowerCase())?.id ?? `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-  db.run('INSERT OR REPLACE INTO hollow_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify({ wall, own, edge, pockets, ...(strip != null ? { strip } : {}) }), Date.now()]);
+  db.run('INSERT OR REPLACE INTO hollow_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify({ wall, own, edge, pockets, ...(strip != null ? { strip } : {}), ...(seat ? { seat } : {}) }), Date.now()]);
   return id;
 }
 export function deleteHollowSet(db: Database, id: string) {
   db.run('DELETE FROM hollow_sets WHERE id = ?', [id]);
+}
+
+// ------------------------------------------------------------ saved sets (Glass)
+
+export type GlassSet = GlassSetData & { id: string; name: string };
+export function listGlassSets(db: Database): GlassSet[] {
+  const rows = db.exec('SELECT id, name, data FROM glass_sets ORDER BY name COLLATE NOCASE')[0];
+  return ((rows?.values ?? []) as [string, string, string][]).flatMap(([id, name, data]) => {
+    let d: unknown = null;
+    try {
+      d = JSON.parse(data);
+    } catch {
+      // (a damaged row is left out, the others stay)
+    }
+    const s = readGlassSet(d);
+    return s ? [{ ...s, id, name }] : [];
+  });
+}
+// Saved again under a name that is there already, it replaces that one.
+export function saveGlassSet(db: Database, name: string, set: GlassSetData) {
+  const n = setName(name);
+  const id = listGlassSets(db).find((s) => s.name.toLowerCase() === n.toLowerCase())?.id ?? `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  db.run('INSERT OR REPLACE INTO glass_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify(readGlassSet(set)), Date.now()]);
+  return id;
+}
+export function deleteGlassSet(db: Database, id: string) {
+  db.run('DELETE FROM glass_sets WHERE id = ?', [id]);
 }
 
 // ------------------------------------------------------------ add-on parts

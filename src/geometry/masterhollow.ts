@@ -3,6 +3,8 @@
 import type { WallStroke } from './shell.ts';
 import type { ShellChassis } from './shellhollow/types.ts';
 import type { WindowStrip } from './trace.ts';
+import { readEdge, sameEdge } from './windows.ts';
+import type { LevelEdge } from './windows.ts';
 
 /** The measurements beside the wall, each a share of it until the user sets his own. */
 export type MasterSize = 'roof' | 'sill' | 'pillar' | 'least' | 'round';
@@ -29,6 +31,8 @@ export interface MasterParams {
   pockets: number;
   /** The slimmest strip between two panes that stays standing; left out: as the engine does it. */
   strip?: number | null;
+  /** A level edge inside round the windows it opens; left out: none. */
+  seat?: LevelEdge;
   /** Strips that stay all the same, by id (WindowSet's strips); left out: none. */
   keepStrips?: string[];
   /** Found openings the user unticked, and unsure ones he ticked (by id). */
@@ -91,6 +95,8 @@ export interface MasterMeasures {
   pockets: number;
   /** The slimmest strip between two panes that stays (none: as usual). */
   strip?: number | null;
+  /** A level edge inside round the windows. */
+  seat?: LevelEdge | null;
 }
 /** The panel's choices for one car. ticks: only where the user chose otherwise than Anvil would. */
 export interface MasterChoices extends MasterMeasures {
@@ -142,13 +148,14 @@ export function masterParams(c: MasterChoices, rest: { chassis: ShellChassis | n
     chassis: rest.chassis,
     strokes: rest.strokes,
     ...(c.strip != null ? { strip: c.strip } : {}),
+    ...(c.seat ? { seat: { ...c.seat } } : {}),
     ...(c.keepStrips?.length ? { keepStrips: [...c.keepStrips] } : {}),
     ...(rest.detail ? { detail: rest.detail } : {}),
   };
 }
 
 /** The panel's choices back from a step. */
-export function masterChoices(p: Partial<MasterParams> & { wall: number }): MasterChoices {
+export function masterChoices(p: Partial<Omit<MasterParams, 'seat'>> & { wall: number; seat?: LevelEdge | null }): MasterChoices {
   const c: MasterChoices = {
     wall: p.wall,
     own: {},
@@ -158,6 +165,7 @@ export function masterChoices(p: Partial<MasterParams> & { wall: number }): Mast
     edgeAt: p.edgeAt ?? null,
     pockets: p.pockets ?? 0,
     strip: p.strip ?? null,
+    ...(p.seat ? { seat: { ...p.seat } } : {}),
     ...(p.keepStrips?.length ? { keepStrips: [...p.keepStrips] } : {}),
     ticks: { windows: {}, arches: {} },
   };
@@ -169,16 +177,16 @@ export function masterChoices(p: Partial<MasterParams> & { wall: number }): Mast
   return c;
 }
 
-export const sameMeasures = (a: MasterMeasures, b: MasterMeasures) => same(a.wall, b.wall) && a.edge === b.edge && same(a.pockets, b.pockets) && same(a.strip ?? -1, b.strip ?? -1) && MASTER_SIZES.every((k) => same(masterSize(a, k), masterSize(b, k)));
+export const sameMeasures = (a: MasterMeasures, b: MasterMeasures) => same(a.wall, b.wall) && a.edge === b.edge && same(a.pockets, b.pockets) && same(a.strip ?? -1, b.strip ?? -1) && sameEdge(a.seat, b.seat) && MASTER_SIZES.every((k) => same(masterSize(a, k), masterSize(b, k)));
 
 /** Measurements read back from the library: null when they are damaged. */
 export function readMeasures(d: unknown): MasterMeasures | null {
   const q = d as Partial<MasterMeasures> | null;
   const good = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
   if (!q || typeof q !== 'object' || !good(q.wall)) return null;
-  const own: MasterMeasures['own'] = {};
+  const own: MasterMeasures['own'] = {}, seat = readEdge(q.seat);
   for (const k of MASTER_SIZES) if (good(q.own?.[k])) own[k] = q.own[k];
-  return { wall: q.wall, own, edge: q.edge === 'keep' ? 'keep' : 'flat', pockets: good(q.pockets) ? q.pockets : 0, ...(q.strip === 0 || good(q.strip) ? { strip: q.strip } : {}) };
+  return { wall: q.wall, own, edge: q.edge === 'keep' ? 'keep' : 'flat', pockets: good(q.pockets) ? q.pockets : 0, ...(q.strip === 0 || good(q.strip) ? { strip: q.strip } : {}), ...(seat ? { seat } : {}) };
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 #include <random>
@@ -544,6 +546,30 @@ void untangle(Mesh& m, const Trouble& trouble, double reach) {
   for (uint32_t i = 0; i < k.f.size(); ++i)
     if (k.live[i]) idx.insert(idx.end(), k.f[i].begin(), k.f[i].end());
   m = compact(pos, idx).mesh;
+}
+
+void cleanCut(Mesh& m, const Mesh& before, size_t most) {
+  Trouble now = troubleOf(m);
+  if (!now.crossing) return;
+  const Trouble had = troubleOf(before);
+  const auto made = [&](const Trouble& all) {
+    Trouble o;
+    for (size_t i = 0; i < all.crossing; ++i) {
+      const Vec& p = all.spots[i];
+      if (std::any_of(had.spots.begin(), had.spots.end(), [&](const Vec& q) { return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.1; })) continue;
+      ++o.crossing, o.faces.insert(o.faces.end(), {all.faces[2 * i], all.faces[2 * i + 1]});
+    }
+    return o;
+  };
+  now = made(now);
+  for (int turn = 0; turn < 3 && now.crossing && now.crossing < most; ++turn) {
+    Mesh trial = m;
+    untangle(trial, now, 0.04);
+    Trouble left = made(troubleOf(trial));
+    if (std::getenv("ANVIL_DEBUG")) std::fprintf(stderr, "[clean] crossing %zu, then %zu\n", now.crossing, left.crossing);
+    if (left.crossing >= now.crossing) break;
+    m = std::move(trial), now = std::move(left);
+  }
 }
 
 }  // namespace master

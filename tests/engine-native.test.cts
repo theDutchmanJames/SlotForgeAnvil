@@ -2330,3 +2330,382 @@ test('Windows: nothing is suggested on an open car or on what is no car, nor whe
   assert.deepEqual([some.windows.map((w) => w.id), some.missing], [['screen'], ['rear', 'side']]);
   assert.deepEqual([...new Set(some.guesses.map((g) => g.role))], ['rear', 'side']);
 });
+
+// ------------------------------------------------------------ Glass: the panel's ten questions
+type GlassAsks = import('../src/geometry/glass.ts').GlassAsks;
+type GlassAsk = keyof GlassAsks;
+type P3 = [number, number, number];
+interface GlassMade {
+  piece: string;
+  what: string;
+  mesh: Body;
+}
+type Answer<Q extends GlassAsk> = GlassAsks[Q][1] & { made3: GlassMade[]; gone?: boolean };
+const nothing: Body = { positions: new Float32Array(0), indices: new Uint32Array(0) };
+async function ask<Q extends GlassAsk>(q: Q, params: object, body = nothing): Promise<Answer<Q>> {
+  const r = await client.query('glass' + q, body, params);
+  const v = r.value as unknown as Answer<Q> & { meshes?: { piece: string; what: string }[] };
+  v.made3 = (v.meshes ?? []).map((m, i) => ({ piece: m.piece, what: m.what, mesh: { positions: new Float32Array(r.buffers[2 * i]!), indices: new Uint32Array(r.buffers[2 * i + 1]!) } }));
+  return v;
+}
+const pieceOf = (v: { made3: GlassMade[] }, piece: string, what: string) => v.made3.find((m) => m.piece === piece && m.what === what)!.mesh;
+const glassUsual = {
+  sheet: 0.5, room: 0.1, gap: { flat: 0.15, print: 0.2 }, glue: { cabin: 3, one: 1.5 }, glueWarn: 1, forward: 0.2, forwardShare: 0.9, flatLimit: 0.25, skirt: 6, draft: 5, plate: 3, border: 4,
+  air: { top: 1, below: 2.5, groove: 0.8 }, thick: 0.8, least: 0.4, apart: 0.3, pillarWarn: 1.5, template: 1.2, cut: null, former: null, cell: null,
+};
+interface GlassCarOf {
+  /** The sides lean in, in degrees. */
+  lean: number;
+  /** How far the screen's middle stands ahead of its sides, at 12 mm from the middle. */
+  bow?: number;
+  /** Pieces put on it, and taken off: 8 corners each. */
+  on?: Corners[];
+  off?: Corners[];
+  /** Two windows a side (else one), or none. */
+  sides?: 0 | 1 | 2;
+  /** The way in, open underneath (else a floor). */
+  floor?: boolean;
+}
+const brick = (a: number[], b: number[]): Corners => [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [i & 1 ? b[0]! : a[0]!, i & 2 ? b[1]! : a[1]!, i & 4 ? b[2]! : a[2]!]);
+/** A made-up hollow car, 1 mm walls: a body 120 x 48, a cabin on it with a screen at 40 degrees, a rear window at 35, and windows in its sides. */
+async function glassCar({ lean, bow = 0, on = [], off = [], sides = 2, floor = false }: GlassCarOf) {
+  const l = (lean * Math.PI) / 180, front = 40, rear = 35;
+  // Its planes, t in from the outside.
+  const xf = (z: number, t = 0, y = 0) => -42 + (z - 12) / tan(front) + t / Math.sin((front * Math.PI) / 180) + (bow * y * y) / 144;
+  const xr = (z: number, t = 0) => 50 - (z - 12) / tan(rear) - t / Math.sin((rear * Math.PI) / 180);
+  const yw = (z: number, t = 0) => 21 - (z - 12) * Math.tan(l) - t / Math.cos(l);
+  const cabin = (z0: number, z1: number, t: number): Corners => [z0, z1].flatMap((z) => [...Array.from({ length: 25 }, (_, i) => { const y = yw(z, t) * (i / 12 - 1); return [xf(z, t, y), y, z]; }), [xr(z, t), -yw(z, t), z], [xr(z, t), yw(z, t), z]]);
+  // A window: its corners on the skin, its outline every 0.8 mm, and what to take off for it.
+  const cuts: Corners[] = [], windows: { key: string; id: string; role: string; name: string; label: string; kind: string; points: P3[]; normal: P3; pair: string | null; at: (p: P3, deep: number) => P3; inner: P3[] }[] = [];
+  const add = (key: string, pair: string | null, corners: [number, number][], on3: (a: number, b: number) => P3, normal: P3) => {
+    const points = corners.flatMap(([a, b], i) => {
+      const [c, d] = corners[(i + 1) % corners.length]!, n = Math.max(2, Math.ceil(Math.hypot(c - a, d - b) / 0.8));
+      return Array.from({ length: n }, (_, k) => on3(a + ((c - a) * k) / n, b + ((d - b) * k) / n));
+    });
+    const at = (p: P3, deep: number): P3 => [p[0] - deep * normal[0], p[1] - deep * normal[1], p[2] - deep * normal[2]];
+    cuts.push(corners.flatMap(([a, b]) => [at(on3(a, b), -4), at(on3(a, b), 3.5)]));
+    // Spots on the skin all over it.
+    const mid = [0, 1].map((k) => corners.reduce((s, c) => s + c[k]!, 0) / 4), inner = corners.flatMap(([a, b], i) => [0.1, 0.35, 0.6, 0.8].flatMap((s) => [0, 0.5].map((t) => { const [c, d] = corners[(i + 1) % 4]!; return on3(mid[0]! + s * (a + (c - a) * t - mid[0]!), mid[1]! + s * (b + (d - b) * t - mid[1]!)); })));
+    const id = key.split(':')[0]!;
+    windows.push({ key, id, role: id.replace(/\d/, ''), name: key, label: id === 'screen' ? 'FRONT' : id === 'rear' ? 'REAR' : key.slice(-1) + id.slice(-1), kind: 'inside', points, normal, pair, at, inner });
+  };
+  add('screen:C', null, [[18, -15], [31, -12], [31, 12], [18, 15]], (z, y) => [xf(z, 0, y), y, z], [-Math.sin((front * Math.PI) / 180), 0, Math.cos((front * Math.PI) / 180)]);
+  add('rear:C', null, [[18, -14], [31, -12], [31, 12], [18, 14]], (z, y) => [xr(z), y, z], [Math.sin((rear * Math.PI) / 180), 0, Math.cos((rear * Math.PI) / 180)]);
+  for (const [i, x] of ([[-22, -1, -13], [2, 24, 14]] as const).slice(0, sides).entries())
+    for (const s of [-1, 1] as const) add(`side${i + 1}:${s < 0 ? 'L' : 'R'}`, `side${i + 1}:${s < 0 ? 'R' : 'L'}`, i ? [[x[0], 19], [x[1], 19], [x[2], 29], [x[0], 29]] : [[x[0], 19], [x[1], 19], [x[1], 29], [x[2], 29]], (a, z) => [a, s * yw(z), z], [0, s * Math.cos(l), Math.sin(l)]);
+  const hulls = async (list: readonly Corners[]) => (list.length ? client.hulls(Float64Array.from(list.flat(2)), Uint32Array.from(list.map((_, i) => list.slice(0, i).reduce((n, c) => n + c.length, 0)))) : []);
+  const outer = await client.union([...(await hulls([brick([-60, -24, 0], [60, 24, 16]), cabin(12, 34, 0)]))]);
+  let solid = await client.subtract(outer, await hulls([brick([-59, -23, floor ? 1 : -1], [59, 23, 15]), cabin(11, 33, 1), ...cuts]));
+  if (off.length) solid = await client.subtract(solid, await hulls(off));
+  if (on.length) solid = await client.union([solid, ...(await hulls(on))]);
+  const m = await client.mesh(solid);
+  const body: Body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const car = await ask('car', { wall: 1, windows, lamps: [], pillarWarn: 1.5 }, body);
+  return { body, solid, car, windows, usual: { ...glassUsual, car: car.car }, xf, xr, yw };
+}
+type MadeCar = Awaited<ReturnType<typeof glassCar>>;
+/** Closed, one part, nothing through itself, and none of it in the body (mm3). */
+async function wholeAndClear(m: Body, car: MadeCar) {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const st = meshStats(m);
+  assert.deepEqual([st.openEdges, st.faultyEdges, st.parts], [0, 0, 1]);
+  const s = await client.solid(Float64Array.from(m.positions), m.indices);
+  return (await client.info(await client.intersect([s, car.solid]))).volume;
+}
+/** How far behind the skin a window's glass begins, square to it, all over the window. */
+function deepAt(glass: Body, w: MadeCar['windows'][number]) {
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+  const cast = rayCaster(glass.positions, glass.indices);
+  return w.inner.map((p) => cast(w.at(p, -1), w.normal.map((v) => -v)) - 1);
+}
+const middle = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1]!;
+
+test('Glass: one glass for the cabin: as deep as told, clear of the body, its buck whole, its holes open to the hollow', { skip: !built && 'engine not built' }, async () => {
+  for (const lean of [8, 15]) {
+    const car = await glassCar({ lean, bow: 2 });
+    assert.deepEqual([car.car.hollow, car.car.forgotten, car.car.warnings.map((w) => w.code)], [true, [], []]);
+    const v = await ask('cabin', { ...car.usual, glue: 3 });
+    assert.ok(v.made, JSON.stringify(v.why));
+    const glass = pieceOf(v, 'cabin', 'glass'), buck = pieceOf(v, 'cabin', 'buck');
+    const inside = await wholeAndClear(glass, car);
+    assert.ok(inside < 0.02, `${inside} mm3 in the body`);
+    const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+    const st = meshStats(buck);
+    assert.deepEqual([st.openEdges, st.faultyEdges, st.parts, (v as { crossing?: number }).crossing], [0, 0, 1, 0]);
+    assert.ok(v.room.least > 0 && v.room.median > 0.05 && v.room.median < 0.2, JSON.stringify(v.room));
+    for (const w of v.windows) {
+      const deep = deepAt(glass, car.windows.find((q) => q.key === w.key)!);
+      assert.ok(Math.abs(middle(deep) - w.depth.median) < 0.06, `${w.key}: ${middle(deep)} by rays, told ${w.depth.median}`);
+      if (w.forward) assert.ok(Math.abs(middle(deep) - 0.2) < 0.08, `${w.key} forward: ${middle(deep)}`);
+    }
+    assert.deepEqual(v.windows.filter((w) => /screen|rear/.test(w.key)).map((w) => w.forward), [true, true]);
+    // Straight up through its holes: as many ways through as it says, the grooves' among them.
+    const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+    const cast = rayCaster(buck.positions, buck.indices), { min, max } = st.bounds, n = [0, 1].map((k) => Math.floor((max[k]! - min[k]!) / 0.3)), free = new Uint8Array(n[0]! * n[1]!);
+    for (let i = 0; i < free.length; i++) free[i] = +!Number.isFinite(cast([min[0]! + 0.15 + 0.3 * (i % n[0]!), min[1]! + 0.15 + 0.3 * Math.floor(i / n[0]!), min[2]! - 1], [0, 0, 1]));
+    let through = 0;
+    for (let i = 0; i < free.length; i++) {
+      if (!free[i]) continue;
+      const todo = [i];
+      through++, (free[i] = 0);
+      while (todo.length) {
+        const c = todo.pop()!;
+        for (const d of [1, -1, n[0]!, -n[0]!, n[0]! + 1, n[0]! - 1, 1 - n[0]!, -1 - n[0]!]) if (free[c + d]) (free[c + d] = 0), todo.push(c + d);
+      }
+    }
+    assert.ok((v as unknown as { air: { groove: number } }).air.groove > 4 && through >= (v as unknown as { air: { groove: number } }).air.groove, `${through} ways through`);
+    // The cut line: a glue edge under the lowest window.
+    const low = Math.min(...car.windows.flatMap((w) => w.points.map((p) => p[2])));
+    assert.ok(Math.min(v.cut.front, v.cut.rear) > low - 4.5 && Math.max(v.cut.front, v.cut.rear) < low - 1.5, JSON.stringify(v.cut));
+  }
+});
+
+test('Glass: left and right come forward together, on the side that can do it less', { skip: !built && 'engine not built' }, async () => {
+  // A strip behind the right one's lower edge: that one can follow less.
+  const car = await glassCar({ lean: 15, on: [brick([4, 14.2, 17], [21, 16.6, 19.9])] });
+  const at = async (forwardShare: number) => (await ask('cabin', { ...car.usual, glue: 3, forwardShare })).windows.filter((w) => /side2/.test(w.key));
+  const [l, r] = await at(0.5);
+  assert.equal(l!.follows, r!.follows);
+  const own = (await ask('facts', car.usual)).windows.filter((w) => /side2/.test(w.key));
+  assert.ok(own[0]!.followsOwn! - own[1]!.followsOwn! > 0.03, JSON.stringify(own.map((w) => w.followsOwn)));
+  assert.ok(Math.abs(l!.follows - own[1]!.followsOwn!) < 0.02);
+  const between = (own[0]!.followsOwn! + own[1]!.followsOwn!) / 2;
+  assert.deepEqual((await at(between)).map((w) => w.forward), [false, false]);
+  assert.deepEqual((await at(own[1]!.followsOwn! - 0.01)).map((w) => w.forward), [true, true]);
+  assert.deepEqual((await at(1.01)).map((w) => w.forward), [false, false]);
+});
+
+test('Glass: a buck for each window, flat sheet and printed clear: whole, clear of the body and of each other', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const car = await glassCar({ lean: 12, bow: 2 }), u = { ...car.usual, glue: 1.5 };
+  const buck = await ask('buck', u), flat = await ask('flat', { ...u, gap: 0.15 }), print = await ask('print', { ...u, gap: 0.2 });
+  const solids: Record<string, number[]> = {};
+  for (const [name, v, deep] of [['buck', buck, 0.3], ['flat', flat, 1.15], ['print', print, 0.2]] as const) {
+    assert.deepEqual(v.pieces.map((p) => [p.key, p.made]), car.windows.map((w) => [w.key, true]), name);
+    solids[name] = [];
+    for (const p of v.pieces) {
+      const glass = pieceOf(v, `${name}:${p.key}`, 'glass'), w = car.windows.find((q) => q.key === p.key)!;
+      assert.ok((await wholeAndClear(glass, car)) < 0.01, `${name} ${p.key} in the body`);
+      if (!(name === 'flat' && p.key === 'screen:C')) assert.ok(Math.abs(middle(deepAt(glass, w)) - deep) < 0.06, `${name} ${p.key}: ${middle(deepAt(glass, w))} deep`);
+      assert.ok(Math.abs(p.depth.median - middle(deepAt(glass, w))) < (p.key === 'screen:C' ? 0.15 : 0.06), `${name} ${p.key} told ${p.depth.median}, ${middle(deepAt(glass, w))} by rays`);
+      solids[name]!.push(await client.solid(Float64Array.from(glass.positions), glass.indices));
+      const st = meshStats(pieceOf(v, `${name}:${p.key}`, name === 'buck' ? 'buck' : 'print'));
+      assert.deepEqual([st.openEdges, st.faultyEdges, st.parts], [0, 0, 1], `${name} ${p.key}`);
+      assert.ok(p.glue.median > 0.8 && p.glue.median < 1.7, `${name} ${p.key} glue ${JSON.stringify([p.glue.least, p.glue.median])}`);
+    }
+    const all = solids[name]!;
+    for (let i = 0; i < all.length; i++) assert.ok((await client.info(await client.intersect([all[i]!, await client.union(all.filter((_, k) => k !== i))]))).volume < 1e-3, `${name}: two touch`);
+  }
+  for (const p of buck.pieces) assert.ok(p.holes > 0, `${p.key}: no air holes`);
+  for (const p of print.pieces) assert.ok(p.least > 0.6 && p.through > 0.6, `${p.key}: ${p.least} thin, ${p.through} seen through`);
+  // Rolled out: as much sheet as the glass in the car.
+  const area = (ring: readonly (readonly number[])[]) => Math.abs(ring.reduce((s, p, i) => s + p[0]! * ring[(i + 1) % ring.length]![1]! - p[1]! * ring[(i + 1) % ring.length]![0]!, 0)) / 2;
+  for (const p of flat.pieces) {
+    const { volume } = await client.info(solids.flat![flat.pieces.indexOf(p)]!);
+    assert.ok(Math.abs(area(p.cut) / (volume / 0.5) - 1) < (p.type === 'plane' ? 0.003 : 0.01), `${p.key}: ${area(p.cut)} rolled out, ${volume / 0.5} in the car`);
+    if (p.key === 'screen:C') assert.ok(p.type !== 'plane' && p.off < 0.25, `${p.type} ${p.off}`);
+    else {
+      // As wide along the car (the rear: across it) as the opening.
+      const w = car.windows.find((q) => q.key === p.key)!, k = p.key === 'rear:C' ? 1 : 0, long = (v: number[]) => Math.max(...v) - Math.min(...v);
+      const wide = long(p.window.map((q) => q[0] * p.up[1] - q[1] * p.up[0])), real = long(w.points.map((q) => q[k]!));
+      assert.equal(p.type, 'plane');
+      assert.ok(Math.abs(wide - real) < 0.2, `${p.key}: ${wide} wide, ${real} on the car`);
+    }
+  }
+  // Every way for one window, told beside each other.
+  const one = await ask('window', { ...car.usual, key: 'side1:L', cabin: null });
+  assert.deepEqual(Object.keys(one.ways).sort(), ['buck', 'cabin', 'flat', 'print']);
+  for (const [name, w] of Object.entries(one.ways)) assert.ok(w.can && w.section!.body.length && w.section!.glass.length, name);
+});
+
+type EdgeSaid = { id: string; made: boolean; bent: boolean; depth: number }[];
+/** Square to an outline, away from the middle of the car. */
+function outward(p: readonly (readonly number[])[]) {
+  const n = [0, 1, 2].map((k) => p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]!, [u, v] = [(k + 1) % 3, (k + 2) % 3]; return s + a[u]! * b[v]! - a[v]! * b[u]!; }, 0));
+  const l = Math.hypot(...n) * (n.reduce((s, v, k) => s + v * p.reduce((t, a) => t + a[k]! - (k === 2 ? 15 : 0), 0), 0) < 0 ? -1 : 1);
+  return n.map((v) => v / l);
+}
+/** The triangles of a body that stay clear of all these places by so much, as text. */
+function facesAway(m: Body, places: readonly (readonly number[])[], by: number) {
+  const out = new Set<string>();
+  for (let i = 0; i < m.indices.length; i += 3) {
+    const t = [0, 1, 2].map((k) => Array.from(m.positions.subarray(m.indices[i + k]! * 3, m.indices[i + k]! * 3 + 3)));
+    // (a long one may pass a window with none of its corners near it)
+    const n = Math.max(1, Math.ceil(Math.max(...t.map((v, j) => Math.hypot(...v.map((x, k) => x - t[(j + 1) % 3]![k]!)))) / 2)), spots = Array.from({ length: (n + 1) ** 2 }, (_, q) => [Math.floor(q / (n + 1)), q % (n + 1)]).filter(([a, b]) => a! + b! <= n).map(([a, b]) => t[0]!.map((x, k) => x + ((t[1]![k]! - x) * a! + (t[2]![k]! - x) * b!) / n));
+    if (places.every((p) => spots.every((v) => Math.hypot(...v.map((x, k) => x - p[k]!)) > by))) out.add(t.map((v) => v.join()).sort().join('|'));
+  }
+  return out;
+}
+
+test('Master Hollow: a level edge round the windows: the outside stays, away from them all stays, and flat sheet lies on it', { skip: !built && 'engine not built' }, async () => {
+  const car = await madeUpCar(), found = (await client.query('masteropenings', car, { chassis: null, wall: 1 })).value as import('../src/geometry/masterhollow.ts').MasterOpenings;
+  const plain = await client.step('hollow', masterSettings(), [], car), even = await client.step('hollow', masterSettings({ seat: { width: 1.8, wall: 0.8 } }), [], car);
+  const info = even.info as unknown as MasterSaid & { seat: EdgeSaid }, was = looks(plain), now = looks(even);
+  assert.equal((plain.info as { seat?: unknown }).seat, undefined);
+  assert.equal(info.crossings, 0);
+  assert.deepEqual(info.seat.map((w) => [w.id, w.made]).sort(), found.windows.map((w) => [w.id, true]).sort());
+  for (const [from, d] of [[[3.1, 1.3, 60], [0, 0, -1]], [[-45.2, 3.1, 60], [0, 0, -1]], [[1.3, -60, 11.2], [0, 1, 0]], [[1.3, 60, 17.2], [0, -1, 0]]] as [number[], number[]][]) assert.ok(Math.abs(was.skin(from, d).at - now.skin(from, d).at) < 1e-6);
+  const edges = found.windows.flatMap((w) => w.points!), before = facesAway(plain, edges, 6), after = facesAway(even, edges, 6);
+  // (a corner in the middle of a straight edge may go: the shape is the same)
+  const gone = [...before].filter((t) => !after.has(t)).length;
+  assert.ok(before.size > 500 && gone <= 6, `${gone} of ${before.size} triangles changed away from the windows`);
+  const outlines = found.windows.map((w) => ({ key: `${w.id.replace(/[+-]$/, '')}:${w.id.endsWith('+') ? 'R' : w.id.endsWith('-') ? 'L' : 'C'}`, pair: null, role: w.id.replace(/\d?[+-]?$/, ''), label: w.id, kind: 'inside', points: w.points, normal: outward(w.points!) }));
+  const flat = async (m: Body) => {
+    const c = await ask('car', { wall: 1, windows: outlines, lamps: [], pillarWarn: 1.5 }, { positions: m.positions, indices: m.indices });
+    return (await ask('flat', { ...glassUsual, car: c.car, glue: 1.5, gap: 0.15 })).pieces;
+  };
+  const on = await flat(even);
+  for (const p of on) assert.ok(p.made && p.level && p.gap.median < 0.25, `${p.key}: ${JSON.stringify([p.made, p.level, p.gap?.median])}`);
+});
+
+test('Windows: a level edge where the wall steps: flat sheet lies less deep on it, and only the windows this step opens get one', { skip: !built && 'engine not built' }, async () => {
+  // The wall thicker under the rear side window on the right.
+  const car = await glassCar({ lean: 12, on: [brick([-1, 17.2, 16], [27, 19, 18.4])] }), w = car.windows.find((q) => q.key === 'side2:R')!;
+  const outline = { id: 'side2+', name: 'Side', points: w.points, normal: w.normal, state: 'open', kind: 'inside' }, step = (more: object, seat: object = { seat: { width: 1.8, wall: 0.6 } }) => client.step('windows', { outlines: [{ ...outline, ...more }], depth: 3, minWall: 0.6, pane: 1, ...seat }, [], car.body);
+  const even = await step({}), said = even.info as unknown as { seat?: EdgeSaid };
+  assert.deepEqual(said.seat!.map((q) => [q.id, q.made]), [['side2+', true]]);
+  assert.equal(((await step({}, {})).info as { seat?: unknown }).seat, undefined);
+  assert.equal(((await step({ openedBy: 'master' })).info as { seat?: EdgeSaid }).seat?.length ?? 0, 0);
+  const lies = async (m: Body) => {
+    const c = await ask('car', { wall: 1, windows: car.windows, lamps: [], pillarWarn: 1.5 }, { positions: m.positions, indices: m.indices });
+    return (await ask('flat', { ...car.usual, car: c.car, glue: 1.5, gap: 0.15 })).pieces.find((p) => p.key === 'side2:R')!;
+  };
+  const before = await lies(car.body), after = await lies(even);
+  assert.ok(after.level && after.depth.median < before.depth.median - 0.2 && after.gap.median < 0.3, JSON.stringify([before.level, before.depth.median, after.level, after.depth.median, after.gap.median]));
+});
+
+test('Glass: no room asked, a lot of room, sizes no glass has, and a cut far outside the car', { skip: !built && 'engine not built' }, async () => {
+  const car = await glassCar({ lean: 12 }), u = { ...car.usual, glue: 1.5 };
+  for (const [way, more] of [['buck', { room: 0 }], ['flat', { gap: 0 }], ['print', { gap: 0 }], ['buck', { room: 0.4 }], ['flat', { gap: 0.4 }], ['print', { gap: 0.25 }], ['print', { gap: 0.5 }]] as const)
+    for (const p of (await ask(way, { ...u, ...more })).pieces) {
+      assert.ok(p.made && p.glue.median > 0.8, `${way} ${p.key}: ${p.glue?.median} to glue on`);
+    }
+  for (const more of [{ sheet: 1000 }, { room: 1000 }, { border: 1000 }]) await assert.rejects(ask('buck', { ...u, ...more }), /too large/);
+  const far = await ask('cabin', { ...car.usual, glue: 3, cut: { front: -1900, rear: -1900, from: null, to: null } });
+  assert.ok(!far.made || far.height < 60, `${far.height} mm high`);
+  assert.ok(!far.made || far.warnings.some((w) => w.code === 'cut-moved'));
+});
+
+test('Glass: on a former, a bed and paper: apart, inside the sheet, true to size', { skip: !built && 'engine not built' }, async () => {
+  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const car = await glassCar({ lean: 12 }), u = { ...car.usual, glue: 1.5 }, keys = car.windows.map((w) => w.key);
+  await ask('buck', u), await ask('print', { ...u, gap: 0.2 }), await ask('flat', { ...u, gap: 0.15 });
+  const lay = (way: string, more: object) => ask('layout', { car: u.car, pieces: keys.map((k) => `${way}:${k}`), size: null, space: null, border: 4, plate: 3, air: u.air, joined: true, ...more });
+  const joined = await lay('buck', { for: 'former' });
+  assert.deepEqual([joined.sheets.length, joined.sheets[0]!.fits, joined.sheets[0]!.items.length, joined.loose], [1, null, keys.length, []]);
+  const st = meshStats(joined.made3[0]!.mesh);
+  assert.deepEqual([st.openEdges, st.faultyEdges, st.parts], [0, 0, 1]);
+  for (const k of [0, 1]) assert.ok(Math.abs(st.bounds.max[k]! + st.bounds.min[k]!) < 0.1 && Math.abs(st.bounds.max[k]! * 2 - joined.sheets[0]!.size[k]!) < 0.2, 'round the middle, as large as told');
+  const loose = await lay('buck', { for: 'former', joined: false });
+  assert.equal(meshStats(loose.made3[0]!.mesh).parts, keys.length);
+  const small = await lay('buck', { for: 'former', size: [70, 90] });
+  assert.ok(small.sheets.length > 1 && small.sheets.every((s) => s.fits && s.size[0] === 70), JSON.stringify(small.sheets.map((s) => s.items.length)));
+  assert.equal(small.warnings.find((w) => w.code === 'sheets')!.count, small.sheets.length);
+  const tiny = await lay('buck', { for: 'former', size: [35, 45] });
+  assert.ok(tiny.loose.length && tiny.warnings.some((w) => w.code === 'former'));
+  // What is too large for it is still made, each on a sheet of its own.
+  assert.deepEqual(tiny.sheets.flatMap((s) => s.items.map((i) => i.piece)).sort(), keys.map((k) => `buck:${k}`).sort());
+  assert.deepEqual(tiny.sheets.filter((s) => !s.fits).map((s) => s.items[0]!.piece), tiny.loose);
+  assert.equal(tiny.made3.length, tiny.sheets.length);
+  const bed = await lay('print', { for: 'bed' });
+  assert.equal(meshStats(bed.made3[0]!.mesh).parts, keys.length);
+  const paper = await lay('flat', { for: 'paper', page: 'letter' });
+  const [a, b] = paper.sheets[0]!.check!;
+  assert.ok(Math.abs(Math.hypot(b[0] - a[0], b[1] - a[1]) - 50.8) < 1e-6);
+  const items = paper.sheets.flatMap((s) => s.items);
+  assert.equal(items.length, keys.length);
+  for (const i of items) assert.ok(i.cut!.every(([x, y]) => x > 9.9 && y > 9.9 && x < 206 && y < 269.5) && i.window!.length > 10 && Math.abs(Math.hypot(...i.up!) - 1) < 1e-3);
+});
+
+test('Glass: does it go in: straight, with a bend, tilted, past a post, or not through a floor', { skip: !built && 'engine not built' }, async () => {
+  const goes = async (more: Partial<GlassCarOf>, known: object[] = []) => {
+    const car = await glassCar({ lean: 12, ...more }), v = await ask('cabin', { ...car.usual, glue: 3 });
+    assert.ok(v.made, JSON.stringify(v.why));
+    const g = await ask('goes', { car: car.usual.car, pieces: ['cabin'], play: 0.2, mayBend: 0.9, known }, car.body);
+    return { ...g.pieces[0]!, open: g.bottom.open, car };
+  };
+  const free = await goes({});
+  assert.deepEqual([free.how, free.open, free.places, free.blocker ?? null], ['straight', true, [], null]);
+  assert.deepEqual(free.path.at(-1), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+  // One window's own glass is larger than what it lies behind: it is tilted in.
+  const u = { ...free.car.usual, glue: 1.5, gap: 0.2 };
+  await ask('print', u);
+  const one = await ask('goes', { car: u.car, pieces: ['print:screen:C', 'print:side1:L'], play: 0.2, mayBend: 0.9, known: [] }, free.car.body);
+  for (const p of one.pieces) assert.ok(p.how === 'tilt' || p.how === 'straight', `${p.piece} ${p.how}`);
+  assert.ok(one.pieces.some((p) => p.how === 'tilt'));
+  // The glass is about 40 wide at its foot: rails that leave a little less.
+  const wide = 19.05 - 1 / Math.cos(Math.PI / 15);
+  const narrow = await goes({ on: [-1, 1].map((s) => brick([-10, s < 0 ? -23.5 : wide + 0.45, 3], [10, s < 0 ? -0.45 - wide : 23.5, 5])) });
+  assert.ok(narrow.how === 'bend' && narrow.bend > 0.2 && narrow.bend < 0.9 && narrow.places.some((p) => p.side === 'L') && narrow.places.some((p) => p.side === 'R'), JSON.stringify([narrow.how, narrow.bend, narrow.places]));
+  const shut = await goes({ floor: true });
+  assert.deepEqual([shut.how, shut.open, shut.blocker!.kind], ['no', false, 'bottom']);
+  // Arms under it on both sides that Anvil put there itself: named.
+  const arms = await goes({ on: [-1, 1].map((s) => brick([-3, s < 0 ? -23.5 : 8, 2], [3, s < 0 ? -8 : 23.5, 4])) }, [{ id: 'post-1', what: 'post', name: 'Post 1', at: [0, -12, 3], r: 9 }, { id: 'post-2', what: 'post', name: 'Post 2', at: [0, 12, 3], r: 9 }]);
+  assert.ok(arms.how === 'no' && arms.blocker?.kind === 'known' && /^post-[12]$/.test(arms.blocker.id!), JSON.stringify([arms.how, arms.blocker]));
+});
+
+test('Glass: what did not change is kept; a car it no longer has is said', { skip: !built && 'engine not built' }, async () => {
+  const car = await glassCar({ lean: 11 }), u = { ...car.usual, glue: 3 };
+  const first = await ask('cabin', u), same = await ask('cabin', u), skirt = await ask('cabin', { ...u, skirt: 8 });
+  const reused = (v: object) => (v as { reused: string[] }).reused;
+  assert.ok(!reused(first).includes('roll') && reused(same).includes('roll') && reused(skirt).includes('roll'));
+  assert.deepEqual(same.windows, first.windows);
+  assert.deepEqual([...pieceOf(same, 'cabin', 'glass').positions], [...pieceOf(first, 'cabin', 'glass').positions]);
+  assert.ok(Math.abs(skirt.size[2] - first.size[2] - 2) < 0.01);
+  for (const q of ['facts', 'cabin', 'buck', 'flat', 'print', 'layout'] as const) assert.equal((await ask(q, { ...u, car: 'none', pieces: [] })).gone, true, q);
+  // The curve the glass follows, from the body before it was cut.
+  const c = await ask('curve', { windows: car.windows }, car.body);
+  assert.deepEqual(Object.keys((c as unknown as { curves: object }).curves).sort(), car.windows.map((w) => w.key).sort());
+});
+
+test('Glass: a forgotten opening, a shut window, something behind one, and no holes when none are asked', { skip: !built && 'engine not built' }, async () => {
+  // A hole in the roof no window was drawn for.
+  const holed = await glassCar({ lean: 12, off: [brick([-4, -6, 30], [8, 6, 36])] });
+  assert.deepEqual(holed.car.forgotten.map((f) => f.where), ['top']);
+  assert.ok(Math.abs(holed.car.forgotten[0]!.area - 144) < 20, `${holed.car.forgotten[0]!.area}`);
+  // The left one filled again.
+  const free = await glassCar({ lean: 12 });
+  const shut = await glassCar({ lean: 12, sides: 1, on: [[-24, 1].flatMap((x) => [18, 30].flatMap((z) => [0, 1].map((t) => [x, -free.yw(z, t), z])))] });
+  assert.ok(shut.car.warnings.some((w) => w.code === 'no-hole' && w.keys!.includes('side1:L')), JSON.stringify(shut.car.warnings));
+  assert.equal((await ask('buck', { ...shut.usual, glue: 1.5 })).pieces.find((p) => p.key === 'side1:L')!.why!.code, 'no-hole');
+  // Hanging into the screen's opening from the roof: a dent.
+  const x = holed.xf(25), hang = await glassCar({ lean: 12, on: [brick([x - 1, -2, 24], [x + 12, 2, 26]), brick([x + 9, -2, 25], [x + 12, 2, 33.5])] });
+  const v = await ask('cabin', { ...hang.usual, glue: 3, air: { top: 0, below: 0, groove: 0 } });
+  assert.ok(v.made && v.warnings.some((w) => /dent|behind/.test(w.code) && w.keys!.includes('screen:C')) || !v.windows[0]!.forward, JSON.stringify(v.warnings));
+  assert.ok((await wholeAndClear(pieceOf(v, 'cabin', 'glass'), hang)) < 0.02);
+});
+
+test('Glass: a pocket under a lip beside a window is seen past: the glass lies on the wall behind it', { skip: !built && 'engine not built' }, async () => {
+  // Behind the left window's rear edge a second wall, 1.2 mm in, joined to the first one 1.7 mm further on.
+  const plain = await glassCar({ lean: 12, sides: 1 });
+  const slab = (x: number[], t: number[]): Corners => x.flatMap((a) => [17.5, 30.5].flatMap((z) => t.map((d) => [a, -plain.yw(z, d), z])));
+  const car = await glassCar({ lean: 12, sides: 1, on: [slab([-1, 6], [2.2, 3.2]), slab([0.7, 6], [0.9, 2.3])] });
+  const v = await ask('buck', { ...car.usual, gap: 0.1, glue: 1.5 });
+  const glass = pieceOf(v, 'buck:side1:L', 'glass'), p = glass.positions, over: number[] = [];
+  for (let i = 0; i < p.length; i += 3) if (p[i]! > -0.7 && Math.abs(p[i + 2]! - 24) < 3) over.push((plain.yw(p[i + 2]!) + p[i + 1]!) * Math.cos((12 * Math.PI) / 180));
+  assert.ok(over.length > 20 && Math.min(...over) > 3.2, `${over.length} spots, from ${Math.min(...over)} mm in`);
+  assert.ok((await wholeAndClear(glass, car)) < 0.02);
+});
+
+test('Glass: an outline drawn over a lip that stands out does not pull the glass out with it', { skip: !built && 'engine not built' }, async () => {
+  const car = await glassCar({ lean: 12, sides: 1 }), rear = car.windows.find((w) => w.id === 'rear')!, mid = [0, 1, 2].map((k) => rear.points.reduce((s, p) => s + p[k]!, 0) / rear.points.length);
+  const curve = [0.2, 0.4, 0.6, 0.8, 0.95].flatMap((t) => rear.points.map((p) => p.map((v, k) => mid[k]! + t * (v - mid[k]!)) as P3));
+  // Its upper edge 2.5 mm out, as on a spoiler over it.
+  const lifted = { ...rear, curve, points: rear.points.map((p) => (p[2] > 30.9 ? rear.at(p, -2.5) : p)) };
+  const c = await ask('car', { wall: 1, windows: [lifted], lamps: [], pillarWarn: 1.5 }, car.body);
+  const deep = deepAt(pieceOf(await ask('buck', { ...car.usual, car: c.car, gap: 0.1, glue: 1.5 }), 'buck:rear:C', 'glass'), rear);
+  assert.ok(Math.max(...deep) - Math.min(...deep) < 0.15, `${Math.min(...deep)} to ${Math.max(...deep)}`);
+});
+
+test('Glass: a solid car, or a cut above the roof, comes back as an answer with its reason', { skip: !built && 'engine not built' }, async () => {
+  const car = await glassCar({ lean: 12 });
+  const high = await ask('cabin', { ...car.usual, glue: 3, cut: { front: 60, rear: 60, from: null, to: null } });
+  assert.ok(high.made ? high.warnings.some((w) => w.code === 'cut-moved') : !!high.why!.code, JSON.stringify(high.why));
+  const solid = await client.union(await client.hulls(Float64Array.from([brick([-60, -24, 0], [60, 24, 16]), brick([-40, -20, 12], [40, 20, 34])].flat(2)), Uint32Array.from([0, 8])));
+  const m = await client.mesh(solid), body: Body = { positions: Float32Array.from(m.positions), indices: m.triangles };
+  const c = await ask('car', { wall: 1, windows: [{ ...car.windows[2]!, pair: null, points: Array.from({ length: 40 }, (_, i) => { const t = (i % 10) / 10, k = Math.floor(i / 10), q = [[-20, 20], [0, 20], [0, 30], [-20, 30], [-20, 20]]; return [q[k]![0]! + t * (q[k + 1]![0]! - q[k]![0]!), -20, q[k]![1]! + t * (q[k + 1]![1]! - q[k]![1]!)]; }), normal: [0, -1, 0] }], lamps: [], pillarWarn: 1.5 }, body);
+  assert.equal(c.hollow, false);
+  const v = await ask('cabin', { ...glassUsual, car: c.car, glue: 3 });
+  assert.equal(v.made, false);
+  assert.ok(['solid', 'no-windows'].includes(v.why!.code), v.why!.code);
+});
