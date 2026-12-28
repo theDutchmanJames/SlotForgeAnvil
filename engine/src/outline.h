@@ -15,8 +15,8 @@ struct CleanOutline {
   bool sure = false;
 };
 
-/** loop: the traced edge on the car. centred: a windscreen or rear window, the car's middle at y = 0. */
-CleanOutline cleanOutline(const std::vector<std::array<double, 3>>& loop, const std::array<double, 3>& normal, bool centred);
+/** loop: the traced edge on the car. centred: a windscreen or rear window, the car's middle at y = 0. larger: fit it as if it was so much larger (a small lamp has its corners closer together than a window). */
+CleanOutline cleanOutline(const std::vector<std::array<double, 3>>& loop, const std::array<double, 3>& normal, bool centred, double larger = 1);
 nlohmann::json tellOutline(const CleanOutline& o);
 
 }  // namespace anvil

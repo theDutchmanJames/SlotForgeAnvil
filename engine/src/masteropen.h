@@ -88,6 +88,10 @@ QueryOut masterOpeningsQuery(const Mesh& mesh, const nlohmann::json& params);
  *  places in missing, the same as in windows, with guess: true and an id guess-...: only to show, never opened by themselves].
  *  For these: guessPillar (mm, what stays standing between two windows), guessSides (windows a side: 1, 2, 3; 0: by itself). */
 QueryOut windowSet(const Mesh& mesh, const nlohmann::json& params);
+/** "lampset": {lamps} (lampfind.cpp). Each as an edge (tellEdge) with hollow (it is a hollow or a hole on the model already), id, twin, side (left, right,
+ *  centre), role (headlamp, taillamp; frontlamp, rearlamp for a small one: name says what), name, sure, why (when not sure) and
+ *  edges: other outlines there, each with what: wider, narrower, whole (with the part beside it). */
+QueryOut lampSet(const Mesh& mesh, const nlohmann::json& params);
 /** One edge from a click: its role, name, side and slope by the same rule (and its id when it was found before). */
 nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e);
 

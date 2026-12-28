@@ -898,7 +898,7 @@ void even(Shape& s) {
 }
 }  // namespace
 
-CleanOutline cleanOutline(const std::vector<V3>& loop, const V3& normal, bool centred) {
+CleanOutline cleanOutline(const std::vector<V3>& loop, const V3& normal, bool centred, double larger) {
   CleanOutline out;
   if (loop.size() < 8) return out;
   const auto sound = [](const V3& p) { return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]); };
@@ -909,7 +909,7 @@ CleanOutline cleanOutline(const std::vector<V3>& loop, const V3& normal, bool ce
   const V3 across = centred && std::fabs(u[1]) < 0.99 ? V3{0, 1, 0} : u;  // (a roof window: straight up)
   const V3 up = centred && std::fabs(u[1]) < 0.99 ? cross(w, across) : v;
   std::vector<P> l;
-  for (const V3& p : loop) l.push_back({dot(p, across), dot(p, up), dot(p, w)});
+  for (const V3& p : loop) l.push_back({dot(p, across) * larger, dot(p, up) * larger, dot(p, w) * larger});
   if (areaOf(l) < 0) std::reverse(l.begin(), l.end());
   const std::vector<P> e = evenly(l, 0.2);
   Shape s;
@@ -966,7 +966,7 @@ CleanOutline cleanOutline(const std::vector<V3>& loop, const V3& normal, bool ce
   }
   const auto car = [&](const P& p) {
     V3 q;
-    for (int k = 0; k < 3; ++k) q[k] = std::round((across[k] * p.x + up[k] * p.y + w[k] * p.z) * 1000) / 1000;
+    for (int k = 0; k < 3; ++k) q[k] = std::round((across[k] * p.x + up[k] * p.y + w[k] * p.z) / larger * 1000) / 1000;
     return q;
   };
   // A rounding is measured flat here, and along the glass itself where it is drawn.
@@ -987,28 +987,28 @@ CleanOutline cleanOutline(const std::vector<V3>& loop, const V3& normal, bool ce
   };
   for (size_t k = 0; k < s.corner.size(); ++k) {
     out.points.push_back(car(s.corner[k])), out.points.push_back(car(s.middle[k]));
-    out.rounds.push_back(std::round(onGlass(k) * 100) / 100), out.rounds.push_back(0);
+    out.rounds.push_back(std::round(onGlass(k) / larger * 100) / 100), out.rounds.push_back(0);
   }
   // Where the edge runs elsewhere for more than a millimetre: to look at.
   size_t on = 0;
   std::vector<double> d(e.size());
-  for (size_t i = 0; i < e.size(); ++i) d[i] = toLine(s.curve, flat(e[i]), true), on += d[i] < 0.3;
+  for (size_t i = 0; i < e.size(); ++i) d[i] = toLine(s.curve, flat(e[i]), true), on += d[i] < 0.3 * larger;
   out.within = double(on) / e.size();
   out.sure = out.within > 0.95;
   const size_t n = e.size();
   size_t first = 0;
-  while (first < n && d[first] >= 0.4) ++first;
+  while (first < n && d[first] >= 0.4 * larger) ++first;
   for (size_t i = 0; i < n && first < n;) {
-    if (d[(first + i) % n] < 0.4) {
+    if (d[(first + i) % n] < 0.4 * larger) {
       ++i;
       continue;
     }
     size_t k = i, top = i;
-    while (k < n && d[(first + k) % n] >= 0.4) {
+    while (k < n && d[(first + k) % n] >= 0.4 * larger) {
       if (d[(first + k) % n] > d[(first + top) % n]) top = k;
       ++k;
     }
-    if ((k - i) * 0.2 > 1 && d[(first + top) % n] > 0.6) out.doubt.push_back(car(e[(first + top) % n]));
+    if ((k - i) * 0.2 > larger && d[(first + top) % n] > 0.6 * larger) out.doubt.push_back(car(e[(first + top) % n]));
     i = k;
   }
   return out;

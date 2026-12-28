@@ -43,6 +43,7 @@
 
 #include <manifold/cross_section.h>
 
+#include "lampfind.h"
 #include "outline.h"
 #include "queries.h"
 #include "rays.h"
@@ -2122,7 +2123,7 @@ struct SeenOthers {
   uint64_t key = 0;
   double least = 0;
   std::vector<WindowEdge> panes;
-  std::vector<nlohmann::json> told;
+  std::vector<nlohmann::json> told, lamps;
 };
 SeenOthers seenOthers;
 
@@ -2191,7 +2192,7 @@ void notCarLike(const Car& car, const char* what) {
   if (car.W > 3.5 * car.L || car.H > 3.5 * car.L) throw StepError(std::string("This body is much wider or higher than it is long, so it is no whole car with its nose to the front. Turn it first") + what);
 }
 
-// Lamps and whatever else has an edge: headlamp, taillamp or other. c: in the units of the edge.
+// What a click that is no window lies on: headlamp, taillamp or other. c: in the units of the edge.
 const char* otherRole(const Cabin& c, const Vec3& n, const Vec3& at, double span) {
   const double x = (at[0] - c.mid[0]) / c.L, y = std::fabs(at[1] - c.mid[1]) / c.half, z = (at[2] - c.lo[2]) / c.H;
   if (y < 0.3 || z < 0.2 || z > 0.8 || span > 0.35 * c.half) return "other";
@@ -2554,6 +2555,38 @@ nlohmann::json tellGuesses(const Mesh& mesh, const Car& car, const RayCaster& ca
 }
 }  // namespace
 
+namespace {
+/** The lamps as the page wants them, in the model's own mm. */
+std::vector<nlohmann::json> tellLamps(const Car& car, const std::vector<FoundLamp>& lamps, bool log = false) {
+  std::vector<nlohmann::json> out;
+  for (size_t i = 0; i < lamps.size(); ++i) {
+    const FoundLamp& l = lamps[i];
+    const std::string id = "lamp" + std::to_string(i + 1);
+    for (const bool left : {true, false}) {
+      if (!(left ? l.hasLeft : l.hasRight)) continue;
+      nlohmann::json j = toldBack(car, left ? l.left : l.right, l.middle, {}, kInf, left ? &l.cleanLeft : &l.cleanRight);
+      j["id"] = l.middle ? id : id + (left ? "-" : "+"), j["name"] = l.name, j["sure"] = l.why.empty();
+      j["role"] = l.main ? (l.front ? "headlamp" : "taillamp") : (l.front ? "frontlamp" : "rearlamp");
+      j["side"] = l.middle ? "centre" : left ? "left" : "right";
+      if (l.hasLeft && l.hasRight) j["twin"] = id + (left ? "+" : "-");
+      if (!l.why.empty()) j["why"] = l.why;
+      nlohmann::json edges = nlohmann::json::array();
+      for (const LampEdge& m : l.more) {
+        nlohmann::json e = toldBack(car, left ? m.left : m.right, false, {}, kInf, left ? &m.cleanLeft : &m.cleanRight);
+        e["what"] = m.what;
+        edges.push_back(std::move(e));
+      }
+      j["edges"] = edges, j["hollow"] = l.hollow;
+      if (log) j["worth"] = l.worth, j["uneven"] = l.uneven, j["even"] = l.even;
+      out.push_back(std::move(j));
+    }
+  }
+  return out;
+}
+// Lamps are looked for much finer than windows, and nothing wider or higher than long has them at its ends.
+bool lampsLike(const Car& car) { return car.W < 1.2 * car.L && car.H < 1.2 * car.L; }
+}  // namespace
+
 QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   QueryOut q;
   nlohmann::json list = nlohmann::json::array(), rest = nlohmann::json::array(), told = nlohmann::json::array();
@@ -2577,12 +2610,12 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   };
   Windows w;
   std::vector<WindowEdge> panes;
-  std::vector<nlohmann::json> also;
+  std::vector<nlohmann::json> also, lamps;
   tbb::parallel_invoke([&] { w = windowsOf(car, cast, key, whole, splitOf(car, params), log ? &told : nullptr); }, [&] {
     if (!log) {
       const std::lock_guard<std::mutex> hold(seenLock);
       if (seenOthers.key == key && seenOthers.least == least) {
-        panes = seenOthers.panes, also = seenOthers.told;
+        panes = seenOthers.panes, also = seenOthers.told, lamps = seenOthers.lamps;
         return;
       }
     }
@@ -2596,10 +2629,25 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
     tbb::parallel_for(size_t(0), also.size(), [&](size_t i) {
       const WindowEdge& e = panes[i];
       also[i] = toldBack(car, e, std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span), {}, 90);
-      also[i]["role"] = otherRole(cabin, e.normal, e.centre, e.span);
+      also[i]["role"] = "other";
     });
+    // The lamps come from their own finder; what lies on one is not told twice.
+    std::vector<FoundLamp> seen;
+    if (lampsLike(car)) seen = findLamps(car.mesh, cast, {car.L, car.H, cabin.half}, false);
+    lamps = tellLamps(car, seen);
+    // (the small ones are not shown there; the others keep their numbers)
+    seen.erase(std::remove_if(seen.begin(), seen.end(), [](const FoundLamp& l) { return !l.main; }), seen.end());
+    lamps.erase(std::remove_if(lamps.begin(), lamps.end(), [](const nlohmann::json& l) { return l["role"] != "headlamp" && l["role"] != "taillamp"; }), lamps.end());
+    for (nlohmann::json& l : lamps) l.erase("edges"), l.erase("hollow");
+    for (size_t i = 0; i < also.size(); ++i)
+      for (const FoundLamp& l : seen)
+        for (const bool left : {true, false}) {
+          if (!(left ? l.hasLeft : l.hasRight)) continue;
+          const WindowEdge& e = left ? l.left : l.right;
+          if (dot(panes[i].normal, e.normal) > 0.3 && panes[i].area < 4 * e.area && std::max(shared(panes[i], e.loop, e.area), shared(e, panes[i].loop, panes[i].area)) > 0.5) also[i]["role"] = "lamp";
+        }
     const std::lock_guard<std::mutex> hold(seenLock);
-    seenOthers = {key, least, panes, also};
+    seenOthers = {key, least, panes, also, lamps};
   });
   lap("found");
   const std::vector<Named> names = namesOf(w.list);
@@ -2620,6 +2668,14 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   for (size_t i = 0; i < rest.size(); ++i)
     for (size_t k = i + 1; k < rest.size() && !rest[i].contains("twin"); ++k)
       if (!rest[k].contains("twin") && mirroredShapes(rest[i], rest[k])) rest[i]["twin"] = rest[k]["id"], rest[k]["twin"] = rest[i]["id"];
+  std::vector<nlohmann::json> clear;
+  for (const nlohmann::json& l : lamps) clear.push_back(l);
+  for (const nlohmann::json& s : rest) {
+    if (s["role"] == "lamp") continue;
+    if (s.contains("twin") && std::any_of(rest.begin(), rest.end(), [&](const nlohmann::json& o) { return o.value("id", std::string()) == s["twin"] && o["role"] == "lamp"; })) continue;
+    clear.push_back(s);
+  }
+  rest = clear;
   giveGlass(mesh, out), giveGlass(mesh, rest, 500);
   lap("glass");
   ToldStrips strips = tellStrips(mesh, car, w, names);
@@ -2631,6 +2687,25 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   q.value = {{"windows", out}, {"openCar", w.openCar}, {"missing", w.missing}, {"notes", w.notes}, {"others", rest}, {"strips", strips.go}, {"kept", strips.stay}, {"usual", {{"strip", usualStrip(car)}, {"guessPillar", usualMm(car, kPillar)}}}, {"guesses", guesses}};
   lap("told");
   if (log) q.value["log"] = told;
+  return q;
+}
+
+QueryOut lampSet(const Mesh& given, const nlohmann::json& params) {
+  QueryOut q;
+  q.value = {{"lamps", nlohmann::json::array()}};
+  if (given.idx.empty()) return q;
+  std::vector<uint8_t> wheels;
+  const Mesh bare = bareOf(given, wheels);
+  const Mesh& mesh = bare.idx.empty() ? given : bare;
+  const Car car = carOf(mesh);
+  notCarLike(car, ".");
+  if (!lampsLike(car)) throw StepError("This body is wider or higher than it is long, so it is no whole car with its nose to the front. Turn it first.");
+  const RayCaster cast(car.mesh.pos, car.mesh.idx);
+  const Cabin cabin = cabinOf(car.mesh, cast);
+  nlohmann::json log = nlohmann::json::array();
+  const bool logs = params.is_object() && params.value("log", false);
+  q.value["lamps"] = tellLamps(car, findLamps(car.mesh, cast, {car.L, car.H, cabin.half}, true, logs ? &log : nullptr), logs);
+  if (logs) q.value["log"] = log, q.value["k"] = car.k, q.value["t"] = car.t, q.value["half"] = cabin.half, q.value["H"] = car.H, q.value["L"] = car.L;
   return q;
 }
 

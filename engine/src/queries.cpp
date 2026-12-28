@@ -187,6 +187,7 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"neck", findPart},
       {"windowat", windowAt},  // Anvil 2.0 (windowfind.cpp)
       {"windowset", windowSet},  // the car's windows, for the Windows panel (masteropen.cpp)
+      {"lampset", lampSet},  // its lamps (lampfind.cpp; told in masteropen.cpp)
       {"masteropenings", masterOpeningsQuery},  // Master Hollow's windows, arches and lower edge (masteropen.cpp)
       {"windowglass", windowGlass},  // the glass shown for an outline (windowglass.cpp)
       {"cleanoutline", cleanEdge},

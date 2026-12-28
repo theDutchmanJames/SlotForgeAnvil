@@ -110,7 +110,7 @@ export interface WindowSet {
   /** Places a closed car has a window, and none was found. */
   missing: WindowPlace[];
   notes: string[];
-  /** Each with an id ("shape1", ...) and, of a pair, the other's as twin. */
+  /** The lamps first ("lamp1-", ...: the same as in "lampset"), then the rest ("shape1", ...). Of a pair, the other's id as twin. */
   others: (EngineEdge & Partial<EngineWindow>)[];
   /** Strips that go with the glass as the settings are. (These three always come from the engine.) */
   strips?: WindowStrip[];
@@ -120,6 +120,19 @@ export interface WindowSet {
   usual?: { strip: number; guessPillar?: number };
   /** Where windows most likely go, by the form of the body, for the places without any window line. Never cut by themselves. */
   guesses?: EngineWindow[];
+}
+/** One of the car's lamps, as "lampset" gives it. */
+export interface EngineLamp extends Omit<EngineWindow, 'role' | 'glass'> {
+  /** front, rear: a small one, its name says what it may be. */
+  role: 'headlamp' | 'taillamp' | 'frontlamp' | 'rearlamp';
+  /** Already a hollow or a hole on the model. */
+  hollow: boolean;
+  /** Other outlines there, to choose from: round it, in it, or with the part beside it. */
+  edges: (EngineEdge & { what: 'wider' | 'narrower' | 'whole' })[];
+}
+/** The engine's answer to "lampset". The headlights and taillights among them are in the others of "windowset" too. */
+export interface LampSet {
+  lamps: EngineLamp[];
 }
 /** The same for the page: pairs as one window. */
 export interface FoundWindows {
