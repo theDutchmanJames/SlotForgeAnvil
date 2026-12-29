@@ -284,7 +284,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
     gl = gl.Merge();  // (it hands back the joined mesh)
     body = Manifold(gl);
     if (body.Status() != Manifold::Error::NoError || body.IsEmpty() || !(body.Volume() > 0))
-      throw StepError("The body is not one closed solid, so an arch cannot be joined to it. Use Repair \xE2\x80\xBA Make solid or Shell \xE2\x80\xBA Hollow \xE2\x80\xBA Wrap first.");
+      throw StepError("The body is not one closed solid, so an arch cannot be joined to it. Use Repair \xE2\x80\xBA Rebuild or Shell \xE2\x80\xBA Hollow \xE2\x80\xBA Wrap first.");
   }
   const Bounds b = boundsOf(mesh.pos);
   const RayCaster cast(mesh.pos, mesh.idx);

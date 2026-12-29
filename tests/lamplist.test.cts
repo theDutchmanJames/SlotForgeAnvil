@@ -552,6 +552,12 @@ test('the project file gives back what was said, and drops what is damaged', () 
   assert.deepEqual(L.cleanLampChoices({ sizes: { glass: 900, wires: 6, x: 1 } }), { lamps: [], sizes: { wires: 6 } });
 });
 
+/** What the engine answers for these lamps ("carry"): every place moved by `move`, and sure of it or not. */
+function went(c: Choices, move: (p: Vec3) => Vec3 = (p) => p, sure = true, size = 1): Parameters<typeof L.movedLamps>[1] {
+  const { outlines, spots } = L.lampsToCarry(c);
+  return { outlines: outlines.map((o) => ({ points: o.points.map(move), rounds: o.rounds.map((r) => r * size), normal: o.normal, off: 0, edge: 0, how: 'moved', sure, why: sure ? '' : 'off' })), spots: spots.map((s) => ({ at: move(s.at), normal: s.normal, off: 0, size, sure })), turned: { about: false, crossed: false, aside: false } };
+}
+const larger = (f: number) => (p: Vec3) => p.map((v) => v * f) as Vec3;
 test('a change never touches what was there', () => {
   const c = frozen(rich()), l = look(c), before = JSON.stringify(c), h = row(l, 'Headlights');
   L.setAll(l, 'paint');
@@ -562,7 +568,8 @@ test('a change never touches what was there', () => {
   L.noLamps(c);
   L.setSize(c, 'glass', 2);
   L.removeLamp(l, l.rows.find((r) => r.kind === 'led')!);
-  L.carryLamps(CAR, c, new Map(), HOLLOW, [], []);
+  L.movedLamps(c, went(c));
+  L.carryLamps(CAR, c, [], HOLLOW);
   assert.equal(JSON.stringify(c), before);
 });
 
@@ -584,34 +591,54 @@ test('mirrored, left is right', () => {
 });
 
 test('the body changes under the lamps', () => {
-  const scale = [{ type: 'scale', params: { factor: 1.2 } }], a = look(L.setAll(look(null), 'glassled')), led = L.addLed(a, [-58, -9, 15], NOSE).choices, moved = L.scaleLampChoices(led, 1.2);
-  const laid = new Map(L.lampSpots(moved).map((s) => [s.id, { off: 0.05, ...(s.outline ? { outline: s.outline } : {}) }]));
+  const a = look(L.setAll(look(null), 'glassled')), led = L.addLed(a, [-58, -9, 15], NOSE).choices, { choices: moved, sure } = L.movedLamps(led, went(led, larger(1.2), true, 1.2));
+  assert.deepEqual(moved, L.scaleLampChoices(led, 1.2), 'moved by the engine as far as a Scale moves them');
   // Found again: used as found, nothing to look at.
-  const all = L.carryLamps(grown(1.2), moved, laid, HOLLOW, [], scale);
+  const all = L.carryLamps(grown(1.2), moved, sure, HOLLOW);
   assert.deepEqual([all.ask, look(all.choices, undefined, grown(1.2)).rows.map((r) => [r.name, r.state])], [[], [['Headlights', 'make'], ['Taillights', 'make'], ['Your own LED', 'make']]]);
-  // Moved in a way Anvil does not know (the car made longer), but laid down where they are now: the same lamps, not new ones beside them.
-  const shift = (o: Outline): Outline => ({ ...o, points: o.points.map((p) => [p[0] + (p[0] < 0 ? -12 : 12), p[1], p[2]] as Vec3) }), longer = set(pair(1, 'headlamp', 'Headlight', [-72, -18, 12], 6, 6), pair(2, 'taillamp', 'Taillight', [72, -18, 14], 10, 4)), far = new Map(L.lampSpots(a.choices).map((s) => [s.id, { off: 7, outline: shift(s.outline!) }]));
-  const went = L.carryLamps(longer, a.choices, far, HOLLOW, [], [{ type: 'stretch', params: {} }]);
-  assert.deepEqual(look(went.choices, undefined, longer).rows.map((r) => r.name), ['Headlights', 'Taillights']);
+  // The car made longer: the same lamps where they are now, not new ones beside them.
+  const longer = set(pair(1, 'headlamp', 'Headlight', [-72, -18, 12], 6, 6), pair(2, 'taillamp', 'Taillight', [72, -18, 14], 10, 4)), far = L.movedLamps(a.choices, went(a.choices, (p) => [p[0] + (p[0] < 0 ? -12 : 12), p[1], p[2]])), there = L.carryLamps(longer, far.choices, far.sure, HOLLOW);
+  assert.deepEqual(there.ask, []);
+  assert.deepEqual(look(there.choices, undefined, longer).rows.map((r) => r.name), ['Headlights', 'Taillights']);
   // The taillights are not found any more: they stay where they went.
-  const some = { lamps: grown(1.2).lamps.slice(0, 2) }, k = L.carryLamps(some, moved, laid, HOLLOW, [], scale), l = look(k.choices, undefined, some);
+  const some = { lamps: grown(1.2).lamps.slice(0, 2) }, k = L.carryLamps(some, moved, sure, HOLLOW), l = look(k.choices, undefined, some);
   assert.deepEqual([k.ask, row(l, 'Taillights').saved!.carried, row(l, 'Taillights').on.length, L.makeWords(l)], [[], true, 2, 'Make 4 lamps and 2 LEDs']);
-  // Off the body, or a change Anvil cannot follow: the user looks.
-  const off = L.carryLamps(some, moved, new Map([...laid].map(([id, x]) => [id, { ...x, off: 2 }])), HOLLOW, [], scale), o = look(off.choices, undefined, some), r = row(o, 'Taillights');
+  // They do not fit there any more: the user looks.
+  const off = L.carryLamps(some, moved, sure.map(() => false), HOLLOW), o = look(off.choices, undefined, some), r = row(o, 'Taillights');
   assert.deepEqual([off.ask, r.ask!.bold, r.ask!.buttons.map((b) => b.text)], [['Taillights', 'Your own LED'], 'The body changed here.', ['It fits', 'Change it', 'Leave it out']]);
   assert.match(L.listLines(o).find((x) => x.name === 'Taillights')!.note, /still fit/);
   assert.equal(row(look(L.press(o, r, r.ask!.buttons[0]!), undefined, some), 'Taillights').ask, null);
   assert.equal(look(L.press(o, r, r.ask!.buttons[2]!), undefined, some).rows.some((x) => x.name === 'Taillights'), false);
   // Found again later: its own edge once more.
-  const back = L.carryLamps(grown(1.2), off.choices, laid, HOLLOW, [], scale);
+  const back = L.carryLamps(grown(1.2), off.choices, off.choices.lamps.map(() => true), HOLLOW);
   assert.equal(look(back.choices, undefined, grown(1.2)).rows.find((x) => x.name === 'Taillights')!.saved!.carried, undefined);
-  assert.ok(L.lampMoves(led, [], scale, -65, 65).length >= 1);
+});
+
+test('turned about or mirrored: each lamp once, and what was said is with the right one', () => {
+  const l = look(L.setAll(look(null), 'glass')), made = look(L.setLamp(look(L.setLamp(l, row(l, 'Headlights'), 'left', { make: 'led' })), row(l, 'Taillights'), 'both', { make: 'glassled' }));
+  const led = look(L.addLed(made, [-58, -9, 15], NOSE).choices), c = led.choices;
+  const ways = [{ move: (p: Vec3): Vec3 => [-p[0], -p[1], p[2]], about: true, names: ['Taillights', 'Headlights'] as const }, { move: (p: Vec3): Vec3 => [p[0], -p[1], p[2]], about: false, names: ['Headlights', 'Taillights'] as const }];
+  for (const { move, about, names } of ways) {
+    // (Anvil finds them on the turned car: named by the end they are at.)
+    const there = about ? set(pair(1, 'headlamp', 'Headlight', [-60, -18, 14], 10, 4), pair(2, 'taillamp', 'Taillight', [60, -18, 12], 6, 6)) : CAR;
+    const to = { ...went(c, move), turned: { about, crossed: true, aside: false } };
+    to.outlines.forEach((o) => (o.normal = move(o.normal))), to.spots.forEach((s) => (s.normal = move(s.normal)));
+    const moved = L.movedLamps(c, to), got = L.carryLamps(there, moved.choices, moved.sure, HOLLOW), now = look(got.choices, undefined, there), [heads1, tails1] = names;
+    assert.deepEqual([now.rows.map((r) => r.name).sort(), got.ask], [['Headlights', 'Taillights', 'Your own LED'], []]);
+    // The one with only an LED, on the other side now.
+    assert.deepEqual([L.sayOf(row(now, heads1), 'left')!.make, L.sayOf(row(now, heads1), 'right')!.make, L.sayOf(row(now, tails1), 'left')!.make], ['glass', 'led', 'glassled']);
+    const own = now.rows.find((r) => r.kind === 'led')!;
+    assert.deepEqual([own.end, own.saved!.at], [about ? 'rear' : 'front', move([-58, -9, 15])]);
+    // Only that one was made: the same one is made again, on the side where it is now.
+    const step = L.lampsStep(led)!, one = L.followStep(now, L.stepSides(c, { ...step, lamps: step.lamps.filter((x) => x.name === 'Headlight, left') }), got.from, to.turned);
+    assert.deepEqual([one.step!.lamps.map((x) => `${x.name} ${x.make}`), one.lost], [[`${about ? 'Taillight' : 'Headlight'}, right led`], []]);
+  }
 });
 
 test('the body changes: only what was made is made again, and what fits no more is named', () => {
-  const scale = [{ type: 'scale', params: { factor: 0.8 } }], small = grown(0.8), none = (): Said => ({ leds: [no('wide'), no('wide'), no('wide')] });
+  const small = grown(0.8), none = (): Said => ({ leds: [no('wide'), no('wide'), no('wide')] });
   const follow = (c: Choices, step: ReturnType<typeof L.lampsStep>, say?: (at: Vec3) => Said) => {
-    const moved = L.scaleLampChoices(c, 0.8), laid = new Map(L.lampSpots(moved).map((s) => [s.id, { off: 0.05, ...(s.outline ? { outline: s.outline } : {}) }])), got = L.carryLamps(small, moved, laid, HOLLOW, [], scale);
+    const moved = L.movedLamps(c, went(c, larger(0.8), true, 0.8)), got = L.carryLamps(small, moved.choices, moved.sure, HOLLOW);
     const x = L.followStep(look(got.choices, say, small), L.stepSides(c, step), got.from);
     return [x.step?.lamps.map((l) => `${l.name} ${l.make}`) ?? null, x.lost];
   };
@@ -996,9 +1023,9 @@ test('left and right differ: chosen for both they become the same, and a warning
   assert.deepEqual(headsOf(look(L.press(big, headsOf(big), w[0]!.buttons[0]!, w[0]!.side))).on.map((s) => s.say!.led), ['1.8', '3']);
 });
 
-test('the body changed and Anvil sees another edge there: the lamp stays as it is, and the user is asked', () => {
-  const a = look(L.setAll(look(null), 'glass')), chop = [{ type: 'chop', params: {} }], laid = new Map(L.lampSpots(a.choices).map((s) => [s.id, { off: 0.02, outline: s.outline! }])), wider = set(heads(), pair(2, 'taillamp', 'Taillight', [60, -18, 14], 13, 5)), near = set(heads(), pair(2, 'taillamp', 'Taillight', [60, -18, 14], 10.4, 4.1));
-  const k = L.carryLamps(wider, a.choices, laid, HOLLOW, [], chop), l = look(k.choices, undefined, wider), r = row(l, 'Taillights'), wide = (x: Row) => Math.max(...x.on[0]!.outline!.points.map((p) => p[1])) - Math.min(...x.on[0]!.outline!.points.map((p) => p[1]));
+test('the body changed and Anvil sees another edge there: the lamp keeps the edge the user said yes to, and he is asked only when it may not fit', () => {
+  const a = look(L.setAll(look(null), 'glass')), to = L.movedLamps(a.choices, went(a.choices)), no = to.sure.map(() => false), wider = set(heads(), pair(2, 'taillamp', 'Taillight', [60, -18, 14], 13, 5)), near = set(heads(), pair(2, 'taillamp', 'Taillight', [60, -18, 14], 10.4, 4.1));
+  const k = L.carryLamps(wider, to.choices, no, HOLLOW), l = look(k.choices, undefined, wider), r = row(l, 'Taillights'), wide = (x: Row) => Math.max(...x.on[0]!.outline!.points.map((p) => p[1])) - Math.min(...x.on[0]!.outline!.points.map((p) => p[1]));
   assert.deepEqual([k.ask, l.rows.length, r.ask?.kind, Math.round(wide(r) * 10) / 10], [['Taillights'], 2, 'check', 10]);
   assert.equal(L.followStep(l, L.stepSides(a.choices, L.lampsStep(a)), k.from).step!.lamps.length, 4);
   const yes = look(L.press(l, r, r.ask!.buttons[0]!)!, undefined, wider);
@@ -1006,7 +1033,10 @@ test('the body changed and Anvil sees another edge there: the lamp stays as it i
   const follow = look(L.setLampOutline(l, r, null), undefined, wider);
   assert.deepEqual([row(follow, 'Taillights').ask, Math.round(wide(row(follow, 'Taillights')))], [null, 13]);
   // Nearly the same edge: used as found, nothing to ask.
-  assert.deepEqual(L.carryLamps(near, a.choices, laid, HOLLOW, [], chop).ask, []);
+  assert.deepEqual(L.carryLamps(near, to.choices, no, HOLLOW).ask, []);
+  // It went along well: his own edge, and no question.
+  const sure = L.carryLamps(wider, to.choices, to.sure, HOLLOW), s = look(sure.choices, undefined, wider);
+  assert.deepEqual([sure.ask, row(s, 'Taillights').ask, Math.round(wide(row(s, 'Taillights')) * 10) / 10, s.rows.length], [[], null, 10, 2]);
 });
 
 test('an LED by hand that does not fit says why at its ring, and what to do', () => {

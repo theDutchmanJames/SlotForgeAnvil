@@ -54,16 +54,16 @@ type Tape = { at: P3; r: number }[];
 // - Addshape, tube and raise hand back for tape alone. The old code then leaves a closed car open, or with loose parts.
 //   It cuts no pocket under tape or in a single skin.
 // - Always handed back: floor squish, glue tabs, raise soft, stretch old, bodyshape percent. Never sent to the engine: orient,
-//   scale, a part as its own print, panel lines of an old project, the first half of bodyshape outline.
-// - Tape never reaches text, stamp, panellines, addpart, archflare, hammer, symmetrize, round, rebuild, printable
+//   scale, a part as its own print, the first half of bodyshape outline.
+// - What details.cpp does (text, stamps, panel lines) is done by the engine on every body, tape or not.
+// - Tape never reaches addpart, archflare, hammer, symmetrize, round, rebuild, printable
 //   and bodyshape, so they work right through it. Posts, tabs and interior do not get it either, but the outside stays there.
 // - Smooth and delete do get it: smooth holds only corners (so big triangles bend), delete
 //   keeps only triangles that lie wholly under it.
 // - The Hollows do not hold tape on a body that is not closed (seen here, the cause not looked for), and thicken not on a closed one.
-// - On a body that is inside out: raise goes half as far as asked, or the wrong way (soft, or with tape); hammer, text and
-//   stamp go the wrong way; unpost says the post is gone, but it still stands, with a dent in the roof over it; thicken does
+// - On a body that is inside out: raise goes half as far as asked, or the wrong way (soft, or with tape); hammer goes
+//   the wrong way; unpost says the post is gone, but it still stands, with a dent in the roof over it; thicken does
 //   nothing and does not say so; repair does not turn it when it has a small hole too (a second repair does).
-// - Panellines on picked triangles leaves the straight groove in the door as it was (most likely as its bottom has only a few corners).
 // - Rebuild eats a single skin away at its edge. Scansmooth pulls open edges further than its tolerance.
 const BODIES = ['closed', 'open', 'holes', 'skin', 'inside out'] as const;
 // Lamps is still being worked on, so its rows stand by themselves: only these lines, lampOn, `lamp` in look, and the two rows at the end of ROWS are about it.
@@ -95,13 +95,13 @@ cutoff glue tabs   | Bc   Bc   | Bwo  Bwo  | Bc   Bc   | Bw   Bw   | Bc   Bc   |
 linecut            | .    .    | .    .    | .    .    | .    .    | .    .    | shapes
 linecut outline    | .    .    | .    .    | .    .    | .    .    | .    .    | shapes
 chop               | .    .    | .    .    | .    .    | .    .    | .    .    |
-windows            | .    .    | B    Bt   | B    Bt   | B    Bt   | B    Bt   |
-windows level edge | .    .    | Bw   Bwt  | Bw   Bwt  | Bw   Bwt  | Bw   Bwt  |
-text               | .    t    | B    Bt   | B    Bt   | B    Bt   | Bw   Bw   |
-stamp              | .    t    | B    Bt   | B    Bt   | B    Bt   | Bw   Bw   | shapes
-panellines         | .    t    | B    Bt   | B    Bt   | Bw   Bwt  | Bw   Bwt  |
-panellines picked  | w    w    | B    Bt   | B    Bt   | Bw   Bwt  | Bw   Bwt  | shapes
-panellines old     | P    Pt   | P    Pt   | P    Pt   | Pw   Pwt  | Pw   Pwt  |
+windows            | .    .    | .    .    | .    .    | .    .    | .    .    |
+windows level edge | .    .    | .    .    | .    .    | w    w    | .    .    |
+text               | .    .    | .    .    | .    .    | .    .    | .    .    |
+stamp              | .    .    | .    .    | .    .    | .    .    | .    .    |
+panellines         | .    .    | .    .    | .    .    | .    .    | .    .    |
+panellines picked  | .    .    | .    .    | .    .    | .    .    | .    .    |
+panellines old     | .    .    | .    .    | .    .    | .    .    | .    .    |
 addshape           | .    .    | .    .    | .    .    | .    .    | .    .    |
 addshape pocket    | .    .    | .    .    | .    .    | .    .    | .    .    |
 tube               | .    .    | .    .    | .    .    | .    .    | .    .    |
@@ -110,8 +110,8 @@ addpart own print  | .    .    | .    .    | .    .    | .    .    | .    .    |
 raise              | .    .    | .    .    | .    .    | .    .    | .    .    |
 raise soft         | B    Bt   | B    Bt   | B    Bt   | B    Bt   | Bw   Bwt  |
 interior           | .    .    | .    .    | .    .    | c    c    | .    .    |
-posts              | .    .    | Bc   Bc   | Bc   Bc   | Bcf  Bcf  | Bc   Bc   |
-mounts             | .    .    | Bc   Bc   | Bc   Bc   | Bcf  Bcf  | Bc   Bc   | shapes
+posts              | .    .    | .    .    | .    .    | c    c    | .    .    |
+mounts             | .    .    | .    .    | .    .    | c    c    | .    .    |
 unpost             | .    .    | R    R    | R    R    | R    R    | wcf  wcf  |
 unaxle             | .    .    | R    R    | R    R    | R    R    | .    .    |
 archflare          | .    t    | R    R    | R    R    | R    R    | R    R    |
@@ -138,7 +138,7 @@ orient             | P    P    | P    P    | P    P    | P    P    | P    P    |
 scale              | P    P    | P    P    | P    P    | P    P    | P    P    |
 `;
 /** In how many cases each letter stands. These numbers may only go down. */
-const MOST: Record<string, number> = { B: 124, P: 40, R: 30, N: 18, w: 42, o: 4, c: 34, t: 89, f: 14 };
+const MOST: Record<string, number> = { B: 60, P: 30, R: 30, N: 18, w: 18, o: 4, c: 22, t: 59, f: 10 };
 
 // ------------------------------------------------------------ the bodies
 interface Family {
@@ -396,7 +396,7 @@ const across = { axis: 'x', at: 14, gap: 10 };
 const TABS = [{ s: 0.1 }, { s: 0.35 }, { s: 0.6 }, { s: 0.85 }];
 /** The piece behind this plane goes 10 mm back. */
 const apart = (at: number) => () => (p: ArrayLike<number>): P3 => [p[0]! + (p[0]! > at ? 10 : 0), p[1]!, p[2]!];
-const grooves = { profile: 'v', depth: 0.5, width: 0.4, radius: 0.8, min: 0.04, shortest: 2 } as const;
+const grooves = { profile: 'v', depth: 0.5, width: 0.4, radius: 0.8, min: 0.04, shortest: 1 } as const;
 const TINY = 0.45;
 /** The lower edge and the wheel wells, which a Hollow opens. */
 const opened: Near = (p) => p[2]! < 4 * TINY || (p[2]! < 10.5 * TINY && Math.abs(Math.abs(p[0]!) - WELL * TINY) < 7.5 * TINY);
@@ -457,7 +457,7 @@ const ROWS: Row[] = [
   { type: 'stamp', part: 'wall', p: (f) => ({ kind: 'rivets', at: f.door, normal: [0, 1, 0], ...STAMP_DEFAULTS.rivets, count: 4 }), near: ball(door, 5), work: (k) => k.is('raised', Math.max(...Array.from({ length: 21 }, (_, i) => k.now.side(-3 + i * 0.1, 7.2) - k.was.side(-3 + i * 0.1, 7.2))), 0.18, 0.22) },
   { type: 'panellines', part: 'wall', solid: 'tiny', p: () => grooves, loose: 0.6, work: (k) => k.deeper() },
   { type: 'panellines', kind: 'picked', part: 'wall', solid: 'tiny', p: (_, m) => ({ ...grooves, faces: [0, m.indices.length / 3] }), loose: 0.6, work: (k) => k.deeper() },
-  { type: 'panellines', kind: 'old', part: 'wall', solid: 'tiny', p: () => ({ radius: 0.5, min: 0.04, depth: 0.5 }), loose: 0.6, work: (k) => k.deeper() },
+  { type: 'panellines', kind: 'old', part: 'wall', solid: 'tiny', p: () => ({ radius: 0.5, min: 0.04, depth: 0.5, shortest: 1 }), loose: 0.6, work: (k) => k.deeper() },
   // Added
   { type: 'addshape', part: 'adds', p: (f) => ({ kind: 'box', mode: 'add', at: f.bonnet, size: [4, 3, 2], seat: 'surface', fillet: 0.5 }), near: ball(bonnet, 4), work: (k) => k.is('higher', k.now.top(...BARE) - k.f.bonnet[2], 1.95, 2.05) },
   { type: 'addshape', kind: 'pocket', part: 'adds', p: (f) => ({ kind: 'box', mode: 'cut', at: f.bonnet, size: [2, 1.6, 4], cut: 'pocket', depth: 0.5, minWall: 0.5 }), near: ball(bonnet, 4),
@@ -827,11 +827,11 @@ if (!isMainThread) {
     const cells = [...table.values()].flatMap((r) => r.cells), count = Object.fromEntries(Object.keys(MEANS).map((l) => [l, cells.filter((c) => c.includes(l)).length]));
     for (const [l, n] of Object.entries(count)) assert.equal(n, MOST[l] ?? 0, n < (MOST[l] ?? 0) ? `Less is ${MEANS[l]} now: set ${l} to ${n} in MOST.` : `The table says of more cases that they are ${MEANS[l]}. It may only shrink.`);
     assert.deepEqual([...table.keys()].sort(), ROWS.map(nameOf).sort());
-    // (Tape does nothing itself. The old lights step is dead code in the engine.)
+    // (Tape does nothing itself.)
     const proc = start(), clock = setTimeout(() => proc.kill(), PATIENCE);
     try {
       const { steps } = await client.hello(), have = new Set<string>(ROWS.map((r) => r.type));
-      assert.deepEqual([...new Set([...steps, ...Object.keys(STEP_NAMES)])].filter((s) => !have.has(s) && s !== 'tape' && s !== 'lights'), []);
+      assert.deepEqual([...new Set([...steps, ...Object.keys(STEP_NAMES)])].filter((s) => !have.has(s) && s !== 'tape'), []);
     } finally {
       clearTimeout(clock), proc.stop();
     }

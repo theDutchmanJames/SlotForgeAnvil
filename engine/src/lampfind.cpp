@@ -15,11 +15,16 @@
 
 #include <algorithm>
 #include <cmath>
-#include <deque>
+#include <cstdint>
+#include <cstring>
 #include <limits>
+#include <mutex>
+#include <string>
+#include <utility>
 
 #include <tbb/blocked_range.h>
 
+#include "flatgrid.h"
 #include "windowglass.h"
 #include "stopjob.h"
 
@@ -54,6 +59,19 @@ double part(std::vector<double> v, double p) {
   return v[k];
 }
 
+/** Few numbers, put in one by one, and the middle one of them: part(..., 0.5) without a place in the memory of its own. */
+template <int Most>
+struct Few {
+  std::array<double, Most> v;
+  int n = 0;
+  void add(double x) { v[n++] = x; }
+  double middle() {
+    const int k = std::min(n - 1, int(0.5 * n));
+    std::nth_element(v.begin(), v.begin() + k, v.begin() + n);
+    return v[k];
+  }
+};
+
 // ---------------------------------------------------------------- how the car stands
 
 /** How far the car is turned and off its middle. Everything here is done as if it stood straight, and told as it stands. */
@@ -66,17 +84,16 @@ struct Stand {
   Vec3 back(const Vec3& p) const { return way({p[0] + x, p[1] + y, p[2]}); }
 };
 // The turn at which the left side, seen from above, is the right one's mirror image. L: the length it then has.
-Stand standOf(const Mesh& mesh, const RayCaster& cast, const LampCar& car, double& L) {
+Stand standOf(const Mesh& mesh, const PictureCaster& cast, const LampCar& car, double& L) {
   constexpr double g = 0.25;
   const double X = car.L / 2 + 1, Y = 1.15 * car.half + 3;
   const int nx = int(2 * X / g) + 1, ny = int(2 * Y / g) + 1;
   std::vector<float> top(size_t(nx) * ny, 0.f);
-  parallelFor(0, ny, [&](int j) {
-    for (int i = 0; i < nx; ++i) {
-      const auto h = cast.firstHit({i * g - X, j * g - Y, car.H + 5}, {0, 0, -1});
-      if (h.face >= 0 && std::isfinite(h.t)) top[size_t(j) * nx + i] = float(car.H + 5 - h.t);
-    }
-  });
+  cast.shoot(
+      nx, ny, {-X, -Y, car.H + 5}, {g, 0, 0}, {0, g, 0}, {0, 0, -1}, [&](int i, int j) { return Vec3{i * g - X, j * g - Y, car.H + 5}; },
+      [&](int i, int j, const RayCaster::Hit& h) {
+        if (std::isfinite(h.t)) top[size_t(j) * nx + i] = float(car.H + 5 - h.t);
+      });
   const auto at = [&](const Vec3& p) {
     const double a = (p[0] + X) / g, b = (p[1] + Y) / g;
     const int i = int(std::floor(a)), j = int(std::floor(b));
@@ -136,25 +153,23 @@ struct Picture {
 };
 
 // The part of the car past `deep` (along x, towards the end looked at) seen along d.
-void shoot(const Mesh& mesh, const RayCaster& cast, const Stand& stand, Picture& p, double deep, double end) {
+void shoot(const PictureCaster& cast, const Stand& stand, Picture& p, double deep, double end) {
   p.z.assign(size_t(p.nx) * p.ny, kMiss);
   std::vector<float> square(p.z.size(), 1.f);
   const Vec3 d = stand.way(p.d);
-  parallelFor(tbb::blocked_range<int>(0, p.ny, 8), [&](const tbb::blocked_range<int>& r) {
-    for (int j = r.begin(); j < r.end(); ++j)
-      for (int i = 0; i < p.nx; ++i) {
-        const Vec3 from = p.point(i, j, 0);
-        const auto h = cast.firstHit(stand.back(from), d);
-        if (h.face < 0 || !std::isfinite(h.t) || end * (from[0] + p.d[0] * h.t) < deep) continue;
-        const FaceFrame f = faceFrame(mesh.pos, mesh.idx, uint32_t(h.face));
+  const auto step = [&](const Vec3& a) { const Vec3 w = stand.way(a); return Vec3{w[0] * kPixel, w[1] * kPixel, w[2] * kPixel}; };
+  cast.shoot(
+      p.nx, p.ny, stand.back(p.point(0, 0, 0)), step(p.u), step(p.v), d, [&](int i, int j) { return stand.back(p.point(i, j, 0)); },
+      [&](int i, int j, const RayCaster::Hit& h) {
+        if (!std::isfinite(h.t) || end * (p.point(i, j, 0)[0] + p.d[0] * h.t) < deep) return;
         p.z[p.at(i, j)] = float(h.t);
-        if (f.hasNormal) square[p.at(i, j)] = float(std::fabs(dot(f.normal, d)));
-      }
-  });
+        if (cast.has(h.face)) square[p.at(i, j)] = float(std::fabs(dot(cast.facing(h.face), d)));
+      });
   // How far the skin is off the line through its neighbours, square to it, over the length of that line's half.
   p.bend.assign(p.z.size(), 0.f);
   parallelFor(tbb::blocked_range<int>(0, p.ny, 8), [&](const tbb::blocked_range<int>& r) {
     const int way[4][2] = {{kArm, 0}, {0, kArm}, {1, 1}, {1, -1}};
+    const double slant = std::hypot(1, 1);
     for (int j = std::max(r.begin(), kArm); j < std::min(r.end(), p.ny - kArm); ++j)
       for (int i = kArm; i < p.nx - kArm; ++i) {
         const size_t c = p.at(i, j);
@@ -166,69 +181,19 @@ void shoot(const Mesh& mesh, const RayCaster& cast, const Stand& stand, Picture&
             if (gone < 3) most = 1.5f;
             continue;
           }
-          const double run = 2 * kPixel * std::hypot(w[0], w[1]), dz = double(p.z[b]) - p.z[a];
+          const double run = 2 * kPixel * (w[0] && w[1] ? slant : kArm), dz = double(p.z[b]) - p.z[a];
           const double off = std::fabs(double(p.z[a]) + p.z[b] - 2.0 * p.z[c]);
           const double sq = std::max(0.25, (square[a] + square[b]) / 2.0);
-          most = std::max(most, float(std::min(1.5, 2 * off * sq / std::hypot(run, dz))));
+          most = std::max(most, float(std::min(1.5, 2 * off * sq / std::sqrt(run * run + dz * dz))));
         }
         p.bend[c] = most;
       }
   });
 }
 
-// To the nearest marked pixel, in pixels (round, so that a round lamp stays round).
-std::vector<float> distanceTo(const Mask& mark, int nx, int ny) {
-  std::vector<float> f(mark.size());
-  for (size_t k = 0; k < f.size(); ++k) f[k] = mark[k] ? 0.f : 1e12f;
-  const int n = std::max(nx, ny);
-  std::vector<float> a(n), z(n + 1);
-  std::vector<int> v(n);
-  const auto line = [&](float* at, int m, size_t step) {
-    for (int q = 0; q < m; ++q) a[q] = at[size_t(q) * step];
-    int k = 0;
-    v[0] = 0, z[0] = -1e20f, z[1] = 1e20f;
-    for (int q = 1; q < m; ++q) {
-      double s = 0;
-      for (;; --k) {
-        s = ((double(a[q]) + double(q) * q) - (double(a[v[k]]) + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
-        if (s > z[k] || k == 0) break;
-      }
-      if (s > z[k]) ++k;
-      v[k] = q, z[k] = k ? float(s) : -1e20f, z[k + 1] = 1e20f;
-    }
-    k = 0;
-    for (int q = 0; q < m; ++q) {
-      while (z[k + 1] < q) ++k;
-      at[size_t(q) * step] = float(double(q - v[k]) * (q - v[k]) + a[v[k]]);
-    }
-  };
-  for (int i = 0; i < nx; ++i) line(&f[i], ny, size_t(nx));
-  for (int j = 0; j < ny; ++j) line(&f[size_t(j) * nx], nx, 1);
-  for (float& x : f) x = std::sqrt(x);
-  return f;
-}
-
-// The least (or the most) within r pixels, a square.
-std::vector<float> within(const std::vector<float>& f, int nx, int ny, int r, bool least) {
-  std::vector<float> a(f), b(f.size());
-  const auto line = [&](const float* in, float* out, int n, size_t step) {
-    std::deque<int> q;
-    const auto val = [&](int i) { return least ? in[size_t(i) * step] : -in[size_t(i) * step]; };
-    for (int i = 0; i < n + r; ++i) {
-      if (i < n) {
-        while (!q.empty() && val(q.back()) >= val(i)) q.pop_back();
-        q.push_back(i);
-      }
-      if (i >= r) {
-        while (q.front() < i - 2 * r) q.pop_front();
-        out[size_t(i - r) * step] = in[size_t(q.front()) * step];
-      }
-    }
-  };
-  for (int j = 0; j < ny; ++j) line(&a[size_t(j) * nx], &b[size_t(j) * nx], nx, 1);
-  for (int i = 0; i < nx; ++i) line(&b[i], &a[i], ny, size_t(nx));
-  return a;
-}
+// To the nearest marked pixel, in pixels (round, so that a round lamp stays round); the least or the most within some pixels, a square.
+using flatgrid::distanceTo;
+using flatgrid::within;
 
 // ---------------------------------------------------------------- patches
 
@@ -237,36 +202,8 @@ struct Patch {
   double area = 0;       // mm2
 };
 
-struct Labels {
-  std::vector<int> of;
-  struct Box { int n = 0, i0 = 1 << 30, i1 = -1, j0 = 1 << 30, j1 = -1; };
-  std::vector<Box> box;
-};
-Labels labelsOf(const Mask& ok, int nx, int ny) {
-  Labels l;
-  l.of.assign(ok.size(), -1);
-  std::vector<size_t> todo;
-  for (size_t s = 0; s < ok.size(); ++s) {
-    if (!ok[s] || l.of[s] >= 0) continue;
-    const int id = int(l.box.size());
-    Labels::Box b;
-    l.of[s] = id, todo.assign(1, s);
-    while (!todo.empty()) {
-      const size_t c = todo.back();
-      todo.pop_back(), ++b.n;
-      const int i = int(c % nx), j = int(c / nx);
-      b.i0 = std::min(b.i0, i), b.i1 = std::max(b.i1, i), b.j0 = std::min(b.j0, j), b.j1 = std::max(b.j1, j);
-      const auto go = [&](int a, int e) {
-        if (a < 0 || e < 0 || a >= nx || e >= ny) return;
-        const size_t q = size_t(e) * nx + a;
-        if (ok[q] && l.of[q] < 0) l.of[q] = id, todo.push_back(q);
-      };
-      go(i + 1, j), go(i - 1, j), go(i, j + 1), go(i, j - 1);
-    }
-    l.box.push_back(b);
-  }
-  return l;
-}
+using Labels = flatgrid::Together;
+Labels labelsOf(const Mask& ok, int nx, int ny) { return flatgrid::togetherOf(ok, nx, ny); }
 
 double areaOf(const std::vector<V2>& l) {
   double a = 0;
@@ -307,13 +244,6 @@ std::vector<V2> hullOf(std::vector<V2> q) {
   h.resize(k - 1);
   return h;
 }
-bool insideOf(const std::vector<V2>& l, double x, double y) {
-  bool in = false;
-  for (size_t i = 0, j = l.size() - 1; i < l.size(); j = i++)
-    if ((l[i][1] > y) != (l[j][1] > y) && x < (l[j][0] - l[i][0]) * (y - l[i][1]) / (l[j][1] - l[i][1]) + l[i][0]) in = !in;
-  return in;
-}
-
 // The outer edge of one patch, evened out. in: whether (i, j) belongs to it.
 template <class In>
 std::vector<V2> ringOf(const In& in, int i0, int j0, size_t most) {
@@ -387,22 +317,29 @@ void bridge(std::vector<V2>& ring) {
         if (side(l[i], l[i + 1], l[k]) != side(l[i], l[i + 1], l[k + 1]) && side(l[k], l[k + 1], l[i]) != side(l[k], l[k + 1], l[i + 1])) return true;
     return false;
   };
-  for (int i = 0; i < n; ++i)
+  std::vector<double> way_(size_t(most) + 1, 0);
+  std::vector<V2> cut;
+  for (int i = 0; i < n; ++i) {
+    // (how far it is along the ring to each of the next ones)
+    const auto at = [&](int q) -> const V2& { return ring[size_t(i + q < n ? i + q : i + q - n)]; };
+    int told = 0;
     for (int k = most; k > 3; --k) {
-      const V2 a = ring[i], b = ring[(i + k) % n];
-      const double w = std::hypot(b[0] - a[0], b[1] - a[1]);
+      const V2 a = ring[i], b = at(k);
+      const double x = b[0] - a[0], y = b[1] - a[1];
+      if (x * x + y * y > 1.0001 * mouth * mouth) continue;
+      const double w = std::hypot(x, y);
       if (w > mouth) continue;
-      std::vector<V2> cut;
-      double way = 0;
-      for (int q = 0; q <= k; ++q) {
-        cut.push_back(ring[(i + q) % n]);
-        if (q) way += std::hypot(cut[q][0] - cut[q - 1][0], cut[q][1] - cut[q - 1][1]);
-      }
+      for (; told < most; ++told) way_[told + 1] = way_[told] + std::hypot(at(told + 1)[0] - at(told)[0], at(told + 1)[1] - at(told)[1]);
+      const double way = way_[k];
+      if (way < 1.6 * w + 0.4 / kPixel) continue;
+      cut.clear();
+      for (int q = 0; q <= k; ++q) cut.push_back(at(q));
       // (the patch lies on its left: a bay in it runs the other way round, the end of a slim lamp does not; one that crosses itself is a scar too)
-      if (way < 1.6 * w + 0.4 / kPixel || (areaOf(cut) > 0 && !crosses(cut))) continue;
+      if (areaOf(cut) > 0 && !crosses(cut)) continue;
       for (int q = 1; q < k; ++q) ring[(i + q) % n] = {a[0] + (b[0] - a[0]) * q / k, a[1] + (b[1] - a[1]) * q / k};
       break;
     }
+  }
 }
 
 void snap(std::vector<V2>& ring, const std::vector<float>& bend, int nx, int ny, bool hollow) {
@@ -417,11 +354,12 @@ void snap(std::vector<V2>& ring, const std::vector<float>& bend, int nx, int ny,
   std::vector<V2> way(n);
   std::vector<double> off(n, NAN);
   const int from = -2, to = hollow ? 5 : 7;  // half pixels
+  std::vector<double> v;
   for (int k = 0; k < n; ++k) {
     const V2 &p = ring[(k + n - 2) % n], &q = ring[(k + 2) % n];
     const double l = std::max(1e-9, std::hypot(q[0] - p[0], q[1] - p[1]));
     way[k] = {(q[1] - p[1]) / l, -(q[0] - p[0]) / l};
-    std::vector<double> v;
+    v.clear();
     for (int s = from; s <= to; ++s) v.push_back(at(ring[k][0] + way[k][0] * s / 2, ring[k][1] + way[k][1] * s / 2));
     const double most = *std::max_element(v.begin(), v.end());
     if (most < kBend / 2) continue;
@@ -433,9 +371,10 @@ void snap(std::vector<V2>& ring, const std::vector<float>& bend, int nx, int ny,
   }
   std::vector<double> calm(n);
   for (int k = 0; k < n; ++k) {
-    std::vector<double> s;
-    for (int q = -3; q <= 3; ++q) { const double x = off[(k + q + 3 * n) % n]; if (std::isfinite(x)) s.push_back(x); }
-    calm[k] = s.empty() ? 0 : part(s, 0.5);
+    Few<7> s;
+    for (int q = -3; q <= 3; ++q)
+      if (const double x = off[(k + q + 3 * n) % n]; std::isfinite(x)) s.add(x);
+    calm[k] = s.n ? s.middle() : 0;
   }
   const std::vector<V2> was(ring);
   for (int k = 0; k < n; ++k) {
@@ -469,9 +408,10 @@ void settle(std::vector<V2>& ring, const std::vector<float>& bend, int nx, int n
   }
   std::vector<double> calm(n);
   for (int k = 0; k < n; ++k) {
-    std::vector<double> s;
-    for (int q = -3; q <= 3; ++q) { const double x = off[(k + q + 3 * n) % n]; if (std::isfinite(x)) s.push_back(x); }
-    calm[k] = s.empty() ? 0 : part(s, 0.5);
+    Few<7> s;
+    for (int q = -3; q <= 3; ++q)
+      if (const double x = off[(k + q + 3 * n) % n]; std::isfinite(x)) s.add(x);
+    calm[k] = s.n ? s.middle() : 0;
   }
   for (int k = 0; k < n; ++k) {
     double o = 0;
@@ -569,22 +509,23 @@ bool lift(const Picture& p, const std::vector<V2>& ring, double sx, double sy, W
     if (!(l > 0)) continue;
     tx /= l, ty /= l;
     // The edge itself, not what lies beyond it: at a step the nearer side, at a crease the crease.
-    std::vector<double> out;
+    double nearest = kInf;
     for (double s = -1; s <= 1; s += 1) {
       const int i = int(std::lround(ring[k][0] + sx + ty * s)), j = int(std::lround(ring[k][1] + sy - tx * s));
-      if (p.has(i, j) && p.z[p.at(i, j)] < kMiss) out.push_back(p.z[p.at(i, j)]);
+      if (p.has(i, j) && p.z[p.at(i, j)] < kMiss) nearest = std::min(nearest, double(p.z[p.at(i, j)]));
     }
-    if (!out.empty()) z[k] = *std::min_element(out.begin(), out.end()), known.push_back(z[k]);
+    if (nearest < kInf) z[k] = nearest, known.push_back(z[k]);
   }
   if (known.size() < n / 2) return false;
-  const int w = 5;
+  constexpr int w = 5;
   const double all = part(known, 0.5);
   e.loop.resize(n);
   Vec3 c{0, 0, 0};
   for (size_t k = 0; k < n; ++k) {
-    std::vector<double> s;
-    for (int q = -w; q <= w; ++q) { const double x = z[(k + 4 * n + q) % n]; if (std::isfinite(x)) s.push_back(x); }
-    e.loop[k] = p.point(ring[k][0] + sx, ring[k][1] + sy, s.empty() ? all : part(s, 0.5));
+    Few<2 * w + 1> s;
+    for (int q = -w; q <= w; ++q)
+      if (const double x = z[(k + 4 * n + q) % n]; std::isfinite(x)) s.add(x);
+    e.loop[k] = p.point(ring[k][0] + sx, ring[k][1] + sy, s.n ? s.middle() : all);
     for (int q = 0; q < 3; ++q) c[q] += e.loop[k][q] / n;
   }
   Vec3 nn{0, 0, 0};
@@ -606,13 +547,14 @@ bool lift(const Picture& p, const std::vector<V2>& ring, double sx, double sy, W
 }
 
 double toLine(const std::vector<V2>& l, const V2& p) {
-  double best = kInf;
+  double best = kInf, bx = kInf, by = 0;
   for (size_t i = 0, j = l.size() - 1; i < l.size(); j = i++) {
     const double dx = l[i][0] - l[j][0], dy = l[i][1] - l[j][1], s = dx * dx + dy * dy;
     const double t = s > 0 ? std::clamp(((p[0] - l[j][0]) * dx + (p[1] - l[j][1]) * dy) / s, 0.0, 1.0) : 0;
-    best = std::min(best, std::hypot(l[j][0] + t * dx - p[0], l[j][1] + t * dy - p[1]));
+    const double x = l[j][0] + t * dx - p[0], y = l[j][1] + t * dy - p[1];
+    if (const double d = x * x + y * y; d < best) best = d, bx = x, by = y;
   }
-  return best;
+  return std::hypot(bx, by);
 }
 /** How deep the deepest dent in a line is. */
 double dentOf(const std::vector<V2>& l) {
@@ -658,7 +600,7 @@ nlohmann::json toldSeen(const Seen& s, const std::vector<View>& views) {
           {"at", {r(e.centre[0]), r(e.centre[1]), r(e.centre[2])}}, {"n", {r(e.normal[0]), r(e.normal[1]), r(e.normal[2])}}, {"loop", loop}};
 }
 
-std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCar& car, const Stand& stand, const View& v, int no) {
+std::vector<Seen> lookFrom(const PictureCaster& cast, const LampCar& car, const Stand& stand, const View& v, int no) {
   std::vector<Seen> out;
   const double end = v.front ? -1 : 1, deep = 0.2 * car.L;
   Picture P[2];
@@ -675,7 +617,7 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
   R.nx = int((u1 - u0 + 2) / kPixel) + 1, R.ny = int((v1 - v0 + 2) / kPixel) + 1;
   P[1] = R;
   P[1].o = over(R.o), P[1].u = over(R.u), P[1].v = over(R.v), P[1].d = over(R.d);
-  parallelFor(0, 2, [&](int s) { shoot(mesh, cast, stand, P[s], deep, end); });
+  parallelFor(0, 2, [&](int s) { shoot(cast, stand, P[s], deep, end); });
   const int nx = R.nx, ny = R.ny;
   const size_t N = size_t(nx) * ny;
 
@@ -753,6 +695,19 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
     const bool hollow = f == 'p' || f == 'q';
     snap(all[k].p.ring, bend[f == 'b' ? 2 : f == 'l' || f == 'q' ? 1 : 0], nx, ny, hollow);
   });
+  // Many are found at more than one strength: each is looked at once.
+  {
+    std::vector<size_t> by(all.size());
+    for (size_t k = 0; k < by.size(); ++k) by[k] = k;
+    const auto kind = [&](size_t k) { const char f = all[k].from; return f == 'b' ? 0 : f == 'l' || f == 'q' ? 1 : 2; };
+    std::stable_sort(by.begin(), by.end(), [&](size_t a, size_t b) { return kind(a) != kind(b) ? kind(a) < kind(b) : all[a].p.ring < all[b].p.ring; });
+    std::vector<uint8_t> again(all.size(), 0);
+    for (size_t k = 1; k < by.size(); ++k) again[by[k]] = kind(by[k]) == kind(by[k - 1]) && all[by[k]].p.ring == all[by[k - 1]].p.ring;
+    size_t n = 0;
+    for (size_t k = 0; k < all.size(); ++k)
+      if (!again[k]) { if (n != k) all[n] = std::move(all[k]); ++n; }
+    all.resize(n);
+  }
   std::vector<Seen> seen(all.size());
   std::vector<uint8_t> keep(all.size(), 0);
   parallelFor(size_t(0), all.size(), [&](size_t k) {
@@ -766,20 +721,26 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
       const int i = int(std::lround(x)), j = int(std::lround(y));
       return i >= 0 && j >= 0 && i < nx && j < ny ? f[size_t(j) * nx + i] : none;
     };
-    const auto have = [&](int side, int a, int b) {
+    // (enough: how much of it there must be to be told; as soon as that cannot be any more, it is left)
+    const auto have = [&](int side, int a, int b, double enough) {
       double c = 0;
-      for (const V2& q : ring) c += at(near[side], q[0] + a, q[1] + b, 0) >= kBend;
+      const double most = n - enough * n + 1;
+      size_t k = 0;
+      for (const V2& q : ring) {
+        c += at(near[side], q[0] + a, q[1] + b, 0) >= kBend;
+        if (double(++k) - c > most) return -1.0;
+      }
       return c / n;
     };
     // The other side's own may lie a little elsewhere.
     const int base = s.from == 'l' || s.from == 'q' ? 1 : 0;
     int shift[2][2] = {{0, 0}, {0, 0}};
-    s.have[base] = have(base, 0, 0);
+    s.have[base] = have(base, 0, 0, 0);
     if (s.have[base] < 0.6) return;
     double best = -1;
     for (int b = -6; b <= 6; ++b)
       for (int a = -8; a <= 8; ++a)
-        if (const double h = have(1 - base, a, b); h - 0.004 * std::hypot(a, b) > best) best = h - 0.004 * std::hypot(a, b), s.have[1 - base] = h, shift[1 - base][0] = a, shift[1 - base][1] = b;
+        if (const double h = have(1 - base, a, b, best + 0.004 * std::hypot(a, b)); h - 0.004 * std::hypot(a, b) > best) best = h - 0.004 * std::hypot(a, b), s.have[1 - base] = h, shift[1 - base][0] = a, shift[1 - base][1] = b;
     std::vector<double> hard, sink, level, down, own[2];
     double drop = 0, sunk = 0, both = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -803,13 +764,15 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
     for (const V2& q : ring) x0 = std::min(x0, q[0]), x1 = std::max(x1, q[0]), y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
     const double mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     int cells = 0, bent = 0;
-    for (double y = y0; y <= y1; y += 2)
+    for (double y = y0; y <= y1; y += 2) {
+      // (seen as if it was a fifth smaller)
+      const flatgrid::Row row(ring, my + (y - my) * 1.25);
       for (double x = x0; x <= x1; x += 2)
-        // (seen as if it was a fifth smaller)
-        if (insideOf(ring, mx + (x - mx) * 1.25, my + (y - my) * 1.25)) ++cells, bent += at(bend[base], x + shift[base][0], y + shift[base][1], 0) >= 0.45f;
+        if (row.has(mx + (x - mx) * 1.25)) ++cells, bent += at(bend[base], x + shift[base][0], y + shift[base][1], 0) >= 0.45f;
+    }
     s.busy = cells ? double(bent) / cells : 1;
+    std::vector<V2> at_[2] = {ring, ring};
     {
-      std::vector<V2> at_[2] = {ring, ring};
       for (int side = 0; side < 2; ++side)
         for (V2& q : at_[side]) q[0] += shift[side][0], q[1] += shift[side][1];
       // (of a slim one the bends above and below are near its ends too: only what is bent beside the middle of an end counts)
@@ -825,12 +788,11 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
         ++upright, sharp += std::min(most[0], most[1]) >= kBend;
       }
       if (upright) s.ends = double(sharp) / upright;
-      if (s.good() > 0.6) s.uneven = unlike(at_[0], at_[1], bend[0], bend[1], nx, ny);
     }
     bool ok[2];
+    const bool alike = s.good() > 0.6;
     for (int side = 0; side < 2; ++side) {
-      std::vector<V2> own_ = ring;
-      for (V2& q : own_) q[0] += shift[side][0], q[1] += shift[side][1];
+      std::vector<V2> own_ = at_[side];
       if (side != base || s.from == 'b') settle(own_, bend[side], nx, ny);
       ok[side] = s.have[side] >= 0.6 && lift(P[side], own_, side ? rx : 0, side ? ry : 0, s.edge[side]);
     }
@@ -853,6 +815,8 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
     if (end * s.x < 0.28 * car.L || end * e.normal[0] < 0.25 || s.z > 0.92 * car.H || s.z < 0.05 * car.H) return;
     if (s.wide < 1.8 || s.high < 0.7) return;
     for (WindowEdge& q : s.edge) q.step = s.depth, q.opening = s.sunk > 0.7 && s.depth > 1.2;
+    // (last, for it takes long, and most are none by now)
+    if (alike) s.uneven = unlike(at_[0], at_[1], bend[0], bend[1], nx, ny);
     keep[k] = 1;
   });
   for (size_t k = 0; k < all.size(); ++k)
@@ -919,11 +883,12 @@ double shared(const Seen& a, const Seen& b, bool deep = false, bool left = false
   double x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
   for (const V2& s : B) x0 = std::min(x0, s[0]), x1 = std::max(x1, s[0]), y0 = std::min(y0, s[1]), y1 = std::max(y1, s[1]);
   int all = 0, in = 0;
-  for (int j = 0; j < 24; ++j)
-    for (int i = 0; i < 24; ++i) {
-      const double x = x0 + (i + 0.5) / 24 * (x1 - x0), y = y0 + (j + 0.5) / 24 * (y1 - y0);
-      if (insideOf(B, x, y)) ++all, in += insideOf(A, x, y);
-    }
+  for (int j = 0; j < 24; ++j) {
+    const double y = y0 + (j + 0.5) / 24 * (y1 - y0);
+    const flatgrid::Row one(A, y), other(B, y);
+    for (int i = 0; i < 24; ++i)
+      if (const double x = x0 + (i + 0.5) / 24 * (x1 - x0); other.has(x)) ++all, in += one.has(x);
+  }
   return all ? double(in) / all : 0;
 }
 double between(const Seen& a, const Seen& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
@@ -948,8 +913,10 @@ bool joined(const WindowEdge& a, const WindowEdge& b, double gap, WindowEdge& ou
   Mask m(size_t(nx) * ny);
   const auto X = [&](double i) { return x0 + (i - pad) * kPixel; };
   const auto Y = [&](double j) { return y0 + (j - pad) * kPixel; };
-  for (int j = 0; j < ny; ++j)
-    for (int i = 0; i < nx; ++i) m[size_t(j) * nx + i] = insideOf(l[0], X(i), Y(j)) || insideOf(l[1], X(i), Y(j));
+  for (int j = 0; j < ny; ++j) {
+    const flatgrid::Row one(l[0], Y(j)), other(l[1], Y(j));
+    for (int i = 0; i < nx; ++i) m[size_t(j) * nx + i] = one.has(X(i)) || other.has(X(i));
+  }
   auto d = distanceTo(m, nx, ny);
   for (size_t k = 0; k < m.size(); ++k) m[k] = d[k] > r;
   d = distanceTo(m, nx, ny);
@@ -1101,12 +1068,15 @@ Fit fitOf(const std::vector<V2>& a, const std::vector<V2>& b) {
   for (const auto* l : {&a, &b})
     for (const V2& q : *l) x0 = std::min(x0, q[0]), x1 = std::max(x1, q[0]), y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
   int both = 0, any = 0, one = 0;
-  for (int j = 0; j < 80; ++j)
+  for (int j = 0; j < 80; ++j) {
+    const double y = y0 + (j + 0.5) / 80 * (y1 - y0);
+    const flatgrid::Row first(a, y), second(b, y);
     for (int i = 0; i < 80; ++i) {
-      const double x = x0 + (i + 0.5) / 80 * (x1 - x0), y = y0 + (j + 0.5) / 80 * (y1 - y0);
-      const bool p = insideOf(a, x, y), q = insideOf(b, x, y);
+      const double x = x0 + (i + 0.5) / 80 * (x1 - x0);
+      const bool p = first.has(x), q = second.has(x);
       both += p && q, any += p || q, one += p;
     }
+  }
   f.same = any ? double(both) / any : 0, f.held = one ? double(both) / one : 0;
   std::vector<double> d;
   size_t on = 0;
@@ -1141,10 +1111,10 @@ bool ellipseOf(const std::vector<Vec3>& line, const Vec3& normal, CleanOutline& 
     const double c = std::cos(q[4]), s = std::sin(q[4]);
     double sum = 0;
     for (const V2& p : l) {
-      const double x = ((p[0] - q[0]) * c + (p[1] - q[1]) * s) / q[2], y = ((p[1] - q[1]) * c - (p[0] - q[0]) * s) / q[3], r = std::hypot(x, y);
+      const double x = ((p[0] - q[0]) * c + (p[1] - q[1]) * s) / q[2], y = ((p[1] - q[1]) * c - (p[0] - q[0]) * s) / q[3], r = std::sqrt(x * x + y * y);
       // (how far off it, about; a dent or a bulge in one place counts no more than half a millimetre)
-      const double k = std::hypot(x / q[2], y / q[3]);
-      sum += std::min(0.25, std::pow(k > 0 ? (r - 1) * r / k : q[3], 2));
+      const double kx = x / q[2], ky = y / q[3], k = std::sqrt(kx * kx + ky * ky), d = k > 0 ? (r - 1) * r / k : q[3];
+      sum += std::min(0.25, d * d);
     }
     return sum / l.size();
   };
@@ -1313,8 +1283,8 @@ bool roundIt(const WindowEdge& edge, const std::vector<V2>& lamp, const std::vec
   return part(gap, 0.97) - part(gap, 0.03) < std::max(0.3, 0.35 * part(gap, 0.5));
 }
 
-/** The clean outlines of a lamp, and of the other edges there: only those that can be used. */
-void outline(FoundLamp& l, bool edges) {
+/** The clean outline of a lamp. */
+void outline(FoundLamp& l) {
   const WindowEdge *right = l.hasRight ? &l.right : nullptr, *left = l.hasLeft ? &l.left : nullptr;
   Outlines o = outlinesOf(right, left, l.middle, false, l.cleanRight, l.cleanLeft);
   if (right && left) o.uneven = std::max(o.uneven, l.uneven);
@@ -1326,14 +1296,18 @@ void outline(FoundLamp& l, bool edges) {
     if (l.why.empty() && turnsOf(f.of(drawn(right ? l.cleanRight : l.cleanLeft))) > 1.35) l.why = "Its edge has dents on the model.";
   }
   l.uneven = o.uneven, l.even = o.worst();
+  CleanOutline c;
+  const WindowEdge& m = right ? l.right : l.left;
+  l.round = l.round || ellipseOf(m.loop, m.normal, c);
+}
+/** And those of the other edges there: only those that can be used. */
+void outlineMore(FoundLamp& l) {
+  const WindowEdge *right = l.hasRight ? &l.right : nullptr, *left = l.hasLeft ? &l.left : nullptr;
   std::vector<LampEdge> more;
-  if (!edges) l.more.clear();
   {
     // (what does not lie round it or in it need not be looked at)
     const WindowEdge& m = right ? l.right : l.left;
     const Flat f(m.normal);
-    CleanOutline c;
-    l.round = l.round || ellipseOf(m.loop, m.normal, c);
     const auto lamp = f.of(drawn(right ? l.cleanRight : l.cleanLeft));
     l.more.erase(std::remove_if(l.more.begin(), l.more.end(), [&](const LampEdge& e) {
       const auto edge = f.of((right ? e.right : e.left).loop);
@@ -1369,9 +1343,61 @@ void turnBack(const Stand& s, WindowEdge& e, CleanOutline& c) {
 
 }  // namespace
 
-std::vector<FoundLamp> findLamps(const Mesh& mesh, const RayCaster& cast, const LampCar& given, bool edges, nlohmann::json* log) {
+namespace {
+// The lamps of the car last looked at, as it was looked at (straight), and what was already done for them.
+struct Kept {
+  uint64_t key = 0;
+  LampCar car;
+  Stand stand;
   std::vector<FoundLamp> lamps;
-  if (mesh.idx.empty() || !(given.L > 0) || !(given.H > 0) || !(given.half > 0)) return lamps;
+  std::vector<uint8_t> outlined;  // per lamp: 1 its own outline, 2 those of the edges beside it too
+};
+std::mutex keptLock;
+Kept kept;
+uint64_t keyOf(const Mesh& m) {
+  uint64_t k = 14695981039346656037ull ^ m.pos.size();
+  const auto add = [&](uint32_t v) { k = (k ^ v) * 1099511628211ull, k ^= k >> 29; };
+  for (const float x : m.pos) {
+    uint32_t v;
+    std::memcpy(&v, &x, sizeof v);
+    add(v);
+  }
+  for (const uint32_t v : m.idx) add(v);
+  return k;
+}
+Kept lookFor(const Mesh& mesh, const PictureCaster& cast, const LampCar& given, nlohmann::json* log);
+}  // namespace
+
+std::vector<FoundLamp> findLamps(const Mesh& mesh, const PictureCaster& cast, const LampCar& given, bool edges, nlohmann::json* log) {
+  if (mesh.idx.empty() || !(given.L > 0) || !(given.H > 0) || !(given.half > 0)) return {};
+  Kept k;
+  const uint64_t key = keyOf(mesh);
+  if (!log) {
+    const std::lock_guard<std::mutex> hold(keptLock);
+    if (kept.key == key && kept.car.L == given.L && kept.car.H == given.H && kept.car.half == given.half) k = kept;
+  }
+  if (k.key != key || log) k = lookFor(mesh, cast, given, log), k.key = key, k.car = given, k.outlined.assign(k.lamps.size(), 0);
+  parallelFor(size_t(0), k.lamps.size(), [&](size_t i) {
+    FoundLamp& l = k.lamps[i];
+    if (!edges && !l.main) return;
+    if (!k.outlined[i]) outline(l), k.outlined[i] = 1;
+    if (edges && k.outlined[i] < 2) outlineMore(l), k.outlined[i] = 2;
+  });
+  {
+    const std::lock_guard<std::mutex> hold(keptLock);
+    kept = k;
+  }
+  for (FoundLamp& l : k.lamps) {
+    if (!edges) l.more.clear();
+    turnBack(k.stand, l.right, l.cleanRight), turnBack(k.stand, l.left, l.cleanLeft);
+    for (LampEdge& e : l.more) turnBack(k.stand, e.right, e.cleanRight), turnBack(k.stand, e.left, e.cleanLeft);
+  }
+  return std::move(k.lamps);
+}
+
+namespace {
+Kept lookFor(const Mesh& mesh, const PictureCaster& cast, const LampCar& given, nlohmann::json* log) {
+  std::vector<FoundLamp> lamps;
   LampCar car = given;
   const Stand stand = standOf(mesh, cast, given, car.L);
   if (log) log->push_back({{"turn", stand.turn * 180 / kPi}, {"y", stand.y}, {"L", car.L}});
@@ -1380,7 +1406,7 @@ std::vector<FoundLamp> findLamps(const Mesh& mesh, const RayCaster& cast, const 
     for (const double yaw : {0.0, 30.0, 58.0})
       for (const double pitch : {0.0, 32.0}) views.push_back({front, yaw, pitch});
   std::vector<std::vector<Seen>> by(views.size());
-  parallelFor(size_t(0), views.size(), [&](size_t k) { by[k] = lookFrom(mesh, cast, car, stand, views[k], int(k)); });
+  parallelFor(size_t(0), views.size(), [&](size_t k) { by[k] = lookFrom(cast, car, stand, views[k], int(k)); });
   for (const bool front : {true, false}) {
     // The same edge from the same or another view: the best look at it.
     std::vector<Seen> all, once;
@@ -1552,13 +1578,10 @@ std::vector<FoundLamp> findLamps(const Mesh& mesh, const RayCaster& cast, const 
         break;
       }
   }
-  parallelFor(size_t(0), lamps.size(), [&](size_t i) {
-    FoundLamp& l = lamps[i];
-    outline(l, edges);
-    turnBack(stand, l.right, l.cleanRight), turnBack(stand, l.left, l.cleanLeft);
-    for (LampEdge& e : l.more) turnBack(stand, e.right, e.cleanRight), turnBack(stand, e.left, e.cleanLeft);
-  });
-  return lamps;
+  Kept k;
+  k.stand = stand, k.lamps = std::move(lamps);
+  return k;
 }
+}  // namespace
 
 }  // namespace anvil

@@ -513,6 +513,19 @@ test('cut, but the car is still closed behind it: never called open', () => {
   assert.deepEqual([W.windowPlan(m).open.length, W.nextStep(m).kind], [0, 'glass']);
 });
 
+test('painted, but masking tape covered it: never ticked as painted, and the list says why', () => {
+  const set = skoda(), l = W.windowList(set, null, HOLLOW), w = by(l, 'rear');
+  const c = W.doneEdit(l, w, { ...W.startEdit(w), make: 'painted' }), step = W.stepWindows(W.windowList(set, c, HOLLOW));
+  assert.ok(marks(W.windowList(set, c, { ...HOLLOW, step })).includes('open Rear window (painted)'), 'done, as long as nothing says otherwise');
+  const said = ['Rear window: masking tape covers it, so it is not painted'];
+  const m = W.windowList(set, c, { ...HOLLOW, step, shut: ['rear'], said });
+  assert.equal(lineOf(W.headLine(m)), '3 windows open, 1 not painted.');
+  assert.ok(marks(m).includes('! Rear window (not painted)'), marks(m).join('\n'));
+  assert.equal(W.listRows(m).find((x) => x.key === 'rear')!.text, 'Masking tape covers it, so it is not painted. Take the tape off there.');
+  assert.equal(W.viewLine(m).bold, 'Not every window is painted.');
+  assert.deepEqual(W.panelWarnings(m, said), [], 'said once');
+});
+
 test('Master Hollow with its windows closed passes none on as open', () => {
   const l = W.windowList(skoda(), null, mastered(ALL)), w = by(l, 'rear');
   assert.deepEqual(W.stepWithMaster(l, false), []);

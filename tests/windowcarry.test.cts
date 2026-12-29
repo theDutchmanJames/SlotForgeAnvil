@@ -22,18 +22,41 @@ function win(id: string, role: Role, name: string, at: Vec3, more: Partial<Engin
 const pair = (n: number, name: string, x: number, z = 25) => [win(`side${n}-`, 'side', name, [x, -20, z], { twin: `side${n}+` }), win(`side${n}+`, 'side', name, [x, 20, z], { twin: `side${n}-` })];
 const setOf = (windows: EngineWin[], more: Partial<PanelSet> = {}): PanelSet => ({ windows, openCar: false, missing: [], notes: [], others: [], strips: [], kept: [], usual: { strip: 0.7 }, ...more });
 const screen = (more: Partial<EngineWin> = {}, z = 28) => win('screen', 'windscreen', 'Windscreen', [-20, 0, z], more), rear = () => win('rear', 'rear', 'Rear window', [32, 0, 28]);
+/** The same window on the chopped car. */
+const lower = (w: EngineWin): EngineWin => { const f = (p: Vec3): Vec3 => [p[0] - 1, p[1], p[2] - 2.5]; return { ...w, loop: w.loop.map(f), centre: f(w.centre), clean: { ...w.clean!, points: w.clean!.points.map(f) } } as EngineWin; };
 const car = () => setOf([screen(), rear(), ...pair(1, 'Side window', 5)]);
 const HOLLOW: BodyNow = { hollow: true };
 const FLUSH = { sure: false, why: 'It lies flush with the body round it, so it may be a panel.' };
 
-/** The windows of one body, made, then the finder's answer on the next one; the body itself moved by `by`. */
-function follow(before: PanelSet, after: PanelSet, choices: Choices | null = null, more: { by?: Vec3; doubt?: string[] } = {}) {
-  const was = W.stepWindows(W.windowList(before, choices, HOLLOW)), by = more.by ?? [0, 0, 0];
+type Outline = import('../src/geometry/windowlist.ts').Outline;
+const AS_IT_WAS = { about: false, crossed: false, aside: false };
+/** How a car is turned: where a place goes, what that makes of the car, and the outlines and windows on it as the engine gives them. */
+interface Way { move: (p: Vec3) => Vec3; turned: typeof AS_IT_WAS }
+const ABOUT: Way = { move: (p) => [-p[0], -p[1], p[2]], turned: { about: true, crossed: true, aside: false } }, MIRROR: Way = { move: (p) => [p[0], -p[1], p[2]], turned: { about: false, crossed: true, aside: false } };
+const flip = <T,>(l: readonly T[]) => l.map((_, i) => l[(l.length - i) % l.length]!);
+const wayOf = ({ move }: Way, n: Vec3) => { const o = move([0, 0, 0]); return move(n).map((v, k) => v - o[k]!) as Vec3; };
+/** An outline on the turned car; in a mirror its line runs the other way round. */
+const lineOn = (o: Outline, way: Way): Outline => { const { move } = way; const m = move === MIRROR.move, p = o.points.map(move); return { points: m ? flip(p) : p, rounds: m ? flip(o.rounds) : o.rounds, normal: wayOf(way, o.normal) }; };
+/** The same car turned: the finder gives its names, numbers and sides anew, by where things are. */
+function seenOn(before: PanelSet, way: Way): PanelSet {
+  const all = before.windows.map((w): EngineWin => {
+    const o = lineOn({ points: w.clean!.points, rounds: w.clean!.rounds, normal: w.normal }, way), at = way.move(w.centre), role = !way.turned.about ? w.role : w.role === 'windscreen' ? 'rear' : w.role === 'rear' ? 'windscreen' : w.role;
+    return { ...w, role, name: role === 'windscreen' ? 'Windscreen' : role === 'rear' ? 'Rear window' : w.name, side: w.side === 'centre' ? 'centre' : at[1] < 0 ? 'left' : 'right', centre: at, normal: o.normal, loop: o.points, clean: { ...w.clean!, points: o.points, rounds: o.rounds } };
+  });
+  const places = [...new Set(all.filter((w) => w.role === 'side').map((w) => w.centre[0]))].sort((a, b) => a - b);
+  const id = (w: EngineWin) => (w.role === 'windscreen' ? 'screen' : w.role === 'rear' ? 'rear' : `side${places.indexOf(w.centre[0]) + 1}${w.centre[1] < 0 ? '-' : '+'}`), across = (s: string) => (s.endsWith('-') ? `${s.slice(0, -1)}+` : `${s.slice(0, -1)}-`);
+  return setOf(all.map((w) => ({ ...w, id: id(w), ...(w.role === 'side' ? { twin: across(id(w)), name: places.length > 1 ? (w.centre[0] === places[0] ? 'Front side window' : 'Rear side window') : w.name } : {}) })));
+}
+/** The windows of one body, made, then the finder's answer on the next one; the body itself moved by `by`, or turned as `way` says. */
+function follow(before: PanelSet, after: PanelSet, choices: Choices | null = null, more: { by?: Vec3; doubt?: string[]; way?: Way } = {}) {
+  const was = W.stepWindows(W.windowList(before, choices, HOLLOW)), by = more.by ?? [0, 0, 0], way: Way = more.way ?? { move: (p) => p.map((v, k) => v + by[k]!) as Vec3, turned: AS_IT_WAS };
   const carried = C.toCarry(was).map((window) => {
     const old = C.stepOutline(window);
-    return { window, old, outline: C.moveOutlineBy(old, (p) => p.map((v, k) => v + by[k]!) as Vec3), fits: !more.doubt?.includes(window.id) };
+    return { window, old, outline: lineOn(old, way), fits: !more.doubt?.includes(window.id) };
   });
-  const got = C.carryWindows(W.windowList(after, choices, HOLLOW), was, carried, 'new');
+  const said = C.choicesToCarry(choices ?? W.newChoices());
+  const moved = C.movedWindows(choices ?? W.newChoices(), { outlines: said.outlines.map((o) => ({ ...lineOn(o, way), off: 0, edge: 0, how: 'moved', sure: true, why: '' })), spots: said.spots.map((s) => ({ at: way.move(s.at), normal: wayOf(way, s.normal), off: 0, size: 1, sure: true })), turned: way.turned }, 'old', 'new');
+  const got = C.carryWindows(W.windowList(after, moved, HOLLOW), was, carried, 'new', way.turned);
   const list = W.windowList(after, got.choices, HOLLOW);
   return { ...got, was, list, step: W.stepWindows(list) };
 }
@@ -65,7 +88,7 @@ test('a window made from a suggestion goes along; a suggestion itself never take
 });
 
 test('Anvil sees no such window any more: it stays by itself, at its place', () => {
-  const gone = setOf([rear(), ...pair(1, 'Side window', 5)], { missing: ['windscreen'] });
+  const gone = setOf([lower(rear()), ...pair(1, 'Side window', 5).map(lower)], { missing: ['windscreen'] });
   const r = follow(car(), gone, null, { by: [-1, 0, -2.5] });
   assert.deepEqual([...ids(r.step)].sort(), ['kept-screen open', 'rear open', 'side1- open']);
   const w = r.list.windows.find((x) => x.role === 'windscreen')!;
@@ -118,35 +141,60 @@ test('one side of a pair is lost: both stay open', () => {
   assert.equal(w.mirror, true);
 });
 
-const chop = (o: object = {}) => ({ type: 'chop', enabled: true, params: { belt: 20, top: 34, front: 2.5, rear: 2.5, rake: 0, pivot: 40, ...o } });
-const close = (a: Vec3, b: Vec3, by = 1e-6) => a.every((v, k) => Math.abs(v - b[k]!) < by);
-test('a spot goes along with the chop, back again, and from one chop to another', () => {
-  const pts: Vec3[] = [[-20, 3, 27], [10, -18, 34.5], [30, 0, 22], [0, 5, 10]];
-  for (const a of [chop(), chop({ lean: 1.3 }), chop({ front: 4, rear: 1, lean: 0.8, rake: 2 })]) {
-    const there = C.bodyMoves([], C.movingSteps([a]), -60, 60)[0]!, back = C.bodyMoves(C.movingSteps([a]), [], -60, 60)[0]!;
-    for (const p of pts) assert.ok(close(back(there(p)), p, 1e-4), `${back(there(p))} for ${p}`);
-    const to = C.bodyMoves(C.movingSteps([a]), C.movingSteps([chop({ front: 1, rear: 1 })]), -60, 60)[0]!, at = C.bodyMoves([], C.movingSteps([chop({ front: 1, rear: 1 })]), -60, 60)[0]!;
-    for (const p of pts) assert.ok(close(to(there(p)), at(p), 1e-4));
-  }
-  assert.deepEqual(C.bodyMoves([], C.movingSteps([chop()]), -60, 60)[0]!([10, 0, 40]), [10, 0, 37.5]);
-  // Switched off, it moves nothing; not known: as it was is one of the ways.
-  assert.deepEqual(C.movingSteps([{ ...chop(), enabled: false }]), []);
-  assert.deepEqual(C.bodyMoves(null, C.movingSteps([chop()]), -60, 60).at(-1)!([1, 2, 30]), [1, 2, 30]);
+test('Anvil sees another edge on the new body: the window keeps the outline the user said yes to, without a question', () => {
+  const wide = (d: number) => setOf([win('screen', 'windscreen', 'Windscreen', [-20, 0, 28], { loop: rect([-20, 0, 28], [0, 1, 0], [0.8, 0, 0.6], 24, d), clean: { points: rect([-20, 0, 28], [0, 1, 0], [0.8, 0, 0.6], 24, d), rounds: [1, 0, 1, 0, 1, 0, 1, 0], doubt: [], within: 0.98, sure: true } }), rear()]);
+  const high = (r: ReturnType<typeof follow>) => { const p = r.step.find((w) => w.role === 'windscreen')!.points; return Math.round(Math.hypot(...p[0]!.map((v, k) => v - p[6]![k]!)) * 10) / 10; };
+  const r = follow(car(), wide(12.5));
+  assert.deepEqual([high(r), r.ask, r.list.windows.length], [10, [], 2 + 1]);
+  // The same again, and nearly the same: Anvil's own.
+  assert.deepEqual([follow(car(), wide(10.2)).choices.windows.length, high(follow(car(), wide(10.2)))], [1, 10.2]);
+  // It may not fit there: then what Anvil found counts.
+  assert.equal(high(follow(car(), wide(12.5), null, { doubt: ['screen'] })), 12.5);
 });
 
-test('a stretched or reshaped car is a change whose rule is not known', () => {
-  const steps = (l: object[]) => C.movingSteps(l as never), stretch = { type: 'scale', enabled: true, params: { factor: 1.05, along: 'x' } };
-  assert.equal(C.knownChange(steps([]), steps([chop(), { type: 'smooth', enabled: true, params: {} }])), true);
-  assert.equal(C.knownChange(steps([]), steps([stretch])), false);
-  assert.equal(C.knownChange(steps([stretch]), steps([stretch, chop()])), true);
-  assert.equal(C.knownChange(null, steps([])), false);
+// A car whose two ends and two side windows are not alike.
+const coupe = () => setOf([screen(), win('rear', 'rear', 'Rear window', [36, 0, 27]), ...pair(1, 'Front side window', -4), ...pair(2, 'Rear side window', 18, 26)]);
+const told = (r: ReturnType<typeof follow>) => r.step.map((w) => `${w.name} ${Math.round(W.middleOf(w.points)[0])} ${w.mirror ? 'both' : 'one'} ${w.state}`);
+for (const [name, way, there] of [
+  ['turned about', ABOUT, ['Windscreen -36 one open', 'Rear window 20 one open', 'Front side window -18 both open', 'Rear side window 4 both open']],
+  ['mirrored', MIRROR, ['Windscreen -20 one open', 'Rear window 36 one open', 'Front side window -4 both open', 'Rear side window 18 both open']],
+] as const) {
+  test(`a car that was ${name}: one window at each place, and nothing to ask`, () => {
+    const r = follow(coupe(), seenOn(coupe(), way), null, { way });
+    assert.deepEqual([[...told(r)].sort(), r.ask, r.choices.windows], [[...there].sort(), [], []]);
+  });
+  test(`a car that was ${name}: what the user changed and said is with the right window`, () => {
+    const l = W.windowList(coupe(), null, HOLLOW), of = (k: string) => l.windows.find((w) => w.key === k)!, less = (k: string) => W.growOutline(of(k).outline!, -1).outline;
+    let c = W.patchWindow(l.choices, of('screen'), { outline: less('screen'), name: 'Mine', on: 'old' });
+    c = W.patchWindow(c, of('side1-'), { outline: less('side1-'), on: 'old' });
+    c = W.patchWindow(c, of('side2-'), { make: 'painted', sides: 'left' });
+    c = W.patchWindow(c, of('rear'), { tick: false });
+    const r = follow(coupe(), seenOn(coupe(), way), c, { way }), x = Object.fromEntries(r.step.map((w) => [Math.round(way.move(W.middleOf(w.points))[0]), w]));
+    assert.deepEqual([r.ask, r.step.length, r.list.windows.length, r.choices.windows.length], [[], 3, 4, 4], JSON.stringify(told(r)));
+    // The windscreen he made smaller: his name, his size, its own place.
+    assert.deepEqual([x[-20]!.name, Math.round(W.sizeOf(C.stepOutline(x[-20]!))), r.choices.windows.find((w) => w.name === 'Mine')!.on], ['Mine', Math.round(W.sizeOf(less('screen'))), 'new']);
+    assert.ok(x[-4]!.mirror && Math.abs(W.sizeOf(C.stepOutline(x[-4]!)) - W.sizeOf(less('side1-'))) < 0.1);
+    // Painted on the left only: that is the right side now.
+    assert.deepEqual([x[18]!.state, x[18]!.mirror, W.middleOf(x[18]!.points)[1] > 0], ['recess', false, true]);
+    // The one he left closed stays closed.
+    assert.deepEqual(r.list.windows.filter((w) => w.state === 'off').map((w) => Math.round(way.move(w.centre)[0])), [36]);
+  });
+}
+test('turned about, and a window is not found again: it stays, under the name of its place now', () => {
+  const now = seenOn(coupe(), ABOUT), r = follow(coupe(), setOf(now.windows.filter((w) => w.role !== 'rear' && w.id !== 'side1-' && w.id !== 'side1+'), { missing: ['rear'] }), null, { way: ABOUT });
+  assert.deepEqual([[...told(r)].sort(), r.ask], [['Front side window -18 both open', 'Rear side window 4 both open', 'Rear window 20 one open', 'Windscreen -36 one open'], []]);
+  // "Has none" goes along to the other end.
+  const none = follow(setOf([rear()], { missing: ['windscreen'] }), seenOn(setOf([rear()]), ABOUT), { ...W.newChoices(), none: ['windscreen'] }, { way: ABOUT });
+  assert.deepEqual(none.choices.none, ['rear']);
 });
-
-test('a moved outline faces the way it lies now', () => {
-  const o = C.stepOutline(W.stepWindows(W.windowList(car(), null, HOLLOW))[0]!);
-  const flat = C.moveOutlineBy(o, ([x, y, z]) => [x, y, 28 + (z - 28) * 0.5]);
-  assert.ok(flat.normal[2] > o.normal[2] + 0.05 && flat.normal[0] < 0, `${flat.normal}`);
-  assert.equal(C.moveOutlineBy(o, (p) => p), o);
+test('a car whose length lies another way now: a pair is no pair any more, so he is asked', () => {
+  const quarter: Way = { move: (p) => [-p[1], p[0], p[2]], turned: { about: false, crossed: false, aside: true } }, r = follow(coupe(), setOf([], { missing: ['windscreen', 'rear', 'side'] }), null, { way: quarter });
+  assert.deepEqual([...r.ask].sort(), ['Front side window', 'Rear side window']);
+});
+test('the two sides are two windows: the one that was cut on the left only is not the one Anvil finds on the right only', () => {
+  const [left, right] = pair(1, 'Side window', 5) as [EngineWin, EngineWin], alone = (w: EngineWin): EngineWin => ({ ...w, twin: undefined }) as EngineWin;
+  const r = follow(setOf([screen(), alone(left)]), setOf([screen(), alone(right)]));
+  assert.deepEqual(r.step.filter((w) => w.role === 'side').map((w) => [w.mirror, Math.sign(W.middleOf(w.points)[1])]).sort(), [[false, -1], [false, 1]]);
 });
 
 test('a window with its own answer about the raised edge keeps it when the body changes', () => {

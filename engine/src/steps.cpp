@@ -205,15 +205,14 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"scansmooth", applyScanSmoothNew},
       {"symmetrize", applySymmetrizeNew},
       {"round", applyRoundNew},  // Anvil 2.0 (roundedge.cpp)
-      {"windows", applyWindowsExact},
-      {"lights", applyLightsExact},  // Anvil 2.0 (windowcut.cpp)
+      {"windows", applyWindowsExact},  // windowmake.cpp
       {"lamps", applyLamps},  // lampmake.cpp
-      {"posts", applyPostsExact},  // Anvil 2.0 (windowcut.cpp)
-      {"text", applyTextExact},  // Anvil 2.0 (windowcut.cpp); stamps come as texts from the page
+      {"posts", applyPostsExact},  // Anvil 2.0 (posts.cpp)
+      {"text", applyTextExact},  // details.cpp
       {"stamp", applyTextExact},
-      {"panellines", applyPanelLinesExact},  // Anvil 2.0 (windowcut.cpp); the page finds the grooves
+      {"panellines", applyPanelLinesExact},
       {"hollow", applyShellNative},  // Anvil 2.0 (shellstep.cpp): the Shell Hollow; the others fall back
-      {"mounts", applyMountsExact},  // Anvil 2.0 (windowcut.cpp); the page shapes the tabs  // Anvil 2.0 (windowcut.cpp); the page prepares the outlines
+      {"mounts", applyMountsExact},  // Anvil 2.0 (posts.cpp)
       {"rebuild", applyRebuild},
       {"slice", applySliceExact},  // Anvil 2.0 (cuts.cpp)
       {"floor", applyFloorExact},  // Anvil 2.0 (cuts.cpp)

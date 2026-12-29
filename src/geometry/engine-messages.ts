@@ -7,6 +7,7 @@ import type { GlassAsk } from './glass.ts';
 import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
+import type { LaidOutline, LaidSpot } from '../engine-native/lay.ts';
 import type { OpeningChoice, SteppedTune } from './shellwall.ts';
 import type { FinderSettings, FitAnswer, GlassAnswer, GlassOutline, LampsInfo, LampsParams, LedSize } from './trace.ts';
 
@@ -84,6 +85,8 @@ export interface WorkerArgs {
   pointsUnder: { points: Vec3[]; normal: Vec3 };
   /** How far each outline now lies off the body (mm). */
   outlinesOff: { outlines: Vec3[][] };
+  /** Outlines and spots that go along when the body changes (engine, "carry"): how they lay on the body these steps gave, before anything was cut in it. was null: that body is not known. */
+  carry: { was: Step[] | null; outlines: LaidOutline[]; spots: LaidSpot[] };
   /** The body before Hollow and before anything was cut. */
   wholeBody: undefined;
   /** The car's lamps (the engine's "lampset"), on the body before Hollow and before anything was cut. */

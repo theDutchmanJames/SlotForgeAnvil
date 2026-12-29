@@ -26,18 +26,17 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis and Tyres: each tyre's gap to the real body; the largest tyres and lowest ride that keep a gap (tyrefit.cpp). */
 /** Slice: the section along an axis, and the best places to slice (cuts.cpp). */
 QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params);
-/** Cut off: the narrowest neck joining a clicked part to the body (cuts.cpp). */
+/** Cut off: the narrowest neck joining a clicked part to the body (windowcut.cpp). */
 QueryOut findPart(const Mesh& mesh, const nlohmann::json& params);
 /** Measure: the shortest way over the body between two points (windowcut.cpp). */
 QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params);
 QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
-/** Panel lines: the faces on the grooves a rolling ball finds (windowcut.cpp). */
+/** Panel lines: the faces on the grooves a rolling ball finds (details.cpp). */
 QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params);
 /** The wall thickness at every corner, on every core (wallthick.cpp). */
 QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params);
-/** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */
-QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
+/** Lamps: their glass, and which LED fits (lampmake.cpp). */
 QueryOut lampGlass(const Mesh& mesh, const nlohmann::json& params);
 QueryOut lampFit(const Mesh& mesh, const nlohmann::json& params);
 /** The Glass panel. glasscar takes the body and keeps it; the others name it (params.car) and come without a mesh. */
@@ -58,6 +57,10 @@ QueryOut shellOutsideQuery(const Mesh& mesh, const nlohmann::json& params);
 
 /** Windows: the edge of the window a click is in (windowfind.cpp); every window of the car: windowSet (masteropen.h). */
 QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params);
+/** Windows and Lamps: points put on the body, the body under them, how far outlines lie off it (windowlay.cpp). */
+QueryOut layOnBody(const Mesh& mesh, const nlohmann::json& params);
+/** The same outlines after the body under them changed, and how sure that is (windowcarry.cpp). */
+QueryOut carryOutlines(const Mesh& mesh, const nlohmann::json& params);
 // params: {loop, normal, centred}: a traced edge as a clean outline (outline.cpp).
 QueryOut cleanEdge(const Mesh& mesh, const nlohmann::json& params);
 

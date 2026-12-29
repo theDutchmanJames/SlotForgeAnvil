@@ -17,11 +17,13 @@
 #include <algorithm>
 #include <cmath>
 #include <queue>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
 #include <tbb/blocked_range.h>
 
+#include "flatgrid.h"
 #include "mesh.h"
 #include "outline.h"
 #include "queries.h"
@@ -62,7 +64,7 @@ struct Picture {
 };
 
 // start: where the rays begin, along d from the plane (negative: outside).
-Picture look(const Mesh& mesh, const RayCaster& cast, const Vec3& o, const Vec3& dir, double halfW, double halfH, double g, double start) {
+Picture look(const PictureCaster& cast, const Vec3& o, const Vec3& dir, double halfW, double halfH, double g, double start) {
   Picture p;
   p.o = o, p.d = unit(dir), p.g = g;
   // u level, v upwards where that can be.
@@ -71,36 +73,44 @@ Picture look(const Mesh& mesh, const RayCaster& cast, const Vec3& o, const Vec3&
   p.nx = 2 * (int)std::ceil(halfW / g) + 1, p.ny = 2 * (int)std::ceil(halfH / g) + 1;
   p.z.assign(size_t(p.nx) * p.ny, kFar);
   p.nd.assign(p.z.size(), 0);
-  parallelFor(tbb::blocked_range<int>(0, p.ny), [&](const tbb::blocked_range<int>& r) {
-    for (int j = r.begin(); j < r.end(); ++j)
-      for (int i = 0; i < p.nx; ++i) {
-        const auto h = cast.firstHit(p.point(i, j, start), p.d);
-        if (h.face < 0 || !std::isfinite(h.t)) continue;
+  const auto scaled = [&](const Vec3& a) { return Vec3{a[0] * p.g, a[1] * p.g, a[2] * p.g}; };
+  cast.shoot(
+      p.nx, p.ny, p.point(0, 0, 0), scaled(p.u), scaled(p.v), p.d, [&](int i, int j) { return p.point(i, j, start); },
+      [&](int i, int j, const RayCaster::Hit& h) {
+        if (!std::isfinite(h.t)) return;
         p.z[p.at(i, j)] = (float)(start + h.t);
-        const FaceFrame f = faceFrame(mesh.pos, mesh.idx, h.face);
-        p.nd[p.at(i, j)] = f.hasNormal ? (float)std::fabs(dot(f.normal, p.d)) : 1.f;
-      }
-  });
+        p.nd[p.at(i, j)] = cast.has(h.face) ? (float)std::fabs(dot(cast.facing(h.face), p.d)) : 1.f;
+      });
   return p;
 }
 
 // Distance to the nearest marked pixel (pixels, city-block corrected: 3-4 chamfer).
 std::vector<float> distanceTo(const std::vector<uint8_t>& mark, int nx, int ny) {
   std::vector<float> d(mark.size());
+  if (nx <= 0 || ny <= 0) return d;
   for (size_t k = 0; k < mark.size(); ++k) d[k] = mark[k] ? 0.f : 1e6f;
-  const auto pass = [&](int i, int j, const int (*nb)[2], const float* w) {
-    float& c = d[size_t(j) * nx + i];
-    for (int k = 0; k < 4; ++k) {
-      const int a = i + nb[k][0], b = j + nb[k][1];
-      if (a >= 0 && b >= 0 && a < nx && b < ny) c = std::min(c, d[size_t(b) * nx + a] + w[k]);
+  constexpr float one = 0.96f, slant = 1.36f;
+  // Each row from the one before it, spot by spot at once; then along itself. Down with what lies to the left, up with what lies to the right.
+  std::vector<float> o(size_t(nx) + 2);
+  const auto from = [&](float* c, const float* b) {
+    o[0] = o[size_t(nx) + 1] = 1e9f;
+    std::copy(b, b + nx, o.begin() + 1);
+    const float* q = o.data() + 1;
+    for (int i = 0; i < nx; ++i) {
+      const float s = (q[i - 1] < q[i + 1] ? q[i - 1] : q[i + 1]) + slant, t = q[i] + one, u = s < t ? s : t;
+      c[i] = c[i] < u ? c[i] : u;
     }
   };
-  const int F[4][2] = {{-1, 0}, {0, -1}, {-1, -1}, {1, -1}}, B[4][2] = {{1, 0}, {0, 1}, {1, 1}, {-1, 1}};
-  const float W[4] = {0.96f, 0.96f, 1.36f, 1.36f};
-  for (int j = 0; j < ny; ++j)
-    for (int i = 0; i < nx; ++i) pass(i, j, F, W);
-  for (int j = ny - 1; j >= 0; --j)
-    for (int i = nx - 1; i >= 0; --i) pass(i, j, B, W);
+  for (int j = 0; j < ny; ++j) {
+    float* c = &d[size_t(j) * nx];
+    if (j) from(c, c - nx);
+    for (int i = 1; i < nx; ++i) c[i] = std::min(c[i], c[i - 1] + one);
+  }
+  for (int j = ny - 1; j >= 0; --j) {
+    float* c = &d[size_t(j) * nx];
+    if (j + 1 < ny) from(c, c + nx);
+    for (int i = nx - 2; i >= 0; --i) c[i] = std::min(c[i], c[i + 1] + one);
+  }
   return d;
 }
 
@@ -113,37 +123,20 @@ struct Patches {
 // Patches of skin: neighbours belong together unless the depth jumps between them.
 Patches partsOf(const Picture& p) {
   Patches r;
-  r.label.assign(p.z.size(), -1);
   const auto linked = [&](size_t a, size_t b) {
     const bool fa = p.z[a] >= kFar, fb = p.z[b] >= kFar;
     if (fa || fb) return fa && fb;
+    if (std::fabs(p.z[a] - p.z[b]) <= 0.25) return true;
     // A steep surface runs down quickly without a jump: allowed by its slope.
     const double c = std::max(0.12, (double)std::min(p.nd[a], p.nd[b])), slope = std::sqrt(std::max(0.0, 1 - c * c)) / c;
     return std::fabs(p.z[a] - p.z[b]) <= 0.25 + 1.2 * slope * p.g;
   };
-  std::vector<size_t> todo;
-  for (size_t s = 0; s < p.z.size(); ++s) {
-    if (r.label[s] >= 0) continue;
-    const int id = (int)r.size.size();
-    size_t n = 0;
-    uint8_t border = 0;
-    r.label[s] = id;
-    todo.assign(1, s);
-    while (!todo.empty()) {
-      const size_t c = todo.back();
-      todo.pop_back();
-      ++n;
-      const int i = int(c % p.nx), j = int(c / p.nx);
-      if (p.edge(i, j)) border = 1;
-      const auto go = [&](int a, int b) {
-        if (a < 0 || b < 0 || a >= p.nx || b >= p.ny) return;
-        const size_t q = p.at(a, b);
-        if (r.label[q] < 0 && linked(c, q)) r.label[q] = id, todo.push_back(q);
-      };
-      go(i + 1, j), go(i - 1, j), go(i, j + 1), go(i, j - 1);
-    }
-    r.size.push_back(n), r.border.push_back(border), r.nothing.push_back(p.z[s] >= kFar);
-  }
+  flatgrid::Together t = flatgrid::togetherOf(p.nx, p.ny, [](size_t) { return true; }, linked);
+  r.label = std::move(t.of);
+  r.nothing.assign(t.box.size(), 0);
+  for (const auto& b : t.box) r.size.push_back(size_t(b.n)), r.border.push_back(b.i0 == 0 || b.j0 == 0 || b.i1 == p.nx - 1 || b.j1 == p.ny - 1);
+  for (size_t k = 0; k < p.z.size(); ++k)
+    if (p.z[k] >= kFar) r.nothing[r.label[k]] = 1;
   return r;
 }
 
@@ -237,13 +230,24 @@ struct Region {
   bool opening = false;
   bool contained = false;
   double area = 0;  // mm2
+  int i0 = 0, j0 = 0, nx = 0, ny = 0;  // the part of the picture it lies in, with a row of others all round unless the picture ends there
 };
+// That part of a picture by itself.
+template <class T>
+std::vector<T> partOf(const Picture& p, const Region& r, const std::vector<T>& f) {
+  std::vector<T> o(size_t(r.nx) * r.ny);
+  for (int j = 0; j < r.ny; ++j) std::copy_n(f.begin() + p.at(r.i0, r.j0 + j), r.nx, o.begin() + size_t(j) * r.nx);
+  return o;
+}
+void boxOf(const Picture& p, Region& r, int i0, int j0, int i1, int j1, int more) {
+  r.i0 = std::max(0, i0 - more), r.j0 = std::max(0, j0 - more), r.nx = std::min(p.nx - 1, i1 + more) - r.i0 + 1, r.ny = std::min(p.ny - 1, j1 + more) - r.j0 + 1;
+}
 
 void measure(const Picture& p, Region& r) {
   size_t n = 0;
   r.contained = true;
-  for (int j = 0; j < p.ny; ++j)
-    for (int i = 0; i < p.nx; ++i)
+  for (int j = r.j0; j < r.j0 + r.ny; ++j)
+    for (int i = r.i0; i < r.i0 + r.nx; ++i)
       if (r.in[p.at(i, j)]) {
         ++n;
         if (p.edge(i, j)) r.contained = false;
@@ -252,22 +256,27 @@ void measure(const Picture& p, Region& r) {
 }
 
 // What is shut in by the region belongs to it (a wiper, a mirror's foot).
-void fillHoles(const Picture& p, std::vector<uint8_t>& in) {
+void fillHoles(std::vector<uint8_t>& in, int nx, int ny) {
   std::vector<uint8_t> out(in.size(), 0);
   std::vector<size_t> todo;
   const auto add = [&](size_t k) { if (!in[k] && !out[k]) out[k] = 1, todo.push_back(k); };
-  for (int i = 0; i < p.nx; ++i) add(p.at(i, 0)), add(p.at(i, p.ny - 1));
-  for (int j = 0; j < p.ny; ++j) add(p.at(0, j)), add(p.at(p.nx - 1, j));
+  for (int i = 0; i < nx; ++i) add(size_t(i)), add(size_t(ny - 1) * nx + i);
+  for (int j = 0; j < ny; ++j) add(size_t(j) * nx), add(size_t(j) * nx + nx - 1);
   while (!todo.empty()) {
     const size_t c = todo.back();
     todo.pop_back();
-    const int i = int(c % p.nx), j = int(c / p.nx);
+    const int i = int(c % nx), j = int(c / nx);
     if (i) add(c - 1);
-    if (i + 1 < p.nx) add(c + 1);
-    if (j) add(c - p.nx);
-    if (j + 1 < p.ny) add(c + p.nx);
+    if (i + 1 < nx) add(c + 1);
+    if (j) add(c - nx);
+    if (j + 1 < ny) add(c + nx);
   }
   for (size_t k = 0; k < in.size(); ++k) in[k] = !out[k];
+}
+void fillHoles(const Picture& p, Region& r) {
+  std::vector<uint8_t> in = partOf(p, r, r.in);
+  fillHoles(in, r.nx, r.ny);
+  for (int j = 0; j < r.ny; ++j) std::copy_n(in.begin() + size_t(j) * r.nx, r.nx, r.in.begin() + p.at(r.i0, r.j0 + j));
 }
 
 // An opening, with the sides of its rim that slope in (seen steeply) taken in.
@@ -291,7 +300,12 @@ Region openingRegion(const Picture& p, const std::vector<int>& open, int id) {
     }
     ring.swap(next);
   }
-  fillHoles(p, r.in);
+  int i0 = p.nx, j0 = p.ny, i1 = -1, j1 = -1;
+  for (int j = 0; j < p.ny; ++j)
+    for (int i = 0; i < p.nx; ++i)
+      if (r.in[p.at(i, j)]) i0 = std::min(i0, i), i1 = std::max(i1, i), j0 = std::min(j0, j), j1 = j;
+  boxOf(p, r, i0, j0, i1, j1, 1);
+  fillHoles(p, r);
   measure(p, r);
   return r;
 }
@@ -311,10 +325,12 @@ Region paneRegion(const Picture& p, const std::vector<float>& room, size_t seed,
   std::vector<uint8_t> core(room.size(), 0);
   std::vector<size_t> todo{s};
   core[s] = 1;
+  int i0 = p.nx, j0 = p.ny, i1 = -1, j1 = -1;
   while (!todo.empty()) {
     const size_t c = todo.back();
     todo.pop_back();
     const int i = int(c % p.nx), j = int(c / p.nx);
+    i0 = std::min(i0, i), i1 = std::max(i1, i), j0 = std::min(j0, j), j1 = std::max(j1, j);
     const auto go = [&](int a, int b) {
       if (a < 0 || b < 0 || a >= p.nx || b >= p.ny) return;
       const size_t q = p.at(a, b);
@@ -323,21 +339,24 @@ Region paneRegion(const Picture& p, const std::vector<float>& room, size_t seed,
     go(i + 1, j), go(i - 1, j), go(i, j + 1), go(i, j - 1);
   }
   // Back out to the creases, onto the crease's own pixel.
-  const auto back = distanceTo(core, p.nx, p.ny);
-  for (size_t k = 0; k < back.size(); ++k) r.in[k] = back[k] <= rad + 0.7;
-  fillHoles(p, r.in);
+  boxOf(p, r, i0, j0, i1, j1, int(std::ceil((rad + 0.7) / 0.96)) + 1);
+  const auto back = distanceTo(partOf(p, r, core), r.nx, r.ny);
+  for (int j = 0; j < r.ny; ++j)
+    for (int i = 0; i < r.nx; ++i) r.in[p.at(r.i0 + i, r.j0 + j)] = back[size_t(j) * r.nx + i] <= rad + 0.7;
+  fillHoles(p, r);
   measure(p, r);
   return r;
 }
 
 // The region's outer edge as a loop of grid points (between pixels), counter-clockwise in u, v.
-std::vector<std::array<double, 2>> outlineOf(const Picture& p, const std::vector<uint8_t>& in) {
+std::vector<std::array<double, 2>> outlineOf(const Picture& p, const Region& r) {
+  const std::vector<uint8_t>& in = r.in;
   const auto I = [&](int i, int j) { return i >= 0 && j >= 0 && i < p.nx && j < p.ny && in[p.at(i, j)]; };
   std::vector<std::array<double, 2>> best;
   double bestArea = 0;
   std::vector<uint8_t> seen(in.size(), 0);
-  for (int j = 0; j < p.ny; ++j)
-    for (int i = 0; i < p.nx; ++i) {
+  for (int j = r.j0; j < r.j0 + r.ny; ++j)
+    for (int i = r.i0; i < r.i0 + r.nx; ++i) {
       if (!I(i, j) || I(i, j - 1) || seen[p.at(i, j)]) continue;
       // Along the lower edge of (i, j), the region on the left.
       int x = i, y = j, dx = 1, dy = 0;
@@ -364,7 +383,7 @@ using Edge = WindowEdge;
 
 // The edge on the body: each point at the depth of the skin just outside it.
 bool edgeOf(const Picture& p, const Region& r, Edge& e) {
-  const auto ring = outlineOf(p, r.in);
+  const auto ring = outlineOf(p, r);
   if (ring.size() < 12) return false;
   const size_t n = ring.size();
   std::vector<double> z(n, NAN);
@@ -426,11 +445,11 @@ bool edgeOf(const Picture& p, const Region& r, Edge& e) {
   // (The middle one: where the bonnet falls away below a windscreen says nothing of the glass.)
   if (!steps.empty()) std::nth_element(steps.begin(), steps.begin() + steps.size() / 2, steps.end()), e.step = steps[steps.size() / 2];
   // The roomiest spot inside, put on the edge's plane along the picture's rays.
-  std::vector<uint8_t> not_in(r.in.size());
-  for (size_t k = 0; k < not_in.size(); ++k) not_in[k] = !r.in[k];
-  const auto room = distanceTo(not_in, p.nx, p.ny);
+  std::vector<uint8_t> not_in = partOf(p, r, r.in);
+  for (uint8_t& k : not_in) k = !k;
+  const auto room = distanceTo(not_in, r.nx, r.ny);
   const size_t s = std::max_element(room.begin(), room.end()) - room.begin();
-  const Vec3 q0 = p.point(double(s % p.nx), double(s / p.nx), 0);
+  const Vec3 q0 = p.point(double(r.i0 + s % r.nx), double(r.j0 + s / r.nx), 0);
   const double down = dot(p.d, nn);
   e.seed = along(q0, p.d, std::fabs(down) > 0.05 ? dot(along(c, q0, -1), nn) / down : 0);
   return true;
@@ -474,7 +493,7 @@ Car carOf(const Mesh& m) {
 
 // The second look: square to the edge found, finer, from just outside its plane.
 // Gives the edges there, the nearest first (only that one unless `all`). most: the largest it may be (mm2).
-std::vector<Edge> refine(const Mesh& mesh, const RayCaster& cast, double most, Edge e, bool all, int pixels = 480) {
+std::vector<Edge> refine(const PictureCaster& cast, double most, Edge e, bool all, int pixels = 480) {
   std::vector<Edge> out;
   for (int round = 0; round < 2; ++round) {
     const double half = e.span * 1.15 + 3, g = std::clamp(2.5 * half / pixels, 0.06, 0.4);
@@ -484,7 +503,7 @@ std::vector<Edge> refine(const Mesh& mesh, const RayCaster& cast, double most, E
     // (the roomiest spot of a long pane may lie near its one end: the other end is in the picture too)
     double reach = half * 1.25;
     for (const Vec3& q : e.loop) { const Vec3 d = along(q, e.seed, -1); reach = std::max(reach, std::sqrt(dot(d, d)) + 3); }
-    const Picture p = look(mesh, cast, e.seed, inwards, reach, reach, g, start);
+    const Picture p = look(cast, e.seed, inwards, reach, reach, g, start);
     const size_t seed = p.at((p.nx - 1) / 2, (p.ny - 1) / 2);
     const auto regions = regionsAt(p, seed, most, all);
     std::vector<Edge> found;
@@ -528,7 +547,7 @@ nlohmann::json tellEdge(const WindowEdge& e, int centred, const CleanOutline* cl
           {"centre", {r4(e.centre[0]), r4(e.centre[1]), r4(e.centre[2])}}, {"area", e.area}, {"step", e.step}, {"off", e.off}, {"size", e.span * 2}};
 }
 
-std::vector<WindowEdge> edgesAt(const Mesh& mesh, const RayCaster& cast, const Vec3& at, const Vec3& dir, double back, int pixels) {
+std::vector<WindowEdge> edgesAt(const Mesh& mesh, const PictureCaster& cast, const Vec3& at, const Vec3& dir, double back, int pixels) {
   const Car car = carOf(mesh);
   std::vector<Edge> edges;
   // Close by first (finer), then wider. The last look is for long glass that lies all but flat: a rear window
@@ -536,11 +555,11 @@ std::vector<WindowEdge> edgesAt(const Mesh& mesh, const RayCaster& cast, const V
   for (const double part : {0.16, 0.36, 0.7}) {
     const double most = part < 0.5 ? car.side * 0.3 : std::max(car.side * 0.3, car.top * 0.4);
     const double half = car.diag * part, g = std::clamp(2 * half / pixels, 0.08, 0.6);
-    const Picture p = look(mesh, cast, at, dir, half, half, g, -std::min(back, car.diag));
+    const Picture p = look(cast, at, dir, half, half, g, -std::min(back, car.diag));
     for (const Region& r : regionsAt(p, p.at((p.nx - 1) / 2, (p.ny - 1) / 2), most)) {
       Edge e;
       if (!edgeOf(p, r, e)) continue;
-      edges = refine(mesh, cast, most, e, true, pixels == 500 ? 480 : pixels);
+      edges = refine(cast, most, e, true, pixels == 500 ? 480 : pixels);
       if (!edges.empty()) return edges;
     }
   }
@@ -553,7 +572,7 @@ QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
   QueryOut q;
   const auto v3 = [](const nlohmann::json& j) { return Vec3{j[0].get<double>(), j[1].get<double>(), j[2].get<double>()}; };
   const Vec3 from = v3(params["from"]), dir = unit(v3(params["dir"]));
-  const RayCaster cast(mesh.pos, mesh.idx);
+  const PictureCaster cast(mesh.pos, mesh.idx);
   const Car car = carOf(mesh);
   // The plane of the first look goes through what the click met (or the car's middle, through an opening).
   const auto hit = cast.firstHit(from, dir);
@@ -591,7 +610,7 @@ QueryOut cleanEdge(const Mesh&, const nlohmann::json& params) {
 
 // The whole car (masteropen.cpp picks the windows): looked at from round it, every opening and
 // every ringed pane taken as if it was clicked.
-std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, double least, EdgeKind kind) {
+std::vector<WindowEdge> findEdges(const Mesh& mesh, const PictureCaster& cast, double least, EdgeKind kind) {
   const Car car = carOf(mesh);
   const double height = car.hi[2] - car.lo[2];
   const Vec3 mid{(car.lo[0] + car.hi[0]) / 2, (car.lo[1] + car.hi[1]) / 2, (car.lo[2] + car.hi[2]) / 2};
@@ -604,7 +623,7 @@ std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, doubl
   std::vector<std::vector<Rough>> byView(dirs.size());
   parallelFor(size_t(0), dirs.size(), [&](size_t w) {
     const double half = car.diag / 2 * 1.03, g = std::max(0.15, 2 * half / 480);
-    const Picture p = look(mesh, cast, mid, dirs[w], half, half, g, -half * 1.1);
+    const Picture p = look(cast, mid, dirs[w], half, half, g, -half * 1.1);
     const Patches parts = partsOf(p);
     const auto open = openingsOf(p, parts);
     const auto room = kind == EdgeKind::openings ? std::vector<float>() : distanceTo(creasesOf(p, parts), p.nx, p.ny);
@@ -663,7 +682,7 @@ std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, doubl
     if (std::none_of(tries.begin(), tries.end(), [&](const Edge& e) { return e.opening == r.e.opening && same(e, r.e); })) tries.push_back(std::move(r.e));
   // The second look at each, on every core.
   std::vector<std::vector<Edge>> fine(tries.size());
-  parallelFor(size_t(0), tries.size(), [&](size_t k) { fine[k] = refine(mesh, cast, car.side * 0.3, tries[k], false, kind == EdgeKind::panes ? 200 : 280); });
+  parallelFor(size_t(0), tries.size(), [&](size_t k) { fine[k] = refine(cast, car.side * 0.3, tries[k], false, kind == EdgeKind::panes ? 200 : 280); });
   std::vector<Edge> found;
   for (size_t k = 0; k < tries.size(); ++k) {
     if (fine[k].empty()) continue;
@@ -678,6 +697,114 @@ std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, doubl
     else if (f.opening && !o->opening) *o = std::move(f);
   }
   return found;
+}
+
+// For the tests alone: nothing in Anvil asks for it. The fast ways of depthview.h and flatgrid.h beside the plain ones they took the place of.
+QueryOut pictureCheck(const Mesh& mesh, const nlohmann::json& params) {
+  const Stoppable yes;
+  QueryOut q;
+  if (mesh.idx.empty()) throw StepError("There is no body to look at.");
+  const int rounds = std::clamp(params.value("rounds", 20), 1, 500);
+  std::mt19937 dice(params.value("seed", 1u));
+  const auto from0to1 = [&] { return dice() / 4294967296.0; };
+  const auto between = [&](double a, double b) { return a + (b - a) * from0to1(); };
+  Vec3 lo{INFINITY, INFINITY, INFINITY}, hi{-INFINITY, -INFINITY, -INFINITY};
+  for (size_t i = 0; i < mesh.pos.size(); ++i) lo[i % 3] = std::min(lo[i % 3], double(mesh.pos[i])), hi[i % 3] = std::max(hi[i % 3], double(mesh.pos[i]));
+  const Vec3 mid{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
+  const double size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+  const PictureCaster cast(mesh.pos, mesh.idx);
+  long long spots = 0, hits = 0, edges = 0, wrong = 0;
+  for (int r = 0; r < rounds; ++r) {
+    // Half of them along the axes and on whole steps, where rays run through corners and along edges.
+    const bool square = r % 2 == 1;
+    Vec3 d{between(-1, 1), between(-1, 1), between(-1, 1)};
+    if (square) d = {0, 0, 0}, d[dice() % 3] = dice() % 2 ? 1 : -1;
+    d = unit(d);
+    const Vec3 u = unit(cross(std::fabs(d[2]) < 0.9 ? Vec3{0, 0, 1} : Vec3{1, 0, 0}, d)), v = cross(d, u);
+    const int nx = 20 + int(dice() % 180), ny = 20 + int(dice() % 180);
+    const double g = square ? size / double(16 << dice() % 4) : size * between(0.1, 1.1) / std::max(nx, ny);
+    const Vec3 o = along(along(mid, u, -g * (nx / 2)), v, -g * (ny / 2));
+    // (from outside, or from within it; on one plane, or each spot from a place of its own)
+    const double back = dice() % 3 ? -size : between(-0.4, 0.3) * size, wave = dice() % 2 ? 0.05 * size : 0;
+    const auto from = [&](int i, int j) { return along(along(along(o, u, i * g), v, j * g), d, back + wave * std::sin(i * 0.1) * std::cos(j * 0.13)); };
+    std::vector<RayCaster::Hit> seen(size_t(nx) * ny);
+    cast.shoot(nx, ny, o, {u[0] * g, u[1] * g, u[2] * g}, {v[0] * g, v[1] * g, v[2] * g}, d, from, [&](int i, int j, const RayCaster::Hit& h) { seen[size_t(j) * nx + i] = h; });
+    std::vector<std::array<int, 3>> row(ny);
+    parallelFor(0, ny, [&](int j) {
+      for (int i = 0; i < nx; ++i) {
+        const RayCaster::Hit is = cast.firstHit(from(i, j), d), &h = seen[size_t(j) * nx + i];
+        row[j][0] += is.face >= 0, row[j][1] += is.face != h.face || is.t != h.t;
+        if (is.face < 0) continue;
+        // (right on an edge: there the ray meets two triangles at once)
+        const uint32_t* a = &mesh.idx[size_t(is.face) * 3];
+        const Vec3 p = along(from(i, j), d, is.t);
+        for (int k = 0; k < 3; ++k) {
+          const float *b = &mesh.pos[size_t(a[k]) * 3], *c = &mesh.pos[size_t(a[(k + 1) % 3]) * 3];
+          const Vec3 e{double(c[0]) - b[0], double(c[1]) - b[1], double(c[2]) - b[2]}, w{p[0] - b[0], p[1] - b[1], p[2] - b[2]}, x = cross(e, w);
+          if (dot(x, x) <= 1e-18 * size * size * dot(e, e)) { ++row[j][2]; break; }
+        }
+      }
+    });
+    spots += (long long)nx * ny;
+    for (const auto& n : row) hits += n[0], wrong += n[1], edges += n[2];
+  }
+  long long gridsWrong = 0;
+  for (int r = 0; r < rounds; ++r) {
+    stopPoint();
+    // (one of them so large that it is done on every core)
+    const bool large = r == 0;
+    const int nx = large ? 300 : 1 + int(dice() % 40), ny = large ? 210 : 1 + int(dice() % 40), wide = int(dice() % 8);
+    const double full = large ? 0.002 : r % 5 == 1 ? 0 : from0to1();
+    flatgrid::Marks mark(size_t(nx) * ny);
+    std::vector<float> high(mark.size());
+    std::vector<std::array<int, 2>> on;
+    for (size_t k = 0; k < mark.size(); ++k) {
+      mark[k] = from0to1() < full, high[k] = float(dice() % 50) / 7;
+      if (mark[k]) on.push_back({int(k % nx), int(k / nx)});
+    }
+    const std::vector<float> far = flatgrid::distanceTo(mark, nx, ny), low = flatgrid::within(high, nx, ny, wide, true), top = flatgrid::within(high, nx, ny, wide, false);
+    const flatgrid::Together t = flatgrid::togetherOf(mark, nx, ny);
+    std::vector<int> of(mark.size(), -1), todo;
+    std::vector<int> count;
+    bool good = true;
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const size_t k = size_t(j) * nx + i;
+        long long near = -1;
+        for (const auto& m : on) {
+          const long long s = (long long)(m[0] - i) * (m[0] - i) + (long long)(m[1] - j) * (m[1] - j);
+          if (near < 0 || s < near) near = s;
+        }
+        good = good && far[k] == (near < 0 ? 1e6f : std::sqrt(float(near)));
+        float a = high[k], b = high[k];
+        for (int y = std::max(0, j - wide); y <= std::min(ny - 1, j + wide); ++y)
+          for (int x = std::max(0, i - wide); x <= std::min(nx - 1, i + wide); ++x) a = std::min(a, high[size_t(y) * nx + x]), b = std::max(b, high[size_t(y) * nx + x]);
+        good = good && low[k] == a && top[k] == b;
+        if (!mark[k] || of[k] >= 0) continue;
+        of[k] = int(count.size()), count.push_back(0), todo.push_back(int(k));
+        while (!todo.empty()) {
+          const int c = todo.back(), x = c % nx, y = c / nx;
+          todo.pop_back(), ++count.back();
+          for (const auto& [e, f] : {std::array<int, 2>{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}})
+            if (e >= 0 && f >= 0 && e < nx && f < ny && mark[size_t(f) * nx + e] && of[size_t(f) * nx + e] < 0) of[size_t(f) * nx + e] = of[k], todo.push_back(f * nx + e);
+        }
+      }
+    good = good && t.of == of && t.box.size() == count.size();
+    for (size_t k = 0; good && k < count.size(); ++k) good = t.box[k].n == count[k];
+    std::vector<std::array<double, 2>> ring;
+    for (int k = 3 + int(dice() % 12); k > 0; --k) ring.push_back({double(dice() % 20), double(dice() % 20)});
+    const double y = dice() % 2 ? double(dice() % 20) : between(0, 20);
+    const flatgrid::Row cut(ring, y);
+    for (double x = 0; x < 20; x += 0.5) {
+      bool in = false;
+      for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        if ((ring[i][1] > y) != (ring[j][1] > y) && x < (ring[j][0] - ring[i][0]) * (y - ring[i][1]) / (ring[j][1] - ring[i][1]) + ring[i][0]) in = !in;
+      good = good && in == cut.has(x);
+    }
+    gridsWrong += !good;
+  }
+  q.value = {{"spots", spots}, {"hits", hits}, {"edges", edges}, {"wrong", wrong}, {"grids", rounds}, {"gridsWrong", gridsWrong}};
+  return q;
 }
 
 }  // namespace anvil

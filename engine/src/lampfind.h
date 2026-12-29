@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "depthview.h"
 #include "mesh.h"
 #include "outline.h"
 #include "rays.h"
@@ -37,7 +38,8 @@ struct FoundLamp {
 struct LampCar {
   double L = 128, H = 0, half = 0;  // half: half the body's width without its mirrors
 };
-/** edges: with the other edges there (more). The car may be turned up to 5 degrees. */
-std::vector<FoundLamp> findLamps(const Mesh& mesh, const RayCaster& cast, const LampCar& car, bool edges = true, nlohmann::json* log = nullptr);
+/** edges: with the other edges there (more); without them only the headlights and taillights get their clean outlines. The car may be turned up to 5 degrees.
+ *  The lamps of the car last looked at are kept, for the panels ask for them one after the other. */
+std::vector<FoundLamp> findLamps(const Mesh& mesh, const PictureCaster& cast, const LampCar& car, bool edges = true, nlohmann::json* log = nullptr);
 
 }  // namespace anvil

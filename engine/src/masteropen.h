@@ -92,7 +92,11 @@ QueryOut windowSet(const Mesh& mesh, const nlohmann::json& params);
  *  centre), role (headlamp, taillamp; frontlamp, rearlamp for a small one: name says what), name, sure, why (when not sure) and
  *  edges: other outlines there, each with what: wider, narrower, whole (with the part beside it). */
 QueryOut lampSet(const Mesh& mesh, const nlohmann::json& params);
+/** "picturecheck", for the tests: what depthview.h and flatgrid.h promise, on this body. Pictures of it from all sides (params: rounds, seed), every
+ *  spot against its own ray, and as many grids against the plain way to do them (windowfind.cpp).
+ *  {spots, hits, edges: spots right on the edge of a triangle, wrong, grids, gridsWrong}; wrong and gridsWrong are to be 0. */
+QueryOut pictureCheck(const Mesh& mesh, const nlohmann::json& params);
 /** One edge from a click: its role, name, side and slope by the same rule (and its id when it was found before). */
-nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e);
+nlohmann::json placeOf(const Mesh& mesh, const PictureCaster& cast, const WindowEdge& e);
 
 }  // namespace anvil

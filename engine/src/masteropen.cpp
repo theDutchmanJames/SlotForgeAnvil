@@ -40,6 +40,8 @@
 
 #include <manifold/cross_section.h>
 
+#include "depthview.h"
+#include "flatgrid.h"
 #include "lampfind.h"
 #include "outline.h"
 #include "queries.h"
@@ -102,68 +104,25 @@ Frame frameOf(const Vec3& dir) {
   return f;
 }
 // start (x, y): the depth the ray begins at.
-void shoot(const Mesh& mesh, const RayCaster& cast, Picture& p, const std::function<double(double, double)>& start) {
+template <class Start>
+void shoot(const PictureCaster& cast, Picture& p, const Start& start) {
   p.z.assign(size_t(p.nx) * p.ny, kMiss);
   p.n.assign(p.z.size(), {0, 0, 0});
-  parallelFor(tbb::blocked_range<int>(0, p.ny, 4), [&](const tbb::blocked_range<int>& r) {
-    for (int j = r.begin(); j < r.end(); ++j)
-      for (int i = 0; i < p.nx; ++i) {
-        const double x = i * p.g, y = j * p.g, s = start(x, y);
-        const auto h = cast.firstHit(p.point(x, y, s), p.d);
-        if (h.face < 0 || !std::isfinite(h.t)) continue;
-        const FaceFrame f = faceFrame(mesh.pos, mesh.idx, uint32_t(h.face));
-        const double w = dot(f.normal, p.d) > 0 ? -1 : 1;
-        p.z[p.at(i, j)] = float(s + h.t);
-        p.n[p.at(i, j)] = {float(w * f.normal[0]), float(w * f.normal[1]), float(w * f.normal[2])};
-      }
-  });
+  const auto scaled = [&](const Vec3& a) { return Vec3{a[0] * p.g, a[1] * p.g, a[2] * p.g}; };
+  cast.shoot(
+      p.nx, p.ny, p.o, scaled(p.u), scaled(p.v), p.d, [&](int i, int j) { const double x = i * p.g, y = j * p.g; return p.point(x, y, start(x, y)); },
+      [&](int i, int j, const RayCaster::Hit& h) {
+        if (!std::isfinite(h.t)) return;
+        const Vec3& n = cast.facing(h.face);
+        const double w = dot(n, p.d) > 0 ? -1 : 1;
+        p.z[p.at(i, j)] = float(start(i * p.g, j * p.g) + h.t);
+        p.n[p.at(i, j)] = {float(w * n[0]), float(w * n[1]), float(w * n[2])};
+      });
 }
 
 using Mask = std::vector<uint8_t>;
 
-// Squared-distance transform's root: to the nearest marked pixel, in pixels.
-std::vector<float> distanceTo(const Mask& mark, int nx, int ny) {
-  std::vector<float> f(mark.size());
-  const float big = 1e12f;
-  for (size_t k = 0; k < f.size(); ++k) f[k] = mark[k] ? 0.f : big;
-  const auto line = [](const std::vector<float>& a, std::vector<float>& out, std::vector<int>& v, std::vector<float>& z, int n) {
-    int k = 0;
-    v[0] = 0, z[0] = -1e20f, z[1] = 1e20f;
-    for (int q = 1; q < n; ++q) {
-      double s;
-      for (;; --k) {
-        s = ((double(a[q]) + double(q) * q) - (double(a[v[k]]) + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
-        if (s > z[k] || k == 0) break;
-      }
-      if (s <= z[k]) { v[0] = q, z[0] = -1e20f, z[1] = 1e20f, k = 0; continue; }
-      ++k, v[k] = q, z[k] = float(s), z[k + 1] = 1e20f;
-    }
-    k = 0;
-    for (int q = 0; q < n; ++q) {
-      while (z[k + 1] < q) ++k;
-      out[q] = float(double(q - v[k]) * (q - v[k]) + a[v[k]]);
-    }
-  };
-  parallelFor(tbb::blocked_range<int>(0, nx, 32), [&](const tbb::blocked_range<int>& r) {
-    std::vector<float> a(ny), b(ny), z(ny + 1);
-    std::vector<int> v(ny);
-    for (int i = r.begin(); i < r.end(); ++i) {
-      for (int j = 0; j < ny; ++j) a[j] = f[size_t(j) * nx + i];
-      line(a, b, v, z, ny);
-      for (int j = 0; j < ny; ++j) f[size_t(j) * nx + i] = b[j];
-    }
-  });
-  parallelFor(tbb::blocked_range<int>(0, ny, 32), [&](const tbb::blocked_range<int>& r) {
-    std::vector<float> a(nx), b(nx), z(nx + 1);
-    std::vector<int> v(nx);
-    for (int j = r.begin(); j < r.end(); ++j) {
-      for (int i = 0; i < nx; ++i) a[i] = f[size_t(j) * nx + i];
-      line(a, b, v, z, nx);
-      for (int i = 0; i < nx; ++i) f[size_t(j) * nx + i] = std::sqrt(b[i]);
-    }
-  });
-  return f;
-}
+using flatgrid::distanceTo;  // to the nearest marked pixel, in pixels
 Mask grown(const Mask& m, int nx, int ny, double r) {
   const auto d = distanceTo(m, nx, ny);
   Mask o(m.size());
@@ -185,27 +144,10 @@ struct Labels {
   std::vector<int> size;
 };
 Labels labelsOf(const Mask& ok, int nx, int ny) {
+  flatgrid::Together t = flatgrid::togetherOf(ok, nx, ny);
   Labels l;
-  l.of.assign(ok.size(), -1);
-  std::vector<size_t> todo;
-  for (size_t s = 0; s < ok.size(); ++s) {
-    if (!ok[s] || l.of[s] >= 0) continue;
-    const int id = int(l.size.size());
-    int n = 0;
-    l.of[s] = id, todo.assign(1, s);
-    while (!todo.empty()) {
-      const size_t c = todo.back();
-      todo.pop_back(), ++n;
-      const int i = int(c % nx), j = int(c / nx);
-      const auto go = [&](int a, int b) {
-        if (a < 0 || b < 0 || a >= nx || b >= ny) return;
-        const size_t q = size_t(b) * nx + a;
-        if (ok[q] && l.of[q] < 0) l.of[q] = id, todo.push_back(q);
-      };
-      go(i + 1, j), go(i - 1, j), go(i, j + 1), go(i, j - 1);
-    }
-    l.size.push_back(n);
-  }
+  l.of = std::move(t.of);
+  for (const auto& b : t.box) l.size.push_back(b.n);
   return l;
 }
 void fillHoles(Mask& m, int nx, int ny) {
@@ -264,16 +206,24 @@ std::vector<V2> contourOf(const Mask& m, int nx, int ny, double calm) {
   for (int i = 0; i <= w; ++i) k[i] = float(std::exp(-i * double(i) / (2 * calm * calm))), all += (i ? 2 : 1) * k[i];
   for (float& x : k) x /= all;
   std::vector<float> t(f.size());
+  // (each spot's sum in the same order for all: whole rows of them at once)
   for (const bool across : {true, false}) {
-    parallelFor(0, ny, [&](int j) {
-      for (int i = 0; i < nx; ++i) {
-        float s = k[0] * f[size_t(j) * nx + i];
+    parallelFor(tbb::blocked_range<int>(0, ny, 16), [&](const tbb::blocked_range<int>& r) {
+      for (int j = r.begin(); j < r.end(); ++j) {
+        const float* in = &f[size_t(j) * nx];
+        float* out = &t[size_t(j) * nx];
+        for (int i = 0; i < nx; ++i) out[i] = k[0] * in[i];
         for (int q = 1; q <= w; ++q)
           for (const int e : {-q, q}) {
-            const int a = across ? i + e : i, b = across ? j : j + e;
-            if (a >= 0 && b >= 0 && a < nx && b < ny) s += k[q] * f[size_t(b) * nx + a];
+            const float by = k[q];
+            if (across) {
+              const float* from = in + e;
+              for (int i = std::max(0, -e), to = std::min(nx, nx - e); i < to; ++i) out[i] += by * from[i];
+            } else if (j + e >= 0 && j + e < ny) {
+              const float* from = &f[size_t(j + e) * nx];
+              for (int i = 0; i < nx; ++i) out[i] += by * from[i];
+            }
           }
-        t[size_t(j) * nx + i] = s;
       }
     });
     f.swap(t);
@@ -559,7 +509,7 @@ struct Cabin {
     return m;
   }
 };
-Cabin cabinOf(const Mesh& mesh, const RayCaster& cast) {
+Cabin cabinOf(const Mesh& mesh, const PictureCaster& cast) {
   Cabin c;
   const Bounds b = boundsOf(mesh.pos);
   c.lo = {b.min[0], b.min[1], b.min[2]}, c.L = b.size[0], c.H = b.size[2];
@@ -724,7 +674,7 @@ char kindOf(const Vec3& n) {
 }
 
 // The first look: smooth patches in the cabin that may be panes.
-std::vector<Found> paneCandidates(const Car& car, const RayCaster& cast) {
+std::vector<Found> paneCandidates(const Car& car, const PictureCaster& cast) {
   struct View { Vec3 d; char kind; };
   const std::vector<View> views{{{0, 1, -0.33}, 's'}, {{0, -1, -0.33}, 's'}, {{0.75, 0, -0.6}, 'c'}, {{0.5, 0, -0.87}, 'c'}, {{-0.5, 0, -0.87}, 'c'}, {{-0.85, 0, -0.52}, 'c'}, {{-0.13, 0, -0.99}, 'c'}};
   std::vector<std::vector<Found>> by(views.size());
@@ -742,7 +692,7 @@ std::vector<Found> paneCandidates(const Car& car, const RayCaster& cast) {
     }
     p.o = along(along(along({0, 0, 0}, f.u, lo[0] - 1), f.v, lo[1] - 1), f.d, near_ - 1);
     p.nx = int((hi[0] - lo[0] + 2) / p.g), p.ny = int((hi[1] - lo[1] + 2) / p.g);
-    shoot(car.mesh, cast, p, [](double, double) { return 0.0; });
+    shoot(cast, p, [](double, double) { return 0.0; });
     const Mask ok = smoothOf(p, 13, 0.1);
     const Labels l = labelsOf(ok, p.nx, p.ny);
     struct Sum { Vec3 c{0, 0, 0}, n{0, 0, 0}; double low = kInf, high = -kInf; bool rim = false; std::vector<size_t> px; };
@@ -807,7 +757,7 @@ Found foundOf(const WindowEdge& e) {
   c.ring = e.loop;
   return c;
 }
-std::vector<Found> holeCandidates(const Car& car, const RayCaster& cast) {
+std::vector<Found> holeCandidates(const Car& car, const PictureCaster& cast) {
   std::vector<Found> all;
   for (const WindowEdge& e : findEdges(car.mesh, cast, 4, EdgeKind::openings))
     if (kindOf(e.normal) && e.centre[2] >= 0.45 * car.roof) all.push_back(foundOf(e));
@@ -817,7 +767,7 @@ std::vector<Found> holeCandidates(const Car& car, const RayCaster& cast) {
 // The second look: square to the frame, from just outside it. False when there is no edge all round.
 // brief: a pane that lies flush with the skin round it (a roof, a bonnet) is left as soon as that shows: f.flush.
 // twin: the same window on the other side of the car, where nothing lies over it: its edge is bridged no further than that one goes.
-bool trace(const Car& car, const RayCaster& cast, Found& f, bool brief = false, const Found* twin = nullptr) {
+bool trace(const Car& car, const PictureCaster& cast, Found& f, bool brief = false, const Found* twin = nullptr) {
   Bend skin;
   bool bent = false;
   Mask m, raw;
@@ -838,7 +788,7 @@ bool trace(const Car& car, const RayCaster& cast, Found& f, bool brief = false, 
     p.nx = int(2 * half[0] / p.g) + 1, p.ny = int(2 * half[1] / p.g) + 1;
     p.o = along(along(c, p.u, -half[0]), p.v, -half[1]);
     const double before = round ? 1.2 : 5;
-    shoot(car.mesh, cast, p, [&](double x, double y) { return bent ? skin.at(x, y) - before : -before; });
+    shoot(cast, p, [&](double x, double y) { return bent ? skin.at(x, y) - before : -before; });
     m.assign(p.z.size(), 0);
     const auto pixel = [&](const Vec3& s) -> long long {
       const Vec3 q = along(s, p.o, -1);
@@ -1217,8 +1167,10 @@ double overlap(const Found& a, const Found& b) {
   const double g = 0.4;
   double x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
   for (const V2& s : a.poly) x0 = std::min(x0, s[0]), x1 = std::max(x1, s[0]), y0 = std::min(y0, s[1]), y1 = std::max(y1, s[1]);
-  for (double y = y0; y < y1; y += g)
-    for (double x = x0; x < x1; x += g) both += insideOf(a.poly, x, y) && insideOf(q, x, y) ? g * g : 0;
+  for (double y = y0; y < y1; y += g) {
+    const flatgrid::Row one(a.poly, y), other(q, y);
+    for (double x = x0; x < x1; x += g) both += one.has(x) && other.has(x) ? g * g : 0;
+  }
   return both / std::min(a.area, areaOf(q));
 }
 
@@ -1297,7 +1249,7 @@ bool listed(const nlohmann::json& p, const char* key, const std::string& id) {
 
 // Two panes with a mere line between them (a groove, a printed line) are one window; so are two with a strip between them
 // too narrow to stand as a post: left in, it would break off. Gives that strip, its width 0 for two windows.
-Strip onePane(const RayCaster& cast, const Found& a, const Found& b, double least_) {
+Strip onePane(const PictureCaster& cast, const Found& a, const Found& b, double least_) {
   if (a.open || b.open || a.kind != b.kind || dot(a.n, b.n) < 0.985) return {};
   const double reach = std::max(1.2, 1.5 * least_);
   std::vector<double> gap, proud;
@@ -1441,7 +1393,7 @@ bool judge(const Car& car, const Cabin& cabin, Found& f) {
 
 // An empty place gets a second look: many spots where that window would be, each looked at square to the skin there, as if
 // it was clicked. The shape most of them agree on is taken, when it can be such a window.
-std::vector<Found> lookAgain(const Car& car, const RayCaster& cast, const Cabin& cabin, char kind, nlohmann::json* log) {
+std::vector<Found> lookAgain(const Car& car, const PictureCaster& cast, const Cabin& cabin, char kind, nlohmann::json* log) {
   struct Spot { Vec3 at, out; double back; };
   std::vector<Spot> spots;
   size_t usual = SIZE_MAX;
@@ -1531,7 +1483,7 @@ struct Panes {
   bool openCar = false;
   std::unordered_map<char, std::vector<Found>> again;  // the second looks at empty places
 };
-Panes panesOf(const Car& car, const RayCaster& cast, const Cabin& cabin, nlohmann::json* log) {
+Panes panesOf(const Car& car, const PictureCaster& cast, const Cabin& cabin, nlohmann::json* log) {
   Panes w;
   auto last = std::chrono::steady_clock::now();
   const auto lap = [&](const char* what) {
@@ -1587,7 +1539,7 @@ Panes panesOf(const Car& car, const RayCaster& cast, const Cabin& cabin, nlohman
   return w;
 }
 
-Windows findAll(const Car& car, const RayCaster& cast, const Cabin& cabin, Panes& first, const SplitRule& split, nlohmann::json* log) {
+Windows findAll(const Car& car, const PictureCaster& cast, const Cabin& cabin, Panes& first, const SplitRule& split, nlohmann::json* log) {
   Windows w;
   w.openCar = first.openCar;
   auto last = std::chrono::steady_clock::now();
@@ -1777,7 +1729,7 @@ struct Low {
 };
 
 // from, to: the arches along the car.
-Low lowOf(const Car& car, const RayCaster& cast, const std::vector<V2>& arches) {
+Low lowOf(const Car& car, const PictureCaster& cast, const std::vector<V2>& arches) {
   Low r;
   const double dx = 0.5, dz = 0.05;
   const int nx = int(car.L / dx), nz = int(0.45 * car.H / dz);
@@ -1906,7 +1858,7 @@ struct Pair {
   std::string why;
 };
 
-Pair archPair(const Car& car, const RayCaster& cast, double x, double width, double top, double edge) {
+Pair archPair(const Car& car, const PictureCaster& cast, double x, double width, double top, double edge) {
   Pair r;
   const double g = 0.05;
   Vec3 c{x, top - width / 2, width / 2};
@@ -2073,7 +2025,7 @@ Pair archPair(const Car& car, const RayCaster& cast, double x, double width, dou
   return r;
 }
 
-double roofOf(const Car& car, const RayCaster& cast) {
+double roofOf(const Car& car, const PictureCaster& cast) {
   std::vector<double> z;
   for (double x = -0.2 * car.L; x < 0.3 * car.L; x += 1)
     for (const double y : {-5.0, -2.5, 0.0, 2.5, 5.0}) {
@@ -2122,11 +2074,13 @@ struct SeenOthers {
   uint64_t key = 0;
   double least = 0;
   std::vector<WindowEdge> panes;
-  std::vector<nlohmann::json> told, lamps;
+  std::vector<uint8_t> onLamp;       // per pane: it lies on a lamp
+  std::vector<nlohmann::json> told;  // per pane, once it was asked for: one that lies on a window is not told
+  std::vector<nlohmann::json> lamps;
 };
 SeenOthers seenOthers;
 
-Windows windowsOf(const Car& car, const RayCaster& cast, uint64_t key, uint64_t given, const SplitRule& split, nlohmann::json* log) {
+Windows windowsOf(const Car& car, const PictureCaster& cast, uint64_t key, uint64_t given, const SplitRule& split, nlohmann::json* log) {
   Panes first;
   bool have = false;
   if (!log) {
@@ -2217,8 +2171,10 @@ double shared(const WindowEdge& a, const std::vector<Vec3>& b, double areaB) {
   for (const V2& s : p) x0 = std::min(x0, s[0]), x1 = std::max(x1, s[0]), y0 = std::min(y0, s[1]), y1 = std::max(y1, s[1]);
   const double g = std::max(x1 - x0, y1 - y0) / 50;
   double both = 0;
-  for (double y = y0 + g / 2; y < y1; y += g)
-    for (double x = x0 + g / 2; x < x1; x += g) both += insideOf(p, x, y) && insideOf(q, x, y) ? g * g : 0;
+  for (double y = y0 + g / 2; y < y1; y += g) {
+    const flatgrid::Row one(p, y), other(q, y);
+    for (double x = x0 + g / 2; x < x1; x += g) both += one.has(x) && other.has(x) ? g * g : 0;
+  }
   return both / std::max(1e-9, std::min(a.area, areaB));
 }
 
@@ -2347,9 +2303,9 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
     if (!log && seen.key == key) now = seen;
   }
   const bool known = now.key == key;
-  std::unique_ptr<RayCaster> rays;
-  const auto cast = [&]() -> const RayCaster& {
-    if (!rays) rays = std::make_unique<RayCaster>(car.mesh.pos, car.mesh.idx);
+  std::unique_ptr<PictureCaster> rays;
+  const auto cast = [&]() -> const PictureCaster& {
+    if (!rays) rays = std::make_unique<PictureCaster>(car.mesh.pos, car.mesh.idx);
     return *rays;
   };
   car.roof = known ? now.roof : now.roof = roofOf(car, cast());
@@ -2379,7 +2335,7 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
     const bool arches = !known || now.edge != edge;
     if (arches) now.pairs.assign(rough.size(), Pair());
     if (arches || !have) {
-      const RayCaster& c = cast();
+      const PictureCaster& c = cast();
       const uint64_t whole = out.wheels.empty() ? key : keyOf(given);
       parallelFor(size_t(0), rough.size() + 1, [&](size_t i) {
         if (i < rough.size()) { if (arches) now.pairs[i] = archPair(car, c, rough[i]["x"], rough[i]["width"], rough[i]["top"], edge); }
@@ -2493,7 +2449,7 @@ void giveGlass(const Mesh& mesh, List& list, int most = 1200) {
 }
 
 /** Suggested windows for the places where none was found, told as the windows are; the right side is the left one's mirror image. */
-nlohmann::json tellGuesses(const Mesh& mesh, const Car& car, const RayCaster& cast, const Windows& w, const nlohmann::json& params) {
+nlohmann::json tellGuesses(const Mesh& mesh, const Car& car, const PictureCaster& cast, const Windows& w, const nlohmann::json& params) {
   nlohmann::json none = nlohmann::json::array();
   if (w.openCar || w.missing.empty()) return none;
   GuessRules rules;
@@ -2504,7 +2460,7 @@ nlohmann::json tellGuesses(const Mesh& mesh, const Car& car, const RayCaster& ca
   }
   rules.judgeNose = w.list.empty();  // (a window that was found has its name with the nose to -x)
   const Bounds b = boundsOf(car.mesh.pos);
-  std::vector<WindowGuess> all = guessWindows(cast, {b.min[0], b.min[1], b.min[2]}, {b.max[0], b.max[1], b.max[2]}, bodyWidth(car.mesh, b), rules);
+  std::vector<WindowGuess> all = guessWindows(cast.rays(), {b.min[0], b.min[1], b.min[2]}, {b.max[0], b.max[1], b.max[2]}, bodyWidth(car.mesh, b), rules);
   const auto asked = [&](const WindowGuess& g) {
     const char* place = g.kind == 'f' ? "windscreen" : g.kind == 'b' ? "rear" : "side";
     WindowEdge e;
@@ -2594,22 +2550,25 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
     q.value = {{"windows", list}, {"openCar", false}, {"missing", list}, {"notes", list}, {"others", rest}, {"strips", list}, {"kept", list}, {"usual", {{"strip", kStrip}, {"guessPillar", kPillar}}}, {"guesses", list}};
     return q;
   }
-  std::vector<uint8_t> wheels;
-  const Mesh bare = bareOf(given, wheels);
-  const Mesh& mesh = bare.idx.empty() ? given : bare;
-  Car car = carOf(mesh);
-  notCarLike(car, ".");
-  const RayCaster cast(car.mesh.pos, car.mesh.idx);
-  car.roof = roofOf(car, cast);
   const bool log = params.is_object() && params.value("log", false);
-  const double least = params.is_object() && params.contains("least") && params["least"].is_number() ? params["least"].get<double>() * car.k : 4.0;
-  const uint64_t key = keyOf(mesh), whole = wheels.empty() ? key : keyOf(given);
   const auto from = std::chrono::steady_clock::now();
   const auto lap = [&](const char* what) {
     if (log) told.push_back({{"till", what}, {"s", std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count()}});
   };
+  std::vector<uint8_t> wheels;
+  const Mesh bare = bareOf(given, wheels);
+  lap("wheels");
+  const Mesh& mesh = bare.idx.empty() ? given : bare;
+  Car car = carOf(mesh);
+  notCarLike(car, ".");
+  const PictureCaster cast(car.mesh.pos, car.mesh.idx);
+  car.roof = roofOf(car, cast);
+  lap("rays");
+  const double least = params.is_object() && params.contains("least") && params["least"].is_number() ? params["least"].get<double>() * car.k : 4.0;
+  const uint64_t key = keyOf(mesh), whole = wheels.empty() ? key : keyOf(given);
   Windows w;
   std::vector<WindowEdge> panes;
+  std::vector<uint8_t> onLamp;
   std::vector<nlohmann::json> also, lamps;
   // (at the same time: the windows, and everything else)
   parallelFor(0, 2, [&](int k) {
@@ -2620,44 +2579,57 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
     if (!log) {
       const std::lock_guard<std::mutex> hold(seenLock);
       if (seenOthers.key == key && seenOthers.least == least) {
-        panes = seenOthers.panes, also = seenOthers.told, lamps = seenOthers.lamps;
+        panes = seenOthers.panes, onLamp = seenOthers.onLamp, also = seenOthers.told, lamps = seenOthers.lamps;
         return;
       }
     }
-    // Everything else with an edge, each shape once: the larger look at it first.
-    std::vector<WindowEdge> found = findEdges(car.mesh, cast, least, EdgeKind::panes);
-    std::stable_sort(found.begin(), found.end(), [](const WindowEdge& a, const WindowEdge& b) { return a.area > b.area; });
-    for (WindowEdge& e : found)
-      if (std::none_of(panes.begin(), panes.end(), [&](const WindowEdge& o) { return dot(o.normal, e.normal) > 0.7 && e.area > 0.3 * o.area && shared(e, o.loop, o.area) > 0.6; })) panes.push_back(std::move(e));
-    const Cabin cabin = cabinOf(car.mesh, cast);
-    also.resize(panes.size());
-    parallelFor(size_t(0), also.size(), [&](size_t i) {
-      const WindowEdge& e = panes[i];
-      also[i] = toldBack(car, e, std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span), {}, 90);
-      also[i]["role"] = "other";
-    });
-    // The lamps come from their own finder; what lies on one is not told twice.
+    // (the lamps come from their own finder, meanwhile; what lies on one is not told twice)
     std::vector<FoundLamp> seen;
-    if (lampsLike(car)) seen = findLamps(car.mesh, cast, {car.L, car.H, cabin.half}, false);
+    parallelFor(0, 2, [&](int e) {
+      if (e) {
+        if (lampsLike(car)) seen = findLamps(car.mesh, cast, {car.L, car.H, cabinOf(car.mesh, cast).half}, false);
+        return;
+      }
+      // Everything else with an edge, each shape once: the larger look at it first.
+      std::vector<WindowEdge> found = findEdges(car.mesh, cast, least, EdgeKind::panes);
+      std::stable_sort(found.begin(), found.end(), [](const WindowEdge& a, const WindowEdge& b) { return a.area > b.area; });
+      for (WindowEdge& e : found)
+        if (std::none_of(panes.begin(), panes.end(), [&](const WindowEdge& o) { return dot(o.normal, e.normal) > 0.7 && e.area > 0.3 * o.area && shared(e, o.loop, o.area) > 0.6; })) panes.push_back(std::move(e));
+    });
+    also.resize(panes.size()), onLamp.assign(panes.size(), 0);
     lamps = tellLamps(car, seen);
     // (the small ones are not shown there; the others keep their numbers)
     seen.erase(std::remove_if(seen.begin(), seen.end(), [](const FoundLamp& l) { return !l.main; }), seen.end());
     lamps.erase(std::remove_if(lamps.begin(), lamps.end(), [](const nlohmann::json& l) { return l["role"] != "headlamp" && l["role"] != "taillamp"; }), lamps.end());
     for (nlohmann::json& l : lamps) l.erase("edges"), l.erase("hollow");
-    for (size_t i = 0; i < also.size(); ++i)
+    for (size_t i = 0; i < panes.size(); ++i)
       for (const FoundLamp& l : seen)
         for (const bool left : {true, false}) {
           if (!(left ? l.hasLeft : l.hasRight)) continue;
           const WindowEdge& e = left ? l.left : l.right;
-          if (dot(panes[i].normal, e.normal) > 0.3 && panes[i].area < 4 * e.area && std::max(shared(panes[i], e.loop, e.area), shared(e, panes[i].loop, panes[i].area)) > 0.5) also[i]["role"] = "lamp";
+          if (dot(panes[i].normal, e.normal) > 0.3 && panes[i].area < 4 * e.area && std::max(shared(panes[i], e.loop, e.area), shared(e, panes[i].loop, panes[i].area)) > 0.5) onLamp[i] = 1;
         }
     const std::lock_guard<std::mutex> hold(seenLock);
-    seenOthers = {key, least, panes, also, lamps};
+    seenOthers = {key, least, panes, onLamp, also, lamps};
   });
   lap("found");
   const std::vector<Named> names = namesOf(w.list);
   std::vector<nlohmann::json> out(w.list.size());
-  parallelFor(size_t(0), out.size(), [&](size_t i) {
+  // What lies on a window is that window. Only the rest is told, for a clean outline takes long.
+  std::vector<size_t> others, ask;
+  for (size_t i = 0; i < panes.size(); ++i)
+    if (std::none_of(w.list.begin(), w.list.end(), [&](const Found& f) { return dot(f.n, panes[i].normal) > 0.5 && shared(panes[i], loopOf(f), f.area) > 0.6; })) {
+      others.push_back(i);
+      if (also[i].is_null()) ask.push_back(i);
+    }
+  parallelFor(size_t(0), out.size() + ask.size(), [&](size_t i) {
+    if (i >= out.size()) {
+      const size_t at = ask[i - out.size()];
+      const WindowEdge& e = panes[at];
+      also[at] = toldBack(car, e, std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span), {}, 90);
+      also[at]["role"] = onLamp[at] ? "lamp" : "other";
+      return;
+    }
     const Found& f = w.list[i];
     nlohmann::json& j = out[i];
     j = toldBack(car, edgeOf(f), f.kind != 's' && !f.half, f.askew);
@@ -2665,9 +2637,13 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
     if (!f.why.empty()) j["why"] = f.why;
     if (names[i].twin >= 0) j["twin"] = names[names[i].twin].id;
   });
+  if (!ask.empty()) {
+    const std::lock_guard<std::mutex> hold(seenLock);
+    if (seenOthers.key == key && seenOthers.least == least && seenOthers.told.size() == also.size())
+      for (const size_t i : ask) seenOthers.told[i] = also[i];
+  }
   lap("windows told");
-  for (size_t i = 0; i < panes.size(); ++i)
-    if (std::none_of(w.list.begin(), w.list.end(), [&](const Found& f) { return dot(f.n, panes[i].normal) > 0.5 && shared(panes[i], loopOf(f), f.area) > 0.6; })) rest.push_back(std::move(also[i]));
+  for (const size_t i : others) rest.push_back(std::move(also[i]));
   // The other shapes in pairs too, each with an id, and the glass for all of them.
   for (size_t i = 0; i < rest.size(); ++i) rest[i]["id"] = "shape" + std::to_string(i + 1);
   for (size_t i = 0; i < rest.size(); ++i)
@@ -2681,13 +2657,17 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
     clear.push_back(s);
   }
   rest = clear;
-  giveGlass(mesh, out), giveGlass(mesh, rest, 500);
-  lap("glass");
+  // (at the same time: the glass of the windows and of the others, and the suggested windows)
+  nlohmann::json guesses;
+  parallelFor(0, 3, [&](int k) {
+    if (k == 0) giveGlass(mesh, out);
+    else if (k == 1) giveGlass(mesh, rest, 500);
+    else guesses = tellGuesses(mesh, car, cast, w, params);
+  });
+  lap("glass and guesses");
   ToldStrips strips = tellStrips(mesh, car, w, names);
   for (size_t i = 0; i < w.list.size(); ++i)
     if (w.list[i].joined > 0.3 && names[i].side != "right") w.notes.push_back(joinedNote(names[i].name, w.list[i], car));
-  const nlohmann::json guesses = tellGuesses(mesh, car, cast, w, params);
-  lap("guesses");
   if (w.list.empty() && !w.openCar) w.notes.push_back("No window lines were found on this car.");
   q.value = {{"windows", out}, {"openCar", w.openCar}, {"missing", w.missing}, {"notes", w.notes}, {"others", rest}, {"strips", strips.go}, {"kept", strips.stay}, {"usual", {{"strip", usualStrip(car)}, {"guessPillar", usualMm(car, kPillar)}}}, {"guesses", guesses}};
   lap("told");
@@ -2706,7 +2686,7 @@ QueryOut lampSet(const Mesh& given, const nlohmann::json& params) {
   const Car car = carOf(mesh);
   notCarLike(car, ".");
   if (!lampsLike(car)) throw StepError("This body is wider or higher than it is long, so it is no whole car with its nose to the front. Turn it first.");
-  const RayCaster cast(car.mesh.pos, car.mesh.idx);
+  const PictureCaster cast(car.mesh.pos, car.mesh.idx);
   const Cabin cabin = cabinOf(car.mesh, cast);
   nlohmann::json log = nlohmann::json::array();
   const bool logs = params.is_object() && params.value("log", false);
@@ -2715,7 +2695,7 @@ QueryOut lampSet(const Mesh& given, const nlohmann::json& params) {
   return q;
 }
 
-nlohmann::json placeOf(const Mesh& mesh, const RayCaster& cast, const WindowEdge& e) {
+nlohmann::json placeOf(const Mesh& mesh, const PictureCaster& cast, const WindowEdge& e) {
   const Cabin cabin = cabinOf(mesh, cast);
   const Place at = placeIt(cabin, e.loop, e.normal);
   const uint64_t key = keyOf(mesh);
@@ -2768,13 +2748,13 @@ void settled(const Mesh& given, const nlohmann::json& params) {
   std::vector<uint8_t> wheels;
   const Mesh bare = bareOf(given, wheels);
   Car car = carOf(bare.idx.empty() ? given : bare);
-  const RayCaster cast(car.mesh.pos, car.mesh.idx);
+  const PictureCaster cast(car.mesh.pos, car.mesh.idx);
   car.roof = roofOf(car, cast);
   windowsOf(car, cast, key, whole, splitOf(car, params), nullptr);
 }
 }  // namespace
 
-nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges, const nlohmann::json& params) {
+nlohmann::json windowUnder(const Mesh& mesh, const PictureCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges, const nlohmann::json& params) {
   settled(mesh, params);
   // How far away the ray goes through a window; infinity when it goes past it.
   const auto through = [&](const Car& car, const Found& f) {
@@ -2812,7 +2792,7 @@ nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& 
   }
   car = carOf(mesh);
   if (car.W > 3.5 * car.L || car.H > 3.5 * car.L) return nullptr;
-  const RayCaster rays(car.mesh.pos, car.mesh.idx);
+  const PictureCaster rays(car.mesh.pos, car.mesh.idx);
   car.roof = roofOf(car, rays);
   const Cabin cabin = cabinOf(car.mesh, rays);
   const auto sure = [&](Found& f) { return f.kind && trace(car, rays, f) && judge(car, cabin, f) && f.why.empty() && std::isfinite(through(car, f)); };

@@ -4,20 +4,14 @@
 // over, the two give the same mesh; tests/engine-native.test.cts checks each.
 import { replaySteps, runStep } from '../geometry/engine.ts';
 import { windowsForEngine } from '../geometry/windows.ts';
-import { grooveLine } from '../geometry/detail.ts';
 import type { AddPartParams } from '../geometry/finish.ts';
 import { slicePlane } from '../geometry/engine.ts';
 import { VIEW_AXES, checkLineCut, cutRegions } from '../geometry/linecut.ts';
 import type { LineCutParams } from '../geometry/linecut.ts';
 import type { SliceParams, StepCall } from '../geometry/engine.ts';
-import { checkStamp, stampItems } from '../geometry/stamps.ts';
-import type { PanelLineOptions } from '../geometry/detail.ts';
-import type { StampParams } from '../geometry/stamps.ts';
-import { applyMounts } from '../geometry/mounts.ts';
 import type { SteppedHollowParams } from '../geometry/shellwall.ts';
 import { DETAIL_SCALE } from '../geometry/shell.ts';
 import type { ClayHollowParams } from '../geometry/clay.ts';
-import type { MountsParams } from '../geometry/mounts.ts';
 import type { WindowsParams } from '../geometry/windows.ts';
 import type { ReplayCache, ReplayResult, StepContext, StepOutput } from '../geometry/engine.ts';
 import type { Step } from '../project.ts';
@@ -53,22 +47,11 @@ export async function replayNative(
     try {
       if (engine && ported.has(c.type)) {
         if (c.type === 'windows') {
-          // The outlines are sampled here; the engine cuts them exactly when the
-          // body is one closed solid, else it says so and the step's own code cuts.
+          // The outlines are sampled here; the engine cuts them, in any body.
           const p = c.params as WindowsParams;
           if (!(p.recess === undefined || p.recess > 0)) throw Error('Enter how far the recessed windows sink.');
           const { params } = windowsForEngine(p);
           out = await engine.step(c.type, params, c.ctx.tape, c.mesh);
-          const info = out.info as { fallback?: boolean } | undefined;
-          if (info?.fallback) out = handBack(c, out);
-        } else if (c.type === 'mounts') {
-          // The tabs' shapes are made here, their outer side reaching well into the wall;
-          // the engine trims each under the outside, along the real side wall, and joins it.
-          const pieces: { positions: number[]; indices: number[]; side: number }[] = [];
-          const shaped = applyMounts(c.mesh, c.params as MountsParams, { overlap: 3, onPiece: (p, side) => pieces.push({ positions: Array.from(p.positions), indices: Array.from(p.indices), side }) });
-          out = await engine.step(c.type, { pieces, keep: (c.params as { keep?: number }).keep ?? 0.4 }, c.ctx.tape, c.mesh);
-          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = handBack(c, out);
-          else out = { ...out, info: { ...shaped.info, ...(out.info as object), warnings: [...shaped.info.warnings, ...(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
         } else if (c.type === 'addpart') {
           // The part's own mesh goes along; the engine closes it, places it and joins it. (Shapes, tubes and
           // the interior need nothing but their settings: the engine makes them.)
@@ -91,32 +74,6 @@ export async function replayNative(
           const p = c.params as LineCutParams;
           checkLineCut(p);
           out = await engine.step(c.type, { regions: cutRegions(p), axes: VIEW_AXES[p.view], keepInside: !!(p.closed && p.flip), rim: p.rim !== false }, c.ctx.tape, c.mesh);
-        } else if (c.type === 'stamp') {
-          // A stamp is shapes like letters: the engine makes them as it makes text.
-          const p = c.params as StampParams & { edges?: string; edgeSize?: number; backing?: boolean; minWall?: number };
-          checkStamp(p);
-          out = await engine.step(c.type, { texts: stampItems(p), edges: p.edges, edgeSize: p.edgeSize, backing: p.backing, minWall: p.minWall }, c.ctx.tape, c.mesh);
-          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = handBack(c, out);
-          else out = { ...out, info: { ...(out.info as object), warnings: [...new Set(((out.info as { warnings?: string[] }).warnings) ?? [])] } };
-        } else if (c.type === 'panellines' && (c.params as PanelLineOptions).profile) {
-          // The grooves are found here; the engine cuts a clean groove along their bottoms.
-          const p = c.params as PanelLineOptions;
-          const width = p.width ?? 0.4;
-          // The engine finds the grooves with a rolling ball (a slot it cannot roll into)
-          // on the outer skin, and cuts a clean groove along each one's bottom.
-          // (A selection: the grooves found by the old way, inside it.)
-          const spacing = Math.max(0.05, width / 3);
-          if (p.faces) {
-            if (p.facesOf && p.facesOf !== c.mesh.indices.length / 3) throw Error('This step no longer matches the model, because an earlier step changed it. Remove it and make it again.');
-            const skins = new Int8Array((await engine.query('skins', c.mesh)).buffers[0]!);
-            const points = grooveLine(c.mesh, p, spacing, skins);
-            if (!points.length) throw Error('No panel lines found to deepen. Try a wider search or a smaller minimum depth.');
-            out = await engine.step(c.type, { points: Array.from({ length: points.length / 6 }, (_, i) => points.slice(i * 6, i * 6 + 6)), spacing, depth: p.depth ?? 0.4, width, profile: p.profile, backing: p.backing ?? false, minWall: p.minWall ?? 0.5 }, c.ctx.tape, c.mesh);
-          } else out = await engine.step(c.type, { find: 'ball', radius: p.radius ?? 0.5, min: p.min ?? 0.04, shortest: p.shortest ?? 3, spacing, depth: p.depth ?? 0.4, width, profile: p.profile, backing: p.backing ?? false, minWall: p.minWall ?? 0.5 }, c.ctx.tape, c.mesh);
-          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = handBack(c, out);
-        } else if (c.type === 'panellines') {
-          // A panel-lines step from Anvil 1 (no groove shape): as it was.
-          out = runStep(c);
         } else if (c.type === 'lamps') {
           // All lamps in one cut. What lies behind them is the body itself and, when one is set, the chassis.
           out = await engine.step(c.type, { ...(c.params as object), ...(c.ctx.around ? { around: c.ctx.around } : {}) }, c.ctx.tape, c.mesh);

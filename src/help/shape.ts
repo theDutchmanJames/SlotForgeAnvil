@@ -294,9 +294,9 @@ export default [
   <li><b>Edges</b> sharp, chamfered or rounded, as for Text.</li>
   <li>How far it <b>stands out</b> or <b>goes in</b>, and its <b>Turn on the surface</b>.</li>
 </ul>
-<p>The outline shows on the body while you set it: green raised, red pressed in. The stamp follows the surface under it, with crisp edges. Pressed in, it gets some wall behind it, so the wall stays thick enough.</p>
+<p>The outline shows on the body while you set it: green raised, red pressed in. The stamp follows the surface under it, with crisp edges. Pressed in, it gets some wall behind it where the wall is too thin. It stops at masking tape.</p>
 <p class="help-tip"><b>Tip:</b> on a strongly curved panel keep the stamp small. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>
-<p>Anvil warns when a stamp is smaller than your printer shows (set under <b>Shell › Hollow › Printing</b>): slots, rivets or gaps under the nozzle for FDM or about 0.3 mm in resin, or a stamp shallower than about a layer. Pressed in, it also warns when it would leave under 0.5 mm of wall or break through.</p>`,
+<p>Anvil warns when a stamp is smaller than your printer shows (set under <b>Shell › Hollow › Printing</b>): slots, rivets or gaps under the nozzle for FDM or about 0.3 mm in resin, or a stamp shallower than about a layer.</p>`,
   },
   {
     id: 'round',
@@ -348,14 +348,14 @@ export default [
     body: `<p>The grooves Anvil finds show in red before you deepen them.</p>
 <ul class="help-list">
 <li><b>The groove</b>: <b>V</b> or <b>U</b>, its <b>Width</b> and <b>Depth</b>. Each line is cut as a clean groove of this shape along the groove the model has. V prints well on a filament printer; U shows best in resin.</li>
-<li><b>Lines up to wide</b> only grooves up to this width are found. A wide dip or a curved panel is not a groove.</li>
+<li><b>Lines up to wide</b> only grooves up to this width are found. A wide dip, a curved panel or a step from one panel to the next is not a groove.</li>
 <li><b>Grooves from deep</b> only grooves at least this deep are found. Raise it if it finds too much, such as a crease or a seam.</li>
-<li><b>Shortest line</b> a groove shorter than this, or not five times longer than it is wide (a rivet hole), is left alone.</li>
+<li><b>Shortest line</b> a groove shorter than this is left alone.</li>
 <li><b>Only in the selection</b> deepens just the lines you selected with the Select tools.</li>
 <li><b>Deepen</b> adds the step.</li>
 </ul>
 <p>The step goes right after <b>Hollow</b> in the Steps list (before it when there is no Hollow yet), where you can change it or switch it off.</p>
-<p class="help-tip"><b>Tip:</b> on a hollow body, deeper lines make the wall thinner there. The panel says how much must be left for your printer. Final check lists thin spots.</p>`,
+<p class="help-tip"><b>Tip:</b> on a hollow body, a layer of wall is kept behind a line where the wall is too thin for it. Lines stop at masking tape.</p>`,
   },
   {
     id: 'text',

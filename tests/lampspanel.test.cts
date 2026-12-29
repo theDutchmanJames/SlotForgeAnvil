@@ -3,6 +3,8 @@
 // typed in it, and answers of the engine that come late. The car and the engine's answers are made up.
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
+type LaidOutline = import('../src/engine-native/lay.ts').LaidOutline;
+type LaidSpot = import('../src/engine-native/lay.ts').LaidSpot;
 type Vec3 = import('../src/geometry/types.ts').Vec3;
 type Api = import('../src/lampspanel.ts').LampsPanelApi;
 type Choices = import('../src/geometry/lamplist.ts').LampChoices;
@@ -60,6 +62,7 @@ function open(c: Car, under: (p: Vec3[]) => Promise<Vec3[]> = async (p) => p) {
     fit: async (q: FitAsk) => (now.asks.push(q), now.late && (await new Promise<void>((go) => now.late!.push(go))), { lamps: q.lamps.map((l) => ({ ...(q.together ? { made: true, led: { tip: [0, 0, 0], dir: [1, 0, 0] }, notes: [], ...now.plan(l) } : {}), id: l.id, off: false, hole: false, solid: false, wall: 1, size: [6, 6], round: true, across: 6, area: 28, see: 0.6, lens: { largest: 5.5 }, leds: q.leds.map((k) => ({ key: k.key, glass: verdict(k.d), bare: verdict(k.d), glow: verdict(k.d) })) })) }),
     glass: async () => ({ glass: [] }), lampGlass: async (q: LampsParams) => ({ answer: { parts: q.lamps.map((l) => ({ id: l.id, name: l.name, verts: 3, tris: 1, hole: false, thick: 1, size: [6, 6], frame: { o: [0, 0, 0], u: [0, 1, 0], v: [0, 0, 1], w: [1, 0, 0] } })), missing: [] }, meshes: q.lamps.map(() => ({ positions: Float32Array.of(0, 0, 0, 0, 6, 0, 0, 0, 6), indices: Uint32Array.of(0, 1, 2) })) }), saveGlass: () => new Promise<boolean>((ends) => now.saves.push(ends)), lampCut: async () => ({ positions: new Float32Array(), indices: new Uint32Array(), info: null }), wholeBody: async () => ({ positions: new Float32Array(), indices: new Uint32Array() }),
     drape: async (p: Vec3[]) => p, pointsUnder: under, outlinesOff: async (o: Vec3[][]) => o.map(() => 0),
+    carry: async (_: unknown, outlines: LaidOutline[], spots: LaidSpot[]) => ({ outlines: outlines.map((o) => ({ ...o, off: 0, edge: 0, how: 'moved' as const, sure: true, why: '' as const })), spots: spots.map((s) => ({ ...s, off: 0, size: 1, sure: true })), turned: { about: false, crossed: false, aside: false } }),
     showBody() {}, section: () => void now.sections++, viewTurned() {}, render: () => draw(), renderPanel: () => draw(),
     commit(change: () => void) { now.commits++; change(); draw(); },
     quiet: (change: () => void) => change(),
@@ -256,10 +259,10 @@ test('the body changed: what was made follows, what fits no more is named, and n
   // (A changed body is built without its lamps first.)
   const change = (body: string, widest: number) => Object.assign(c, { body, widest, built: [] });
   change('b', 4);
-  const same = (await p.panel.carry([], []))!;
+  const same = (await p.panel.carry([]))!;
   assert.deepEqual([names(same.step), same.lost], [['Headlight, left', 'Headlight, right'], []]);
   change('c', 2);
-  const small = (await p.panel.carry([], []))!;
+  const small = (await p.panel.carry([]))!;
   assert.deepEqual([small.step, small.lost], [null, ['the headlights']]);
 });
 

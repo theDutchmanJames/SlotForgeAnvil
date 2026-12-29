@@ -1188,7 +1188,7 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
   const Mesh& mesh = found.wheels.empty() ? given : bare;
   Manifold whole = wholeOf(mesh, 0.5 * w, parts, joined);
   const bool shell = thinShellShare(mesh, 0.6 * w) > 0.4;
-  if (!shell && (whole.IsEmpty() || whole.Volume() < 1)) throw StepError("The Master Hollow needs a closed model: this one has open edges. Run Rebuild or Make solid first, or use the Scan Hollow.");
+  if (!shell && (whole.IsEmpty() || whole.Volume() < 1)) throw StepError("The Master Hollow needs a closed model: this one has open edges. Run Repair \xE2\x80\xBA Rebuild first, or use the Scan Hollow.");
   if (parts > 1) notes.push_back("The model's " + std::to_string(parts) + " parts were joined into one.");
   lap("solid");
   Car car{whole.IsEmpty() ? mesh : meshOf(whole), found, {}, {}, {}, 0, {}, {}, {}, {}};

@@ -808,36 +808,6 @@ test('Windows: a corner up on a wing opens with the rest; over a solid lump it s
   assert.ok(lump.left > 1 && lump.info.warnings.some((w) => /^Screen: /.test(w)), JSON.stringify(lump));
 });
 
-test('Clear parts: made from the cut, they never run into the body, for every glass kind', { skip: !built && 'engine not built' }, async () => {
-  // The hollow box from the window test, with the window drawn on the +y side.
-  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
-  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
-  const m = await client.mesh(await client.subtract(outer, [inner]));
-  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
-  const rect = (x0: number, x1: number, z0: number, z1: number, y: number) => {
-    const p: number[][] = [];
-    for (let i = 0; i < 8; i++) p.push([x0 + ((x1 - x0) * i) / 8, y, z0]);
-    for (let i = 0; i < 4; i++) p.push([x1, y, z0 + ((z1 - z0) * i) / 4]);
-    for (let i = 0; i < 8; i++) p.push([x1 - ((x1 - x0) * i) / 8, y, z1]);
-    for (let i = 0; i < 4; i++) p.push([x0, y, z1 - ((z1 - z0) * i) / 4]);
-    return p;
-  };
-  for (const [kind, extra] of [['inside', {}], ['top', { overlap: 1.5 }], ['flush', { overlap: 1.5, rebate: true, thick: 0.6 }], ['setin', { overlap: 1.5, rebate: true, thick: 0.6 }]] as const) {
-    const outline = { id: 'd', name: 'Door', points: rect(-8, 8, 6, 14, 15), normal: [0, 1, 0], state: 'open', kind, ...extra };
-    const params = { outlines: [outline], depth: 3, minWall: 0.6 };
-    const cut = await client.step('windows', params, [], body);
-    const r = await client.query('clearparts', body, { ...params, clearance: 0.1, lip: 0.6, lipWidth: 0.8 });
-    const v = r.value as { fitted: boolean; parts: { name: string }[] };
-    assert.ok(v.fitted, kind + ': fitted to the cut body');
-    assert.equal(v.parts.length, 1, kind + ': one part');
-    const part = await client.solid(Float64Array.from(new Float32Array(r.buffers[0])), new Uint32Array(r.buffers[1]));
-    const pv = (await client.info(part)).volume;
-    const over = (await client.info(await client.intersect([await client.solid(Float64Array.from(cut.positions), cut.indices), part]))).volume;
-    assert.ok(pv > 10, kind + ': a real part: ' + pv);
-    assert.ok(over < 0.01, kind + ': no part runs into the body: ' + over);
-  }
-});
-
 test('Shell in the engine: a solid box becomes 1 mm walls, open underneath (Shell never looks from below); Stepped finds its own openings', { skip: !built && 'engine not built' }, async () => {
   const solid = await client.mesh(await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles));
   const body = { positions: Float32Array.from(solid.positions), indices: solid.triangles };
@@ -960,31 +930,6 @@ test('The Wrap Hollow, thin parts: a 0.4 mm ledge stays as modelled, or grows to
   assert.ok(Math.abs(aHi - 8.4) < 0.05 && Math.abs(tHi - 8.4) < 0.05, `the top stays: ${aHi}, ${tHi}`);
   assert.ok(Math.abs(aLo - 8) < 0.05, `as modelled, the ledge stays 0.4 mm: underside at ${aLo}`);
   assert.ok(Math.abs(tLo - 7.4) < 0.1, `thickened, the ledge is the wall, 1 mm: underside at ${tLo}`);
-});
-
-test('LED lights cut exactly: a pocket and socket inside a hollow box, every kind one closed piece', { skip: !built && 'engine not built' }, async () => {
-  const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-  const outer = await client.solid(box([-30, -15, 0], [30, 15, 20]).positions, box([-30, -15, 0], [30, 15, 20]).triangles);
-  const inner = await client.solid(box([-29, -14, 1], [29, 14, 19]).positions, box([-29, -14, 1], [29, 14, 19]).triangles);
-  const m = await client.mesh(await client.subtract(outer, [inner]));
-  const body = { positions: Float32Array.from(m.positions), indices: m.triangles };
-  const size = (x: { positions: Float32Array }) => { let lo = Infinity, hi = -Infinity; for (let i = 1; i < x.positions.length; i += 3) (lo = Math.min(lo, x.positions[i])), (hi = Math.max(hi, x.positions[i])); return hi - lo; };
-  // A taillight on the back face (x = 30), facing back; a lamp outline round it for the whole-lamp kind.
-  const lamp = [[30, -4, 6], [30, 4, 6], [30, 4, 12], [30, -4, 12]];
-  const base = { at: [30, 0, 9], normal: [1, 0, 0], d: 3, length: 5.5, clearance: 0.1, tube: 1, skin: 0.4, aim: 'ahead' };
-  for (const [label, o] of [['spot open', { mode: 'open', shape: 'spot' }], ['spot closed back', { mode: 'open', shape: 'spot', back: 'closed' }], ['spot thin window', { mode: 'window', shape: 'spot' }], ['whole lamp', { mode: 'window', shape: 'lamp', outline: lamp }]] as const) {
-    const r = await client.step('lights', { lights: [{ ...base, ...o }] }, [], body);
-    const st = meshStats(r);
-    assert.equal(st.openEdges, 0, label + ': closed');
-    // (A thin window leaves the outer skin whole: it and the inner wall stay two surfaces, as before.)
-    assert.equal(st.parts, label.includes('window') || label === 'whole lamp' ? 2 : 1, label + ': its surfaces');
-    assert.ok(Math.abs(size(r) - 30) < 1e-3, label + ': nothing reaches out of the body, width ' + size(r));
-    assert.equal((r.info as { lights: number }).lights, 1);
-  }
-  // A light on the side face (y = 15), set to aim ahead, keeps its own facing and stays inside.
-  const side = await client.step('lights', { lights: [{ ...base, at: [0, 15, 9], normal: [0, 1, 0], mode: 'open', shape: 'spot' }] }, [], body);
-  assert.ok(Math.abs(size(side) - 30) < 1e-3);
-  assert.match(JSON.stringify((side.info as { warnings: string[] }).warnings), /faces sideways/);
 });
 
 test('Check finds surfaces that cut through each other', { skip: !built && 'engine not built' }, async () => {
@@ -1140,9 +1085,10 @@ test('Text, stamps and panel lines (Anvil 2.0): exact, square-edged, the wall ke
   const pl = await client.step('panellines', { points, spacing: 0.2, depth: 0.4, width: 0.4, profile: 'v', backing: false }, [], hollow);
   const v = (pl.info as { volume: number }).volume;
   assert.ok(v < -2.2 && v > -2.8, 'groove volume ' + v);
-  // A body that is not closed is handed back.
-  const open = { positions: outer.positions.length ? Float32Array.from(outer.positions) : positions, indices: Uint32Array.from(outer.triangles.slice(3)) };
-  assert.equal(((await client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], polys: [square], mode: 'raise', depth: 0.3 }] }, [], open)).info as { fallback?: boolean } | undefined)?.fallback, true);
+  // An open body is done as well (details-core.test.cts tries all of them).
+  const open = { positions: Float32Array.from(outer.positions), indices: Uint32Array.from(outer.triangles.slice(3)) };
+  const on = await client.step('text', { texts: [{ at: [0, 0, 10], normal: [0, 0, 1], polys: [square], mode: 'raise', depth: 0.3 }] }, [], open);
+  assert.equal((on.info as { texts?: number }).texts, 1), assert.equal(meshStats(on).openEdges, meshStats(open).openEdges);
 });
 
 test('Cuts (Anvil 2.0): exact slice with a lap joint and pins, a part found by its neck and cut off, a line cut', { skip: !built && 'engine not built' }, async () => {

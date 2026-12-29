@@ -527,7 +527,9 @@ function foundOf(windows: PanelSet['windows']): Found[] {
 // Which saved answer belongs to which found window: the one at the same place, else the one with the same id.
 function matchSaved(found: Found[], saved: SavedWindow[]): Map<Found, SavedWindow> {
   const out = new Map<Found, SavedWindow>(), taken = new Set<SavedWindow>();
-  const pairs = saved.flatMap((s) => found.filter((f) => f.role === s.role && near(f, s) && f.at[1] * s.at[1] >= -1).map((f) => ({ s, f, d: apart(f.at, s.at) - (f.id === s.id ? 0.01 : 0) }))).sort((a, b) => a.d - b.d);
+  // (Of a pair the left one names the place, but on a car that was turned about or mirrored it is the right one now.)
+  const here = (f: Found, s: SavedWindow) => (f.sides === 'both' && f.at[1] * s.at[1] < -1 ? { ...s, at: mirrorPoint(s.at) } : s);
+  const pairs = saved.flatMap((s) => found.filter((f) => f.role === s.role && near(f, here(f, s)) && f.at[1] * here(f, s).at[1] >= -1).map((f) => ({ s, f, d: apart(f.at, here(f, s).at) - (f.id === s.id ? 0.01 : 0) }))).sort((a, b) => a.d - b.d);
   for (const { s, f } of pairs) if (!out.has(f) && !taken.has(s)) out.set(f, s), taken.add(s);
   for (const s of saved) {
     if (taken.has(s)) continue;
@@ -688,7 +690,7 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
   for (const w of list.windows)
     if (isWindow(w)) {
       w.done = isDone(list, w);
-      w.shut = w.done && w.make === 'open' && wanted(w) && !!body.shut?.some((id) => id === w.key || id.startsWith(`${w.key}/`));
+      w.shut = w.done && w.make !== 'leave' && wanted(w) && !!body.shut?.some((id) => id === w.key || id.startsWith(`${w.key}/`));
     }
   return list;
 }
@@ -995,11 +997,12 @@ export function headLine(list: WindowList): Line {
     if (list.kind === 'smooth') return { bold: 'No window lines on this body.', text: openGuesses(list).length ? 'These are suggestions: drag them to fit.' : 'So Anvil cannot see where the windows go.' };
   }
   const on = real.filter((x) => x.state === 'ticked'), check = asks ? `, ${asks} to check` : '';
-  const shut = on.filter((x) => x.shut).length;
+  const shut = on.filter((x) => x.shut).length, bare = on.filter((x) => x.shut && x.make === 'painted').length;
+  const still = [shut > bare && `${shut - bare} still closed`, bare && `${bare} not painted`].filter(Boolean).join(', ');
   const made = on.filter((x) => x.done && !x.shut && x.make !== 'leave'), open = made.filter((x) => x.make === 'open').length, painted = made.length - open;
   const plan = windowPlan(list), left = plan.open.length + plan.paint.length;
   if (made.length || shut) {
-    const bold = shut && !made.length ? `${s(shut, 'window')} still closed${check}` : left || asks || shut ? (open ? `${s(open, 'window')} open${painted ? `, ${painted} painted` : ''}` : `${s(painted, 'window')} painted`) + (shut ? `, ${shut} still closed` : '') + check : painted ? `${open ? `${s(open, 'window')} open, ` : ''}${open ? `${painted} painted` : `${s(painted, 'window')} painted`}` : open === 1 ? 'The window is open' : `All ${open} windows are open`;
+    const bold = shut && !made.length ? `${still.replace(/^(\d+)/, (_, n: string) => s(+n, 'window'))}${check}` : left || asks || shut ? (open ? `${s(open, 'window')} open${painted ? `, ${painted} painted` : ''}` : `${s(painted, 'window')} painted`) + (shut ? `, ${still}` : '') + check : painted ? `${open ? `${s(open, 'window')} open, ` : ''}${open ? `${painted} painted` : `${s(painted, 'window')} painted`}` : open === 1 ? 'The window is open' : `All ${open} windows are open`;
     return { bold: `${bold}.`, text: plan.again ? 'Master Hollow has to run again.' : left ? `${left} still to ${list.body.hollow ? 'cut' : 'open'}.` : plan.close ? `${plan.close} to close again.` : asks || shut ? '' : 'Nothing left to cut.' };
   }
   const added = real.some((x) => x.own);
@@ -1029,7 +1032,7 @@ export function listRows(list: WindowList): Row[] {
         : { ...base, mark: '?', right: 'not sure', text: w.why, buttons: [{ act: 'yes', text: 'It is a window' }, { act: 'no', text: 'It is not' }] };
     if (w.state === 'off') return { ...base, mark: 'tick', right: 'stays as it is' };
     if (w.make === 'leave') return { ...base, mark: 'tick', right: say('left as it is', both) };
-    if (w.shut) return { ...base, mark: '!', right: 'still closed', text: whyShut(list, w), buttons: [{ act: 'change', text: 'Change it' }, { act: 'put', text: 'Put one on again' }] };
+    if (w.shut) return { ...base, mark: '!', right: w.make === 'painted' ? 'not painted' : 'still closed', text: whyShut(list, w), buttons: [{ act: 'change', text: 'Change it' }, { act: 'put', text: 'Put one on again' }] };
     if (w.done) return { ...base, mark: 'open', right: say(w.make === 'painted' ? 'painted' : 'open', both) };
     // What Master Hollow was asked for but could not open.
     const id = idList(w).find((x) => list.body.master?.windows?.some((m) => m.id === x && !m.opened && m.why));
@@ -1076,7 +1079,7 @@ export function viewLine(list: WindowList): Line {
   if (asks && !list.windows.some(waits)) return { bold: asks === 1 ? 'One window may not fit any more.' : `${WORDS[asks] ?? asks} windows may not fit any more.`, text: 'Nothing is closed. Look at the amber glass.' };
   if (asks) return { bold: `${WORDS[asks] ?? asks} window${asks === 1 ? ' needs' : 's need'} your answer.`, text: 'Amber glass stays closed until you say so.' };
   const used = list.windows.filter((w) => wanted(w) && w.make !== 'leave');
-  if (used.some((w) => w.shut)) return { bold: 'Not every window is open.', text: 'The list says which one.' };
+  if (used.some((w) => w.shut)) return { bold: used.some((w) => w.shut && w.make === 'open') ? 'Not every window is open.' : 'Not every window is painted.', text: 'The list says which one.' };
   if (used.length && used.every((w) => w.done && w.make === 'open')) return { bold: used.length === 1 ? 'This window is open.' : 'These windows are open.', text: used.length === 1 ? 'Click it to change it.' : 'Click one to change it.' };
   if (used.length && used.every((w) => w.done)) return { bold: used.length === 1 ? 'This window is done.' : 'These windows are done.', text: used.length === 1 ? 'Click it to change it.' : 'Click one to change it.' };
   return { bold: 'Is the blue glass right?', text: 'Click a window to change it.' };
@@ -1086,6 +1089,7 @@ const NO_BAND: Record<string, [string, string]> = {
   high: ['something stands up from the body beside it', 'where something stands up from the body'],
   close: ['the next window is too close', 'where the next window is too close'],
   edge: ['the body ends or turns away beside it', 'where the body ends or turns away'],
+  skin: ['the body is a single skin there', 'where the body is a single skin'],
 };
 /** Which windows got no raised edge, or not all the way round, and why. (One that was not made at all has its own warning.) */
 export function bandWords(bands: readonly BandMade[] | undefined): string[] {
@@ -1116,8 +1120,14 @@ const OFF_CAR = 'Part of it lies beside the car, so it is not cut. Drag it onto 
 // Why a window that was to be cut is still closed: one reason, the one the cut gave.
 function whyShut(list: WindowList, w: ListWindow): string {
   const said = (list.body.said ?? []).filter((t) => t.replace(' (mirrored)', '').startsWith(`${w.name}:`)).join(' ');
-  if (/not on the body/.test(said)) return OFF_CAR;
+  const what = w.make === 'painted' ? 'painted' : 'cut';
+  if (/not on the body/.test(said)) return OFF_CAR.replace('not cut', `not ${what}`);
   if (/Run Master Hollow again/.test(said)) return 'Master Hollow has not opened it. Run Master Hollow again.';
+  if (/masking tape covers it, so/.test(said)) return `Masking tape covers it, so it is not ${what}. Take the tape off there.`;
+  if (/cannot be made with this outline/.test(said)) return `It cannot be ${what} with this outline. Change the outline a little.`;
+  if (/nothing to (cut|paint) here/.test(said)) return `There was nothing to ${what === 'cut' ? 'cut' : 'paint'} here. Move it onto the body.`;
+  if (/is solid here|counts as solid here/.test(said)) return 'The body counts as solid there. Hollow it first, then this window can open.';
+  if (/too small for a/.test(said)) return 'It is too small for glass on the outside. Make the overlap smaller.';
   return 'It is cut, but the car is still closed close behind it, for example by its own glass. Turn or move the window so it lies along the glass.';
 }
 /** Under the list, when Master Hollow opened windows. */

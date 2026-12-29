@@ -307,7 +307,7 @@ StepOut applyUnpost(const Mesh& mesh, const nlohmann::json& params, const Tape&)
   int missed = 0;
   if (!rest.empty()) {
     Manifold body = solidOf(now.pos, now.idx);
-    if (body.IsEmpty()) throw StepError("The body is not one closed solid, so a post cannot be cut from it cleanly. Use Repair › Make solid or Shell › Hollow › Wrap first.");
+    if (body.IsEmpty()) throw StepError("The body is not one closed solid, so a post cannot be cut from it cleanly. Use Repair › Rebuild or Shell › Hollow › Wrap first.");
     const double top = body.BoundingBox().max.z + 5, bottom = body.BoundingBox().min.z - 5;
     std::vector<manifold::Box> regions;
     for (const Click& q : rest) {

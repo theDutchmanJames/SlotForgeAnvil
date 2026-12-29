@@ -57,7 +57,7 @@ Mesh nearby(const Mesh& m, double scale, const glass::Frame& fr, const double lo
       for (int k = 0; k < 3 && in; ++k) {
         const Vec3& d = *ax[k];
         const double x = a[0] * d[0] + a[1] * d[1] + a[2] * d[2], y = b[0] * d[0] + b[1] * d[1] + b[2] * d[2], z = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
-        in = std::max({x, y, z}) >= from[k] && std::min({x, y, z}) <= to[k];
+        in = std::max(x, std::max(y, z)) >= from[k] && std::min(x, std::min(y, z)) <= to[k];
       }
       if (in) mine.push_back(uint32_t(f));
     }

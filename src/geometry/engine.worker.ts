@@ -4,18 +4,17 @@ import { angleMatrix, applyOrient, guessOrient, matrixAngles, meshStats, mul, sq
 import type { Matrix3, OrientAngles, OrientParams } from './engine.ts';
 import { checkModel, listOpenings } from './repair.ts';
 import { classifySkins, volume, wallThickness } from './shell.ts';
-import { nearestPoint, rayCaster } from './rays.ts';
-import type { NearestPoint, RayCast } from './rays.ts';
+import { rayCaster } from './rays.ts';
+import { carryOver, layOn } from '../engine-native/lay.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
-import type { EngineEdge, EngineWindow, FitAnswer, GlassAnswer, LampSet, LampsInfo, WindowGlass, WindowSet } from './trace.ts';
+import type { EngineEdge, EngineWindow, FitAnswer, GlassAnswer, LampSet, LampsInfo, WindowSet } from './trace.ts';
 import { CUTTING_STEPS } from './windows.ts';
 import { lampsPlace, notMade } from './lamplist.ts';
 const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
 import type { GlassMeshPart } from './glass.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
-import { grooves } from './detail.ts';
 import { setSolidLibrary, type OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import { onProgress, progressSink } from './progress.ts';
@@ -112,13 +111,34 @@ async function wholeBody(): Promise<Mesh> {
   return at < 0 ? current! : (await replayNative(source!, lastSteps!.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
 }
 
-// Rays at a body and its nearest points: made once for each.
-const surfaces = new WeakMap<Mesh, { cast: RayCast; near: NearestPoint }>();
-function surfaceOf(m: Mesh) {
-  const known = surfaces.get(m) ?? { cast: rayCaster(m.positions, m.indices), near: nearestPoint(m.positions, m.indices) };
-  surfaces.set(m, known);
-  return known;
+// The bodies on the way to the last two whole ones, after each of their steps: what was made on the
+// one before is taken along to the next (carry). By the steps that are on, before anything is cut.
+const ways = new Map<string, { steps: Step[]; after: (Mesh | undefined)[] }>();
+const uncut = (steps: readonly Step[]) => {
+  const on = steps.filter((s) => s.enabled), at = on.findIndex((s) => CUTTING_STEPS.has(s.type));
+  return at < 0 ? on : on.slice(0, at);
+};
+const wayKey = (steps: readonly Step[]) => JSON.stringify(steps.map((s) => [s.type, s.params]));
+function keepWay(steps: readonly Step[]) {
+  const on = uncut(steps), key = wayKey(on), was = ways.get(key), after: (Mesh | undefined)[] = [];
+  let k = '';
+  for (const s of steps) {
+    k += JSON.stringify(s) + '|';
+    if (s.enabled && after.length < on.length) after.push(cache.get(k)?.mesh ?? was?.after[after.length]);
+  }
+  ways.delete(key);
+  ways.set(key, { steps: on, after });
+  while (ways.size > 2) ways.delete(ways.keys().next().value!);
 }
+/** The whole body after each of these steps; the file as it came first. */
+async function wayOf(steps: readonly Step[]): Promise<Mesh[]> {
+  const on = uncut(steps), known = ways.get(wayKey(on))?.after ?? [], out = [source!], engine = nativeEngine(), has = await nativeSteps();
+  // (A copy of the cache: what is made again for this takes no place of the car's own steps.)
+  const own: ReplayCache = new Map(cache);
+  for (let i = 0; i < on.length; i++) out.push(known[i] ?? (await replayNative(source!, on.slice(0, i + 1), own, ctx, engine, has)).mesh);
+  return out;
+}
+const evenScale = (steps: readonly Step[]) => steps.reduce((f, s) => (s.type === 'scale' && !(s.params as { along?: unknown }).along ? f * (Number((s.params as { factor?: number }).factor) || 1) : f), 1);
 // The glass: the body it is made for, and the curve of the glass the model had.
 const FITTED_LATER = new Set(['posts', 'mounts', 'lamps', 'interior']);
 let glassCar: { car: string; mesh: Mesh; params: object } | null = null;
@@ -167,6 +187,7 @@ const methods = {
     ++buildSeq;
     source = readSTLMesh(bytes);
     cache = new Map();
+    ways.clear();
     glassCar = null;
     current = body = lastSteps = checked = openings = walls = skins = solidView = symmetryView = null;
     ctx.parts.clear();
@@ -204,6 +225,7 @@ const methods = {
       return { value: { positions: copy(mesh.positions), indices: copy(mesh.indices), twins: stats.twins, original: { positions: copy(original.positions), indices: copy(original.indices) }, results, stats: { ...stats, twins: undefined } }, transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer] };
     }
     body = bodyNow;
+    keepWay(steps);
     checked = openings = walls = skins = solidView = symmetryView = null;
     const stats: MeshStats & { volume?: number } = meshStats(mesh);
     // Weight needs a closed body.
@@ -338,35 +360,44 @@ const methods = {
     return (await windowsEngine().query('windowat', await wholeBody(), args)).value as { edges: (EngineEdge & Partial<EngineWindow>)[] };
   },
   async windowGlass(args: WorkerArgs['windowGlass']) {
-    return (await windowsEngine().query('windowglass', await wholeBody(), args)).value as WindowGlass;
+    const engine = windowsEngine();
+    return { glass: (await layOn(engine, await wholeBody(), { glass: args.outlines })).glass! };
   },
   // A ready window shape, or one that was changed: its points back on the body.
   async drape({ points, normal }) {
-    const { cast } = surfaceOf(await wholeBody());
-    const far = 12;
-    // Over an opening nothing is near: the points that did land tell how high the rest lie.
-    const deep = points.map((p) => cast(p.map((q, k) => q + normal[k] * far), normal.map((q) => -q)) - far);
-    const landed = deep.filter((d) => Math.abs(d) < far).sort((a, b) => a - b);
-    const mid = landed[landed.length >> 1] ?? 0;
-    return points.map((p, i) => p.map((q, k) => Math.round((q - normal[k] * (Math.abs(deep[i] - mid) < far / 2 ? deep[i] : mid)) * 1000) / 1000) as Vec3);
+    const engine = windowsEngine();
+    return (await layOn(engine, await wholeBody(), { drape: { points, normal } })).drape!;
   },
   // The body's own points under a shape, only where it lies on the car: they tell which way the car faces there.
   async pointsUnder({ points, normal }) {
-    const { cast } = surfaceOf(await wholeBody());
-    const far = 30;
-    return points.flatMap((p) => {
-      const d = cast(p.map((q, k) => q + normal[k] * far), normal.map((q) => -q)) - far;
-      return Math.abs(d) < far ? [p.map((q, k) => q - normal[k] * d) as Vec3] : [];
-    });
+    const engine = windowsEngine();
+    return (await layOn(engine, await wholeBody(), { under: { points, normal } })).under!;
   },
-  // After a step before the windows changed the body: how far the outlines lie off it now. The third furthest
-  // point tells it: one or two points may lie over an opening or a step beside the frame.
+  // How far the outlines lie off the body: the third furthest point tells it.
   async outlinesOff({ outlines }) {
-    const { near } = surfaceOf(await wholeBody());
-    return outlines.map((points) => {
-      const d = points.map((p) => near(p)?.d ?? 0).sort((a, b) => b - a);
-      return d[Math.min(2, d.length - 1)] ?? 0;
-    });
+    const engine = windowsEngine();
+    return (await layOn(engine, await wholeBody(), { off: outlines })).off!;
+  },
+  // What was made on the body before goes along to the one that is there now.
+  async carry({ was, outlines, spots }) {
+    const engine = windowsEngine(), to = await wholeBody();
+    if (!was) return carryOver(engine, [to], outlines, spots, false);
+    // The steps both have in common gave the same body; from there on the ones of before are gone back over.
+    const now = uncut(lastSteps!), key = (s: Step) => wayKey([s]);
+    let same = 0;
+    while (same < was.length && same < now.length && key(was[same]!) === key(now[same]!)) same++;
+    const old = await wayOf(was), next = await wayOf(now);
+    const over = [...old.slice(same).reverse(), ...next.slice(same + 1, -1), to];
+    // A Scale that was put in has grown them already, but one that is switched off or on has not: they lie on the old body one way or the other.
+    const f = evenScale(now) / evenScale(was), back = (p: Vec3) => p.map((v) => v / f) as Vec3;
+    if (f !== 1) {
+      const all = [...outlines.map((o) => o.points), ...spots.map((s) => [s.at])], off = (await layOn(engine, over[0]!, { off: [...all, ...all.map((l) => l.map(back))] })).off!, sum = (l: number[]) => l.reduce((t, d) => t + Math.min(d, 5), 0);
+      if (sum(off.slice(all.length)) < sum(off.slice(0, all.length))) {
+        outlines = outlines.map((o) => ({ ...o, points: o.points.map(back), rounds: o.rounds.map((r) => r / f) }));
+        spots = spots.map((s) => ({ ...s, at: back(s.at) }));
+      }
+    }
+    return carryOver(engine, over, outlines, spots);
   },
   async wholeBody() {
     const { positions, indices } = await wholeBody();
@@ -443,7 +474,7 @@ const methods = {
   // Panel lines found: the faces they run through, for the red preview.
   async grooves({ radius, min, shortest }) {
     if (!current) throw Error('No model is built yet.');
-    // With the engine: the grooves its rolling ball finds, as the step will cut them.
+    // The lines the engine finds, as the step will cut them.
     const engine = nativeEngine();
     if (engine) {
       const mesh = current;
@@ -451,13 +482,7 @@ const methods = {
       const faces = new Uint8Array(r.buffers[0]!);
       return { value: { faces, count: (r.value as { count: number }).count }, transfer: (v: { faces: Uint8Array }) => [v.faces.buffer] };
     }
-    const g = grooves(current, { radius, min });
-    const T = current.indices;
-    const faces = new Uint8Array(T.length / 3);
-    let count = 0;
-    for (let v = 0; v < g.depth.length; v++) if (g.depth[v]) count++;
-    for (let f = 0; f < faces.length; f++) if (g.depth[T[f * 3]] || g.depth[T[f * 3 + 1]] || g.depth[T[f * 3 + 2]]) faces[f] = 1;
-    return { value: { faces, count }, transfer: (v: { faces: Uint8Array }) => [v.faces.buffer] };
+    throw Error('Panel lines needs Anvil\'s engine, and it is not running. Restart Anvil.');
   },
   // How well the two sides match, and where the centre line fits best.
   async symmetry() {

@@ -20,7 +20,9 @@
 #include <map>
 #include <functional>
 #include <limits>
-
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #undef near
 #undef far
@@ -117,20 +119,69 @@ bool solve3(std::array<std::array<double, 4>, 3>& m, int n, std::array<double, 3
   return true;
 }
 
-struct Spot {
-  double t, h, z;
+// Two numbers worked on at once. (Without the processor's own way for it the same, one after the other: the answers are alike.)
+struct Two {
+#if defined(_M_X64) || defined(__SSE2__)
+  __m128d v;
+  Two(double x) : v(_mm_set1_pd(x)) {}
+  Two(__m128d x) : v(x) {}
+  Two(double x, double y) : v(_mm_set_pd(y, x)) {}
+  static Two at(const double* p) { return _mm_loadu_pd(p); }
+  void to(double* p) const { _mm_storeu_pd(p, v); }
+  friend Two operator+(Two a, Two b) { return _mm_add_pd(a.v, b.v); }
+  friend Two operator-(Two a, Two b) { return _mm_sub_pd(a.v, b.v); }
+  friend Two operator*(Two a, Two b) { return _mm_mul_pd(a.v, b.v); }
+  friend Two operator/(Two a, Two b) { return _mm_div_pd(a.v, b.v); }
+  friend Two least(Two a, Two b) { return _mm_min_pd(a.v, b.v); }
+  friend Two most(Two a, Two b) { return _mm_max_pd(a.v, b.v); }
+  /** a where x > y, else b. */
+  friend Two pick(Two x, Two y, Two a, Two b) { const __m128d m = _mm_cmpgt_pd(x.v, y.v); return _mm_or_pd(_mm_and_pd(m, a.v), _mm_andnot_pd(m, b.v)); }
+#else
+  double v[2];
+  Two(double x) : v{x, x} {}
+  Two(double x, double y) : v{x, y} {}
+  static Two at(const double* p) { return {p[0], p[1]}; }
+  void to(double* p) const { p[0] = v[0], p[1] = v[1]; }
+  friend Two operator+(Two a, Two b) { return {a.v[0] + b.v[0], a.v[1] + b.v[1]}; }
+  friend Two operator-(Two a, Two b) { return {a.v[0] - b.v[0], a.v[1] - b.v[1]}; }
+  friend Two operator*(Two a, Two b) { return {a.v[0] * b.v[0], a.v[1] * b.v[1]}; }
+  friend Two operator/(Two a, Two b) { return {a.v[0] / b.v[0], a.v[1] / b.v[1]}; }
+  friend Two least(Two a, Two b) { return {std::min(a.v[0], b.v[0]), std::min(a.v[1], b.v[1])}; }
+  friend Two most(Two a, Two b) { return {std::max(a.v[0], b.v[0]), std::max(a.v[1], b.v[1])}; }
+  friend Two pick(Two x, Two y, Two a, Two b) { return {x.v[0] > y.v[0] ? a.v[0] : b.v[0], x.v[1] > y.v[1] ? a.v[1] : b.v[1]}; }
+#endif
 };
-// y(t) over the spots with their weights; n: 2 straight, 3 with a bend.
-bool fitLine(const std::vector<Spot>& s, const std::vector<double>& w, double len, int n, bool depth, std::array<double, 3>& out) {
-  std::array<std::array<double, 4>, 3> m{};
-  for (size_t i = 0; i < s.size(); ++i) {
-    if (!(w[i] > 0)) continue;
-    const double q[3] = {1, s[i].t / len, s[i].t * s[i].t / len / len}, y = depth ? s[i].z : s[i].h;
-    for (int r = 0; r < n; ++r) {
-      for (int c = 0; c < n; ++c) m[r][c] += w[i] * q[r] * q[c];
-      m[r][3] += w[i] * q[r] * y;
-    }
+// The square, digit by digit what std::pow(x, 2) gives. On Windows that is not always x * x: the last digit is another one now and
+// then, and on a ragged edge it decides which of two equally good outlines is taken. pow takes much longer, so it is asked
+// only where x * x was rounded from (nearly) halfway between two numbers: nowhere else can the two differ.
+Two squared(Two x) {
+  const Two c = Two(134217729.0) * x, h = c - (c - x), l = x - h, p = x * x;  // (x = h + l, each with half the digits)
+  const Two lost = ((h * h - p) + Two(2) * h * l) + l * l;                     // (what the rounding of p took off, exactly)
+  double a[2], b[2], v[2];
+  p.to(a), (p + lost * Two(1.05)).to(b);
+  if (a[0] == b[0] && a[1] == b[1]) return p;
+  x.to(v);
+  return {a[0] == b[0] ? a[0] : std::pow(v[0], 2), a[1] == b[1] ? a[1] : std::pow(v[1], 2)};
+}
+
+// The spots of one side, each number in a row of its own; an even count of them, the last one with no weight if need be.
+struct Spots {
+  std::vector<double> t, h, z, u, uu, on, w, r;  // t along the side (u: as a part of it, uu: that squared), h out of it, z deep; on: 1, 0 for the one added; w: its weight; r: how far it is off
+  size_t n = 0, even = 0;
+};
+// y(t) over the spots with their weights w; n: 2 straight, 3 with a bend.
+// (Every sum by itself in the order of the spots: which of two equal ways to cut an edge is taken hangs on the last digit.)
+bool fitLine(const Spots& s, const std::vector<double>& w, double len, int n, const std::vector<double>& y, std::array<double, 3>& out) {
+  Two a = 0, b = 0, c = 0, d = 0, f = 0;
+  for (size_t i = 0; i < s.n; ++i) {
+    const double w0 = w[i], u = s.u[i], uu = s.uu[i], q = y[i];
+    const Two v = Two(w0) * Two(u, uu);  // w u, w u u
+    a = a + Two(w0, w0 * q), b = b + v, c = c + v * Two(u), d = d + v * Two(uu), f = f + v * Two(q);
   }
+  double A[2], B[2], C[2], D[2], F[2];
+  a.to(A), b.to(B), c.to(C), d.to(D), f.to(F);
+  std::array<std::array<double, 4>, 3> m{{{A[0], B[0], B[1], A[1]}, {B[0], C[0], D[0], F[0]}, {B[1], C[1], D[1], F[1]}}};
+  if (n < 3) m[0][2] = m[1][2] = 0;
   if (!solve3(m, n, out)) return false;
   out[1] /= len, out[2] /= len * len;
   return true;
@@ -149,35 +200,45 @@ Side sideOf(const std::vector<P>& e, int i, int j, bool full, bool more = false)
   // The outermost spot over every quarter of a millimetre.
   const double step = 0.25;
   const int bins = std::max(4, int(std::ceil(s.len / step)));
-  std::vector<Spot> spots(bins, {0, -kInf, 0});
-  std::vector<uint8_t> beyond(16, 0);
+  // (thousands of sides are tried for one window: their room is kept)
+  static thread_local Spots f;
+  static thread_local std::vector<std::array<double, 3>> spots;
+  spots.assign(bins, {0, -kInf, 0});
   double past = 0;
-  for (int k = 0; k <= span; ++k) {
-    const P& p = e[(i + k) % n];
-    const double t = (p.x - s.a[0]) * s.d[0] + (p.y - s.a[1]) * s.d[1], h = (p.x - s.a[0]) * s.d[1] - (p.y - s.a[1]) * s.d[0];
+  for (int k = 0, at = i; k <= span; ++k, at = at + 1 == n ? 0 : at + 1) {
+    const P& p = e[at];
+    const double x = p.x - s.a[0], y = p.y - s.a[1], t = x * s.d[0] + y * s.d[1], h = x * s.d[1] - y * s.d[0];
     if (t < 0 || t > s.len) {
       past = std::max(past, t < 0 ? -t : t - s.len);
       continue;
     }
-    Spot& q = spots[std::min(bins - 1, int(t / s.len * bins))];
-    if (h > q.h) q = {t, h, p.z};
+    auto& q = spots[std::min(bins - 1, int(t / s.len * bins))];
+    if (h > q[1]) q = {t, h, p.z};
   }
   double missing = 0;
-  std::vector<Spot> f;
-  for (const Spot& q : spots)
-    if (q.h > -kInf) f.push_back(q);
+  for (auto* l : {&f.t, &f.h, &f.z, &f.u, &f.uu, &f.on, &f.w, &f.r}) l->resize(size_t(bins) + 1);
+  f.n = 0;
+  for (const auto& q : spots)
+    if (q[1] > -kInf) f.t[f.n] = q[0], f.h[f.n] = q[1], f.z[f.n] = q[2], f.u[f.n] = q[0] / s.len, f.uu[f.n] = q[0] * q[0] / s.len / s.len, f.on[f.n] = 1, ++f.n;
     else missing += s.len / bins;
-  if (f.size() < 4) return s;
+  if (f.n < 4) return s;
+  f.even = f.n + f.n % 2;
+  if (f.even > f.n) f.t[f.n] = f.h[f.n] = f.z[f.n] = f.u[f.n] = f.uu[f.n] = f.on[f.n] = 0;
   const double each = s.len / bins;
+  // What a line costs; and how far every spot is off it, in f.r.
   const auto cost = [&](const std::array<double, 3>& h) {
     double c = missing > 0.75 ? missing : 0;
     // (a side leaves from its ends: what lies between them and it is not explained)
     c += (more || full ? 1.5 : 1.0) * (std::max(0.0, std::fabs(h[0]) - 0.4) + std::max(0.0, std::fabs(h[0] + s.len * (h[1] + s.len * h[2])) - 0.4));
-    for (const Spot& q : f) {
-      const double r = q.h - (h[0] + q.t * (h[1] + q.t * h[2])), k = r / kOff;
+    const Two h0 = h[0], h1 = h[1], h2 = h[2], more_ = 1 / kOff, one = each;
+    for (size_t k = 0; k < f.even; k += 2) {
+      const Two t = Two::at(&f.t[k]), r = Two::at(&f.h[k]) - (h0 + t * (h1 + t * h2)), q = r * more_, q2 = q * q;
+      r.to(&f.r[k]);
       // (a line that cuts glass off is worse than one that runs over something in its way)
       // (and the more the deeper it cuts: a leak is narrow, a missing piece of window is not)
-      c += each * (r > 0 ? std::min(1.5, k * k) + std::clamp(r - 0.75, 0.0, 3.0) : std::min(1.0, k * k));
+      double off_[2];
+      (one * (Two::at(&f.on[k]) * pick(r, 0, least(1.5, q2) + least(most(r - 0.75, 0), 3), least(1, q2)))).to(off_);
+      c += off_[0], c += off_[1];
     }
     // (a bow into the window counts when most of the edge says so, not to dodge a bump)
     if (h[2] * s.len > 0.18 && c > 0.32 * s.len) c += 0.6 * s.len;
@@ -186,32 +247,35 @@ Side sideOf(const std::vector<P>& e, int i, int j, bool full, bool more = false)
     return c;
   };
   const int degree = s.len > 4 ? 3 : 2;
-  std::vector<double> w(f.size());
   const int pairs[6][2] = {{1, 7}, {1, 5}, {3, 7}, {1, 3}, {3, 5}, {5, 7}};
   for (int start = 0; start < 9; ++start) {
     // From all of it; from its outer spots; straight through all of it; and, while much of
     // it is off (something covers a good part), straight through two spots of it.
     if (start >= 3 && (!(more || full) || s.cost < 0.12 * s.len)) break;
     std::array<double, 3> h{0, 0, 0};
-    std::fill(w.begin(), w.end(), 1.0);
     if (start >= 3) {
-      const Spot &p = f[f.size() * pairs[start - 3][0] / 8], &q = f[f.size() * pairs[start - 3][1] / 8];
-      if (q.t - p.t < 1) continue;
-      h[1] = (q.h - p.h) / (q.t - p.t);
-      h[0] = p.h - h[1] * p.t;
+      const size_t p = f.n * pairs[start - 3][0] / 8, q = f.n * pairs[start - 3][1] / 8;
+      if (f.t[q] - f.t[p] < 1) continue;
+      h[1] = (f.h[q] - f.h[p]) / (f.t[q] - f.t[p]);
+      h[0] = f.h[p] - h[1] * f.t[p];
       const double c = cost(h);
       if (c < s.cost) s.cost = c, s.h = h;
-    } else if (!fitLine(f, w, s.len, start == 2 ? 2 : degree, false, h)) continue;
+    } else if (fitLine(f, f.on, s.len, start == 2 ? 2 : degree, f.h, h)) cost(h);
+    else continue;
     const int rounds = full ? 12 : 5;
     for (int it = 0; it < rounds; ++it) {
-      double wide = start == 1 ? std::max(kOff, 2.0 / (1 + it)) : kOff * std::max(1.0, (start >= 3 ? 2.0 : 4.0) - it);
-      for (size_t k = 0; k < f.size(); ++k) {
-        const double r = f[k].h - (h[0] + f[k].t * (h[1] + f[k].t * h[2]));
-        if (start == 1 && it < rounds / 2) w[k] = r > -0.1 ? 1 : 0.02;
-        else w[k] = std::fabs(r) < wide ? std::pow(1 - r * r / wide / wide, 2) : 0;
+      const double wide = start == 1 ? std::max(kOff, 2.0 / (1 + it)) : kOff * std::max(1.0, (start >= 3 ? 2.0 : 4.0) - it);
+      if (start == 1 && it < rounds / 2)
+        for (size_t k = 0; k < f.even; k += 2) (Two::at(&f.on[k]) * pick(Two::at(&f.r[k]), -0.1, 1, 0.02)).to(&f.w[k]);
+      else {
+        const Two by = wide;
+        for (size_t k = 0; k < f.even; k += 2) {
+          const Two r = Two::at(&f.r[k]), q = most(Two(1) - r * r / by / by, 0);
+          (Two::at(&f.on[k]) * squared(q)).to(&f.w[k]);
+        }
       }
       std::array<double, 3> g = h;
-      if (!fitLine(f, w, s.len, degree, false, g)) break;
+      if (!fitLine(f, f.w, s.len, degree, f.h, g)) break;
       if (std::fabs(g[2]) * s.len * s.len / 4 > 0.35 * s.len) break;
       h = g;
       const double c = cost(h);
@@ -220,19 +284,22 @@ Side sideOf(const std::vector<P>& e, int i, int j, bool full, bool more = false)
   }
   if (std::isfinite(s.cost)) s.cost += std::max(0.0, past - 0.5) + 2 * std::max(0.0, past - 2);
   if (!full || !std::isfinite(s.cost)) return s;
+  const auto weigh = [&](double no) {
+    for (size_t k = 0; k < f.even; ++k) f.w[k] = k >= f.n ? 0 : std::fabs(f.h[k] - s.out(f.t[k])) < kOff ? 1 : no;
+  };
   // A bend too small to see is none.
   if (degree == 3 && std::fabs(s.h[2]) * s.len * s.len / 4 < 0.06) {
-    for (size_t k = 0; k < f.size(); ++k) w[k] = std::fabs(f[k].h - s.out(f[k].t)) < kOff ? 1 : 0;
+    weigh(0);
     std::array<double, 3> h{0, 0, 0};
-    if (fitLine(f, w, s.len, 2, false, h) && cost(h) < s.cost + 0.5) s.h = h;
+    if (fitLine(f, f.w, s.len, 2, f.h, h) && cost(h) < s.cost + 0.5) s.h = h;
   }
   // Its depth, from the spots that lie on it, and then from those that agree.
-  for (size_t k = 0; k < f.size(); ++k) w[k] = std::fabs(f[k].h - s.out(f[k].t)) < kOff ? 1 : 0.001;
-  fitLine(f, w, s.len, degree, true, s.z);
+  weigh(0.001);
+  fitLine(f, f.w, s.len, degree, f.z, s.z);
   for (int it = 0; it < 8; ++it) {
-    std::vector<double> v = w;
-    for (size_t k = 0; k < f.size(); ++k) v[k] *= 1 / (0.05 + std::fabs(f[k].z - s.deep(f[k].t)));
-    if (!fitLine(f, v, s.len, degree, true, s.z)) break;
+    std::vector<double> v = f.w;
+    for (size_t k = 0; k < f.n; ++k) v[k] *= 1 / (0.05 + std::fabs(f.z[k] - s.deep(f.t[k])));
+    if (!fitLine(f, v, s.len, degree, f.z, s.z)) break;
   }
   return s;
 }
@@ -253,14 +320,15 @@ std::vector<V2> arcOf(const V2& a, const V2& c, const V2& b) {
 }
 
 double toLine(const std::vector<V2>& c, const V2& p, bool closed) {
-  double best = kInf;
+  double best = kInf, bx = kInf, by = 0;
   const size_t n = c.size();
   for (size_t i = 0; i + (closed ? 0 : 1) < n; ++i) {
-    const V2 &a = c[i], &b = c[(i + 1) % n];
+    const V2 &a = c[i], &b = c[i + 1 < n ? i + 1 : 0];
     const double ex = b[0] - a[0], ey = b[1] - a[1], l = ex * ex + ey * ey, t = l > 0 ? std::clamp(((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l, 0.0, 1.0) : 0;
-    best = std::min(best, std::hypot(p[0] - a[0] - t * ex, p[1] - a[1] - t * ey));
+    const double dx = p[0] - a[0] - t * ex, dy = p[1] - a[1] - t * ey, d = dx * dx + dy * dy;
+    if (d < best) best = d, bx = dx, by = dy;
   }
-  return best;
+  return std::hypot(bx, by);
 }
 bool inside(const std::vector<V2>& c, const V2& p) {
   bool in = false;
@@ -301,7 +369,7 @@ double walk(const P& a, const P& m, const P& b, double r, double most) {
   for (int k = 1; k <= 200; ++k) {
     const double t = most * k / 200;
     const P q = onSide(a, m, b, t);
-    const double d = dist(flat(p), flat(q));
+    const double d = std::sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y));
     if (done + d >= r) return most * (k - 1 + (d > 0 ? (r - done) / d : 0)) / 200;
     done += d, p = q;
   }
@@ -439,13 +507,15 @@ void settle(Shape& s, const std::vector<P>& e, double step, const std::vector<Si
       const int near = last;
       for (int z = 0; z < 2 * K; ++z) {
         const Box& in = box[(near + z) % (2 * K)];
-        const double ax = std::max({in.x0 - e[i].x, e[i].x - in.x1, 0.0}), ay = std::max({in.y0 - e[i].y, e[i].y - in.y1, 0.0});
+        const double ax = std::max(std::max(in.x0 - e[i].x, e[i].x - in.x1), 0.0), ay = std::max(std::max(in.y0 - e[i].y, e[i].y - in.y1), 0.0);
         if (ax * ax + ay * ay >= least) continue;
         for (size_t j = in.from; j < in.to; ++j) {
           const At &a = line[j], &b = line[j + 1];
           const double ex = b.p[0] - a.p[0], ey = b.p[1] - a.p[1], l = ex * ex + ey * ey;
           if (!(l > 0)) continue;
-          const double px = e[i].x - a.p[0], py = e[i].y - a.p[1], t = std::clamp((px * ex + py * ey) / l, 0.0, 1.0);
+          const double px = e[i].x - a.p[0], py = e[i].y - a.p[1], past = px * ey - py * ex;
+          if (past * past > 1.000001 * least * l) continue;  // (even the whole line through it is farther)
+          const double t = std::clamp((px * ex + py * ey) / l, 0.0, 1.0);
           const double dx = px - t * ex, dy = py - t * ey, d = dx * dx + dy * dy;
           if (d >= least) continue;
           least = d, last = a.piece;

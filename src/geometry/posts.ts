@@ -1,8 +1,7 @@
 // Body posts: round posts that hang from the inside of the body down to the
 // chassis, with a screw hole or a socket for a brass tube or threaded insert.
-// Each post is its own closed piece overlapping the body (slicers merge
-// overlapping pieces). Car frame: Z up, front at low X.
-import { rayCaster } from './rays.ts';
+// The engine makes them and joins them to the roof (engine/src/posts.cpp).
+// Car frame: Z up, front at low X.
 import type { Mesh, Vec2, Vec3 } from './types.ts';
 
 /** A kind of body post (mm): a screw post has a blind hole from below, a socket a deep one for a tube or insert. */
@@ -43,6 +42,8 @@ export const POST_COVER = 0.9;
 export interface PostStand {
   made: boolean;
   roof: number;
+  /** Not made though it has a roof: its bottom is in solid material, tape covers its place, or it could not be joined. */
+  why?: 'solid' | 'tape' | 'join';
 }
 /** A mesh built of plain arrays, as revolve makes it. */
 export interface ArrayMesh {
@@ -134,72 +135,6 @@ export function postProfile(t: PostType, zb: number, zt: number, zCut: number | 
   return p;
 }
 
-// params: { posts: [{ x, y, base?, length? }], type, base, length }
-//   base:   height of the posts' bottom (chassis deck + float gap)
-//   length: fixed length (hangs from the body; cut to fit), else automatic
-// A post's own base / length win over the shared ones.
-export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, length = 0, segments = 32 }: PostsParams): Mesh & { info: { made: number; bodyBottom: number; warnings: string[]; stands: PostStand[] } } {
-  const t = checkPostType(type);
-  const posts = list.map((p) => ({ ...p, base: p.base ?? base, length: p.length ?? length }));
-  const zs = mesh.positions.filter((_, i) => i % 3 === 2);
-  const bodyBottom = zs.length ? zs.reduce((a, b) => Math.min(a, b), Infinity) : 0;
-  const cast = rayCaster(mesh.positions, mesh.indices);
-  const pos = Array.from(mesh.positions),
-    idx = Array.from(mesh.indices);
-  const warnings: { post?: PostSpot & { base: number; length: number }; text: string }[] = [];
-  const reach = t.outer / 2 + (t.fillet ?? 0);
-  const up: Vec3 = [0, 0, 1];
-  const stands: PostStand[] = [];
-  let made = 0;
-  for (const post of posts) {
-    // The underside of the body across the whole (flared) top of the post.
-    // The flat top goes as far into the wall as it can everywhere while
-    // leaving at least 40% of the wall untouched, so it never shows outside.
-    const ring = (r: number, n: number) => Array.from({ length: n }, (_, k): Vec2 => [r * Math.cos((2 * k * Math.PI) / n), r * Math.sin((2 * k * Math.PI) / n)]);
-    const samples = [[0, 0], ...ring(reach * 0.5, 6), ...ring(reach, 12)];
-    let low = Infinity,
-      top = Infinity,
-      hits = 0;
-    for (const [dx, dy] of samples) {
-      const o: Vec3 = [post.x + dx, post.y + dy, post.base];
-      const d = cast(o, up);
-      if (d === Infinity) continue;
-      hits++;
-      const under = post.base + d;
-      const w = cast([o[0], o[1], under + 0.005], up) + 0.005;
-      const wall = Number.isFinite(w) ? Math.min(w, 3) : 0.6;
-      low = Math.min(low, under);
-      top = Math.min(top, under + wall * 0.6);
-    }
-    if (!hits || !samples.slice(0, 7).some(([dx, dy]) => cast([post.x + dx, post.y + dy, post.base], up) !== Infinity)) {
-      warnings.push({ post, text: 'No body above this post' });
-      stands.push({ made: false, roof: hits / samples.length });
-      continue;
-    }
-    stands.push({ made: true, roof: hits / samples.length });
-    top = Math.max(top, low + 0.05);
-    const auto = top - post.base;
-    if (auto < t.outer * 0.5) warnings.push({ post, text: 'Very short: the body is almost on the chassis here' });
-    const fixed = post.length > 0;
-    if (fixed && post.length < auto) warnings.push({ post, text: `Fixed length is ${(auto - post.length).toFixed(1)} mm too short to reach the chassis` });
-    const zb = fixed ? top - Math.max(post.length, 1) : post.base;
-    const cutAt = fixed && post.cutMark !== false ? post.base : null;
-    const m = revolve(postProfile(t, zb, top, cutAt, fixed ? Math.max(zb, post.base) : zb), post.x, post.y, segments);
-    const off = pos.length / 3;
-    pos.push(...m.positions);
-    for (const v of m.indices) idx.push(v + off);
-    made++;
-  }
-  if (postWall(t) < 0.8) warnings.push({ text: `The post wall round the hole is only ${postWall(t).toFixed(2)} mm` });
-  return {
-    positions: Float32Array.from(pos),
-    indices: Uint32Array.from(idx),
-    // bodyBottom: the lowest point before the posts, so the chassis does not
-    // drop when a long fixed-length post hangs below the body.
-    info: { made, bodyBottom, stands, warnings: warnings.map((w) => (w.post ? `${w.text} (at ${w.post.x.toFixed(1)}, ${w.post.y.toFixed(1)})` : w.text)) },
-  };
-}
-
 // Seen from above: how much of a round spot lies in a closed outline (0 to 1).
 function shareInside(x: number, y: number, r: number, outline: readonly Vec3[]): number {
   let n = 0;
@@ -232,6 +167,7 @@ export function postTroubles(p: Pick<PostsParams, 'posts' | 'type'>, info: { war
   const same = new Map<string, { many: string; no: number[] }>();
   posts.forEach((q, i) => {
     const s = info?.stands?.[i], none = s ? !s.made : bare.has(i);
+    if (s?.why) return; // (the step's own warning says it)
     if (!none && !(s && s.roof < POST_COVER)) return;
     const r = p.type.outer / 2 + (p.type.fillet ?? 0);
     const over = windows.map((w) => ({ name: w.name.toLowerCase(), share: shareInside(q.x, q.y, r, w.points) })).sort((a, b) => b.share - a.share)[0];

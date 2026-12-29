@@ -21,7 +21,8 @@ export default [
       <li><b>Keep these spots with the chassis</b> stores where the posts are with the chassis, with the height of their mounts. Save the chassis to the library to use them on your next body. To take your posts back to Frame you need not keep them first: <b>Chassis › Save, print or send › Save file for Frame</b> writes them as they are now.</li>
       <li><b>Joint with the body</b>: each post's top follows the inside of the roof and sinks into the wall, so it holds all round. <b>Closest to the outside</b> is how far under the outside it stops (or 40% of the wall, if that is more), so it never shows through. <b>Gussets</b> adds 2 or 4 thin ribs from the post up to the wall, for stiffness on long posts.</li>
     </ul>
-    <p>On a hollow body the posts are joined to the wall, so the body is one piece. Anvil warns when a post is long and thin, when its hole reaches into the wall, or when two posts run into each other.</p>
+    <p>On a hollow body the posts are joined to the wall, so the body is one piece, also when its underside is open. Anvil warns when a post is long and thin, when its hole reaches into the wall, when it stands where a tyre turns, or when two posts run into each other.</p>
+    <p>On a body that is one thin skin there is no wall to join to: the posts stay loose pieces, and Anvil says so. Masking tape on the inside keeps its place free: a post that would join there is left out and named. Tape on the outside changes nothing for a post.</p>
     <p>A post needs the roof over it: one that stands in a window is not made. Anvil names it under the list and in <b>Final check</b>, and also a post that stands only partly in a window. Move it with the buttons, or remove it.</p>
     <p>Changing the type or a length rebuilds the posts already placed.</p>
     <p class="help-tip"><b>Tip:</b> if you change the chassis after placing posts, Anvil says so. Choose <b>Follow the chassis</b> to make the posts again for the new chassis.</p>`,
@@ -43,7 +44,7 @@ export default [
       <li><b>Placed</b> lists each tab. The bin removes one, <b>Remove all</b> removes them all.</li>
       <li><b>Rebuild with these sizes</b> makes the placed tabs again, for example after the chassis changed.</li>
     </ul>
-    <p>On a hollow body each tab is joined to the wall. Its outer side follows the side wall and stops a little under the outside, so it holds all along and never shows through. The hook, slot or screw hole stays exactly as you set it.</p>
+    <p>On a hollow body each tab is joined to the wall. Its outer side follows the side wall and stops a little under the outside, so it holds all along and never shows through. The hook, slot or screw hole stays exactly as you set it. Tape and a thin skin work as for posts. Close to the nose or the tail, a tab that would not fit inside the body is left out, and Anvil says so.</p>
     <p>Tabs already placed follow a size you change.</p>
     <p class="help-tip"><b>Tip:</b> Anvil will not put two tabs on top of each other: click a little further along the wall for the next one.</p>`,
   },

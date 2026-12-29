@@ -19,6 +19,7 @@ import type { MasterInfo, MasterParams } from './geometry/masterhollow.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
 import type { PaneItem, Viewport } from './viewport.ts';
 import type { Project, Step } from './project.ts';
+import type { Carried, LaidOutline, LaidSpot } from './engine-native/lay.ts';
 
 type Edge = EngineEdge & Partial<EngineWindow>;
 /** What main.ts hands the panel. */
@@ -48,6 +49,8 @@ export interface WindowsPanelApi {
   drape(points: Vec3[], normal: Vec3): Promise<Vec3[]>;
   pointsUnder(points: Vec3[], normal: Vec3): Promise<Vec3[]>;
   outlinesOff(outlines: Vec3[][]): Promise<number[]>;
+  /** How these lie now that the body changed under them. was: the steps of the body they were made on; null: not known. */
+  carry(was: Step[] | null, outlines: LaidOutline[], spots: LaidSpot[]): Promise<Carried>;
   wholeBody(): Promise<Mesh>;
   /** Show this body instead of the built one; null: the built one again. */
   showBody(mesh: Mesh | null): void;
@@ -1271,29 +1274,24 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     },
     /**
      * The body changed under the windows of the Windows step: they stay, on the new body (windowcarry.ts).
-     * from and to: the steps of the old and the new body that moved things by a known rule. Null when Anvil cannot look.
+     * on, from: the mark and the steps of the body they were made on, null when it is not known. Null when Anvil cannot look.
+     * plan: what to build now; its `again` counts only when the car was turned: then other windows are the ones Master Hollow opens.
      */
-    async carry(was: readonly W.StepWindow[], from: ReturnType<typeof C.movingSteps> | null, to: ReturnType<typeof C.movingSteps>): Promise<{ list: WindowList; choices: WindowChoices; ask: string[] } | null> {
+    async carry(was: readonly W.StepWindow[], on: string | undefined, from: Step[] | null): Promise<{ list: WindowList; choices: WindowChoices; ask: string[]; turned: boolean } | null> {
       const list = await this.settled(), project = api.project(), key = bodyKey();
       if (!list) return null;
-      const b = bounds(), all = C.toCarry(was), old = all.map(C.stepOutline);
-      let best: { moved: Outline[]; off: number[]; sum: number } | null = null;
+      const all = C.toCarry(was), old = all.map(C.stepOutline);
       try {
-        for (const move of all.length ? C.bodyMoves(from, to, b.min[0], b.min[0] + b.size[0]) : []) {
-          const moved = old.map((o) => C.moveOutlineBy(o, move)), off = await api.outlinesOff(moved.map((o) => o.points)), sum = off.reduce((s, d) => s + Math.min(d, 5), 0);
-          if (!best || sum < best.sum - 0.05) best = { moved, off, sum };
-          if (best.off.every((d) => d < 0.1)) break;
-        }
-        const carried: C.Carried[] = [];
-        for (const [i, window] of all.entries()) {
-          const o = best!.moved[i]!, d = best!.off[i]!, outline = d < 0.1 ? o : W.fineOutline(await lay(o, null));
-          const edge = await api.outlinesOff([W.outlineCurve(outline, 1)]);
-          carried.push({ window, old: old[i]!, outline, fits: C.knownChange(from, to) && d <= 0.3 && !lies(edge[0] ?? 0) });
-        }
+        // (Asked apart: a Scale that was put in has grown the user's choices already, but not always the step.)
+        const now = await api.carry(from, old, []), mine = C.choicesToCarry(list.choices), said = from && mine.spots.length ? await api.carry(from, mine.outlines, mine.spots) : null;
+        const carried = all.map((window, i): C.Carried => ({ window, old: old[i]!, outline: W.fineOutline(now.outlines[i]!), fits: now.outlines[i]!.sure }));
         if (api.project() !== project || api.busy() || bodyKey() !== key) return null;
-        const { choices, ask } = C.carryWindows(list, was, carried, bodyMark());
-        return { list: listWith(choices), choices, ask };
-      } catch {
+        const { turned } = now, moved = from ? C.movedWindows(list.choices, said ?? now, on, bodyMark()) : list.choices;
+        const { choices, ask } = C.carryWindows(listWith(moved), was, carried, bodyMark(), turned);
+        return { list: listWith(choices), choices, ask, turned: turned.about || turned.crossed || turned.aside };
+      } catch (e) {
+        // (The reason first; what follows from it is told by who asked.)
+        if (api.project() === project && !api.busy()) api.toast((e as Error).message, 'bad');
         return null;
       }
     },

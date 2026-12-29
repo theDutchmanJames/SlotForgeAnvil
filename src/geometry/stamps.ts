@@ -1,11 +1,10 @@
 // Detail stamps: a ready-made pattern pressed into the body or raised out of
 // it at a spot, like the dies a body shop uses: a set of louvres, a line of
-// rivets, a fuel filler cap, a grille, a duct. Each pattern is a set of
-// outlines laid on the surface and moved out or in as Text does.
+// rivets, a fuel filler cap, a grille, a duct. The engine makes them from the
+// settings (engine/src/details.cpp); here are their outlines for the view.
 // Car frame: X along (front low), Y across (centre line 0), Z up.
-import { applyText } from './detail.ts';
 import type { TextItem } from './detail.ts';
-import type { Mesh, Vec2, Vec3 } from './types.ts';
+import type { Vec2, Vec3 } from './types.ts';
 
 export type StampKind = 'louvres' | 'rivets' | 'filler' | 'grille' | 'duct';
 export interface StampParams {
@@ -120,12 +119,4 @@ export function stampItems(p: StampParams): TextItem[] {
     if (p.pair) items.push({ ...base, at: [p.at[0], -p.at[1], p.at[2]], normal: [p.normal[0], -p.normal[1], p.normal[2]], angle: -(p.angle ?? 0), flip: true });
   }
   return items;
-}
-
-export function applyStamp(mesh: Mesh, params: StampParams): Mesh & { info: { moved: number; warnings: string[] } } {
-  checkStamp(params);
-  const r = applyText(mesh, { texts: stampItems(params), name: () => 'The stamp' });
-  // Its mirror copy and its parts say the same: once is enough.
-  const warnings = [...new Set(r.info.warnings)];
-  return { positions: r.positions, indices: r.indices, info: { moved: r.info.moved, warnings } };
 }

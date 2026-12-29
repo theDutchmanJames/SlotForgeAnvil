@@ -72,7 +72,8 @@ import {
 } from './library-db.ts';
 import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost, postTroubles } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
-import { bodyMoves, inDoubt, moveOutlineBy, movingSteps, stepOutline } from './geometry/windowcarry.ts';
+import { inDoubt, stepOutline, toCarry } from './geometry/windowcarry.ts';
+import type { Carried } from './engine-native/lay.ts';
 import { CUTTING_STEPS, GLASS_DEFAULTS, readEdge, usualEdge, windowState } from './geometry/windows.ts';
 import { mirrorPoint } from './geometry/curve.ts';
 import { createWindowsPanel, type WindowsPanelApi } from './windowspanel.ts';
@@ -254,6 +255,7 @@ interface EngineAnswers {
   drape: Vec3[];
   pointsUnder: Vec3[];
   outlinesOff: number[];
+  carry: Carried;
   wholeBody: Mesh;
   findLamps: LampSet;
   lampFit: FitAnswer;
@@ -941,6 +943,13 @@ function syncQuick() {
   if (builtKey !== quickKey()) rebuild();
   else void followWindows();
 }
+/** The room each tyre of the chassis turns in, for the engine. Null: no chassis, or not known yet how high it stands. */
+function tyreRooms() {
+  const c = project!.chassis;
+  if (!c || !(result || c.stand)) return null;
+  const at = (w: Chassis['front'], x: number, name: string) => [1, -1].map((s) => ({ name: `${name} ${s > 0 ? 'right' : 'left'} tyre`, x, y: s * w.inOut, z: round(groundZ() + w.diameter / 2, 3), r: w.diameter / 2, width: w.width }));
+  return [...at(c.front, c.frontX, 'front'), ...at(c.rear, c.frontX + c.wheelbase, 'rear')];
+}
 function buildSteps() {
   const out = chopLeftOut();
   let steps = project!.steps;
@@ -954,8 +963,11 @@ function buildSteps() {
   const on = (s: Step) => ((s.type === 'windows' || s.type === 'lamps') && s.enabled ? (s.params as WindowsParams).on : undefined), mark = steps.some(on) ? winPanel.markOf(steps) : '';
   windowsOut = steps.some((s) => s.type === 'windows' && on(s) && on(s) !== mark);
   lampsOut = steps.some((s) => s.type === 'lamps' && on(s) && on(s) !== mark);
-  if (mark) movedBy.set(mark, movingSteps(beforeCut(steps)));
+  if (mark) madeOn.set(mark, structuredClone(beforeCut(steps)));
   if (windowsOut) steps = steps.map((s) => (s.type === 'windows' && on(s) ? { ...s, params: { ...s.params, windows: [] } } : s));
+  // (Where the tyres turn, so that a post or a tab in their way is told.)
+  const tyres = tyreRooms();
+  if (tyres) steps = steps.map((s) => ((s.type === 'posts' || s.type === 'mounts') && s.enabled ? { ...s, params: { ...s.params, tyres } } : s));
   // (Which chassis lies behind the lamps is part of how they are cut.)
   return steps.map((s) => (s.type !== 'lamps' || !s.enabled ? s : lampsOut ? { ...s, enabled: false } : { ...s, params: { ...s.params, beside: aroundSent } }));
 }
@@ -963,8 +975,8 @@ let windowsOut = false,
   lampsOut = false,
   // The build the windows could not be looked for on: not tried again until something is built or Anvil has looked.
   followFailed = -1;
-// The bodies the windows were laid on, by their mark: the steps that moved things by a known rule.
-const movedBy = new Map<string, ReturnType<typeof movingSteps>>();
+// The bodies the windows and lamps were laid on, by their mark: the steps that made them.
+const madeOn = new Map<string, Step[]>();
 const beforeCut = (steps: readonly Step[]) => {
   const on = steps.filter((s) => s.enabled), at = on.findIndex((s) => CUTTING_STEPS.has(s.type));
   return at < 0 ? on : on.slice(0, at);
@@ -978,10 +990,10 @@ async function follow() {
   for (let i = 0; i < 20; i++) {
     const step = project && windowsOut ? windowsStep() : null, lit = project && lampsOut ? lampsStep() : null;
     if ((!step && !lit) || !windowsFollow() || ui.busy || !result || (!wholeCar && (SHAPING.has(ui.pointer) || ui.panel === 'raise'))) return;
-    const from = project!, token = buildToken, said = from.windows, lamps = from.lamps, now = movingSteps(beforeCut(from.steps));
-    const kept = step && (await winPanel.carry((step.params.windows ?? []) as StepWindow[], movedBy.get(step.params.on ?? '') ?? null, now));
+    const from = project!, token = buildToken, said = from.windows, lamps = from.lamps;
+    const kept = step && (await winPanel.carry((step.params.windows ?? []) as StepWindow[], step.params.on, madeOn.get(step.params.on ?? '') ?? null));
     if (project !== from) return;
-    const keptLamps = lit && (kept || !step) ? await lampsPanel.carry(movedBy.get((lit.params as { on?: string }).on ?? '') ?? null, now) : null;
+    const keptLamps = lit && (kept || !step) ? await lampsPanel.carry(madeOn.get((lit.params as { on?: string }).on ?? '') ?? null) : null;
     if (project !== from) return;
     // (Something was built or answered meanwhile: look again.)
     if (token !== buildToken || ui.busy || from.windows !== said || from.lamps !== lamps) continue;
@@ -990,7 +1002,12 @@ async function follow() {
       toast('The body changed, and Anvil could not look where the windows and lamps are now. They are left out until it can: open Windows or Lamps.', 'bad');
       return renderPanel();
     }
-    if (kept) (from.windows = kept.choices), setWindowsStep(stepWindows(kept.list));
+    if (kept) {
+      // (On a car that was turned, Master Hollow has to open other ones: its list names them by their place.)
+      const master = kept.turned ? masterStepNow() : undefined, plan = master && windowPlan(kept.list);
+      if (master && plan!.again) master.params = { ...master.params, ...masterWindows(kept.list) };
+      (from.windows = kept.choices), setWindowsStep(plan ? plan.step : stepWindows(kept.list));
+    }
     if (keptLamps) (from.lamps = keptLamps.choices), setLampsStep(keptLamps.step);
     scheduleSave();
     const words = keptLamps && followWords(keptLamps.ask, keptLamps.lost);
@@ -1230,6 +1247,7 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   tyrefit: 'Measuring the tyres against the body',
   engineQuery: 'Asking the engine',
   findWindows: 'Looking for the windows',
+  carry: 'Moving the windows and lamps along',
   windowAt: 'Following the edge',
   wholeBody: 'Showing the body before the cut',
   findLamps: 'Looking for the lamps',
@@ -5592,24 +5610,23 @@ function panelLines(editing?: Step<PanelLineOptions>) {
   const g = editing ? null : groovesNow();
   const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   return `${head(editing ? 'Change panel lines' : 'Panel lines', 'Anvil finds the narrow grooves on the outside and makes them deeper.')}
-    ${hollow ? `<div class="hint">The lines are cut after Hollow: keep them no deeper than the wall less ${fmtLen(PRINT_WALLS[printOf().process].min, u, 2)}, the thinnest your printer makes.</div>` : ''}
+    ${madeWarnings('panellines', editing)}
+    ${hollow ? `<div class="hint">Where the wall is too thin for the depth, ${fmtLen(PRINT_WALLS[printOf().process].min, u, 2)} of wall is kept behind the line, the thinnest your printer makes.</div>` : ''}
     ${S('depth', 'The groove', `${o.profile === 'u' ? 'U' : 'V'} ${fmtLen(o.width, u, 2)} wide, ${fmtLen(o.depth, u, 2)} deep`, `<div class="f">Shape<span class="seg"><button data-act="pl-profile" data-v="v" class="${o.profile === 'v' ? 'on' : ''}">V</button><button data-act="pl-profile" data-v="u" class="${o.profile === 'u' ? 'on' : ''}">U</button></span></div>
       <div class="g2"><span class="fx">Width${numField('pl-gwidth', round(toUnits(o.width, u), 2), u)}</span><span class="fx">Depth${numField('pl-depth', round(toUnits(o.depth, u), 2), u)}</span></div>
-      <div class="hint">Each line is cut as a clean groove of this shape along the bottom of the groove the model has. V prints well on a filament printer; U shows best in resin.</div>`, { open: true })}
+      <div class="hint">Each line is cut as a clean groove of this shape along the middle of the groove the model has. V prints well on a filament printer; U shows best in resin.</div>`, { open: true })}
     ${S('find', 'Which grooves', `up to ${fmtLen(o.radius * 2, u, 2)} wide${o.onlySel ? ' · selection' : ''}`, `<div class="g2"><span class="fx">Lines up to wide${numField('pl-width', round(toUnits(o.radius * 2, u), 2), u)}</span>
       <span class="fx">Grooves from deep${numField('pl-min', round(toUnits(o.min, u), 3), u)}</span></div>
     <div class="g2"><span class="fx">Shortest line${numField('pl-shortest', round(toUnits(o.shortest, u), 1), u)}</span></div>
-    <div class="hint">With the engine a ball as wide as <b>Lines up to wide</b> rolls over the outside: a slot it cannot roll into is a groove; a wide dip, a curved panel or a crease it rolls through is not. Only long, narrow grooves count as panel lines: one shorter than <b>Shortest line</b>, or not five times longer than it is wide (a rivet hole), is left alone. Found too much (a crease, a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
+    <div class="hint">A ball as wide as <b>Lines up to wide</b> rolls over the outside: a slot it cannot roll into is a panel line. A wide dip, a crease or a step from one panel to the next is not. A groove shorter than <b>Shortest line</b> is left alone. Found too much (a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
     <label class="chk"><input type="checkbox" data-field="pl-sel" ${o.onlySel ? 'checked' : ''}${selectedCount || editing ? '' : ' disabled'}>Only in the selection${selectedCount ? ` (${selectedCount.toLocaleString()} triangles)` : ''}</label>`, { open: true })}
     ${editing ? '' : g ? `<div class="note">${g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>` : '<div class="note">Looking for grooves…</div>'}
     <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Shallow panel lines vanish when printed small. Anvil finds the narrow grooves on the outside and makes them deeper. The grooves it found show in red.</div>')}`;
 }
 
-// Text, stamps and panel lines (Anvil 2.0) are cut exactly in the engine on a
-// closed body, with an even backing behind anything cut in: so they go right
-// after Hollow when there is one (before it, an open model can only be done
-// the Anvil 1 way). Without a Hollow step, where they went before.
+// Text, stamps and panel lines go right after Hollow when there is one: then they see the
+// wall, and a layer is kept behind what is cut in. Without a Hollow step, where they went before.
 function afterHollowAt(): number {
   const h = project!.steps.findIndex((s) => s.type === 'hollow' && s.enabled);
   return h < 0 ? -1 : h + 1;
@@ -5691,7 +5708,7 @@ function panelText(editing?: Step<{ texts: BodyText[] }>) {
     ${editing ? stepWarnings(editing) : textStep() ? stepWarnings(textStep()! as Step<object>) : ''}
     ${placing ? '<div class="note">Click on the body where the middle of the text goes.</div>' : ''}
     <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Cancel</button>' : `<button class="btn primary sm" data-act="pointer" data-v="textplace">${icon('text')}Place on the body</button>`}</div>
-    ${about('<div class="hint">The text follows the curve of the body. Type the text, then click on the body where it goes.</div>', '<div class="hint">With the engine, on a closed body (after Hollow), each letter is made as a solid an even depth from the surface, its edges exactly your outline. Letters cut in get an even layer behind them, so the wall stays at least the thinnest your printer makes. The Text step goes right after Hollow for this.</div>')}`;
+    ${about('<div class="hint">The text follows the curve of the body. Type the text, then click on the body where it goes.</div>', '<div class="hint">Each letter stands an even depth from the surface, its edges exactly your outline. A raised letter ends where the body ends, at a window or the edge of the car, and letters stop at masking tape. Where the wall is too thin for letters cut in, a layer is kept behind them, as thick as the thinnest your printer makes.</div>')}`;
 }
 
 // ------------------------------------------------------------ variants
@@ -6033,6 +6050,7 @@ const winPanelApi: WindowsPanelApi = {
   drape: (points, normal) => onBody('drape', { points, normal }),
   pointsUnder: (points, normal) => onBody('pointsUnder', { points, normal }),
   outlinesOff: (outlines) => onBody('outlinesOff', { outlines }),
+  carry: (was, outlines, spots) => onBody('carry', { was, outlines, spots }),
   wholeBody: () => onBody('wholeBody'),
   showBody: (mesh) => {
     if (mesh) viewport.setHeat(null), viewport.setModel(mesh);
@@ -6337,6 +6355,7 @@ const lampsPanel = createLampsPanel({
   drape: winPanelApi.drape,
   pointsUnder: winPanelApi.pointsUnder,
   outlinesOff: winPanelApi.outlinesOff,
+  carry: (was, outlines, spots) => onBody('carry', { was, outlines, spots }),
   wholeBody: winPanelApi.wholeBody,
   showBody: winPanelApi.showBody,
   commit,
@@ -6413,7 +6432,7 @@ function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
 // ------------------------------------------------------------ masking tape
 
 // The steps that leave what is taped alone (see TAPE_CUTS and TAPE_HOLDS in engine.js).
-const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'slice', 'cutoff', 'floor'];
+const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'slice', 'cutoff', 'floor', 'posts', 'mounts', 'text', 'stamp', 'panellines'];
 function tapeOptions() {
   ui.tape ??= { mode: 'tape', radius: round(Math.hypot(...result!.stats.bounds.size) * 0.02, 1) };
   return ui.tape;
@@ -6795,10 +6814,26 @@ function chopPivot() {
 function windowsInView(): { role?: string; points: readonly Vec3[] }[] {
   const { windows = [], on } = (windowsStep()?.params ?? {}) as { windows?: StepWindow[]; on?: string };
   if (windows.length && (!on || on === winPanel.bodyMark())) return windows;
-  const list = (winPanel.list()?.windows ?? []).filter((w) => w.outline && !w.guess && !(windows.length && (w.own || w.changed))), was = on ? movedBy.get(on) : undefined, b = result!.stats.bounds;
-  const move = was && bodyMoves(was, movingSteps(beforeCut(builtSteps)), b.min[0]!, b.max[0]!)[0]!;
-  const others = move ? windows.filter((w) => !list.some((x) => x.key === w.id.split('/')[0])) : [];
-  return [...list.map((w) => ({ role: w.role, points: w.outline!.points })), ...others.map((w) => ({ role: w.role, points: moveOutlineBy(stepOutline(w), move!).points }))];
+  const list = (winPanel.list()?.windows ?? []).filter((w) => w.outline && !w.guess && !(windows.length && (w.own || w.changed))), was = on ? madeOn.get(on) : undefined;
+  const others = was ? toCarry(windows).filter((w) => !list.some((x) => x.key === w.id.split('/')[0])) : [];
+  return [...list.map((w) => ({ role: w.role, points: w.outline!.points })), ...takenBack(others, was)];
+}
+// Those the engine has to move back: asked once for each body, and there a moment later.
+let backed: { key: string; windows: { role?: string; points: readonly Vec3[] }[]; run: Promise<void> | null } = { key: '', windows: [], run: null };
+function takenBack(windows: readonly StepWindow[], was: Step[] | undefined): typeof backed.windows {
+  if (!windows.length || !was || ui.busy || building) return [];
+  const key = `${buildToken}|${windows.map((w) => w.id).join()}|${JSON.stringify(windows.map((w) => w.points))}`;
+  if (backed.key !== key) {
+    const mine: typeof backed = (backed = { key, windows: [], run: null });
+    mine.run = onBody('carry', { was, outlines: windows.map(stepOutline), spots: [] }).then(
+      ({ outlines }) => {
+        mine.windows = outlines.map((o, i) => ({ role: windows[i]!.role, points: o.points }));
+        if (backed === mine && ui.panel === 'chop') renderPanel();
+      },
+      (e: Error) => toast(`Anvil could not move the windows back to look at them: ${e.message}`, 'bad'),
+    ).finally(() => (mine.run = null));
+  }
+  return backed.windows;
 }
 // Chop top, Find the lines (Anvil 2.0): the side windows' openings (from the
 // openings list, else the windows drawn in Windows): the window line just
@@ -6972,6 +7007,8 @@ async function chopApply() {
   } finally {
     chopWaits = false;
   }
+  windowsInView();
+  if (backed.run) await backed.run;
   if (project !== from || !result || !chopOpen() || !ui.chop) return;
   const o = ui.chop, lean = chopLean(o);
   const params: ChopParams & { keepRake?: false } = { belt: round(o.belt, 3), top: round(o.top, 3), front: round(o.front, 3), rear: round(o.rear, 3), rake: round(o.rake, 3), pivot: round(o.pivot, 3), ...(lean ? { lean } : {}), ...(o.keepRake === false ? { keepRake: false } : {}) };
@@ -7362,7 +7399,7 @@ function panelStamp(editing?: Step<StampParams>) {
       <label class="chk"><input type="checkbox" data-field="stamp-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`)}
     ${sizeNotes('stamp', stampParams())}` : ''}
     <div class="row"><button class="btn primary sm" data-act="stamp-apply"${o.placed ? '' : ' disabled'}>${icon('stamp')}${editing ? 'Update stamp' : 'Stamp it'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    ${about(`<div class="hint">The stamp lies flat on the surface where you click, its outline shown on the body: green raised, red pressed in. With the engine, on a closed body (after Hollow), it is made as a solid that follows the surface, its edges exactly its outline, and a stamp pressed in gets an even layer behind it so the wall stays thick enough. On an open model only the outside under it moves, as in Anvil 1.</div>`)}`;
+    ${about(`<div class="hint">The stamp lies flat on the surface where you click, its outline shown on the body: green raised, red pressed in. It follows the surface at one even depth, its edges exactly its outline, and it stops at masking tape. Where the wall is too thin for a stamp pressed in, a layer is kept behind it.</div>`)}`;
 }
 function stampApply() {
   const params = stampParams();
@@ -7735,9 +7772,13 @@ function finalRows(): FinalRow[] {
   else row('ok', 'Closed solid', 'No open or faulty edges.');
   // One solid (the native engine, engine-native/join.ts): posts, parts and the
   // like joined to the body, instead of overlapping pieces for the slicer.
-  const one = lookup('oneSolid');
+  // (One piece has nothing to join. Asking would hold up every other question about a body just built for seconds.)
+  const alone = s.parts === 1 && !postInfo?.made && !joinedPieces;
+  const one = alone ? null : lookup('oneSolid');
   const j = one?.info;
-  if (!one) row('wait', 'One solid', 'Joining posts and parts to the body…');
+  if (!one) {
+    if (!alone) row('wait', 'One solid', 'Joining posts and parts to the body…');
+  }
   else if (j?.joined) {
     row(
       j.left ? 'warn' : 'ok',
@@ -10744,7 +10785,10 @@ const actions: Record<string, Action> = {
     ui.chop = undefined;
     renderAll();
   },
-  'chop-find'() {
+  async 'chop-find'() {
+    windowsInView();
+    if (backed.run) await backed.run;
+    if (!result || !ui.chop) return;
     const f = chopFindLines();
     if (!f) return toast('No side windows found to set the lines by: set them by eye, or open Windows first, which looks for them.', 'bad');
     Object.assign(ui.chop!, f);

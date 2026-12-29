@@ -994,6 +994,16 @@ Body bodyOf(const Mesh& mesh, const Options& options) {
   std::vector<double> broad(P, 0);
   for (size_t t = 0; t < lid.size(); ++t)
     if (pieceAt[F + t] >= 0) broad[size_t(pieceAt[F + t])] += wide[t];
+  // A narrow one has a small open side however open it is: then its own narrowest side tells. It is a skin when that whole side is
+  // open and it is filled from wall to wall (a wall, hollow behind, is thin beside that).
+  std::vector<Box> room(P);
+  for (size_t t = 0; t < F; ++t)
+    if (pieceAt[t] >= 0)
+      for (const uint32_t v : tri[t]) room[size_t(pieceAt[t])].Union(at[v]);
+  const auto narrowSkin = [&](size_t p, double thick) {
+    const vec3 d = room[p].max - room[p].min;
+    return broad[p] > 0.5 * std::min({d.x * d.y, d.y * d.z, d.z * d.x}) && thick > std::max(kSkinLeast, 0.3 * std::min({d.x, d.y, d.z}));
+  };
   size_t aside = 0, solid = 0, skins = 0, doubt = 0;
   for (size_t p = 0; p < P; ++p) {
     Piece& q = body.pieces[p];
@@ -1004,7 +1014,7 @@ Body bodyOf(const Mesh& mesh, const Options& options) {
     }
     ++solid;
     if (options.force) q.kind = *options.force;
-    else if (broad[p] > kOneSide * q.area || (broad[p] > kSkinLids * q.area && thick > std::max(kSkinLeast, kSkinThick * height))) q.kind = Kind::Skin, ++skins;
+    else if (broad[p] > kOneSide * q.area || (broad[p] > kSkinLids * q.area && thick > std::max(kSkinLeast, kSkinThick * height)) || narrowSkin(p, thick)) q.kind = Kind::Skin, ++skins;
     else doubt += broad[p] > 0.3 * q.area;
   }
   if (!solid) return no("The body is a flat sheet with no inside, so there is nothing to cut into. Give it a thickness first.");
@@ -1068,7 +1078,7 @@ Body bodyOf(const Mesh& mesh, const Options& options) {
   }
   gl.runIndex.push_back(gl.triVerts.size());
   body.solid = Manifold(gl);
-  if (body.solid.Status() != Manifold::Error::NoError) return no(std::string("The body could not be made solid (") + manifold::ToString(body.solid.Status()) + "). Run Make solid first.");
+  if (body.solid.Status() != Manifold::Error::NoError) return no(std::string("The body could not be made solid (") + manifold::ToString(body.solid.Status()) + "). Use Repair \xE2\x80\xBA Rebuild first.");
   // Triangles that lie on each other back to back are gone from the solid: remembered, so they come back.
   if (body.solid.NumTri() < gl.faceID.size()) {
     std::vector<uint8_t> there(all, 0);
@@ -1076,7 +1086,7 @@ Body bodyOf(const Mesh& mesh, const Options& options) {
     for (size_t t = 0; t < F; ++t)
       if (!there[t] && pieceAt[t] >= 0 && !body.pieces[size_t(pieceAt[t])].aside) body.folded.push_back(uint32_t(t));
   }
-  if (body.solid.IsEmpty() || !(body.solid.Volume() > 0)) return no("The body has no inside: its surfaces cancel each other out. Run Make solid first.");
+  if (body.solid.IsEmpty() || !(body.solid.Volume() > 0)) return no("The body has no inside: its surfaces cancel each other out. Use Repair \xE2\x80\xBA Rebuild first.");
   return body;
 }
 

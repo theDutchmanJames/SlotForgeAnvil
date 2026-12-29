@@ -10,15 +10,10 @@ import { bounds } from './bounds.ts';
 export { bounds };
 import { applyFloor } from './shell.ts';
 import { applyArchCut, applyGuideCut, applyStretch } from './arches.ts';
-import { applyPosts } from './posts.ts';
-import { applyWindows } from './windows.ts';
 import { applyAddPart, capPlane } from './finish.ts';
 import { applyCutoff } from './cutoff.ts';
 import { applySolid } from './solid.ts';
-import { applyMounts } from './mounts.ts';
-import type { MountsParams } from './mounts.ts';
 import { glueTabs } from './gluetabs.ts';
-import { applyPanelLines, applyText } from './detail.ts';
 import { applyInterior } from './interior.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped} from './tape.ts';
@@ -26,7 +21,6 @@ import { applyRaise } from './raise.ts';
 import { applyLineCut } from './linecut.ts';
 import { applyShape } from './addshape.ts';
 import { applyTube } from './tube.ts';
-import { applyStamp } from './stamps.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -636,7 +630,7 @@ const OPS: Record<string, StepOp> = {
   linecut: applyLineCut,
   addshape: applyShape,
   tube: applyTube,
-  stamp: applyStamp,
+  stamp: needsEngine('Detail stamps'),
   round: needsEngine('Round an edge'),
   repair: needsEngine('Light fix'),
   fill: needsEngine('Close openings'),
@@ -649,20 +643,20 @@ const OPS: Record<string, StepOp> = {
   stretch: applyStretch,
   arches: applyArchCut,
   guidecut: applyGuideCut,
-  mounts: (mesh: Mesh, p: MountsParams) => applyMounts(mesh, p),
+  mounts: needsEngine('Tabs'),
   rebuild: needsEngine('Rebuild'),
   printable: needsEngine('Make printable'),
   symmetrize: needsEngine('Symmetry'),
-  panellines: applyPanelLines,
-  text: applyText,
+  panellines: needsEngine('Panel lines'),
+  text: needsEngine('Text'),
   interior: applyInterior,
   lamps: needsEngine('Lamps'),
-  posts: applyPosts,
+  posts: needsEngine('Posts'),
   unpost: needsEngine('Remove posts'),
   unaxle: needsEngine('Remove axle ends'),
   thicken: needsEngine('Thicken'),
   archflare: needsEngine('Arch extensions'),
-  windows: applyWindows,
+  windows: needsEngine('Windows'),
   smooth: needsEngine('Smooth'),
   addpart: applyAddPart,
   // Masking tape changes nothing itself: the steps after it see it (see replay).
@@ -672,7 +666,7 @@ const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
 // (reduce: the engine keeps every triangle under tape itself, so it gets the tape but no hold after)
-const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop']);
+const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop', 'posts', 'mounts', 'text', 'stamp', 'panellines']);
 const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the

@@ -22,6 +22,7 @@ import type { Outline, Side, Sides } from './geometry/windowlist.ts';
 import type { Mesh, Vec2, Vec3 } from './geometry/types.ts';
 import type { GlassItem, PaneItem, SectionCut, Viewport } from './viewport.ts';
 import type { Project, Step } from './project.ts';
+import type { Carried, LaidOutline, LaidSpot } from './engine-native/lay.ts';
 
 /** A saved set of lamp sizes, from the library. */
 export type LampSetRow = LampSizeSet & { id: string; name: string };
@@ -56,6 +57,8 @@ export interface LampsPanelApi {
   drape(points: Vec3[], normal: Vec3): Promise<Vec3[]>;
   pointsUnder(points: Vec3[], normal: Vec3): Promise<Vec3[]>;
   outlinesOff(outlines: Vec3[][]): Promise<number[]>;
+  /** How these lie now that the body changed under them. was: the steps of the body they were made on; null: not known. */
+  carry(was: Step[] | null, outlines: LaidOutline[], spots: LaidSpot[]): Promise<Carried>;
   wholeBody(): Promise<Mesh>;
   /** Show this body instead of the built one; null: the built one again. */
   showBody(mesh: Mesh | null): void;
@@ -1617,33 +1620,18 @@ export function createLampsPanel(api: LampsPanelApi) {
       for (const m of [found, glasses, cuts, panes, unable, shapes]) m.clear();
     },
     /**
-     * The body changed under the lamps of the Lamps step: they stay, on the new body. lost: those that fit it no more. was, now: the steps of the old and
-     * the new body that moved things by a known rule. Null when Anvil cannot look.
+     * The body changed under the lamps of the Lamps step: they stay, on the new body. lost: those that fit it no more. was: the steps of the body they
+     * were made on, null when it is not known. Null when Anvil cannot look.
      */
-    async carry(was: Parameters<typeof L.lampMoves>[1], now: Parameters<typeof L.lampMoves>[2]): Promise<{ choices: LampChoices; step: LampsParams | null; ask: string[]; lost: string[] } | null> {
+    async carry(was: Step[] | null): Promise<{ choices: LampChoices; step: LampsParams | null; ask: string[]; lost: string[] } | null> {
       const project = api.project()!, had = L.stepSides(choices(), project.steps.find((s) => s.enabled && s.type === 'lamps')?.params as unknown as LampsParams | undefined), key = api.bodyKey(), same = () => api.project() === project && !api.busy() && api.bodyKey() === key;
       try {
         await search();
-        const set = found.get(key), b = bounds();
+        const set = found.get(key), old = choices(), ask = L.lampsToCarry(old);
         if (!set || !same()) return null;
-        let best: { c: LampChoices; off: number[]; sum: number } | null = null;
-        for (const c of L.lampMoves(choices(), was, now, b.min[0], b.min[0] + b.size[0])) {
-          const off = await api.outlinesOff(L.lampSpots(c).map((s) => s.points)), sum = off.reduce((t, d) => t + Math.min(d, 5), 0);
-          if (!best || sum < best.sum - 0.05) best = { c, off, sum };
-          if (off.every((d) => d < 0.1)) break;
-        }
-        const c = best?.c ?? choices(), laid = new Map<string, L.LaidLamp>();
-        for (const [i, s] of L.lampSpots(c).entries()) {
-          const off = best!.off[i]!;
-          // (Close by it stays just as it is: laid down again it would get another shape.)
-          if (s.outline) laid.set(s.id, { off, outline: off < L.AWAY ? s.outline : W.fineOutline(await ed.lay(s.outline, null)) });
-          else {
-            const q = await layLed(s.points[0]!, c.lamps.find((x) => x.id === s.id)!.normal!);
-            laid.set(s.id, { off, ...(q ?? {}) });
-          }
-        }
+        const now = await api.carry(was, ask.outlines, ask.spots), moved = L.movedLamps(old, now);
         if (!same()) return null;
-        const { waiting: _, ...b2 } = body(), got = L.carryLamps(set, c, laid, b2, was, now);
+        const { waiting: _, ...b2 } = body(), got = L.carryLamps(set, moved.choices, moved.sure, b2);
         // What fits on the new body, so that each lamp is made as it was asked.
         const now2 = () => L.lampList(set, got.choices, fits, b2, { memory });
         for (let i = 0, q = L.fitQuery(now2()); q && i < 16; i++, q = L.fitQuery(now2())) {
@@ -1651,9 +1639,11 @@ export function createLampsPanel(api: LampsPanelApi) {
           fits = L.addFits(fits, q, await api.fit(params));
         }
         if (!same()) return null;
-        const { step: made, lost } = L.followStep(now2(), had, got.from);
+        const { step: made, lost } = L.followStep(now2(), had, got.from, now.turned);
         return { choices: got.choices, step: made && { ...made, beside: api.chassis() }, lost, ask: got.ask };
-      } catch {
+      } catch (e) {
+        // (The reason first; what follows from it is told by who asked.)
+        if (same()) api.toast((e as Error).message, 'bad');
         return null;
       }
     },

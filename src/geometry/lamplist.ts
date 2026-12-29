@@ -9,8 +9,7 @@ import { mirrorPoint } from './curve.ts';
 import type { EngineLamp, FitAnswer, FitLamp, FitVerdict, GlassAnswer, GlassLampPart, LampSet, LampsInfo, LampsParams, LedSize, LedSpot, StepLamp } from './trace.ts';
 import { coverOf, fineOutline, homeSide, middleOf, mirrorOutline, outlineCurve, planeOf, sameOutline, sizeOf } from './windowlist.ts';
 import type { Line, Outline, Side, Sides } from './windowlist.ts';
-import { bodyMoves, knownChange, moveOutlineBy } from './windowcarry.ts';
-import type { Move } from './windowcarry.ts';
+import type { Carried, LaidOutline, LaidSpot, Turned } from '../engine-native/lay.ts';
 import type { Vec3 } from './types.ts';
 
 // ------------------------------------------------------------ what it works with
@@ -696,11 +695,24 @@ export function readyLamp(kind: ReadyLamp, at: Vec3, facing: Vec3, long: number)
 
 /** After a Scale put in before the lamps: the outlines grow or shrink with the body. LEDs, lenses, glass and walls keep their size. */
 export function scaleLampChoices(c: LampChoices, f: number): LampChoices {
-  return f > 0 && f !== 1 ? moveLamps(c, (p) => p.map((v) => v * f) as Vec3) : clone(c);
+  const out = clone(c);
+  if (!(f > 0) || f === 1) return out;
+  const P = (p: Vec3) => fine3(p.map((v) => v * f) as Vec3), O = (o: Outline) => fineOutline({ points: o.points.map(P), rounds: o.rounds.map((r) => r * f), normal: o.normal });
+  for (const s of out.lamps) {
+    s.at = P(s.at);
+    // (An LED stays as big as it is.)
+    if (!s.led) s.size = fine(s.size * f);
+    if (s.edge) s.edge = { ...s.edge, size: fine(s.edge.size * f) };
+    if (s.outline) s.outline = O(s.outline);
+    if (s.seen) s.seen = O(s.seen);
+  }
+  return out;
 }
+const other = <T,>(v: T): T => (v === 'left' ? 'right' : v === 'right' ? 'left' : v) as T;
+const BACK: Record<LampRole, LampRole> = { headlamp: 'taillamp', taillamp: 'headlamp', frontlamp: 'rearlamp', rearlamp: 'frontlamp' };
 /** The whole car mirrored: left becomes right. */
 export function mirrorLampChoices(c: LampChoices): LampChoices {
-  const out = clone(c), other = <T,>(v: T): T => (v === 'left' ? 'right' : v === 'right' ? 'left' : v) as T;
+  const out = clone(c);
   for (const s of out.lamps) {
     if (s.normal) s.normal = mirrorPoint(s.normal);
     if (s.seen) s.seen = mirrorOutline(s.seen);
@@ -1956,87 +1968,77 @@ export function glassTag(list: LampList, p: GlassLampPart, size: LampLength = in
 
 // ------------------------------------------------------------ the body changed under the lamps
 
-/** The same choices with all their places moved along with the body. */
-export function moveLamps(c: LampChoices, move: Move): LampChoices {
-  const out = clone(c);
-  for (const s of out.lamps) {
-    const was = s.at, o = s.outline ?? s.seen, at = move(was), size = o ? sizeOf(moveOutlineBy(o, move)) / (sizeOf(o) || 1) : apart(move(plus(was, [0.5, 0, 0])), move(plus(was, [-0.5, 0, 0])));
-    s.at = fine3(at);
-    // (An LED stays as big as it is; the way the body faces turns with it.)
-    if (s.normal) {
-      const n = s.normal, u = planeOf(n), a = move(plus(was, u.u)).map((v, k) => v - at[k]!) as Vec3, b = move(plus(was, u.v)).map((v, k) => v - at[k]!) as Vec3;
-      const t: Vec3 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-      if (Math.hypot(...t) > 1e-6) s.normal = fine3(unit(t));
-    }
-    if (!s.led) s.size = fine(s.size * size);
-    if (s.edge) s.edge = { ...s.edge, size: fine(s.edge.size * size) };
-    if (s.outline) s.outline = moveOutlineBy(s.outline, move);
-    if (s.seen) s.seen = moveOutlineBy(s.seen, move);
-  }
-  return out;
+/** What has to go along with the body, for the engine ("carry"): every outline, and a spot for each lamp or LED. */
+export function lampsToCarry(c: LampChoices): { outlines: LaidOutline[]; spots: LaidSpot[] } {
+  return { outlines: c.lamps.flatMap((s) => [s.outline, s.seen].filter((o) => !!o)), spots: c.lamps.map((s) => ({ at: s.at, normal: s.normal ?? (s.outline ?? s.seen)?.normal ?? [s.end === 'rear' ? 1 : -1, 0, 0] })) };
 }
-type StepLike = { type: string; enabled?: boolean; params: unknown };
-/**
- * How the lamps may have moved, the likeliest first: the choices after each way. Measure how far lampSpots of each
- * lies off the new body and take the one that lies best (a Scale has moved them already). was null: not known.
- */
-export const lampMoves = (c: LampChoices, was: readonly StepLike[] | null, now: readonly StepLike[], noseX: number, tailX: number): LampChoices[] => bodyMoves(was, now, noseX, tailX).map((m) => moveLamps(c, m));
-/** What goes along with the body, by id: the points to measure, and the outline to lay on it. */
-export const lampSpots = (c: LampChoices): { id: string; points: Vec3[]; outline: Outline | null }[] => c.lamps.filter((s) => !s.not).flatMap((s) => { const o = s.outline ?? s.seen ?? null; return s.led || o ? [{ id: s.id, points: o ? o.points : [s.at], outline: o }] : []; });
-/** One of them on the new body: how far it lay off it, and where it was laid down. */
-export interface LaidLamp {
-  off: number;
-  outline?: Outline;
-  at?: Vec3;
-  normal?: Vec3;
+/** The same choices where the engine took them, and for each lamp whether it still fits there (by its place in c.lamps). */
+export function movedLamps(c: LampChoices, to: Carried): { choices: LampChoices; sure: boolean[] } {
+  const choices = clone(c), sure: boolean[] = [], { about, crossed, aside } = to.turned;
+  let k = 0;
+  choices.lamps.forEach((s, i) => {
+    const was = c.lamps[i]!, spot = to.spots[i]!, line = was.outline ? to.outlines[k++]! : null, seen = was.seen ? to.outlines[k++]! : null, o = line ?? seen, old = was.outline ?? was.seen;
+    const grown = o && old ? sizeOf(o) / (sizeOf(old) || 1) : spot.size;
+    // (The middle of a lamp may lie in the air, before a hollow of the car: it goes where its edge went.)
+    s.at = fine3(o && old && !s.led ? plus(was.at, middleOf(o.points).map((v, n) => v - middleOf(old.points)[n]!) as Vec3) : spot.at);
+    if (s.normal) s.normal = fine3(unit(spot.normal));
+    // (An LED stays as big as it is.)
+    if (!s.led) s.size = fine(s.size * grown);
+    if (s.edge) s.edge = { ...s.edge, size: fine(s.edge.size * grown) };
+    if (line) s.outline = fineOutline(line);
+    if (seen) s.seen = fineOutline(seen);
+    // (The car was turned about or mirrored: the headlights are the taillights now, and what was said about the left one is about the right one.)
+    if (about) (s.end = s.end === 'front' ? 'rear' : 'front'), s.role && (s.role = BACK[s.role]);
+    if (crossed) {
+      if (s.sides) s.sides = other(s.sides);
+      if (s.say) s.say = Object.fromEntries(Object.entries(s.say).map(([side, v]) => [other(side), v]));
+    }
+    // (It lies another way: what was left and right is not a pair any more.)
+    sure.push((o && !s.led ? o.sure : spot.sure) && !(aside && (s.sides === 'both' || (!!s.say?.left && !!s.say.right))));
+  });
+  return { choices, sure };
 }
 /** So much in common, and the edge Anvil finds on the changed body is still the one the user said yes to. */
-const ALIKE = 0.8;
-/** From this far off the body (mm) an outline is looked at by the user. */
-export const AWAY = 0.3;
+const ALIKE = 0.95;
+/** The same when the edge that went along may not fit. */
+const NEAR = 0.8;
 /**
- * The choices on the new body, and for each lamp in them which one of c it was. c: the moved ones (lampMoves); set: "lampset" of the new body; was, now: as for lampMoves.
- * A lamp Anvil finds again is used as found; one it does not find stays with its old outline. ask: the names of the doubtful ones.
+ * The choices on the new body, and for each lamp in them which one of c it was. c, sure: of movedLamps; set: "lampset" of the new body.
+ * A lamp Anvil finds again is used as found. Where it sees another edge now, or none, the lamp stays with the edge the user said yes to, which went along
+ * with the body. ask: the names of those that may not fit any more.
  */
-export function carryLamps(set: LampSet, c: LampChoices, laid: ReadonlyMap<string, LaidLamp>, body: LampBody, was: readonly StepLike[] | null, now: readonly StepLike[]): { choices: LampChoices; ask: string[]; from: number[] } {
-  const out = clone(c), known = knownChange(was, now), found = foundOf(set.lamps);
-  // (Laid down on the new body a lamp has moved as far as its outline has: that is where it is looked for.)
-  for (const s of out.lamps) {
-    const old = s.outline ?? s.seen, o = laid.get(s.id)?.outline;
-    if (!s.not && !s.led && old && o) s.at = fine3(plus(s.at, middleOf(o.points).map((v, k) => v - middleOf(old.points)[k]!) as Vec3));
-  }
+export function carryLamps(set: LampSet, c: LampChoices, sure: readonly boolean[], body: LampBody): { choices: LampChoices; ask: string[]; from: number[] } {
+  const out = clone(c), found = foundOf(set.lamps);
   const match = matchSaved(found, out.lamps.filter((s) => !s.own)), of = new Map([...match].map(([f, s]) => [s, f]));
-  for (const s of out.lamps) {
+  for (const [i, s] of out.lamps.entries()) {
     if (s.not) continue;
-    const l = laid.get(s.id), fits = known && (l?.off ?? Infinity) <= AWAY, f = of.get(s), doubt = () => (fits ? delete s.check : (s.check = true));
+    const fits = !!sure[i], f = of.get(s), doubt = () => (fits ? delete s.check : (s.check = true));
     if (s.led) {
-      if (l?.at) s.at = fine3(l.at);
-      if (l?.normal) s.normal = fine3(unit(l.normal));
       doubt();
       continue;
     }
     // The user's own outline goes along.
     if (s.outline && !s.carried) {
-      if (l?.outline) s.outline = fineOutline(l.outline);
       if (s.own) (s.at = fine3(middleOf(s.outline.points))), (s.size = fine(sizeOf(s.outline)));
       doubt();
       continue;
     }
     if (!s.say && !s.check) continue;
-    const old = l?.outline ?? s.outline ?? s.seen, e = f && Object.values(f.by)[0], shape = f && e ? ((edgeTaken(edgesOf(f), s.edge)?.by[e.side] ?? (s.edge ? null : outlineOf(e))) as Outline | null) : null;
+    const old = s.outline ?? s.seen, e = f && Object.values(f.by)[0], shape = f && e ? ((edgeTaken(edgesOf(f), s.edge)?.by[e.side] ?? (s.edge ? null : outlineOf(e))) as Outline | null) : null;
     if (f && shape) {
       // Found again: Anvil's own edge counts. Another edge than it was, and the user looks at it.
       const both = old ? Math.max(coverOf(old, shape).both, coverOf(mirrorOutline(old), shape).both) : 0;
-      if (!old || both > ALIKE) {
+      if (!old || both > (fits ? ALIKE : NEAR)) {
         delete s.outline, delete s.carried;
         old ? delete s.check : (s.check = true);
         if (f.why && !s.answer && !s.edge) s.answer = 'yes';
         (s.id = f.key), (s.at = fine3(f.at)), (s.size = fine(f.size)), (s.seen = shape);
         continue;
       }
-      // (What he said yes to stays, and he is asked first.)
+      // (What he said yes to stays; only when it may not fit is he asked.)
       s.outline = fineOutline(old);
-      s.carried = s.check = true;
+      s.carried = true;
+      doubt();
       continue;
     }
     if (!old) continue;
@@ -2067,19 +2069,19 @@ export function stepSides(c: LampChoices, step: LampsParams | null | undefined):
 }
 /**
  * The step for the changed body: only the lamps that were made before. was: stepSides of the choices of before; from: of
- * carryLamps. lost: the names of those that are not made any more, or have no LED any more, as it does not fit.
+ * carryLamps; turned: of the same change. lost: the names of those that are not made any more, or have no LED any more, as it does not fit.
  */
-export function followStep(list: LampList, was: ReadonlyMap<number, StepSides>, from: readonly number[]): { step: LampsParams | null; lost: string[] } {
+export function followStep(list: LampList, was: ReadonlyMap<number, StepSides>, from: readonly number[], turned?: Turned): { step: LampsParams | null; lost: string[] } {
   const all = lampsStep(list), ids = new Set<string>(), lost: string[] = [];
   for (const r of list.rows) {
     const had = r.saved ? was.get(from[list.choices.lamps.indexOf(r.saved)] ?? -1) : undefined;
     if (!had) continue;
     let gone = false;
-    for (const side of Object.keys(had) as Side[]) {
-      const x = r.on.find((y) => y.side === side || (r.sides === 'centre' && y.side === 'centre'));
+    for (const before of Object.keys(had) as Side[]) {
+      const side = turned?.crossed ? other(before) : before, x = r.on.find((y) => y.side === side || (r.sides === 'centre' && y.side === 'centre'));
       if (x?.step) ids.add(x.id);
       // (Closed because the user asked for it is not lost.)
-      gone ||= x ? (!x.step && (!!x.blocked || !!x.why || waits(r))) || (!!had[side]!.led && !!x.step && !x.step.led && !!x.why) : !r.own;
+      gone ||= x ? (!x.step && (!!x.blocked || !!x.why || waits(r))) || (!!had[before]!.led && !!x.step && !x.step.led && !!x.why) : !r.own;
     }
     if (gone) lost.push(theName(r));
   }

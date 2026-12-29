@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "depthview.h"
 #include "mesh.h"
 #include "outline.h"
 #include "rays.h"
@@ -24,15 +25,15 @@ struct WindowEdge {
 
 enum class EdgeKind { openings, panes };
 /** Every edge of the car, each as if it was clicked, larger than least (mm). Openings alone are much quicker. */
-std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, double least, EdgeKind kind);
+std::vector<WindowEdge> findEdges(const Mesh& mesh, const PictureCaster& cast, double least, EdgeKind kind);
 /** The edges round one spot, the nearest first: at, the spot; dir, the way it is looked at; back: how far outside it the look starts;
  *  pixels: how fine the first look is, across. */
-std::vector<WindowEdge> edgesAt(const Mesh& mesh, const RayCaster& cast, const Vec3& at, const Vec3& dir, double back, int pixels = 500);
+std::vector<WindowEdge> edgesAt(const Mesh& mesh, const PictureCaster& cast, const Vec3& at, const Vec3& dir, double back, int pixels = 500);
 /** An edge for the page, its outline cleaned. centred: a windscreen or a rear window; -1: judged here. clean: its outline, when that is known. */
 nlohmann::json tellEdge(const WindowEdge& e, int centred = -1, const CleanOutline* clean = nullptr);
 /** The window a click goes through, as windowset tells it: one found before, or one of the edges met looked at as the finder
  *  does (masteropen.cpp). Null when that gives no sure window. met: how far away the click met the body. params: strip and
  *  keepStrips as windowset takes them; left out: as the car was last looked at. */
-nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges, const nlohmann::json& params = nullptr);
+nlohmann::json windowUnder(const Mesh& mesh, const PictureCaster& cast, const Vec3& from, const Vec3& dir, double met, const std::vector<WindowEdge>& edges, const nlohmann::json& params = nullptr);
 
 }  // namespace anvil
