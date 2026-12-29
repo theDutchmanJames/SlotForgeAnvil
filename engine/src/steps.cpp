@@ -233,7 +233,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"addshape", applyAttach},  // Anvil 2.0 (adds.cpp): the page makes the pieces
       {"tube", applyAttach},
       {"addpart", applyAttach},
-      {"raise", applyRaiseExact},  // Anvil 2.0 (adds.cpp): with no soft edge; a soft edge falls back
+      {"raise", applyRaiseExact},  // Anvil 2.0 (adds.cpp, raisearea.cpp)
       {"stretch", applyStretchNew},
       {"bodyshape", applyWarp},  // Anvil 2.0 (stretch.cpp): the outline warp; the % shaping stays the page's  // Anvil 2.0 (stretch.cpp); steps from Anvil 1 fall back
   };

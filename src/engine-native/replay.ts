@@ -74,6 +74,9 @@ export async function replayNative(
           const p = c.params as LineCutParams;
           checkLineCut(p);
           out = await engine.step(c.type, { regions: cutRegions(p), axes: VIEW_AXES[p.view], keepInside: !!(p.closed && p.flip), rim: p.rim !== false }, c.ctx.tape, c.mesh);
+        } else if (c.type === 'raise') {
+          // All of it is the engine's: the outline of the area, the hard and the soft edge, on every body.
+          out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
         } else if (c.type === 'lamps') {
           // All lamps in one cut. What lies behind them is the body itself and, when one is set, the chassis.
           out = await engine.step(c.type, { ...(c.params as object), ...(c.ctx.around ? { around: c.ctx.around } : {}) }, c.ctx.tape, c.mesh);

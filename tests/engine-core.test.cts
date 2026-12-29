@@ -45,15 +45,15 @@ type Tape = { at: P3; r: number }[];
 //   X  the engine stopped
 //   .  as it should be                                -  not tried (it takes long, or it is as in another case)
 // What is behind them today:
-// - What adds.cpp adds is done by the engine on every body, tape or not, but for a raise with a soft edge. An interior in a
+// - What adds.cpp adds is done by the engine on every body, tape or not. An interior in a
 //   single skin stays loose, as it is meant: there is no wall to join it to, and the user is told.
 // - An exact step hands every body back that is not one closed solid (open, holes, skin, inside out). The old code then
 //   often leaves the cut open, leaves out the level edge, and joins nothing: what it adds only lies there. (The cuts in
 //   cuts.cpp do every body now, but for glue tabs and the squished floor.) Unpost, unaxle, archflare and thicken refuse such a body.
 //   Inside out alone is no trouble for addshape, tube, addpart, interior and unaxle.
-// - Addshape, tube and raise hand back for tape alone. The old code then leaves a closed car open, or with loose parts.
+// - Addshape and tube hand back for tape alone. The old code then leaves a closed car open, or with loose parts.
 //   It cuts no pocket under tape or in a single skin.
-// - Always handed back: floor squish, glue tabs, raise soft, stretch old, bodyshape percent. Never sent to the engine: orient,
+// - Always handed back: floor squish, glue tabs, stretch old, bodyshape percent. Never sent to the engine: orient,
 //   scale, a part as its own print, the first half of bodyshape outline.
 // - What details.cpp does (text, stamps, panel lines) is done by the engine on every body, tape or not.
 // - Tape never reaches addpart, archflare, hammer, symmetrize, round, rebuild, printable
@@ -61,7 +61,7 @@ type Tape = { at: P3; r: number }[];
 // - Smooth and delete do get it: smooth holds only corners (so big triangles bend), delete
 //   keeps only triangles that lie wholly under it.
 // - The Hollows do not hold tape on a body that is not closed (seen here, the cause not looked for), and thicken not on a closed one.
-// - On a body that is inside out: raise goes half as far as asked, or the wrong way (soft, or with tape); hammer goes
+// - On a body that is inside out: hammer goes
 //   the wrong way; unpost says the post is gone, but it still stands, with a dent in the roof over it; thicken does
 //   nothing and does not say so; repair does not turn it when it has a small hole too (a second repair does).
 // - Rebuild eats a single skin away at its edge. Scansmooth pulls open edges further than its tolerance.
@@ -108,7 +108,7 @@ tube               | .    .    | .    .    | .    .    | .    .    | .    .    |
 addpart            | .    .    | .    .    | .    .    | .    .    | .    .    |
 addpart own print  | .    .    | .    .    | .    .    | .    .    | .    .    |
 raise              | .    .    | .    .    | .    .    | .    .    | .    .    |
-raise soft         | B    Bt   | B    Bt   | B    Bt   | B    Bt   | Bw   Bwt  |
+raise soft         | .    .    | .    .    | .    .    | .    .    | .    .    |
 interior           | .    .    | .    .    | .    .    | c    c    | .    .    |
 posts              | .    .    | .    .    | .    .    | c    c    | .    .    |
 mounts             | .    .    | .    .    | .    .    | c    c    | .    .    |
@@ -138,7 +138,7 @@ orient             | P    P    | P    P    | P    P    | P    P    | P    P    |
 scale              | P    P    | P    P    | P    P    | P    P    | P    P    |
 `;
 /** In how many cases each letter stands. These numbers may only go down. */
-const MOST: Record<string, number> = { B: 60, P: 30, R: 30, N: 18, w: 18, o: 4, c: 22, t: 59, f: 10 };
+const MOST: Record<string, number> = { B: 50, P: 30, R: 30, N: 18, w: 16, o: 4, c: 22, t: 54, f: 10 };
 
 // ------------------------------------------------------------ the bodies
 interface Family {

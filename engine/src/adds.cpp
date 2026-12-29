@@ -16,8 +16,6 @@
 //   tray:    the inside of the side walls at every height of it, so it fits walls that lean
 // A single skin has no wall to join to: what comes out of it is joined to it as one surface,
 // what stands inside it is a piece of its own, and the user is told.
-//
-// Still the page's (info.fallback): an area raised with a soft edge.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -48,12 +46,25 @@
 #undef far
 
 #include "bvh.h"
+#include "intersect.h"
 #include "rays.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "tapesolid.h"
 #include "workbody.h"
 
 namespace anvil {
+
+// The surface part of Raise or sink (raisearea.cpp).
+namespace raising {
+std::function<std::array<double, 3>(const std::array<double, 3>&)> wayOut(const std::vector<std::array<double, 3>>& area, double by);
+std::vector<std::array<double, 3>> layOn(const Mesh& body, const std::vector<std::array<double, 3>>& area, double& lost);
+std::vector<std::array<double, 3>> tidyArea(const Mesh& body, bool turned, const std::vector<std::array<double, 3>>& area, double by, double& along);
+std::vector<std::array<double, 3>> sheetRound(const Mesh& body, bool turned, const std::vector<std::array<double, 3>>& area, double by, double reach);
+Mesh softMove(const Mesh& body, bool turned, const std::vector<std::array<double, 3>>& area, double by, double soft, const Tape& tape, std::vector<std::array<double, 3>>& way,
+              std::function<std::array<double, 3>(const std::array<double, 3>&)>& deep, std::vector<uint32_t>& moving);
+}  // namespace raising
+
 namespace {
 
 using manifold::Box;
@@ -917,8 +928,25 @@ Manifold layerBehind(const Manifold& body, Surface s, const CrossSection& foot, 
       if (on.z < v.z + 2 * keep + 1e-6) v = on;
     }
     r.found = true, r.z = v.z, r.thin = d > 0.005 && v.thick < d + k - 0.01;
+    // (Behind the turned-in edge of a wheel arch is the outside again: a layer would stand on the car.)
+    if (s.area && r.thin && s.look.sees(s.f.at(x, y, v.z - v.thick), s.f.down()) > 0.85) {
+      r.found = false;
+      return r;
+    }
     r.lo = v.z - std::max(d + k, 0.08);
+    if (s.area && r.thin && lean > 1.3) {
+      // (on the steep side of a groove no deeper than under the lowest place beside it)
+      double low = v.z;
+      for (int i = 0; i < 8; ++i) {
+        bool one = false;
+        const Seen q = s.at(p.x + (d + k) / lean * 0.8 * std::cos(i * kPi / 4), p.y + (d + k) / lean * 0.8 * std::sin(i * kPi / 4), one);
+        if (one) low = std::min(low, q.z);
+      }
+      r.lo = std::max(r.lo, low - (d + k) / lean);
+    }
     r.hi = std::min(std::max(v.z - v.thick + std::min(0.3, v.thick / 2), r.lo + 0.05), v.z - 0.02);
+    // (where the wall is thick enough it is all in the wall: high there, for a good hold on it)
+    if (s.area && !r.thin && r.lo + 0.05 < v.z - d - 0.02) r.hi = v.z - d - 0.02;
     return r;
   };
   const double tall = cell / 10;
@@ -1373,8 +1401,10 @@ StepOut applyAttach(const Mesh& mesh, const json& params, const Tape& tape) {
 
 // ------------------------------------------------------------ Raise or sink
 //
-// The area as an exact solid: from the surface out to `by` (or in to it), its sides square to
-// the surface, its top an even distance from the panel. A sunk area keeps its wall: where the
+// The picked triangles first get a clean outline on the body (raisearea.cpp). With a hard edge the
+// area is then an exact solid: from the surface out to `by` (or in to it), its sides square to
+// the surface, its top an even distance from the panel. With a soft edge the surface itself moves,
+// and the panel round the area follows over that edge. A sunk area keeps its wall: where the
 // wall is too thin for it, a layer follows behind. The layer is made patch by patch, each seen
 // along its own facing, so an area on both sides of the car, round a corner or at two heights
 // has one everywhere. An area picked through a wall holds both faces of it: only the outer one
@@ -1397,6 +1427,12 @@ struct Area {
     }
     for (V3& n : N) n = unit(n);
   }
+  /** Its triangles in space. */
+  std::vector<V3> soup() const {
+    std::vector<V3> s;
+    for (const uint32_t v : T) s.push_back(P[v]);
+    return s;
+  }
   /** Some of its triangles, as an area of their own. */
   Area only(const std::vector<uint32_t>& some) const {
     Area a;
@@ -1411,15 +1447,14 @@ struct Area {
     return a;
   }
 };
-Area areaFrom(const json& v) {
-  if (!std::all_of(v.begin(), v.end(), [](const json& n) { return n.is_number() && std::isfinite(n.get<double>()); })) throw StepError("The area is damaged. Remove the step and select the area again.");
+Area areaFrom(const std::vector<V3>& v) {
   Area a;
   std::map<std::array<long long, 3>, uint32_t> at;
-  for (size_t i = 0; i + 8 < v.size(); i += 9) {
+  for (size_t i = 0; i + 2 < v.size(); i += 3) {
     std::array<uint32_t, 3> t{};
     for (size_t k = 0; k < 3; ++k) {
-      const V3 p{v[i + k * 3].get<double>(), v[i + k * 3 + 1].get<double>(), v[i + k * 3 + 2].get<double>()};
-      const auto put = at.try_emplace({std::llround(p[0] * 1e5), std::llround(p[1] * 1e5), std::llround(p[2] * 1e5)}, uint32_t(a.P.size()));
+      const V3& p = v[i + k];
+      const auto put = at.try_emplace({std::llround(p[0] * 1e6), std::llround(p[1] * 1e6), std::llround(p[2] * 1e6)}, uint32_t(a.P.size()));
       if (put.second) a.P.push_back(p);
       t[k] = put.first->second;
     }
@@ -1429,6 +1464,27 @@ Area areaFrom(const json& v) {
   return a;
 }
 
+/** The picked triangles as the step has them: in space, or, in an old project, by their numbers. */
+std::vector<V3> pickedIn(const json& params, const Mesh& mesh) {
+  const char* const damaged = "The area is damaged. Remove the step and select the area again.";
+  std::vector<V3> all;
+  if (const auto v = params.find("area"); v != params.end() && v->is_array()) {
+    if (!std::all_of(v->begin(), v->end(), [](const json& n) { return n.is_number() && std::isfinite(n.get<double>()); })) throw StepError(damaged);
+    for (size_t i = 0; i + 8 < v->size(); i += 9)
+      for (size_t k = 0; k < 9; k += 3) all.push_back({(*v)[i + k].get<double>(), (*v)[i + k + 1].get<double>(), (*v)[i + k + 2].get<double>()});
+    return all;
+  }
+  const auto runs = params.find("faces");
+  if (runs == params.end() || !runs->is_array()) throw StepError(damaged);
+  if (!std::all_of(runs->begin(), runs->end(), [](const json& n) { return n.is_number() && n.get<double>() >= 0 && n.get<double>() < 4e9; })) throw StepError(damaged);
+  for (size_t i = 0; i + 1 < runs->size(); i += 2) {
+    const size_t from = size_t((*runs)[i].get<double>()), to = from + size_t((*runs)[i + 1].get<double>());
+    if (to > mesh.faceCount()) throw StepError("The area does not fit the body any more, because an earlier step changed it. Remove this step and select the area again.");
+    for (size_t t = from * 3; t < to * 3; ++t) all.push_back({mesh.pos[size_t(mesh.idx[t]) * 3], mesh.pos[size_t(mesh.idx[t]) * 3 + 1], mesh.pos[size_t(mesh.idx[t]) * 3 + 2]});
+  }
+  return all;
+}
+
 // Part of an area that hangs together and faces one way, more or less.
 struct Patch {
   std::vector<uint32_t> faces;
@@ -1436,7 +1492,8 @@ struct Patch {
   double size = 0;  // mm2
   uint32_t part = 0;  // the piece of the area it is of
 };
-std::vector<Patch> patchesOf(const Area& a) {
+// way: by which way each corner goes, not by how the triangles face: a handle is of its panel then.
+std::vector<Patch> patchesOf(const Area& a, const std::vector<V3>* way = nullptr) {
   const size_t F = a.count();
   constexpr uint32_t kNone = 0xffffffffu;
   std::map<std::pair<uint32_t, uint32_t>, uint32_t> first;
@@ -1447,13 +1504,14 @@ std::vector<Patch> patchesOf(const Area& a) {
     while (part[f] != f) f = part[f] = part[part[f]];
     return f;
   };
-  std::vector<V3> facing(F);
+  std::vector<V3> facing(F), sized = a.faces;
   std::vector<uint32_t> order(F);
   for (size_t f = 0; f < F; ++f) {
-    facing[f] = unit(a.faces[f]), order[f] = uint32_t(f);
+    if (way) sized[f] = turned(unit(plus(plus((*way)[a.T[f * 3]], (*way)[a.T[f * 3 + 1]]), (*way)[a.T[f * 3 + 2]])), length(a.faces[f]));
+    facing[f] = unit(sized[f]), order[f] = uint32_t(f);
     for (size_t k = 0; k < 3; ++k) {
       const uint32_t u = a.T[f * 3 + k], v = a.T[f * 3 + (k + 1) % 3];
-      facing[f] = plus(facing[f], a.N[u]);
+      facing[f] = plus(facing[f], way ? unit((*way)[u]) : a.N[u]);
       const auto put = first.emplace(std::minmax(u, v), uint32_t(f));
       if (put.second) continue;
       const uint32_t g = put.first->second;
@@ -1476,7 +1534,7 @@ std::vector<Patch> patchesOf(const Area& a) {
       mark[seed] = pass;
       V3 sum{0, 0, 0};
       for (size_t i = 0; i < now.size(); ++i) {
-        sum = plus(sum, a.faces[now[i]]);
+        sum = plus(sum, sized[now[i]]);
         for (const auto& n : next[now[i]])
           if (of[n.first] == kNone && mark[n.first] != pass && dot(facing[n.first], w) > 0.5) mark[n.first] = pass, now.push_back(n.first);
       }
@@ -1491,7 +1549,7 @@ std::vector<Patch> patchesOf(const Area& a) {
   const auto weigh = [&](Patch& p) {
     V3 sum{0, 0, 0};
     p.size = 0;
-    for (const uint32_t f : p.faces) sum = plus(sum, a.faces[f]), p.size += length(a.faces[f]) / 2;
+    for (const uint32_t f : p.faces) sum = plus(sum, sized[f]), p.size += length(a.faces[f]) / 2;
     if (length(sum) > 0) p.w = unit(sum);
   };
   for (Patch& p : all) weigh(p);
@@ -1580,8 +1638,73 @@ std::vector<uint32_t> outerOf(const Area& a, const std::vector<Patch>& patches, 
   return keep.size() < a.count() ? keep : std::vector<uint32_t>();
 }
 
-// The layer behind a sunk area. wall: how thick the wall is at each corner of the area.
-Manifold behindArea(const work::Body& body, const Look& look, const Area& a, const std::vector<Patch>& patches, const std::vector<double>& wall, const Manifold& cut, double deep, double keep) {
+/** What some triangles that look along w pass, from hi over them to lo under them, along w. (Those that hang together at a time: they may lie over each other.) */
+std::vector<Manifold> standingOn(const Area& a, const std::vector<uint8_t>& use, const V3& w, const std::function<double(uint32_t)>& hi, const std::function<double(uint32_t)>& lo) {
+  std::vector<uint32_t> root(a.count());
+  for (size_t f = 0; f < root.size(); ++f) root[f] = uint32_t(f);
+  const auto find = [&](uint32_t f) {
+    while (root[f] != f) f = root[f] = root[root[f]];
+    return f;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, uint32_t> first;
+  std::vector<uint8_t> up(a.count(), 0);
+  for (uint32_t f = 0; f < a.count(); ++f) {
+    if (!use[f] || !(dot(a.faces[f], w) > 0.05 * length(a.faces[f]))) continue;
+    up[f] = 1;
+    for (size_t k = 0; k < 3; ++k)
+      if (const auto put = first.emplace(std::minmax(a.T[size_t(f) * 3 + k], a.T[size_t(f) * 3 + (k + 1) % 3]), f); !put.second) root[find(f)] = find(put.first->second);
+  }
+  std::map<uint32_t, std::vector<uint32_t>> bits;
+  for (uint32_t f = 0; f < a.count(); ++f)
+    if (up[f]) bits[find(f)].insert(bits[find(f)].end(), a.T.begin() + std::ptrdiff_t(f) * 3, a.T.begin() + std::ptrdiff_t(f) * 3 + 3);
+  std::vector<Manifold> all;
+  for (const auto& b : bits) {
+    const Manifold m = betweenSheets(b.second, [&](uint32_t v) { return std::array<V3, 2>{plus(a.P[v], w, hi(v)), plus(a.P[v], w, -lo(v))}; });
+    if (m.Status() == Manifold::Error::NoError && m.Volume() > 1e-7) all.push_back(m);
+  }
+  return all;
+}
+
+/**
+ * Places of an area that hang over it (a handle, the lip of a groove): set lower they are a thing in the
+ * air, and the layer behind them is what is left of them. Which triangles lie near such a place.
+ */
+std::vector<uint8_t> hanging(const Area& a) {
+  std::vector<uint8_t> near(a.count(), 0);
+  std::vector<uint32_t> under;
+  for (uint32_t f = 0; f < a.count(); ++f)
+    if (const V3 &n = a.N[a.T[size_t(f) * 3]], &w = a.faces[f]; dot(n, w) < -0.02 * length(w) && length(w) >= 1e-3) under.push_back(f);
+  if (under.empty()) return near;
+  std::vector<uint32_t> every(a.count());
+  for (size_t i = 0; i < every.size(); ++i) every[i] = uint32_t(i);
+  const Sheet own = sheetOf(a, every, Frame{});
+  const auto square = [](const V3& p) { return std::array<long long, 3>{(long long)std::floor(p[0]), (long long)std::floor(p[1]), (long long)std::floor(p[2])}; };
+  // (places all over a triangle, a millimetre apart; each says whether to go on)
+  const auto over = [&](size_t f, const auto& each) {
+    const V3 &p = a.P[a.T[f * 3]], &q = a.P[a.T[f * 3 + 1]], &r = a.P[a.T[f * 3 + 2]];
+    const int n = std::clamp(int(std::ceil(std::max({length(plus(q, p, -1)), length(plus(r, q, -1)), length(plus(p, r, -1))}) / 0.9)), 1, 100);
+    for (int i = 0; i <= n; ++i)
+      for (int k = 0; k <= n - i; ++k)
+        if (!each(plus(plus(p, plus(q, p, -1), (i + 1.0 / 3) / (n + 1)), plus(r, p, -1), (k + 1.0 / 3) / (n + 1)))) return;
+  };
+  std::set<std::array<long long, 3>> beside;
+  for (const uint32_t f : under) over(f, [&](const V3& p) {
+    // (the hairline steps between a car's panels are no grooves)
+    if (const double t = own.cast->first(plus(p, unit(a.faces[f]), 1e-4), turned(unit(a.N[a.T[size_t(f) * 3]]))); !(t > 0.08 && t < 4)) return true;
+    const auto c = square(p);
+    for (int x = -1; x < 2; ++x)
+      for (int y = -1; y < 2; ++y)
+        for (int z = -1; z < 2; ++z) beside.insert({c[0] + x, c[1] + y, c[2] + z});
+    return true;
+  });
+  for (size_t f = 0; f < a.count() && !beside.empty(); ++f) over(f, [&](const V3& p) { return !(near[f] = beside.count(square(p)) ? 1 : 0); });
+  return near;
+}
+
+// The layer behind a sunk area. cuts: the area is cut off all the way down (else things that hang over
+// it move along whole, and need none). outside: the outside of the car in and round the area. wall: how thick the wall is at each corner of the area, at: how
+// deep it goes there, deepAt: the same at any place, deep: the deepest.
+Manifold behindArea(const work::Body& body, const Look& look, const Area& a, const std::vector<Patch>& patches, const Area& outside, const std::vector<double>& wall, const std::vector<double>& at, const std::function<double(const V3&)>& deepAt, const Manifold& cut, double deep, double keep, bool cuts) {
   // Patches that face alike and lie beside each other at one height are seen in one go.
   struct Seat {
     Frame f;
@@ -1591,7 +1714,11 @@ Manifold behindArea(const work::Body& body, const Look& look, const Area& a, con
   };
   std::vector<Seat> seats;
   for (const Patch& p : patches) {
-    if (std::none_of(p.faces.begin(), p.faces.end(), [&](uint32_t f) { return std::min({wall[a.T[size_t(f) * 3]], wall[a.T[size_t(f) * 3 + 1]], wall[a.T[size_t(f) * 3 + 2]]}) < deep + keep; })) continue;
+    if (std::none_of(p.faces.begin(), p.faces.end(), [&](uint32_t f) {
+          for (size_t k = 0; k < 3; ++k)
+            if (const uint32_t v = a.T[size_t(f) * 3 + k]; at[v] > 0.005 && wall[v] < at[v] + keep) return true;
+          return false;
+        })) continue;
     const auto put = [&](Seat& s, bool must) {
       std::set<std::pair<int, int>> mine;
       double low = kFar, high = -kFar;
@@ -1628,6 +1755,7 @@ Manifold behindArea(const work::Body& body, const Look& look, const Area& a, con
   for (const V3& p : a.P) about.Union(vec3(p[0], p[1], p[2]));
   const vec3 pad(2 * (deep + keep) + 3);
   const Manifold here = body.solid ^ Manifold::Cube(about.max - about.min + 2.0 * pad).Translate(about.min - pad);
+  const std::vector<uint8_t> hangs = cuts ? hanging(a) : std::vector<uint8_t>(a.count(), 0);
   tbb::parallel_for(size_t(0), seats.size(), [&](size_t i) {
     const Seat& s = seats[i];
     const Sheet own = sheetOf(a, s.faces, s.f);
@@ -1643,12 +1771,70 @@ Manifold behindArea(const work::Body& body, const Look& look, const Area& a, con
     }
     if (flat.empty()) return;
     const CrossSection foot = CrossSection::NonZero(flat).Simplify(2e-3);
-    const Surface at{look, s.f, s.high + 0.5, s.low - 1, own.cast.get()};
-    made[i] = layerBehind(here, at, foot, [deep](double, double, double, double lean) { return deep * lean; }, deep * 2, keep, cut);
+    const Surface seen{look, s.f, s.high + 0.5, s.low - 1, own.cast.get()};
+    made[i] = layerBehind(here, seen, foot, [&](double x, double y, double z, double lean) { return deepAt(s.f.at(x, y, z)) * lean; }, deep * 2, keep, cut);
+    if (made[i].IsEmpty()) return;
+    // It is made of small upright cells, and where the outside jumps (at the end of a handle) one can
+    // stand out of the car. Nothing of it may: what lies over the outside goes, but for what is
+    // left of a thing that hangs over it.
+    const double high = std::max(2.0, deep + keep + 1);
+    const Box b = made[i].BoundingBox(), room(b.min - vec3(high), b.max + vec3(high));
+    const auto among = [&](const Area& q, const std::vector<uint8_t>* only) {
+      std::vector<uint8_t> use(q.count(), 0);
+      for (size_t f = 0; f < use.size(); ++f) {
+        Box c;
+        for (size_t k = 0; k < 3; ++k) { const V3& p = q.P[q.T[f * 3 + k]]; c.Union(vec3(p[0], p[1], p[2])); }
+        use[f] = (!only || (*only)[f]) && room.DoesOverlap(c) ? 1 : 0;
+      }
+      return use;
+    };
+    const std::vector<Manifold> over = standingOn(outside, among(outside, nullptr), s.f.w, [&](uint32_t) { return high; }, [](uint32_t) { return 0.02; });
+    if (over.empty()) return;
+    Manifold off = Manifold::BatchBoolean(over, OpType::Add);
+    const std::vector<Manifold> stay = standingOn(a, among(a, &hangs), s.f.w, [](uint32_t) { return 0.05; }, [&](uint32_t v) { return (at[v] + keep) / std::max(0.4, dot(a.N[v], s.f.w)) + 0.05; });
+    if (!stay.empty()) off = off - Manifold::BatchBoolean(stay, OpType::Add);
+    // What that leaves loose, or holding on by a hair, goes too.
+    std::vector<Manifold> held;
+    for (const Manifold& q : (made[i] - off).Decompose()) {
+      if (!(q.Volume() > 5e-3)) continue;
+      const Box c = q.BoundingBox();
+      const Manifold wall1 = (here ^ Manifold::Cube(c.max - c.min + vec3(0.2)).Translate(c.min - vec3(0.1))) - cut;
+      if ((q ^ wall1).Volume() > 1e-3) held.push_back(q);
+    }
+    made[i] = held.empty() ? Manifold() : Manifold::BatchBoolean(held, OpType::Add);
   });
   for (const Manifold& m : made)
     if (!m.IsEmpty()) all.push_back(m);
   return all.empty() ? Manifold() : Manifold::BatchBoolean(all, OpType::Add);
+}
+
+/** The part of a mesh in a box. old: which corner each of its corners was. */
+Mesh within(const Mesh& m, const Box& box, std::vector<uint32_t>* old = nullptr) {
+  Mesh out;
+  std::unordered_map<uint32_t, uint32_t> to;
+  for (size_t t = 0; t < m.idx.size(); t += 3) {
+    Box b;
+    for (size_t k = 0; k < 3; ++k) {
+      const size_t v = size_t(m.idx[t + k]) * 3;
+      b.Union(vec3(m.pos[v], m.pos[v + 1], m.pos[v + 2]));
+    }
+    if (!b.DoesOverlap(box)) continue;
+    for (size_t k = 0; k < 3; ++k) {
+      const uint32_t v = m.idx[t + k];
+      const auto put = to.try_emplace(v, uint32_t(to.size()));
+      if (put.second) {
+        out.pos.insert(out.pos.end(), m.pos.begin() + std::ptrdiff_t(v) * 3, m.pos.begin() + std::ptrdiff_t(v) * 3 + 3);
+        if (old) old->push_back(v);
+      }
+      out.idx.push_back(put.first->second);
+    }
+  }
+  return out;
+}
+Box boxOf(const Area& a, double more) {
+  Box b;
+  for (const V3& p : a.P) b.Union(vec3(p[0], p[1], p[2]));
+  return Box(b.min - vec3(more), b.max + vec3(more));
 }
 
 // What is left of the wall under a sunk area, looked at on the body as it came out.
@@ -1656,8 +1842,9 @@ struct Left {
   double thin = kFar;  // the thinnest it is, but for one hundredth of the area
   double open = 0, under = 0;  // shares of the area: where the wall is open, and where it is clearly thinner than asked
 };
-Left leftOf(const Look& look, const Mesh& now, const Area& a, const std::vector<double>& wall, double deep, double keep) {
-  const RayCaster ray(now.pos, now.idx);
+Left leftOf(const Look& look, const Mesh& now, const Area& a, const std::vector<double>& wall, const std::vector<double>& at, double keep) {
+  const Mesh here = within(now, boxOf(a, 12));
+  const RayCaster ray(here.pos, here.idx);
   std::vector<uint32_t> every(a.count());
   for (size_t f = 0; f < every.size(); ++f) every[f] = uint32_t(f);
   const Sheet own = sheetOf(a, every, Frame{});
@@ -1669,7 +1856,8 @@ Left leftOf(const Look& look, const Mesh& now, const Area& a, const std::vector<
   tbb::parallel_for(size_t(0), (F + step - 1) / step, [&](size_t i) {
     const size_t f = i * step;
     const V3 n = unit(a.faces[f]), o = plus(a.middle(f), n, 0.05);
-    const double was = std::min({wall[a.T[f * 3]], wall[a.T[f * 3 + 1]], wall[a.T[f * 3 + 2]]}), size = length(a.faces[f]);
+    const double was = std::min({wall[a.T[f * 3]], wall[a.T[f * 3 + 1]], wall[a.T[f * 3 + 2]]}), size = length(a.faces[f]), deep = (at[a.T[f * 3]] + at[a.T[f * 3 + 1]] + at[a.T[f * 3 + 2]]) / 3;
+    if (deep < 0.02) return;
     const double t = ray.first(o, turned(n));
     if (!std::isfinite(was) || t < 0.05 + deep / 2) return;  // (under the tape it did not go in)
     // Open: nothing until behind the old inside and the layer there, and what lies there is the
@@ -1694,18 +1882,155 @@ Left leftOf(const Look& look, const Mesh& now, const Area& a, const std::vector<
   return l;
 }
 
+/**
+ * All the places an area passes when each corner goes from `lo` to `hi` along N. Over a sharp line in
+ * the panel the far side can fold back through itself (the faces beside it are smaller than the way
+ * they go), and the side of a groove can hang over: a triangle that does so is a block of its own,
+ * a hair larger, so that nothing stays between it and those beside it.
+ */
+Manifold sweptOf(const Area& area, const std::vector<double>& hi, const std::vector<double>& lo) {
+  constexpr double kSquare = 0.003, kUnder = -0.8;
+  const std::vector<V3>&P = area.P, &N = area.N, &faces = area.faces;
+  const std::vector<uint32_t>& T = area.T;
+  const size_t V = P.size(), F = area.count();
+  std::vector<uint32_t> sheet;
+  std::vector<Manifold> some;
+  const auto corners = [&](size_t f) {
+    std::array<std::array<V3, 3>, 2> p;
+    for (size_t k = 0; k < 3; ++k) {
+      const uint32_t v = T[f * 3 + k];
+      p[0][k] = plus(P[v], N[v], hi[v]), p[1][k] = plus(P[v], N[v], lo[v]);
+    }
+    return p;
+  };
+  std::vector<Manifold> each(F);
+  std::vector<uint8_t> block1(F, 0);
+  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    const auto p = corners(f);
+    const V3 out = plus(plus(N[T[f * 3]], N[T[f * 3 + 1]]), N[T[f * 3 + 2]]);
+    if (dot(out, faces[f]) >= 0.03 * length(faces[f]) && std::none_of(p.begin(), p.end(), [&](const std::array<V3, 3>& q) { return dot(cross(plus(q[1], q[0], -1), plus(q[2], q[0], -1)), faces[f]) <= 0; })) return;
+    block1[f] = 1;
+    const double c = dot(out, faces[f]) / std::max(length(out) * length(faces[f]), 1e-12);
+    if (std::fabs(c) < kSquare || c < kUnder) return;
+    std::vector<vec3> all;
+    const Frame flat = frameUp(plus(plus(N[T[f * 3]], N[T[f * 3 + 1]]), N[T[f * 3 + 2]]));
+    for (const auto& q : p)
+      for (const V3& c : q)
+        for (const V3& e : {flat.u, flat.v})
+          for (const double k : {-5e-4, 5e-4}) {
+            const V3 at = plus(c, e, k);
+            all.push_back(vec3(at[0], at[1], at[2]));
+          }
+    each[f] = Manifold::Hull(all);
+  });
+  for (size_t f = 0; f < F; ++f) {
+    if (!block1[f]) sheet.insert(sheet.end(), T.begin() + std::ptrdiff_t(f * 3), T.begin() + std::ptrdiff_t(f * 3 + 3));
+    else if (!each[f].IsEmpty() && each[f].Status() == Manifold::Error::NoError && each[f].Volume() > 0) some.push_back(each[f]);
+  }
+  if (!sheet.empty()) {
+    const Manifold most = betweenSheets(sheet, [&](uint32_t v) { return std::array<V3, 2>{plus(P[v], N[v], hi[v]), plus(P[v], N[v], lo[v])}; });
+    if (most.Status() != Manifold::Error::NoError) throw StepError("The area could not be moved as one piece. Select a smaller or a simpler area.");
+    some.push_back(most);
+  }
+  // Where two bits of the area touch in a corner only, they would share an edge with four faces: a hair-thin rod joins them there.
+  {
+    std::map<std::pair<uint32_t, uint32_t>, int> use;
+    for (size_t i = 0; i < T.size(); ++i) ++use[std::minmax(T[i], T[i / 3 * 3 + (i + 1) % 3])];
+    std::vector<int> ends(V, 0);
+    for (const auto& u : use)
+      if (u.second == 1) ++ends[u.first.first], ++ends[u.first.second];
+    // Some cars are put together of strips with a hairline between them. Where the area ends at one
+    // and goes on behind it, a fin as thin as that would stay: a narrow block closes it.
+    std::vector<float> pos;
+    for (const V3& p : P)
+      for (const double x : p) pos.push_back(float(x));
+    const MeshBVH here(pos, T);
+    for (size_t i = 0; i < T.size(); ++i) {
+      const uint32_t p = T[i], q = T[i / 3 * 3 + (i + 1) % 3], r = T[i / 3 * 3 + (i + 2) % 3];
+      if (use.at(std::minmax(p, q)) != 1) continue;
+      const V3 e = unit(plus(P[q], P[p], -1)), c = turned(plus(P[p], P[q]), 0.5), in = plus(P[r], c, -1), out = unit(plus(in, e, -dot(in, e)));
+      const auto hit = here.closestPointToPoint(plus(c, out, -0.02), 0.01);
+      if (!(dot(out, out) > 0) || !hit || hit->distance > 5e-3) continue;
+      std::vector<vec3> all;
+      for (const uint32_t v : {p, q})
+        for (const double h : {lo[v], hi[v]})
+          for (const double k : {-6e-3, 1e-3}) {
+            const V3 at = plus(plus(P[v], N[v], h), out, k);
+            all.push_back(vec3(at[0], at[1], at[2]));
+          }
+      const Manifold strip = Manifold::Hull(all);
+      if (strip.Status() == Manifold::Error::NoError && strip.Volume() > 0) some.push_back(strip);
+    }
+    for (size_t v = 0; v < V; ++v)
+      if (ends[v] > 2) some.push_back(stretchOf({plus(P[v], N[v], lo[v] - 0.01), plus(P[v], N[v], hi[v] + 0.01)}, 0.02, 6));
+  }
+  return some.size() == 1 ? some[0] : Manifold::BatchBoolean(some, OpType::Add);
+}
+/** mm2 of the triangles in a box that go through another one there. goes: looked for from these corners' triangles only. */
+double crossedIn(const Mesh& mesh, const Box& box, const std::vector<V3>* goes = nullptr) {
+  std::vector<uint32_t> old;
+  const Mesh m = within(mesh, box, &old);
+  std::vector<uint8_t> from(m.faceCount(), goes ? 0 : 1);
+  for (size_t t = 0; t < m.idx.size() && goes; ++t)
+    if (length((*goes)[old[m.idx[t]]]) > 1e-6) from[t / 3] = 1;
+  const std::vector<uint8_t> x = crossingTriangles(m.pos, m.idx, &from);
+  double size = 0;
+  for (size_t t = 0; t < x.size(); ++t)
+    if (x[t]) {
+      const auto p = [&](size_t k) { const size_t v = size_t(m.idx[t * 3 + k]) * 3; return V3{m.pos[v], m.pos[v + 1], m.pos[v + 2]}; };
+      size += length(cross(plus(p(1), p(0), -1), plus(p(2), p(0), -1))) / 2;
+    }
+  return size;
+}
+
+/**
+ * The change made. Where the surface only touches itself along a line afterwards, a hair-thin rod
+ * along that line joins it, and the change is made again with those.
+ */
+Made joined(const Mesh& mesh, const work::Body& body, work::Change c, const Tape& tape, Bits bits, const std::string& name) {
+  Made made = change(body, c, tape, bits);
+  for (int again = 0; again < 2; ++again) {
+    const size_t now = touchesIn(made.mesh);
+    if (!now || now <= touchesIn(mesh)) break;
+    const Mesh& m = made.mesh;
+    std::vector<std::pair<uint32_t, uint32_t>> edges(m.idx.size());
+    for (size_t i = 0; i < edges.size(); ++i) edges[i] = std::minmax(m.idx[i], m.idx[i / 3 * 3 + (i + 1) % 3]);
+    tbb::parallel_sort(edges.begin(), edges.end());
+    std::vector<Manifold> rods;
+    const auto at = [&](uint32_t v) { return V3{m.pos[size_t(v) * 3], m.pos[size_t(v) * 3 + 1], m.pos[size_t(v) * 3 + 2]}; };
+    for (size_t i = 0, j = 0; i < edges.size() && rods.size() < 200; i = j) {
+      for (j = i; j < edges.size() && edges[j] == edges[i];) ++j;
+      if (j - i < 3) continue;
+      const V3 a = at(edges[i].first), b = at(edges[i].second), e = unit(plus(b, a, -1));
+      rods.push_back(stretchOf({plus(a, e, -0.02), plus(b, e, 0.02)}, 0.03 + 0.01 * again, 6));
+    }
+    if (rods.empty()) break;
+    work::Change more = c;
+    more.adds.push_back({Manifold::BatchBoolean(rods, OpType::Add), name + ", joined"});
+    Made next = change(body, more, tape, bits);
+    if (touchesIn(next.mesh) >= now) break;
+    made = std::move(next), c = std::move(more);
+  }
+  return made;
+}
+
 }  // namespace
 
 StepOut applyRaiseExact(const Mesh& mesh, const json& params, const Tape& tape) {
-  if (num(params, "soft", 0) > 0) return {mesh, {{"fallback", true}, {"why", "a soft edge"}}};
-  if (!params.contains("area") || !params["area"].is_array()) throw StepError("This raise is damaged or from an old version. Remove the step and select the area again.");
-  const double by = num(params, "by", 0), a = std::fabs(by);
+  const Stoppable yesStop;
+  const std::vector<V3> picked = pickedIn(params, mesh);
+  const double by = num(params, "by", 0), a = std::fabs(by), soft = num(params, "soft", 0), keep = num(params, "minWall", 0.5);
   if (!(a > 0)) throw StepError("Enter how far the area goes out or in.");
+  if (a > 50 || soft < 0 || soft > 100) throw StepError("Enter a distance up to 50 mm, and a soft edge from 0 to 100 mm.");
   const work::Body body = bodyFor(mesh);
   const Look look(body);
   std::vector<std::string> notes;
-  Area area = areaFrom(params["area"]);
-  if (area.T.empty()) throw StepError("Select an area first.");
+  if (areaFrom(picked).T.empty()) throw StepError("Select an area first.");
+  const char* const gone = "The area does not lie on the body any more, because an earlier step changed it there. Remove this step and select the area again.";
+  double lost = 0;
+  Area area = areaFrom(raising::layOn(mesh, picked, lost));
+  if (area.T.empty() || lost > 0.5) throw StepError(gone);
+  if (lost > 0.03) notes.push_back("An earlier step changed the body under this area: only the part of it that is still there was moved.");
   // Which way is out: asked of the body, as the mesh the area was picked on may have been
   // inside out. And whether the area still lies on the body.
   {
@@ -1720,30 +2045,114 @@ StepOut applyRaiseExact(const Mesh& mesh, const json& params, const Tape& tape) 
       else ++(one ? out : in);
     }
     if (look.skin && body.turned) std::swap(out, in);
-    if (off > out + in) throw StepError("The area does not lie on the body any more, because an earlier step changed it there. Remove this step and select the area again.");
+    if (off > out + in) throw StepError(gone);
     if (in > out) {
       for (size_t f = 0; f < area.count(); ++f) std::swap(area.T[f * 3 + 1], area.T[f * 3 + 2]);
       area.measure();
     }
   }
-  std::vector<Patch> patches = patchesOf(area);
-  if (const std::vector<uint32_t> outer = outerOf(area, patches, look); !outer.empty()) {
-    area = area.only(outer), patches = patchesOf(area);
+  if (const std::vector<uint32_t> outer = outerOf(area, patchesOf(area), look); !outer.empty()) {
+    area = area.only(outer);
     notes.push_back("The area held both sides of the wall: only its outer side was moved.");
   }
-  std::vector<V3>&P = area.P, &N = area.N, &faces = area.faces;
-  const std::vector<uint32_t>& T = area.T;
-  const size_t V = P.size(), F = area.count();
-  std::vector<double> wall(V, kFar);  // how thick it is at each corner
-  tbb::parallel_for(size_t(0), V, [&](size_t v) { wall[v] = look.wall(plus(P[v], N[v], 0.1), turned(N[v])).thick; });
-  // An even distance from every face: at a crease the corner goes a little further.
-  {
-    std::vector<double> sum(V, 0), all(V, 0);
-    for (size_t f = 0; f < F; ++f) {
-      const double size = length(faces[f]);
-      for (size_t k = 0; k < 3; ++k) sum[T[f * 3 + k]] += dot(faces[f], N[T[f * 3 + k]]), all[T[f * 3 + k]] += size;
+  stopPoint();
+  double along = 0;
+  const std::vector<V3> tidy = raising::tidyArea(mesh, body.turned, area.soup(), by, along);
+  if (along > 1) notes.push_back("Small parts inside the area that were not selected went along with it, like a handle or a groove.");
+  if (!tidy.empty()) area = areaFrom(tidy);
+  const std::string name = "The area";
+  // (A few small triangles that touch at a hairline or a handle's end are nothing to tell; over a whole panel a few more.)
+  double wholeSize = 0;
+  for (const V3& n : area.faces) wholeSize += length(n) / 2;
+  const double tellCross = std::max(1.0, 0.003 * wholeSize);  // mm2
+  const auto wallOf = [&](const Area& s) {  // how thick it is at each corner
+    std::vector<double> wall(s.P.size(), kFar);
+    tbb::parallel_for(size_t(0), wall.size(), [&](size_t v) { const V3 n = unit(s.N[v]); wall[v] = look.wall(plus(s.P[v], n, 0.1), turned(n)).thick; });
+    return wall;
+  };
+  const auto roundIt = [&] { return areaFrom(raising::sheetRound(mesh, body.turned, area.soup(), by, soft + a + 1.5 * keep + 1)); };  // the outside there
+  const auto tellKept = [&] { notes.push_back("The wall was too thin for it: a layer of " + mm(keep) + " was kept behind the area."); };
+  const auto tellLeft = [&](const Mesh& now, const Area& s, const std::vector<double>& wall, const std::vector<double>& deep) {
+    // Looked at again as it came out: a deep fold can still ask more than there is.
+    const Left l = leftOf(look, now, s, wall, deep, keep);
+    if (l.open > 0.005) notes.push_back("The wall is open now in places of the area. Sink it less deep, or choose a flatter area.");
+    if (l.under > 0.02) notes.push_back((l.thin < 0.05 ? "There is hardly any wall left" : "The wall is only " + mm(l.thin) + " thick") + std::string(" in places of the area. Sink it less deep, or make the wall thicker first."));
+  };
+  const auto tapedOver = [] { return StepError("The area lies under the masking tape, so nothing changed. Take the tape off there first."); };
+
+  if (soft > 0) {
+    std::vector<V3> way;
+    std::function<V3(const V3&)> deep;
+    std::vector<uint32_t> moving;
+    Mesh now = raising::softMove(mesh, body.turned, area.soup(), by, soft, tape, way, deep, moving);
+    if (moving.empty()) {
+      if (!tape.empty()) throw tapedOver();
+      throw StepError("The area could not be moved. Select it again.");
     }
-    for (size_t v = 0; v < V; ++v) N[v] = turned(N[v], 1 / std::clamp(all[v] > 0 ? sum[v] / all[v] : 1.0, 0.7, 1.0));
+    stopPoint();
+    // The surface that moves, as it was.
+    Area sheet;
+    {
+      std::unordered_map<uint32_t, uint32_t> to;
+      for (const uint32_t f : moving)
+        for (size_t k = 0; k < 3; ++k) {
+          const uint32_t v = now.idx[size_t(f) * 3 + (body.turned && k ? 3 - k : k)];
+          const auto put = to.try_emplace(v, uint32_t(sheet.P.size()));
+          if (put.second) sheet.P.push_back({now.pos[size_t(v) * 3], now.pos[size_t(v) * 3 + 1], now.pos[size_t(v) * 3 + 2]});
+          sheet.T.push_back(put.first->second);
+        }
+      sheet.measure();
+    }
+    std::vector<double> depth(sheet.P.size()), wall;
+    size_t whole = 0, part = 0;
+    bool kept = false;
+    int crumbs = 0;
+    for (const V3& w : way) length(w) > 0.999 * a ? ++whole : length(w) > 1e-6 ? ++part : part;
+    if (by < 0 && !look.skin) {
+      tbb::parallel_for(size_t(0), depth.size(), [&](size_t v) { depth[v] = length(deep(sheet.P[v])); });
+      wall = wallOf(sheet);
+      Area goes = sheet;  // the same, looked at along the way it goes, where that is not just square to it
+      tbb::parallel_for(size_t(0), depth.size(), [&](size_t v) { if (depth[v] > 1e-6) goes.N[v] = turned(deep(sheet.P[v]), -1 / depth[v]); });
+      const std::vector<double> under = wallOf(goes);
+      bool thin = false;
+      for (size_t v = 0; v < depth.size(); ++v) thin |= depth[v] > 0.005 && under[v] < depth[v] + keep;
+      if (thin && keep > 0) {
+        // The layer goes behind the wall first; then the outside moves on the body that has it.
+        const Manifold cut = betweenSheets(sheet.T, [&](uint32_t v) { return std::array<V3, 2>{plus(sheet.P[v], goes.N[v], 0.2), plus(sheet.P[v], goes.N[v], -depth[v])}; });
+        const Manifold m = behindArea(body, look, goes, patchesOf(goes, &goes.N), roundIt(), under, depth, [&](const V3& p) { return length(deep(p)); }, cut, a, keep, false);
+        stopPoint();
+        if (!m.IsEmpty()) {
+          work::Change c;
+          c.adds.push_back({m, name + ", the wall behind it"});
+          Made made = joined(mesh, body, c, tape, Bits::Layers, name);
+          also(notes, made.notes), crumbs = made.crumbs;
+          now = raising::softMove(made.mesh, body.turned, area.soup(), by, soft, tape, way, deep, moving);
+          kept = true, tellKept();
+        }
+      }
+    }
+    // Moved.
+    const Box near1 = boxOf(sheet, a * 1.6 + 1);
+    const double were = crossedIn(now, near1, &way);
+    for (size_t v = 0; v < way.size(); ++v)
+      for (size_t k = 0; k < 3; ++k)
+        if (way[v][k] != 0) now.pos[v * 3 + k] = float(double(now.pos[v * 3 + k]) + way[v][k]);
+    const double are = crossedIn(now, near1, &way);
+    if (are > were + tellCross) notes.push_back("The surface folds over itself in places of the area. Move it less far, or give it a wider soft edge.");
+    if (by < 0 && !look.skin) tellLeft(now, sheet, wall, depth);
+    const double grown = (volumeOf(now) - volumeOf(mesh)) * (body.turned ? -1 : 1);
+    return {std::move(now), {{"how", "soft"}, {"moved", int(whole)}, {"blended", int(part)}, {"volume", grown}, {"crumbs", crumbs}, {"kept", kept}, {"crossed", are - were}, {"warnings", wordsOf(notes)}}};
+  }
+
+  const std::vector<V3>& P = area.P;
+  std::vector<V3>& N = area.N;
+  const size_t V = P.size();
+  const std::vector<double> wall = wallOf(area), depth(V, a);
+  std::function<V3(const V3&)> way;
+  // An even distance from every large face: at a crease the corner goes a little further.
+  {
+    way = raising::wayOut(area.soup(), by);
+    tbb::parallel_for(size_t(0), V, [&](size_t v) { N[v] = way(P[v]); });
   }
   // How far the solid goes in under a raised area: not out of the wall behind it.
   std::vector<double> hi(V, by > 0 ? a : 0.2), lo(V, -a);
@@ -1751,82 +2160,56 @@ StepOut applyRaiseExact(const Mesh& mesh, const json& params, const Tape& tape) 
     tbb::parallel_for(size_t(0), V, [&](size_t v) {
       lo[v] = -(std::isfinite(wall[v]) || look.skin ? into(look, wall[v], 0.2) : 0.05);
     });
-  // Over a sharp line in the panel the far side can fold back through itself (the faces beside it
-  // are smaller than the way they go): a triangle that does so is a block of its own, and so are
-  // those round it, as they bulge over the seam.
-  std::vector<uint32_t> sheet;
-  std::vector<Manifold> some;
-  {
-    const auto corners = [&](size_t f) {
-      std::array<std::array<V3, 3>, 2> p;
-      for (size_t k = 0; k < 3; ++k) {
-        const uint32_t v = T[f * 3 + k];
-        p[0][k] = plus(P[v], N[v], hi[v]), p[1][k] = plus(P[v], N[v], lo[v]);
-      }
-      return p;
-    };
-    std::vector<uint8_t> bent(V, 0);
-    for (size_t f = 0; f < F; ++f) {
-      const auto p = corners(f);
-      if (std::any_of(p.begin(), p.end(), [&](const std::array<V3, 3>& q) { return dot(cross(plus(q[1], q[0], -1), plus(q[2], q[0], -1)), faces[f]) <= 0; }))
-        for (size_t k = 0; k < 3; ++k) bent[T[f * 3 + k]] = 1;
-    }
-    std::vector<Manifold> each(F);
-    std::vector<uint8_t> block1(F, 0);
-    tbb::parallel_for(size_t(0), F, [&](size_t f) {
-      if (!bent[T[f * 3]] && !bent[T[f * 3 + 1]] && !bent[T[f * 3 + 2]]) return;
-      std::vector<vec3> all;
-      for (const auto& q : corners(f))
-        for (const V3& c : q) all.push_back(vec3(c[0], c[1], c[2]));
-      each[f] = Manifold::Hull(all), block1[f] = 1;
+  else
+    tbb::parallel_for(size_t(0), V, [&](size_t v) {  // (no higher over the surface where something hangs over it: that comes down too)
+      const V3 n = unit(N[v]);
+      if (const Wall w = look.wall(plus(P[v], n, 0.02), n); w.found()) hi[v] = std::clamp(w.t / 2, 0.03, 0.2);
     });
-    for (size_t f = 0; f < F; ++f) {
-      if (!block1[f]) sheet.insert(sheet.end(), T.begin() + std::ptrdiff_t(f * 3), T.begin() + std::ptrdiff_t(f * 3 + 3));
-      else if (each[f].Status() == Manifold::Error::NoError && each[f].Volume() > 0) some.push_back(each[f]);
+  stopPoint();
+  Manifold moved = sweptOf(area, hi, lo);
+  if (!tape.empty()) {
+    // A spot of tape smaller than the area goes deep would be left as a cap in the air, and go as a
+    // crumb: what is under it stays all the way down. And over tape no raised area closes: the place
+    // over a spot stays free all the way up.
+    std::vector<Manifold> posts;
+    std::vector<float> pos;
+    for (const V3& p : P)
+      for (const double x : p) pos.push_back(float(x));
+    const MeshBVH here(pos, area.T);
+    for (const TapeSpot& t : tape) {
+      if (by < 0 && t.r > 2 * a) continue;
+      const auto hit = here.closestPointToPoint(t.at, t.r + a);
+      if (!hit || hit->distance > t.r) continue;
+      const Manifold ball = Manifold::Sphere(t.r + 0.02, manifold::CircularQuality{48}).Translate(vec3(t.at[0], t.at[1], t.at[2]));
+      const V3 to = turned(way(hit->point), by < 0 ? -a : 1.05 * a + 0.05);
+      posts.push_back(Manifold::Hull({ball, ball.Translate(vec3(to[0], to[1], to[2]))}));
     }
+    if (!posts.empty()) moved = moved - Manifold::BatchBoolean(posts, OpType::Add);
+    if (moved.IsEmpty() && !posts.empty()) throw tapedOver();
   }
-  if (!sheet.empty()) {
-    const Manifold most = betweenSheets(sheet, [&](uint32_t v) { return std::array<V3, 2>{plus(P[v], N[v], hi[v]), plus(P[v], N[v], lo[v])}; });
-    if (most.Status() != Manifold::Error::NoError) throw StepError("The area could not be moved as one piece. Select a smaller or a simpler area.");
-    some.push_back(most);
-  }
-  // Where two bits of the area touch in a corner only, they would share an edge with four faces: a hair-thin rod joins them there.
-  {
-    std::map<std::pair<uint32_t, uint32_t>, int> use;
-    for (size_t i = 0; i < T.size(); ++i) ++use[std::minmax(T[i], T[i / 3 * 3 + (i + 1) % 3])];
-    std::vector<int> ends(V, 0);
-    for (const auto& u : use)
-      if (u.second == 1) ++ends[u.first.first], ++ends[u.first.second];
-    for (size_t v = 0; v < V; ++v)
-      if (ends[v] > 2) some.push_back(stretchOf({plus(P[v], N[v], lo[v] - 0.01), plus(P[v], N[v], hi[v] + 0.01)}, 0.02, 6));
-  }
-  const Manifold moved = some.size() == 1 ? some[0] : Manifold::BatchBoolean(some, OpType::Add);
   if (moved.IsEmpty() || !(moved.Volume() > 0)) throw StepError("The area could not be moved. Select it again.");
 
   work::Change c;
-  const std::string name = "The area";
-  const double keep = num(params, "minWall", 0.5);
   bool kept = false;
   if (by > 0) c.adds.push_back({moved, name});
   else {
     c.pockets.push_back({moved, name});
-    const Manifold m = look.skin ? Manifold() : behindArea(body, look, area, patches, wall, moved, a, keep);
-    if (!m.IsEmpty()) c.adds.push_back({m, name + ", the wall behind it"}), kept = true, notes.push_back("The wall was too thin for it: a layer of " + mm(keep) + " was kept behind the area.");
+    const Manifold m = look.skin ? Manifold() : behindArea(body, look, area, patchesOf(area, &area.N), roundIt(), wallOf(area), depth, [a](const V3&) { return a; }, moved, a, keep, true);
+    if (!m.IsEmpty()) c.adds.push_back({m, name + ", the wall behind it"}), kept = true, tellKept();
   }
-  Made made = change(body, c, tape, kept ? Bits::Layers : Bits::Keep);
+  stopPoint();
+  Made made = joined(mesh, body, c, tape, kept ? Bits::Layers : Bits::Keep, name);
   if (made.mesh.idx.empty()) throw StepError("This would take away all of the body.");
   if (by > 0) tellAdded(body, c.adds, made, notes);
-  else if (std::count(made.missed.begin(), made.missed.end(), name)) throw StepError("The area lies under the masking tape, so nothing changed. Take the tape off there first.");
-  if (by < 0 && !look.skin) {
-    // Looked at again as it came out: a deep fold can still ask more than there is.
-    const Left l = leftOf(look, made.mesh, area, wall, a, keep);
-    if (l.open > 0.005) notes.push_back("The wall is open now in places of the area. Sink it less deep, or choose a flatter area.");
-    if (l.under > 0.02) notes.push_back((l.thin < 0.05 ? "There is hardly any wall left" : "The wall is only " + mm(l.thin) + " thick") + std::string(" in places of the area. Sink it less deep, or make the wall thicker first."));
-  }
+  else if (std::count(made.missed.begin(), made.missed.end(), name)) throw tapedOver();
+  if (by < 0 && !look.skin) tellLeft(made.mesh, area, wall, depth);
   tellTouches(mesh, made.mesh, notes);
+  const Box round1 = boxOf(area, a * 1.6 + keep + 1);
+  const double crossed = crossedIn(made.mesh, round1) - crossedIn(mesh, round1);
+  if (crossed > tellCross) notes.push_back("The surface crosses itself in places of the area. Move it less far, or choose a flatter area.");
   also(notes, made.notes);
   const double grown = (volumeOf(made.mesh) - volumeOf(mesh)) * (body.turned ? -1 : 1);
-  return {std::move(made.mesh), {{"how", "exact"}, {"moved", int(V)}, {"blended", 0}, {"volume", grown}, {"crumbs", made.crumbs}, {"kept", kept}, {"warnings", wordsOf(notes)}}};
+  return {std::move(made.mesh), {{"how", "exact"}, {"crossed", crossed}, {"moved", int(V)}, {"blended", 0}, {"volume", grown}, {"crumbs", made.crumbs}, {"kept", kept}, {"warnings", wordsOf(notes)}}};
 }
 
 // ------------------------------------------------------------ Interior

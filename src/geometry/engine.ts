@@ -17,7 +17,6 @@ import { glueTabs } from './gluetabs.ts';
 import { applyInterior } from './interior.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped} from './tape.ts';
-import { applyRaise } from './raise.ts';
 import { applyLineCut } from './linecut.ts';
 import { applyShape } from './addshape.ts';
 import { applyTube } from './tube.ts';
@@ -625,7 +624,7 @@ const OPS: Record<string, StepOp> = {
   slice: applySlice,
   cutoff: applyCutoff,
   delete: needsEngine('Delete'),
-  raise: applyRaise,
+  raise: needsEngine('Raise or sink'),
   chop: needsEngine('Chop top'),
   linecut: applyLineCut,
   addshape: applyShape,
@@ -666,8 +665,8 @@ const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
 // (reduce: the engine keeps every triangle under tape itself, so it gets the tape but no hold after)
-const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop', 'posts', 'mounts', 'text', 'stamp', 'panellines']);
-const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise']);
+const TAPE_CUTS = new Set(['raise', 'windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop', 'posts', 'mounts', 'text', 'stamp', 'panellines']);
+const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
 // first one that changed, so a slow step (reduce, repair) is not repeated

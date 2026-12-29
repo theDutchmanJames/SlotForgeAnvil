@@ -1191,9 +1191,10 @@ test('Change (Anvil 2.0): the outline warp lands its point and keeps its pins; a
   assert.ok(Math.abs((fine.info as { volume: number }).volume - 800 * 0.5) < 15, 'the whole top up 0.5: ' + (fine.info as { volume: number }).volume);
   const sunk = await client.step('raise', { area: [-20, -10, 10, 20, -10, 10, 20, 10, 10, -20, -10, 10, 20, 10, 10, -20, 10, 10], by: -0.5, soft: 0 }, [], body);
   assert.ok(Math.abs((sunk.info as { volume: number }).volume + 800 * 0.5) < 15, 'the whole top down 0.5: ' + (sunk.info as { volume: number }).volume);
-  void area;
-  // A soft edge is the step's own code.
-  assert.equal(((await client.step('raise', { area, by: 0.5, soft: 1 }, [], body)).info as { fallback?: boolean } | undefined)?.fallback, true);
+  // A soft edge is the engine's too: the patch goes the whole way (10 x 10 mm), the panel follows over 1 mm.
+  const soft = await client.step('raise', { area, by: 0.5, soft: 1 }, [], body);
+  assert.equal((soft.info as { how: string }).how, 'soft');
+  assert.ok(Math.abs((soft.info as { volume: number }).volume - 61) < 3, 'the patch and half the soft edge up 0.5: ' + (soft.info as { volume: number }).volume);
 });
 
 test('Measure along the surface (Anvil 2.0): over the edge of a box, longer than the straight line', { skip: !built && 'engine not built' }, async () => {

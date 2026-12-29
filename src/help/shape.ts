@@ -162,9 +162,10 @@ export default [
 <ul class="help-list">
   <li><b>Out</b> or <b>In</b> which way the area goes, along the facing of the surface.</li>
   <li><b>Distance</b> how far the area moves.</li>
-  <li><b>Soft edge</b> how wide the blend into the panel round it is. Long edges there are split first, so even a coarse model bends smoothly. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate.</li>
+  <li><b>Soft edge</b> how wide the blend into the panel round it is. It bends smoothly on a coarse model too. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate.</li>
   <li><b>Raise the area</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
 </ul>
+<p>The red triangles only say where: their teeth are not in the result. The area gets a smooth outline close to them; straight sides and their corners stay. Gaps no wider than a triangle are closed, larger ones stay open. An area that ends at a crease or a shut line keeps that line exactly. When you pick One panel, small things on it, like a handle, go along with it. A mirror stays where it is.</p>
 <p>Sink an area deeper than the wall allows, and a layer of wall is kept behind it, the thinnest your printer makes. Anvil tells you when the wall is thin or open somewhere. Only the outside of a wall moves, also when the area holds both its sides.</p>
 <p>The step goes before Hollow, so the wall is built evenly behind the new shape. On a body that is already hollowed, the body is shown without Hollow while this panel is open, so you pick and raise its outside; Hollow is built again when you leave. Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
 <p class="help-tip"><b>Tip:</b> for a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
