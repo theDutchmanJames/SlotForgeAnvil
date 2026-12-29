@@ -23,29 +23,29 @@ export default [
 </ul>
 <p>Each change is between −75% and +100%. The shaping becomes a step in the Steps list, so you can change it later or switch it off.</p>
 <h4>Shape by the outline</h4>
-<p>Look from the side, the top or the front, click <b>Drag a point</b>, click a point of the body and then where it should go; add as many as you like. <b>Bend the body</b> bends it there with a smooth warp (in the engine): each point lands exactly where you put it, and the details ride along unchanged. <b>Reach</b> is how far round each point the body bends with it. <b>Keep the arches round</b> pins points round the wheel arches, so they move whole but never go oval.</p>
-<p class="help-tip"><b>Tip:</b> windows, lights, posts and parts you placed already do not follow the new shape. Shape first, or check them afterwards.</p>
-<details class="help-more"><summary>Why are the blends a bit rough on my model?</summary><p>A coarse mesh has fewer points to bend, so its blends are coarser too. A project with body shaping needs this version of Anvil or newer to open; to share it with an older Anvil, export the STL.</p></details>`,
+<p>Look from the side, the top or the front, click <b>Drag a point</b>, click a point of the body and then where it should go; add as many as you like. <b>Bend the body</b> bends it there smoothly: each point lands where you put it, and the details go along unchanged. <b>Reach</b> is how far round each point the body bends with it. <b>Keep the arches round</b> pins points round the wheel arches, so they move whole but never go oval.</p>
+<p class="help-tip"><b>Tip:</b> shape first. Windows and lamps you made already go along, and Anvil asks when it is not sure that one still fits. Posts and parts stay where they are: check them afterwards.</p>
+<details class="help-more"><summary>Why are the blends a bit rough on my model?</summary><p>A model with few triangles has fewer points to bend, so its blends are coarser too.</p></details>`,
   },
   {
     id: 'featurelayout',
     tool: 'featurelayout',
     title: 'Feature layout',
-    note: 'Move posts, lights, windows, text or an added part by an exact amount, or repeat them in a neat row.',
+    note: 'Move posts, windows, text or an added part by an exact amount, or repeat them in a neat row.',
     words: 'move offset nudge copy repeat array row spacing duplicate',
-    related: ['posts', 'lights', 'text', 'addpart'],
-    body: `<p>Place the features first with their own tools, then use this to shift them by a set distance or make copies, such as a row of louvres or a second pair of lights.</p>
+    related: ['posts', 'text', 'addpart'],
+    body: `<p>Place the features first with their own tools, then use this to shift them by a set distance or make copies, such as a row of louvres.</p>
 <ul class="help-list">
-<li><b>Placement step</b> the posts, lights, windows, text or added part to work on.</li>
+<li><b>Placement step</b> the posts, windows, text or added part to work on.</li>
 <li><b>Feature</b> all of them in that step, or just one.</li>
 <li><b>X (along)</b>, <b>Y (across)</b> and <b>Z (up)</b> the offset to move by, or the spacing between copies. Posts move in X and Y only: their height follows the body.</li>
 <li><b>Copies</b> how many to make when you repeat, from 1 to 20. Each copy sits one spacing further on.</li>
 <li><b>Move</b> moves what you picked by the offset.</li>
 <li><b>Repeat</b> adds the copies. Copies are separate features, not linked to the first.</li>
-<li><b>Onto the surface</b> (lights, text, windows) what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</li>
+<li><b>Onto the surface</b> (text, windows) what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</li>
 </ul>
-<p>One click is one undo. With <b>Mirror</b> on, a light or text and its other side move together, mirrored across. An added part's copies each get a step of their own.</p>
-<p class="help-tip"><b>Tip:</b> with Onto the surface off, lights, text and window outlines keep the direction they face and are not laid onto another panel.</p>`,
+<p>One click is one undo. With <b>Mirror</b> on, a text and its other side move together, mirrored across. An added part's copies each get a step of their own.</p>
+<p class="help-tip"><b>Tip:</b> with Onto the surface off, text and window outlines keep the direction they face and are not laid onto another panel.</p>`,
   },
   {
     id: 'slice',
@@ -67,12 +67,12 @@ export default [
 <li><b>Keep</b> one side (such as <b>Front</b> or <b>Back</b>, <b>Below</b> or <b>Above</b>), or <b>Both</b>.</li>
 <li><b>Move the two apart by</b> with Both, the gap left between the pieces.</li>
 <li><b>Close the cut</b> closes the cut face, along the wall on a hollow shell, so the wall prints solid between its skins.</li>
-<li><b>Joint</b> with Both: <b>Plain</b> (the faces meet, to glue flat), <b>Glue tabs</b> (strips inside the wall that stick out past the cut, so the other piece slides over them and lines up; they show in amber), <b>Lap</b> (a lip on one piece, the inner half of the wall, slides into a rebate in the other, with a <b>Fit clearance</b>) or <b>Pins</b> (pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall). Lap and Pins are made with the engine, on a closed body.</li>
+<li><b>Joint</b> with Both: <b>Plain</b> (the faces meet, to glue flat), <b>Glue tabs</b> (strips inside the wall that stick out past the cut, so the other piece slides over them and lines up; they show in amber), <b>Lap</b> (a lip on one piece, the inner half of the wall, slides into a step in the other, with a <b>Fit clearance</b>) or <b>Pins</b> (pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall). Where the wall is too thin for a lap or a pin it is made lower or left out, and Anvil tells you.</li>
 <li><b>Cut</b> adds the slice as a step in the Steps list, which you can change or switch off.</li>
 </ul>
 <h4>Best place to slice</h4>
 <p><b>Find the best places</b>: Anvil sweeps the plane through the body and lists up to three places where the section is smallest and simplest (one ring of wall, not windows and details): the easiest cut to glue, and the strongest joint. Each says how long the two pieces are, so you can see which fits your printer. <b>Use</b> moves the plane there.</p>
-<p>With the engine, on a closed body (after Hollow), the cut is exact: every piece comes out closed, its wall and all.</p>
+<p>On a closed body (after Hollow) every piece comes out closed, its wall and all.</p>
 <p class="help-tip"><b>Tip:</b> Slice cuts right across the model. To take off just a mirror or a spoiler, use <b>Shape › Cut off</b>.</p>`,
   },
   {
@@ -84,7 +84,7 @@ export default [
     related: ['slice', 'select', 'tape', 'hollow'],
     body: `<p>Only what the plane cuts free goes; the rest of the body stays. Choose <b>Cut off</b> to take the part away, or <b>Split off</b> to keep it as a piece of its own, such as a wing or mirrors to print separately.</p>
 <ol class="help-howto">
-<li>Click <b>Find the part</b>, then click on the part: Anvil follows its surface out to the crease where it joins the body (the creases a small ball cannot reach into, as Panel lines finds them), takes in the part's sides and underside, and puts the plane across that joint, just on the part's side so the body is never cut. If the surface runs on into the body with no crease round it, it says so and you place the plane by hand. Or click <b>Place a cutting plane</b>, then click on the model where the part joins the body.</li>
+<li>Choose <b>Find the part instead</b> (later called <b>Find the part</b>), then click on the part: Anvil follows its surface out to the crease where it joins the body, takes in the part's sides and underside, and puts the plane across that joint, just on the part's side so the body is never cut. If the surface runs on into the body with no crease round it, it says so and you place the plane by hand. Or place it yourself: click on the model where the part joins the body. You can do that as soon as the tool opens; <b>Place a cutting plane</b> starts it again.</li>
 <li>Drag in the view to <b>Move</b>, <b>Turn</b> or <b>Size</b> the plane until it sits across the join.</li>
 <li>Check the part shown in red: that is what goes. The panel says how much of the model it is.</li>
 <li>Click <b>Cut off</b> (or <b>Split off</b>).</li>
@@ -105,7 +105,7 @@ export default [
 <li><b>Glue tabs</b> strips inside the wall that stick out past the cut, to line the pieces up and give more to glue to.</li>
 </ul>
 <p>The cut becomes a step in the Steps list you can change or switch off.</p>
-<p>With the engine, on a closed body (after Hollow), the cut is exact and the pins and their holes are solids with the room you set; each pin gets a small boss behind it inside the body, so it fits on a thin wall. <b>Auto</b> puts the pins on the larger piece.</p>`,
+<p>Each pin gets a small boss behind it inside the body, so it fits on a thin wall.</p>`,
   },
   {
     id: 'select',
@@ -118,7 +118,7 @@ export default [
 <ul class="help-list">
 <li><b>Brush</b> paint over what you want, with a <b>Brush size</b> to suit.</li>
 <li><b>Lasso</b> draw round an area.</li>
-<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at. <b>Only surfaces facing me</b> (on to start) keeps it from going round the edge of a thin panel onto its underside. <b>Stop at shut lines too</b> also stops it at the panel lines the engine finds (a ball rolled over the outside, as Panel lines does), so a bonnet ends at its shut line even where the panels meet smoothly.</li>
+<li><b>Connected</b> click once to take a whole connected part. With <b>Stop at sharp edges: one panel</b> it takes only the panel you click (a bonnet, a door, a roof) up to its shut lines and creases; <b>Sharper than</b> sets how sharp an edge it stops at. <b>Only surfaces facing me</b> (on to start) keeps it from going round the edge of a thin panel onto its underside. <b>Stop at shut lines too</b> also stops it at the panel lines Anvil finds, so a bonnet ends at its shut line even where the panels meet smoothly.</li>
 <li><b>Only surfaces facing me</b> for the brush and lasso: leaves the side turned away from you alone.</li>
 <li><b>Clear</b> and <b>Invert</b> empty the selection or swap it for everything else.</li>
 <li><b>Grow</b> and <b>Shrink</b> (or the <b>+</b> and <b>−</b> keys) take in the triangles round the selection, or let go of its rim, one row at a time. Also on the bar over the view.</li>
@@ -136,14 +136,14 @@ export default [
     note: 'Tape over parts the other tools must leave alone, such as a mirror by a window, a spoiler or a fin.',
     words: 'mask protect keep shield tape peel selection lasso area omit exclude',
     related: ['windows', 'arches', 'smooth', 'hammer'],
-    body: `<p>Hollow, window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</p>
+    body: `<p>Hollow, window cuts, wheel arches, guide room, lamps, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</p>
 <ul class="help-list">
 <li><b>Brush</b> paint the tape on with the left mouse button.</li>
 <li><b>Lasso</b> draw round a part, such as a rear deck: what faces you inside the line is taped.</li>
 <li><b>Part</b> click a part that is a piece of its own, such as a mirror or a wing, to tape all of it.</li>
 <li><b>Peel off</b> takes tape away where you brush. Hold <b>Alt</b> with Brush, Lasso or Part to peel instead.</li>
 <li><b>Tape width</b> how wide the tape brush is, and how far past the edge of a lassoed part the tape reaches.</li>
-<li><b>Start taping</b> and <b>Done taping</b> pick the brush up and put it down.</li>
+<li>The tape is in your hand when the tool opens. <b>Done taping</b> puts it down, <b>Start taping</b> takes it up again.</li>
 <li><b>Peel it all off</b> removes all the tape.</li>
 </ul>
 <p>The taped part shows in the colour of tape while this tool is open. Tape works on the outside too, even with <b>Protect outside</b> on.</p>
@@ -162,9 +162,10 @@ export default [
 <ul class="help-list">
   <li><b>Out</b> or <b>In</b> which way the area goes, along the facing of the surface.</li>
   <li><b>Distance</b> how far the area moves.</li>
-  <li><b>Soft edge</b> how wide the blend into the panel round it is. Long edges there are split first, so even a coarse model bends smoothly. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate. With the engine, on a closed body, that step is exact: its sides square to the surface, its top an even distance from the panel.</li>
+  <li><b>Soft edge</b> how wide the blend into the panel round it is. Long edges there are split first, so even a coarse model bends smoothly. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate.</li>
   <li><b>Raise the area</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
 </ul>
+<p>Sink an area deeper than the wall allows, and a layer of wall is kept behind it, the thinnest your printer makes. Anvil tells you when the wall is thin or open somewhere. Only the outside of a wall moves, also when the area holds both its sides.</p>
 <p>The step goes before Hollow, so the wall is built evenly behind the new shape. On a body that is already hollowed, the body is shown without Hollow while this panel is open, so you pick and raise its outside; Hollow is built again when you leave. Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
 <p class="help-tip"><b>Tip:</b> for a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
   },
@@ -192,8 +193,8 @@ export default [
 <ul class="help-list">
   <li><b>Nose down</b> turns the whole body about the rear axle so the nose comes down by this much (minus brings it up). The axle comes from the wheel arches. The chassis stays where it is, so check the front wheels with <b>Clearance</b> afterwards.</li>
 </ul>
-<p>The body in the view moves exactly as the step will, while you slide. <b>Chop</b> adds the step before Hollow and the fitted details, so the wall is built on the chopped body; on a hollowed body the panel shows it without Hollow while it is open. Click the step in the Steps list to change it later, or switch it off.</p>
-<p class="help-tip"><b>Tip:</b> windows go along with the roof. Lights and posts placed already do not: chop first, then fit them. A rear wing above the roof edge comes down with the roof; put <b>Masking tape</b> on it first and it stays where it is.</p>`,
+<p>The body in the view moves exactly as the step will, while you slide. <b>Chop</b> adds the step before Hollow and the fitted details, so the wall is built on the chopped body; on a hollowed body the panel shows it without Hollow while it is open. Open <b>Chop top</b> again to change it: <b>Update chop</b> makes the roof anew. <b>Chop again</b> lowers it once more, as a second step.</p>
+<p class="help-tip"><b>Tip:</b> windows and lamps go along with the roof. Posts stay in their place and get as long as the new roof asks. <b>Final check</b> names a post that stands in a window or has no roof over it any more. A rear wing above the roof edge comes down with the roof; put <b>Masking tape</b> on it first and it stays where it is.</p>`,
   },
   {
     id: 'linecut',
@@ -215,7 +216,7 @@ export default [
 <ul class="help-list">
   <li>The part that goes shows in red. An open line takes away the side up the screen to start with (the roof, from the side); <b>Swap the side that goes</b> takes the other. Swapped, a closed outline keeps only what is inside it.</li>
   <li><b>The same on the other side</b> (from the top or front) cuts the mirrored line too, so you draw one side only.</li>
-  <li><b>Close the cut edge</b> joins the outer and inner skins of a hollow body along the cut, so the edge is a clean wall; a solid body is closed flat. Off, the cut is left open. With the engine, on a closed body, the cut is exact.</li>
+  <li><b>Close the cut edge</b> joins the outer and inner skins of a hollow body along the cut, so the edge is a clean wall; a solid body is closed flat. Off, the cut is left open.</li>
   <li><b>Follow the body's lines</b> a point you click within 1 mm of a panel line or crease (as the view shows it) goes onto it, so the cut follows the body's own line, such as the top of the doors.</li>
 </ul>
 <p><b>Cut</b> adds the step after Hollow and before windows, posts and the details. Click the step in the Steps list to change the line later: the part that goes shows in red again.</p>
@@ -243,7 +244,7 @@ export default [
   <li><b>Along</b>, <b>Across</b> and <b>Up</b> move it; <b>Both sides</b> mirrors it across the centre line.</li>
   <li><b>Turn</b>, <b>Tilt</b> and <b>Lean</b> point it; <b>Straight</b> squares it to the car again.</li>
 </ul>
-<p>The shape shows see-through while you set it: green added, red cut. Where the body is a closed solid, or a closed wall after Hollow, the shape is joined or cut cleanly, in the engine (sitting on the surface, the fillet and the pocket need it). On an open body an added shape is kept as its own piece overlapping the body (the slicer joins them), and a cut opens the wall where the shape meets it, with the edge closed as for <b>Cut along a line</b>.</p>
+<p>The shape shows see-through while you set it: green added, red cut. It is joined or cut cleanly on every body, open ones too. A round is never bigger than the piece stands out of the body, and masking tape keeps what is under it.</p>
 <p class="help-tip"><b>Tip:</b> for a vent through a hollow body, cut a box a little deeper than the wall. For a bonnet scoop, add a wedge pointing forwards and cut a smaller box into its mouth.</p>`,
   },
   {
@@ -268,7 +269,7 @@ export default [
   <li><b>Ends reach the body</b> each end goes on along the tube until it meets the body (up to 40 mm) and joins it, so a roll bar's feet need not be drawn inside it. <b>Fillet</b> rounds where an added tube meets the body.</li>
   <li>Once drawn, <b>drag a point</b> to move it; <b>Shift-click</b> on the line puts a point in, <b>Alt-click</b> a point takes it out.</li>
 </ul>
-<p>The tube shows see-through while you set it: green added, red cut. It is joined to or cut from the body as <b>Add or cut a shape</b> does: cleanly on a closed body, as its own piece (or a walled cut) on an open one.</p>
+<p>The tube shows see-through while you set it: green added, red cut. It is joined to or cut from the body as <b>Add or cut a shape</b> does, cleanly on every body.</p>
 <p class="help-tip"><b>Tip:</b> for a roll bar, draw the hoop from the front, then set Along to just behind the seats: with Ends reach the body, its feet go down to the body by themselves.</p>
 <p>Anvil warns when a tube is too thin to print: under two nozzle widths for FDM, or 0.6 mm in resin (a channel cut away only has to be wider than one line).</p>`,
   },
@@ -293,8 +294,8 @@ export default [
   <li><b>Edges</b> sharp, chamfered or rounded, as for Text.</li>
   <li>How far it <b>stands out</b> or <b>goes in</b>, and its <b>Turn on the surface</b>.</li>
 </ul>
-<p>The outline shows on the body while you set it: green raised, red pressed in. Only the outside under it moves, as with Text, and the body is made finer there so its edges come out crisp.</p>
-<p class="help-tip"><b>Tip:</b> the stamp lies flat, so on a strongly curved panel keep it small or its far ends lift off the surface. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>
+<p>The outline shows on the body while you set it: green raised, red pressed in. The stamp follows the surface under it, with crisp edges. Pressed in, it gets some wall behind it, so the wall stays thick enough.</p>
+<p class="help-tip"><b>Tip:</b> on a strongly curved panel keep the stamp small. A row of louvres on each side of a bonnet: place one off the centre line and it is mirrored.</p>
 <p>Anvil warns when a stamp is smaller than your printer shows (set under <b>Shell › Hollow › Printing</b>): slots, rivets or gaps under the nozzle for FDM or about 0.3 mm in resin, or a stamp shallower than about a layer. Pressed in, it also warns when it would leave under 0.5 mm of wall or break through.</p>`,
   },
   {
@@ -333,7 +334,7 @@ export default [
 <li><b>Pick up the brush</b> then brush over the body; <b>Put the brush down</b> when you are done.</li>
 <li><b>Smooth the selection</b> smooths what you selected with the Select tools.</li>
 </ul>
-<p>With the engine running, the smoothing is Smooth scan's: each triangle's facing is evened out with its neighbours that face alike, so bumps go while creases and panel lines keep their two sides apart, and the body does not shrink. Each point moves at most a twentieth of a millimetre for each step of strength, softer towards the brush's edge.</p>
+<p>Bumps go while creases and panel lines stay, and the body does not shrink. Each point moves at most a twentieth of a millimetre for each step of strength, softer towards the brush's edge.</p>
 <p>Each stroke rebuilds the body. Smoothing is added as a step at the end of the list, so it works on the body as you see it. To smooth differently later, switch the step off or remove it and smooth again.</p>
 <p class="help-tip"><b>Tip:</b> with <b>Protect outside</b> on, a hollowed body is smoothed only on the inside of its wall. Taped parts are left as they are.</p>`,
   },
@@ -346,16 +347,15 @@ export default [
     related: ['hollow', 'select', 'smooth', 'text'],
     body: `<p>The grooves Anvil finds show in red before you deepen them.</p>
 <ul class="help-list">
-<li><b>The groove</b>: <b>V</b> or <b>U</b>, its <b>Width</b> and <b>Depth</b>. With the engine, on a closed body (after Hollow), each line is cut as a clean groove of this shape along the bottom of the groove the model has. Keep it no deeper than the wall less the thinnest your printer makes. V prints well on a filament printer; U shows best in resin.</li>
-<li><b>Lines up to wide</b> with the engine, a ball this wide rolls over the outside: a slot it cannot roll into is a groove, and the surface it rolls on is the panel each groove is cut from. A wide dip, a curved panel or a crease it rolls through is not a groove.</li>
-<li><b>Shortest line</b> only long, narrow grooves count as panel lines: one shorter than this, or not five times longer than it is wide (a rivet hole), is left alone. Only the outer skin is looked at. A groove is never cut deeper than the wall behind it allows.</li>
-<li><b>Lines up to wide</b> only grooves up to this width are found.</li>
+<li><b>The groove</b>: <b>V</b> or <b>U</b>, its <b>Width</b> and <b>Depth</b>. Each line is cut as a clean groove of this shape along the groove the model has. V prints well on a filament printer; U shows best in resin.</li>
+<li><b>Lines up to wide</b> only grooves up to this width are found. A wide dip or a curved panel is not a groove.</li>
 <li><b>Grooves from deep</b> only grooves at least this deep are found. Raise it if it finds too much, such as a crease or a seam.</li>
+<li><b>Shortest line</b> a groove shorter than this, or not five times longer than it is wide (a rivet hole), is left alone.</li>
 <li><b>Only in the selection</b> deepens just the lines you selected with the Select tools.</li>
 <li><b>Deepen</b> adds the step.</li>
 </ul>
-<p>The step goes right after <b>Hollow</b> in the Steps list (before it when there is no Hollow yet), where you can change it or switch it off. A panel-lines step from Anvil 1 deepens as it always did.</p>
-<p class="help-tip"><b>Tip:</b> on a body that is hollow already, deeper lines make the wall thinner there. Do this before Hollow to keep the wall even.</p>`,
+<p>The step goes right after <b>Hollow</b> in the Steps list (before it when there is no Hollow yet), where you can change it or switch it off.</p>
+<p class="help-tip"><b>Tip:</b> on a hollow body, deeper lines make the wall thinner there. The panel says how much must be left for your printer. Final check lists thin spots.</p>`,
   },
   {
     id: 'text',
@@ -376,8 +376,8 @@ export default [
 <li><b>Edges</b> <b>Sharp</b> (square to the surface, the outline exactly as drawn), <b>Chamfered</b> or <b>Rounded</b>, with an <b>Edge size</b>: round the top of raised letters, round the rim of letters cut in. Small raised letters print cleaner with a chamfer.</li>
 <li><b>On the body</b> lists the texts placed; the bin removes one.</li>
 </ul>
-<p>With the engine, on a closed body (after Hollow), each letter is made as a solid an even depth from the body's surface, its edges exactly your outline at any mesh density, and joined to the body or cut out of it. Letters cut in get an even layer behind them, so the wall stays at least the thinnest your printer makes. The Text step goes right after Hollow for this. On an open model it is done as before.</p>
-<p>All the texts are one step in the Steps list, put before <b>Hollow</b>. With <b>Mirror</b> on, the other side gets the same text, reading the right way round. The letters are kept in the project, so it builds the same anywhere.</p>
+<p>Letters cut into a hollow body get some wall behind them, so the wall stays at least the thinnest your printer makes.</p>
+<p>All the texts are one step in the Steps list, right after <b>Hollow</b>. With <b>Mirror</b> on, the other side gets the same text, reading the right way round. The letters are kept in the project, so it builds the same anywhere.</p>
 <p class="help-tip"><b>Tip:</b> letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print. Use a bold font and letters at least 4 mm high.</p>`,
   },
   {
@@ -389,7 +389,7 @@ export default [
     related: ['featurelayout', 'cutoff', 'library', 'export'],
     body: `<p>Click <b>Load a part (STL)</b>. The part arrives on top of the body, in the middle, at its own size. Put it in place with the numbers.</p>
 <ul class="help-list">
-<li><b>Joined to the body</b> with the engine, on a closed body, the part is joined into one solid with the body (else it overlaps the body as its own piece, and the slicer joins them). <b>Fill the gap up to</b>: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. <b>Fillet</b> rounds where it meets the body. <b>Seat it on the body</b> brings the part straight down until it touches.</li>
+<li><b>Joined to the body</b> the part and the body become one piece. A part with openings is closed first, so that it is solid. <b>Fill the gap up to</b>: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. <b>Fillet</b> rounds where it meets the body. <b>Seat it on the body</b> brings the part straight down until it touches.</li>
 <li><b>Its own print</b> the part shows see-through and is exported on its own; <b>Export this part</b> saves it as an STL.</li>
 <li><b>Along (from the nose)</b>, <b>Across</b> and <b>Height</b> where it sits.</li>
 <li><b>Turn (top view)</b>, <b>Tilt (side view)</b> and <b>Roll (front view)</b> turn it, in degrees.</li>
@@ -409,9 +409,9 @@ export default [
     body: `<p>Open it from the ruler and wall buttons in the tools at the left of the view.</p>
 <ul class="help-list">
 <li><b>Distance</b> click two points on the car to see the straight line between them.</li>
-<li><b>Along the surface</b> click two points: the length over the body between them, as a tape measure laid on the car reads it (and the straight line, to compare). With the engine.</li>
+<li><b>Along the surface</b> click two points: the length over the body between them, as a tape measure laid on the car reads it (and the straight line, to compare).</li>
 <li><b>Wall thickness</b> click anywhere on the body to see how thick its wall is there.</li>
-<li><b>Thinnest wall round here</b> click anywhere: the thinnest wall within 3 mm of the click, from the wall map, marked in red.</li>
+<li><b>Thinnest wall round here</b> click anywhere: the thinnest wall within 3 mm of the click, marked in red.</li>
 <li><b>Set the scale from this distance</b> type how long the distance should be in <b>It should be</b> and click <b>Scale</b>: Anvil scales the whole body to match, as a Scale step.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> if Wall thickness finds no inner surface, the model is solid or open at that point. Hollow it first.</p>`,

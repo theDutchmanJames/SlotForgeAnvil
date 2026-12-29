@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld(
     onUpdateChange: callback => ipcRenderer.on('update:changed', () => callback()),
     // Library folders; resolves to { ok, value } or { error }.
     library: (action, payload) => ipcRenderer.invoke('library:action', String(action), payload),
+    // What became of a file the page saved.
+    onFileSaved: callback => ipcRenderer.on('file:saved', (_event, file) => callback(file)),
     // The native engine: the port comes back below, as a window message.
     engineConnect: token => ipcRenderer.send('engine:connect', Number(token)),
   } satisfies DesktopBridge),

@@ -147,3 +147,14 @@ test('an old library gets the folder columns, with everything at the top', () =>
   const db = openLibrary(SQL, old.export());
   assert.deepEqual([listChassis(db)[0].root, listChassis(db)[0].folder], ['', '']);
 });
+
+const { deleteWindowSet, listWindowSets, saveWindowSet }: typeof import('../src/library-db.ts') = require('../src/library-db.ts');
+test('window sizes: saved under a name, back after reopening, replaced under the same name, and removed', () => {
+  const db = openLibrary(SQL, null), id = saveWindowSet(db, 'My 1:32', { recess: 0.4, glassThick: 0.5 });
+  const again = openLibrary(SQL, db.export());
+  assert.deepEqual(listWindowSets(again).map((s) => [s.id, s.name, s.recess, s.glassThick]), [[id, 'My 1:32', 0.4, 0.5]]);
+  assert.equal(saveWindowSet(again, 'my 1:32', { recess: 0.6 }), id);
+  assert.deepEqual(listWindowSets(again).map((s) => [s.name, s.recess, s.glassThick]), [['my 1:32', 0.6, undefined]]);
+  deleteWindowSet(again, id);
+  assert.deepEqual(listWindowSets(again), []);
+});

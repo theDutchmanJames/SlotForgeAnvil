@@ -3,16 +3,24 @@
 import type { Progress } from './progress.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
 import type { MeshStats, OrientParams, StepReport } from './engine.ts';
-import type { LensParams } from './lenses.ts';
 import type { GlassAsk } from './glass.ts';
 import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { OpeningChoice, SteppedTune } from './shellwall.ts';
-import type { FinderSettings, GlassOutline } from './trace.ts';
+import type { FinderSettings, FitAnswer, GlassAnswer, GlassOutline, LampsInfo, LampsParams, LedSize } from './trace.ts';
 
-/** The lamp glass's settings from the page; skip: the ids of the lamps left out. */
-export type LensRequest = LensParams & { skip?: string[] };
+/** What "lampfit" is asked (fitQuery in lamplist.ts). */
+export type LampFitQuery = LampsParams & { leds: (LedSize & { key: string })[]; together?: true };
+/** The lamps' glass: what "lampglass" says, and each piece on the car, in the same order. */
+export interface LampGlassMade {
+  answer: GlassAnswer;
+  meshes: Mesh[];
+}
+export interface LampCut extends Mesh {
+  info: LampsInfo | null;
+}
+export type { FitAnswer };
 
 /** What each method is sent (see call in main.ts): the method's name, and its arguments. */
 /** One tyre measured against the body: its gap (negative: into the body), where, and the closest point. */
@@ -78,10 +86,19 @@ export interface WorkerArgs {
   outlinesOff: { outlines: Vec3[][] };
   /** The body before Hollow and before anything was cut. */
   wholeBody: undefined;
-  lenses: { opts: LensRequest };
+  /** The car's lamps (the engine's "lampset"), on the body before Hollow and before anything was cut. */
+  findLamps: undefined;
+  /** Which LEDs and lenses fit; this and the next two on the body as it is before the lamps are cut. */
+  lampFit: { params: LampFitQuery };
+  lampGlass: { params: LampsParams };
+  /** The body with these lamps cut in it, to look at: the car as built stays as it is. */
+  lampCut: { params: LampsParams };
+  /** The chassis on the car, for what lies behind a lamp; null: none is set. */
+  setAround: { mesh: Mesh | null };
   setPart: { id: string; bytes: ArrayBuffer };
   skins: undefined;
-  variant: { steps: Step[]; fresh: boolean };
+  /** scale: how much bigger than the car on screen; the chassis behind its lamps grows with it. */
+  variant: { steps: Step[]; fresh: boolean; scale: number };
   grooves: GrooveOptions;
   symmetry: undefined;
   solid: undefined;

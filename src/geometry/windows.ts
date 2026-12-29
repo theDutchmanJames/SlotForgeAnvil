@@ -9,7 +9,6 @@
 // behind it thickened where it would get too thin.
 // Car frame: X along (front low), Y across (centre line 0), Z up.
 import { clip } from './arches.ts';
-import { offsetOutline } from './lenses.ts';
 import { rayCaster } from './rays.ts';
 import { mirrorPoint, roundedClosedCurve } from './curve.ts';
 import { applyText, refine } from './detail.ts';
@@ -52,21 +51,44 @@ export interface CarWindow extends WindowGlass {
   state?: WindowState;
   /** Saved before `state` existed: false is a solid window. */
   open?: boolean;
-  /** A headlight or taillight. */
-  lens?: boolean;
   /** Its sharp corners rounded by this much (mm; none: sharp). */
   round?: number;
   /** Per point its own rounding instead (a found window's). */
   rounds?: number[];
   /** Corners at the even points, the sides' middles between them, moved along with them (a found window, a ready shape). */
   shape?: boolean;
+  /** The raised edge for this one window, when it is not as the others: on or off. */
+  band?: boolean;
   /** The Master Hollow opened it: the Windows step passes it on without cutting. */
   openedBy?: 'master';
   /** The model has a hole here with this edge, and the window has another shape: the hole is closed first. */
   was?: { points: Vec3[]; corners?: boolean[]; rounds?: number[]; normal: Vec3 };
 }
+// A closed outline moved out by `by` (in by -by), each corner along the
+// mean of its two edges' normals.
+export function offsetOutline(poly: readonly (readonly number[])[], by: number): Vec2[] {
+  const n = poly.length;
+  let area = 0;
+  for (let i = 0; i < n; i++) area += poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1];
+  const sg = area >= 0 ? 1 : -1;
+  const normal = (a: readonly number[], b: readonly number[]): Vec2 => {
+    const ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1;
+    return [(sg * ey) / l, (-sg * ex) / l];
+  };
+  return poly.map((p, i): Vec2 => {
+    const n1 = normal(poly[(i - 1 + n) % n], p), n2 = normal(p, poly[(i + 1) % n]);
+    let mx = n1[0] + n2[0], my = n1[1] + n2[1];
+    const l = Math.hypot(mx, my);
+    if (l < 1e-9) return [p[0] + n1[0] * by, p[1] + n1[1] * by];
+    mx /= l;
+    my /= l;
+    const k = by / Math.max(0.5, mx * n1[0] + my * n1[1]);
+    return [p[0] + mx * k, p[1] + my * k];
+  });
+}
+
 /** The steps that cut or fit the body: the windows are looked for on the body as it is before the first of them. */
-export const CUTTING_STEPS: ReadonlySet<string> = new Set(['floor', 'hollow', 'solid', 'windows', 'posts', 'lights', 'arches', 'guidecut', 'mounts', 'interior']);
+export const CUTTING_STEPS: ReadonlySet<string> = new Set(['floor', 'hollow', 'solid', 'windows', 'posts', 'lamps', 'arches', 'guidecut', 'mounts', 'interior']);
 /** One outline that is really there: a window, or its mirror image. */
 export interface WindowOutline {
   window: CarWindow;
@@ -125,8 +147,33 @@ export function readEdge(v: unknown): LevelEdge | null {
   return { width: e.width, wall: e.wall, ...(good(e.depth, 0.3, 6) ? { depth: e.depth } : {}) };
 }
 export const sameEdge = (a?: LevelEdge | null, b?: LevelEdge | null) => (!a || !b ? !a === !b : (['width', 'wall', 'depth'] as const).every((k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < 0.0015));
+/** A raised edge round the windows on the outside, like a rubber seal (engine/src/windowmake.cpp). mm. */
+export interface RaisedEdge {
+  width: number;
+  height: number;
+  /** Not round all windows: only round those that have it by themselves. The sizes stay the user's. */
+  off?: boolean;
+}
+/** What became of one window's raised edge, as the engine says it (a window on both sides has two). */
+export interface BandMade {
+  id: string;
+  name: string;
+  made: boolean;
+  /** How much of the way round it runs (0 to 1). */
+  part?: number;
+  why?: string;
+}
+export const USUAL_BAND: RaisedEdge = { width: 0.6, height: 0.25 };
+// v: untrusted (a file, the library). The limits are the engine's.
+export function readBand(v: unknown): RaisedEdge | null {
+  const e = v as Partial<RaisedEdge> | null, good = (n: unknown, lo: number, hi: number): n is number => typeof n === 'number' && n >= lo && n <= hi;
+  if (!e || typeof e !== 'object' || !good(e.width, 0.2, 3) || !good(e.height, 0.05, 1.2)) return null;
+  return { width: e.width, height: e.height, ...(e.off === true ? { off: true } : {}) };
+}
 export interface WindowsParams extends Partial<GlassParams> {
   windows?: CarWindow[];
+  /** The raised edge outside; none: never asked for. */
+  band?: RaisedEdge | null;
   /** Round the windows this step opens, and holes the model has; those of the Master Hollow have their own. */
   seat?: LevelEdge | null;
   /** Anvil 2.0's exact cut: a round relief this wide at each sharp corner of a rebate, so square glass seats (0: none). */
@@ -153,6 +200,8 @@ export interface WindowsInfo {
   outside: number;
   thickened: number;
   warnings: string[];
+  /** With a raised edge only. */
+  bands?: BandMade[];
 }
 export interface WindowsResult extends Mesh {
   info: WindowsInfo;
@@ -678,22 +727,27 @@ export function applyWindows(mesh: Mesh, { windows = [], depth = 3, fine = false
 // Anvil 2.0: what the engine's exact cut needs (engine/src/windowcut.cpp):
 // each open or recessed window's outline, facing and glass, sampled here.
 // The filled windows' panes are made here too, to join to its result.
-export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', seat = null, ...rest }: WindowsParams): { params: object } {
+export function windowsForEngine({ windows = [], depth = 3, pane = 1, recess = 0.3, relief = 0, openSeat = 'lip', seat = null, band = null, ...rest }: WindowsParams): { params: object } {
   const gp: GlassParams = { ...GLASS_DEFAULTS, ...rest };
   const outlines: object[] = [];
+  // The raised edge: for all, or only for those that have it; without one nothing is said about it.
+  const all = !!band && !band.off, edge = { width: (band ?? USUAL_BAND).width, height: (band ?? USUAL_BAND).height };
+  const own = (w: CarWindow) => (w.band === undefined || w.band === all ? {} : { band: w.band ? edge : false });
   const was = (o: WindowOutline) => {
     const h = o.window.was;
     if (!h) return {};
     const points = roundedClosedCurve(h.points, h.corners, h.rounds, 0.4);
     return { was: o.mirrored ? { points: points.map(mirrorPoint).reverse(), normal: mirrorPoint(h.normal) } : { points, normal: h.normal } };
   };
-  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'recess'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'recess', points: o.points, normal: o.normal });
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'recess'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'recess', points: o.points, normal: o.normal, ...own(o.window) });
   for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'open'))) {
     const g = glassFor(o.window, gp);
-    outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal, ...(o.window.openedBy ? { openedBy: o.window.openedBy } : {}), ...was(o) });
+    outlines.push({ id: o.window.id, name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`, state: 'open', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, rebate: g.rebate, points: o.points, normal: o.normal, ...(o.window.openedBy ? { openedBy: o.window.openedBy } : {}), ...was(o), ...own(o.window) });
   }
-  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'fill', points: o.points, normal: o.normal, ...was(o) });
-  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat, pane, ...(seat ? { seat } : {}) } };
+  for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'fill'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'fill', points: o.points, normal: o.normal, ...was(o), ...own(o.window) });
+  // (Where one is made, a window that is left as it is keeps it off its glass.)
+  if (all || outlines.some((o) => (o as { band?: unknown }).band)) for (const o of windowOutlines(windows.filter((w) => windowState(w) === 'solid'))) outlines.push({ id: o.window.id, name: o.window.name, state: 'solid', points: o.points, normal: o.normal, band: false });
+  return { params: { outlines, depth, recess, minWall: gp.minWall, relief, openSeat, pane, ...(seat ? { seat } : {}), ...(all ? { band: edge } : {}) } };
 }
 
 function paneIn(points: readonly Vec3[], normal: Vec3, thick: number): Mesh {

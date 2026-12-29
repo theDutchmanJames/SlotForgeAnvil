@@ -149,7 +149,7 @@ export function carryWindows(list: WindowList, was: readonly StepWindow[], carri
     const said: Partial<SavedWindow> = {}, from = w?.saved?.id.startsWith('kept-') ? w.saved : w && !w.saved ? alone : undefined;
     if (from) {
       Object.assign(said, { name: from.name === w!.seen?.name ? undefined : from.name, sides: from.sides === w!.seen?.sides ? undefined : from.sides });
-      for (const k of ['make', 'glass', 'lamp'] as const) if (from[k] !== undefined) Object.assign(said, { [k]: from[k] });
+      for (const k of ['make', 'glass', 'band', 'apart'] as const) if (from[k] !== undefined) Object.assign(said, { [k]: from[k] });
     }
     // Of a pair only one side was found: the other stays too.
     if (w && sides === 'both' && w.seen?.sides !== 'both' && !w.saved?.sides && !list.windows.some((x) => x !== w && !x.own && x.found && coverOf(outlineOn(outline, w.sides === 'left' ? 'right' : 'left'), x.found).ofFirst >= 0.6)) said.sides = 'both';
@@ -176,8 +176,8 @@ export function carryWindows(list: WindowList, was: readonly StepWindow[], carri
     const old1 = c.windows.find((x) => !x.own && x.role === s.role && (x.id === key || x.id === `kept-${key}`) && !list.windows.some((l) => l.saved && l.saved.id === x.id && !l.own));
     const one: SavedWindow = { ...(old1 ?? { name: s.name }), id: key.startsWith('kept-') ? key : `kept-${key}`, ...at, role: s.role ?? 'other', tick: true, outline, sides, ...more };
     if (s.state === 'recess' || s.state === 'fill') one.make = 'painted';
-    if (s.lens) one.lamp = true;
     if (!old1 && s.glass && s.glass !== c.sits) one.glass = { glass: s.glass as GlassKind, ...(s.thick ? { thick: s.thick } : {}), ...(s.depth ? { depth: s.depth } : {}) };
+    if (!old1 && s.band !== undefined) one.band = s.band;
     c.windows = [...c.windows.filter((x) => x !== old1), one];
     if (!fits) ask.push(s.name);
   }

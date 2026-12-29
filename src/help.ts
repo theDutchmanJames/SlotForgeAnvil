@@ -37,12 +37,12 @@ export const GROUPS: HelpGroup[] = [
   { id: 'start', title: 'Getting started', words: 'Opening a model, the view, steps, saving and exporting', topics: START },
   { id: 'repair', title: 'Repair', words: 'Checking and fixing the model you opened', topics: REPAIR },
   { id: 'scale', title: 'Scale', words: 'Standing the car right and sizing it', topics: SCALE },
+  { id: 'shape', title: 'Shape', words: 'Cutting, smoothing, panel lines, text and parts', topics: SHAPE },
   { id: 'chassis', title: 'Chassis', words: 'Fitting the body over your chassis and wheels', topics: CHASSIS },
   { id: 'shell', title: 'Shell', words: 'Hollowing, walls, floor line and interior', topics: SHELL },
-  { id: 'shape', title: 'Shape', words: 'Cutting, smoothing, panel lines, text and parts', topics: SHAPE },
-  { id: 'windows', title: 'Windows', words: 'Window openings and LED lights', topics: WINDOWS },
+  { id: 'windows', title: 'Windows', words: 'Window openings, lamps and LEDs', topics: WINDOWS },
   { id: 'posts', title: 'Posts', words: 'Body posts and tabs to fix the body down', topics: POSTS },
-  { id: 'buck', title: 'Glass', words: 'Clear windows, lamp glass and variants', topics: GLASS },
+  { id: 'buck', title: 'Glass', words: 'Clear windows and variants', topics: GLASS },
 ];
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
@@ -97,7 +97,7 @@ const FIRST_STEPS: [string, string, string][] = [
   ['Open a car model', 'Drop an STL on Anvil, or use Open.', 'opening'],
   ['Stand it right and size it', 'Scale › Orient, then Scale to 1:32, 1:24 or your scale.', 'scale'],
   ['Fit it to your chassis', 'Chassis: your numbers, the tyres and clearance.', 'chassis'],
-  ['Make it a shell', 'Shell › Hollow for a light wall, then the posts.', 'hollow'],
+  ['Make it a shell', 'Shell › Hollow › Master: a light wall, with the windows open.', 'hollow'],
   ['Check and export', 'Final check, then Export STL to print.', 'final'],
 ];
 

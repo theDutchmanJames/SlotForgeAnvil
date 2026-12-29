@@ -704,6 +704,8 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   const double R = outer / 2, rh = holeD / 2, f = std::max(0.0, fillet);
   nlohmann::json warnings = nlohmann::json::array();
   std::vector<Manifold> adds, subs, posts;
+  // How each post came out, in the order they were asked: is it made, and how much of its top has the body over it (0 to 1).
+  nlohmann::json stands = nlohmann::json::array();
   int made = 0;
   for (const auto& P : params.value("posts", nlohmann::json::array())) {
     const double px = P.value("x", 0.0), py = P.value("y", 0.0), base = P.contains("base") && P["base"].is_number() ? P["base"].get<double>() : base0;
@@ -723,6 +725,13 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     };
     double wallC = 0;
     const double innerC = innerAt(0, 0, &wallC);
+    int under = std::isfinite(innerC) ? 1 : 0, spots = 1;
+    for (int k = 0; k < 24; ++k)
+      for (double rr : {R * 0.5, R, R + f}) {
+        const double a = 2 * 3.141592653589793 * k / 24;
+        ++spots, under += std::isfinite(innerAt(rr * std::cos(a), rr * std::sin(a), nullptr)) ? 1 : 0;
+      }
+    stands.push_back({{"made", std::isfinite(innerC)}, {"roof", (double)under / spots}});
     if (!std::isfinite(innerC)) {
       warnings.push_back(std::string("No body above this post") + at);
       continue;
@@ -807,7 +816,7 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     std::snprintf(t, sizeof t, "The post wall round the hole is only %.2f mm", (outer - holeD) / 2);
     warnings.push_back(t);
   }
-  if (adds.empty()) return {mesh, {{"how", "exact"}, {"made", 0}, {"bodyBottom", bodyBottom}, {"warnings", warnings}}};
+  if (adds.empty()) return {mesh, {{"how", "exact"}, {"made", 0}, {"bodyBottom", bodyBottom}, {"stands", stands}, {"warnings", warnings}}};
   if (params.value("debug", std::string()) == "pieces") {
     const Manifold u = adds.size() == 1 ? adds[0] : Manifold::BatchBoolean(adds, manifold::OpType::Add);
     int c0 = 0;
@@ -825,7 +834,7 @@ StepOut applyPostsExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   if (body.Status() != Manifold::Error::NoError || body.IsEmpty()) return fallback("the exact join failed");
   int crumbs = 0;
   Mesh out = finishSolid(body, crumbs, regions, &mesh);
-  return {std::move(out), {{"how", "exact"}, {"made", made}, {"bodyBottom", bodyBottom}, {"crumbs", crumbs}, {"warnings", warnings}}};
+  return {std::move(out), {{"how", "exact"}, {"made", made}, {"bodyBottom", bodyBottom}, {"stands", stands}, {"crumbs", crumbs}, {"warnings", warnings}}};
 }
 
 // ------------------------------------------------------------ tabs

@@ -1,12 +1,13 @@
 'use strict';
 import type { Mesh} from '../src/geometry/types.ts';
 import type { PostType } from '../src/geometry/posts.ts';
+type Vec3 = import('../src/geometry/types.ts').Vec3;
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, revolve }: typeof import('../src/geometry/posts.ts') = require('../src/geometry/posts.ts');
+const { POST_TYPES, applyPosts, fitTestPiece, loosePost, postProfile, postTroubles, revolve }: typeof import('../src/geometry/posts.ts') = require('../src/geometry/posts.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
@@ -74,6 +75,40 @@ test('posts warn when there is nothing above them or when too short', () => {
   assert.ok(out.info.warnings.some((w) => w.startsWith('No body above')));
   assert.ok(out.info.warnings.some((w) => w.includes('too short')));
   assert.throws(() => applyPosts(body, { posts: [], type: { outer: 2, hole: 3 } as unknown as PostType })); // deliberately wrong input
+});
+
+test('the step tells how much of each post has the body over it', () => {
+  // The roof ends at x = 100.
+  const posts = [50, 99, 150].map((x) => ({ x, y: 0, base: 4 }));
+  const { stands } = applyPosts(shell(), { posts, type: POST_TYPES.screw }).info;
+  assert.deepEqual(stands.map((s) => s.made), [true, true, false]);
+  assert.deepEqual([stands[0]!.roof, stands[2]!.roof], [1, 0]);
+  assert.ok(stands[1]!.roof > 0.3 && stands[1]!.roof < 1, String(stands[1]!.roof));
+});
+
+test('a post in a window or without a roof is named by its number, and the others are not', () => {
+  const rear: Vec3[] = [[20, -15, 24], [20, 15, 24], [42, 15, 33], [42, -15, 33]], windows = [{ name: 'Rear window', points: rear }];
+  const posts = [{ x: 0, y: 0 }, { x: 18, y: 0 }, { x: 30, y: 6 }, { x: 30, y: -6 }, { x: 80, y: 0 }], p = { posts, type: POST_TYPES.screw };
+  const bare = (x: number, y: number) => `No body above this post (at ${x.toFixed(1)}, ${y.toFixed(1)})`;
+  const warnings = [bare(30, 6), bare(30, -6), bare(80, 0)], ok = { made: true, roof: 1 }, none = { made: false, roof: 0 };
+  assert.deepEqual(postTroubles(p, { warnings, stands: [ok, { made: true, roof: 0.8 }, none, none, none] }, windows), [
+    'Post 2 stands partly in the rear window. Move it.',
+    'Posts 3 and 4 stand in the rear window: there is no roof over them, so they are not made. Move them.',
+    'Post 5 has no body over it, so it is not made. Move it.',
+  ]);
+  // An engine that does not tell how they stand: by its warnings alone.
+  assert.deepEqual(postTroubles(p, { warnings: [bare(30, 6)] }), ['Post 3 has no body over it, so it is not made. Move it.']);
+  assert.deepEqual(postTroubles(p, { warnings: [], stands: posts.map(() => ok) }, windows), [], 'a roof over all of them: nothing to say');
+  // Beside a window or at the nose: a real part bare is told, a spot at the edge of the flare is not.
+  assert.deepEqual(postTroubles(p, { warnings: [], stands: [{ made: true, roof: 0.97 }, ok, ok, ok, { made: true, roof: 0.84 }] }), ['Post 5 is only partly under the body. Move it.']);
+  assert.deepEqual(postTroubles(p, null), []);
+});
+
+test('what else is wrong with a post is told by its number too', () => {
+  const p = { posts: [{ x: 1, y: 2 }, { x: -10.04, y: 0 }], type: POST_TYPES.screw };
+  assert.deepEqual(postTroubles(p, { warnings: ['Very short: the body is almost on the chassis here (at -10.0, 0.0)', 'Posts 1 and 2 run into each other.', 'Something (at 90.0, 0.0)'] }), [
+    'Post 2: very short: the body is almost on the chassis here.', 'Posts 1 and 2 run into each other.', 'Something (at 90.0, 0.0).',
+  ]);
 });
 
 test('loose post and fit test piece are closed solids', () => {

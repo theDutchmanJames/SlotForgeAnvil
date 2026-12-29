@@ -14,10 +14,9 @@
 
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
-#include <tbb/parallel_for.h>
-
 #include "glasscar.h"
 #include "glasstext.h"
+#include "stopjob.h"
 #undef near
 #undef far
 
@@ -101,6 +100,7 @@ void carryAcross(const Grid& g, Heights& up) {
     return n ? float(sum / n) : kFar;
   };
   while (!now.empty()) {
+    stopPoint();
     next.clear();
     for (const size_t c : now)
       if (!there(up[c] = mean(c))) next.push_back(c);
@@ -110,7 +110,7 @@ void carryAcross(const Grid& g, Heights& up) {
   }
   for (int pass = 0; pass < 200; ++pass) {
     was = up;
-    tbb::parallel_for(size_t(0), sky.size(), [&](size_t s) {
+    parallelFor(size_t(0), sky.size(), [&](size_t s) {
       if (const float m = mean(sky[s]); there(m)) up[sky[s]] = m;
     });
   }
@@ -138,7 +138,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
   for (const int k : q.keys) wins.push_back(&car.wins[k]);
   std::vector<int8_t> pane(N, -1);  // the window whose own glass is still there
   r.first.resize(N);
-  tbb::parallel_for(size_t(0), N, [&](size_t c) {
+  parallelFor(size_t(0), N, [&](size_t c) {
     const double x = g.x(int(c % g.nx)), y = g.y(int(c / g.nx)), z0 = trim(x);
     const RayCaster::Hit h = car.cast->firstHit({x, y, z0}, {0, 0, 1});
     if (h.face < 0) {
@@ -175,7 +175,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
       if (of[c] && (i < 2 || j < 2 || i > g.nx - 3 || j > g.ny - 3)) side[of[c]] = 1;
     }
     for (size_t k = 1; k < side.size(); ++k) side[k] = side[k] || sizes[k - 1] > 0.1 * N;
-    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    parallelFor(size_t(0), N, [&](size_t c) {
       if (!of[c] || side[of[c]]) return;
       const double x = g.x(int(c % g.nx)), y = g.y(int(c / g.nx)), z0 = trim(x) - 4;
       const RayCaster::Hit h = car.cast->firstHit({x, y, z0}, {0, 0, 1});
@@ -192,7 +192,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
     const Win& w = *wins[k];
     glassZ[k].assign(N, kFar);
     const int i0 = std::max(0, int((w.lo[0] - 4 - g.x0) / g.g)), i1 = std::min(g.nx - 1, int((w.hi[0] + 4 - g.x0) / g.g) + 1);
-    tbb::parallel_for(0, g.ny, [&](int j) {
+    parallelFor(0, g.ny, [&](int j) {
       if (g.y(j) < w.lo[1] - 4 || g.y(j) > w.hi[1] + 4) return;
       for (int i = i0; i <= i1; ++i) glassZ[k][g.at(i, j)] = (float)crossing(w, g.x(i), g.y(j), deep);
     });
@@ -200,7 +200,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
   std::vector<uint8_t> ahead(wins.size(), 1);
   const auto wayUp = [&] {
     r.up.resize(N), r.by.assign(N, 0);
-    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    parallelFor(size_t(0), N, [&](size_t c) {
       double z = r.first[c];
       if (z < -1e8) {
         r.up[c] = -kFar;
@@ -221,7 +221,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
     // Where the surface jumps from one cell to the next (an opening's edge, a rib), the edge itself is
     // somewhere between them: taken at the far cell, so never too close.
     const Heights was = r.up;
-    tbb::parallel_for(2, g.ny - 2, [&](int j) {
+    parallelFor(2, g.ny - 2, [&](int j) {
       for (int i = 2; i < g.nx - 2; ++i) {
         const size_t c = g.at(i, j);
         if (!there(was[c])) continue;
@@ -241,7 +241,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
     double lo[2] = {kFar, kFar}, hi[2] = {-kFar, -kFar};
     for (const vec2& p : w.opening[0]) lo[0] = std::min(lo[0], p.x), lo[1] = std::min(lo[1], p.y), hi[0] = std::max(hi[0], p.x), hi[1] = std::max(hi[1], p.y);
     std::vector<Spot> all(size_t(n) * n, {0, 0, -1, {}}), out;
-    tbb::parallel_for(0, n * n, [&](int c) {
+    parallelFor(0, n * n, [&](int c) {
       const double x = lo[0] + (hi[0] - lo[0]) * (c % n + 0.5) / n, y = lo[1] + (hi[1] - lo[1]) * (c / n + 0.5) / n;
       if (sample(w.grid, w.side, x, y) > -(R + 0.3)) return;
       const V3 in = w.s.inward(x, y), top = w.on(x, y, w.s.depth(x, y));
@@ -272,6 +272,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
   for (size_t k = 0; k < wins.size(); ++k) lay(k, aim);
   wayUp();
   r.h = rollUnder(g, r.up, R);
+  stopPoint();
   std::vector<double> can(wins.size(), 0);
   for (size_t k = 0; k < wins.size(); ++k) {
     CabinRoll::Seat& s = r.seats[q.keys[k]];
@@ -299,12 +300,13 @@ CabinRoll rolled(Car& car, const Ask& q) {
     lay(k, s.deep - q.room);
   }
   if (again) wayUp(), r.h = rollUnder(g, r.up, R);
+  stopPoint();
   // Teeth and thin ridges standing out of the plug (from ribs, grooves and wiper stubs in the wall) would
   // print into the sheet: only what a larger ball reaches stays. It only ever goes down; glass that came
   // forward keeps its edge.
   {
     const Heights calm = rollOver(g, rollUnder(g, r.h, 1.5), 1.5);
-    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    parallelFor(size_t(0), N, [&](size_t c) {
       const int k = r.by[c];
       if ((k && ahead[k - 1]) || !there(r.h[c]) || !there(calm[c])) return;
       r.h[c] = std::min(r.h[c], calm[c]);
@@ -317,6 +319,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
     const Heights most = rollUnder(g, r.up, q.sheet + keep), was = r.h;
     Heights down(N, 0), h;
     for (int turn = 0; turn < 5; ++turn) {
+      stopPoint();
       Heights low(N);
       for (size_t c = 0; c < N; ++c) low[c] = there(was[c]) ? was[c] - down[c] : was[c];
       h = rollUnder(g, rollOver(g, low, round), round);
@@ -329,7 +332,7 @@ CabinRoll rolled(Car& car, const Ask& q) {
       Heights wide(N);
       const int n = int(1.0 / g.g);
       for (int pass = 0; pass < 2; ++pass) {
-        tbb::parallel_for(0, g.ny, [&](int j) {
+        parallelFor(0, g.ny, [&](int j) {
           for (int i = 0; i < g.nx; ++i) {
             float m = 0;
             for (int d = -n; d <= n; ++d) m = std::max(m, over[pass ? g.at(i, std::clamp(j + d, 0, g.ny - 1)) : g.at(std::clamp(i + d, 0, g.nx - 1), j)]);
@@ -483,7 +486,7 @@ Glue glueOf(const Win& w, double asked, const std::function<int(size_t, double, 
   const size_t n = p.size();
   g.wide.resize(n), g.at.resize(n);
   std::vector<int> why(n, 0);
-  tbb::parallel_for(size_t(0), n, [&](size_t i) {
+  parallelFor(size_t(0), n, [&](size_t i) {
     const vec2 t = p[(i + 1) % n] - p[(i + n - 1) % n];
     const double l = std::max(1e-9, std::hypot(t.x, t.y));
     const vec2 out{t.y / l, -t.x / l};
@@ -527,7 +530,7 @@ struct Around {
   Around(const Grid& fine, Polygons p) : in(std::move(p)) {
     g = {fine.x0, fine.y0, fine.g * 8, fine.nx / 8 + 2, fine.ny / 8 + 2};
     d.resize(g.size());
-    tbb::parallel_for(size_t(0), d.size(), [&](size_t c) { d[c] = (float)edgeDistance(in, g.x(int(c % g.nx)), g.y(int(c / g.nx))); });
+    parallelFor(size_t(0), d.size(), [&](size_t c) { d[c] = (float)edgeDistance(in, g.x(int(c % g.nx)), g.y(int(c / g.nx))); });
   }
   bool within(double x, double y, double by = 0) const {
     const double e = sample(g, d, x, y);
@@ -539,11 +542,38 @@ SimplePolygon offsetRing(const SimplePolygon& r, double by, double step) {
   const Polygons p = o.ToPolygons();
   return p.empty() ? SimplePolygon{} : spaced(p[0], step);
 }
+constexpr double kStep = 0.5;  // the small step at a buck's cut line, where its skirt begins
+
+// A name, 0.4 mm deep in the skirt's side that faces `to`: letters through that side, less the skirt a little
+// smaller. The skirt lies under the cut line, so they never touch what shapes the glass.
+Manifold nameIn(const BuckPlan& p, const SimplePolygon& rim, const SimplePolygon& ledge, const std::string& name, const vec2& to) {
+  const double high = std::min(4.0, p.skirt - 1.5);
+  const CrossSection text = high > 1.5 ? letters(name, high) : CrossSection();
+  if (text.IsEmpty()) return {};
+  const Nearest level{p.cut, p.level};
+  const double base = *std::min_element(p.level.begin(), p.level.end()) - p.skirt, half = text.Bounds().max.x + 1;
+  const vec2 d = to / std::hypot(to.x, to.y), u{-d.y, d.x};
+  const manifold::Rect box = CrossSection(Polygons{rim}).Bounds();
+  const vec2 c{(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2};
+  // (as far out as the skirt is right there: beside a wheel arch it may lie well further in than elsewhere)
+  double out = -kFar;
+  for (const vec2& q : rim)
+    if (std::fabs((q.x - c.x) * u.x + (q.y - c.y) * u.y) < half) out = std::max(out, (q.x - c.x) * d.x + (q.y - c.y) * d.y);
+  const SimplePolygon r = offsetRing(rim, -0.4, 0.6), l = offsetRing(ledge, -0.4, 0.35);
+  if (out < 0 || r.empty() || l.empty()) return {};
+  // Seen from outside, u runs to the right and v up.
+  const Frame at{{c.x + d.x * (out + 1), c.y + d.y * (out + 1), base + p.skirt / 2}, {u.x, u.y, 0}, {0, 0, 1}, {d.x, d.y, 0}};
+  const Manifold cut = placed(Manifold::Extrude(text.ToPolygons(), 9).Translate({0, 0, -9}), at);
+  const Plan q = planOf(r, {l}, {});
+  std::vector<V3> f(q.p.size()), k(q.p.size());
+  for (size_t v = 0; v < q.p.size(); ++v) f[v] = {q.p[v].x, q.p[v].y, q.from[v] < r.size() ? base - 0.1 : level.at(q.p[v])}, k[v] = {q.p[v].x, q.p[v].y, base - 5};
+  return cut - skin(q, f, k);
+}
 }  // namespace
 
 Buck buckOf(const BuckPlan& p) {
   Buck b;
-  constexpr double step = 0.5, sunk = 0.6;
+  constexpr double step = kStep, sunk = 0.6;
   const Grid& g = *p.grid;
   const Nearest level{p.cut, p.level};
   double least = kFar, most = -kFar;
@@ -557,12 +587,14 @@ Buck buckOf(const BuckPlan& p) {
   const Around round(g, in);
   const auto inside = [&](double x, double y) { return round.within(x, y, 0.04); };
   std::vector<vec2> pts = detail(g, *p.top, inside, p.detail);
+  stopPoint();
   for (const vec2& q : p.points)
     if (inside(q.x, q.y)) pts.push_back(q);
   const Plan plan = planOf(rim, {p.cut, ledge, edge}, pts);
+  stopPoint();
   const size_t n0 = rim.size(), n1 = n0 + p.cut.size(), n2 = n1 + ledge.size(), n3 = n2 + edge.size();
   std::vector<V3> front(plan.p.size()), back(plan.p.size());
-  tbb::parallel_for(size_t(0), plan.p.size(), [&](size_t v) {
+  parallelFor(size_t(0), plan.p.size(), [&](size_t v) {
     const vec2 q = plan.p[v];
     const uint32_t f = plan.from[v];
     double z;
@@ -588,31 +620,11 @@ Buck buckOf(const BuckPlan& p) {
   b.plug = skin(plan, front, back);
   b.plug.NumTri();
   b.foot = {rim};
-  if (!p.label.empty()) {
-    // The name, 0.4 mm deep in the skirt: letters through its side, less the skirt a little smaller.
-    const double high = std::min(4.0, p.skirt - 1.5);
-    const CrossSection text = high > 1.5 ? letters(p.label, high) : CrossSection();
-    if (!text.IsEmpty()) {
-      const vec2 d = p.labelSide / std::hypot(p.labelSide.x, p.labelSide.y);
-      double far_ = -kFar;
-      const manifold::Rect box = CrossSection(b.foot).Bounds();
-      const vec2 c{(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2};
-      for (const vec2& q : rim) far_ = std::max(far_, (q.x - c.x) * d.x + (q.y - c.y) * d.y);
-      // Seen from outside, u runs to the right and v up.
-      const Frame at{{c.x + d.x * (far_ + 1), c.y + d.y * (far_ + 1), b.base + p.skirt / 2}, {-d.y, d.x, 0}, {0, 0, 1}, {d.x, d.y, 0}};
-      Manifold cut = placed(Manifold::Extrude(text.ToPolygons(), 9).Translate({0, 0, -9}), at);
-      const SimplePolygon r1 = offsetRing(rim, -0.4, 0.6), l1 = offsetRing(ledge, -0.4, 0.35);
-      if (!r1.empty() && !l1.empty()) {
-        const Plan q = planOf(r1, {l1}, {});
-        std::vector<V3> f(q.p.size()), k(q.p.size());
-        for (size_t v = 0; v < q.p.size(); ++v) f[v] = {q.p[v].x, q.p[v].y, q.from[v] < r1.size() ? b.base - 0.1 : level.at(q.p[v])}, k[v] = {q.p[v].x, q.p[v].y, b.base - 5};
-        b.cuts = cut - skin(q, f, k);
-      }
-    }
-  }
+  if (!p.label.empty()) b.cuts = nameIn(p, rim, ledge, p.label, p.labelSide);
   // Air out of the groove: a fine hole from its lowest line into a wide one from below.
   std::vector<Manifold> bores;
   for (const vec2& q : p.airGroove > 0.05 ? p.groove : std::vector<vec2>{}) {
+    stopPoint();
     const double r = p.airBelow / 2;
     if (edgeDistance({ledge}, q.x, q.y) > -(r + 0.4) || edgeDistance(in, q.x, q.y) > -p.airGroove) {
       ++b.shut, b.shutAt.push_back(q);
@@ -778,6 +790,7 @@ Foot footOf(Car& car, const CabinRoll& r, const Ask& q, const double line[2]) {
   // (rolled round: no corner sharper than the sheet can go; a post standing in it leaves no hole)
   // (nearly level there its edge wanders: evened out over 3 mm, so the cut stays easy to follow)
   const CrossSection plug = filled(CrossSection(contour(g, below, 0))).Offset(1.5, JoinType::Round, 2, {32}).Offset(-3, JoinType::Round, 2, {32}).Offset(1.5, JoinType::Round, 2, {32});
+  stopPoint();
   best = best.Offset(-R, JoinType::Round, 2, {48}) ^ plug;
   best = gentle(largest(best.Offset(-0.6, JoinType::Round, 2, {48}).Offset(0.6, JoinType::Round, 2, {48})));
   best = largest(best.Offset(0.8, JoinType::Round, 2, {48}).Offset(-1.6, JoinType::Round, 2, {48}).Offset(0.8, JoinType::Round, 2, {48}) ^ best).Simplify(0.01);
@@ -816,7 +829,7 @@ Foot footOf(Car& car, const CabinRoll& r, const Ask& q, const double line[2]) {
   std::vector<std::vector<V3>> rims;
   for (const int k : q.keys) rims.push_back(car.wins[k].rim);
   const double top = std::min(2.0, q.glue - q.warn);
-  tbb::parallel_for(size_t(0), n, [&](size_t i) {
+  parallelFor(size_t(0), n, [&](size_t i) {
     double at = 0;
     reach(i, 0, at);
     if (at >= 45) return;
@@ -872,7 +885,7 @@ Foot footOf(Car& car, const CabinRoll& r, const Ask& q, const double line[2]) {
   // The sheet's lower edge stands there a sheet further out: that has to be clear of the body too.
   for (int pass = 0; pass < 2; ++pass) {
     std::vector<double> by(n, 0);
-    tbb::parallel_for(size_t(0), n, [&](size_t i) {
+    parallelFor(size_t(0), n, [&](size_t i) {
       for (const double up : {0.0, 0.4, 0.8})
         if (const auto h = car.near3->closestPointToPoint({moved[i].x, moved[i].y, level[i] + up}, q.sheet + 0.05)) by[i] = std::max(by[i], (q.sheet + 0.05 - h->distance) * (1 - up));
     });
@@ -883,7 +896,7 @@ Foot footOf(Car& car, const CabinRoll& r, const Ask& q, const double line[2]) {
   f.cut = spaced(clean.ToPolygons()[0], 0.35);
   f.level.resize(f.cut.size()), f.flat.resize(f.cut.size());
   std::vector<double> low(f.cut.size(), 0);
-  tbb::parallel_for(size_t(0), f.cut.size(), [&](size_t i) {
+  parallelFor(size_t(0), f.cut.size(), [&](size_t i) {
     double d = 1e18;
     size_t k = 0;
     for (size_t j = 0; j < n; ++j)
@@ -962,10 +975,11 @@ struct CabinMade {
 Mesh sheetOf(const Grid& g, const Heights& h, double sheet, const SimplePolygon& ring, const std::vector<double>* level, double fine) {
   const Around in(g, {ring});
   Heights own = h;
-  tbb::parallel_for(size_t(0), own.size(), [&](size_t c) {
+  parallelFor(size_t(0), own.size(), [&](size_t c) {
     if (there(own[c]) && !in.within(g.x(int(c % g.nx)), g.y(int(c / g.nx)))) own[c] = -kFar;
   });
   const Heights over = rollOver(g, own, sheet);
+  stopPoint();
   const SimplePolygon rim = level ? offsetRing(ring, sheet * 0.96, 0.4) : ring;
   if (rim.empty()) return {};
   std::vector<SimplePolygon> lines;
@@ -973,13 +987,15 @@ Mesh sheetOf(const Grid& g, const Heights& h, double sheet, const SimplePolygon&
   const Around outer(g, {level ? lines[1] : rim}), whole(g, {rim});
   // (between the line and the rim too: down a steep side the outside bends there, round what the plug goes round)
   const std::vector<vec2> pts = detail(g, over, [&](double x, double y) { return outer.within(x, y, 0.05) || (level && whole.within(x, y, 0.05) && !in.within(x, y, -0.05)); }, fine);
+  stopPoint();
   const Plan plan = planOf(rim, lines, pts);
+  stopPoint();
   const size_t n0 = rim.size(), n1 = n0 + (level ? ring.size() : 0), n2 = n1 + (level ? lines[1].size() : 0);
   std::vector<V3> front(plan.p.size()), back(plan.p.size());
   std::vector<double> flat;
   if (!level) flat.assign(ring.size(), 0);
   const Nearest at{ring, level ? *level : flat};
-  tbb::parallel_for(size_t(0), plan.p.size(), [&](size_t v) {
+  parallelFor(size_t(0), plan.p.size(), [&](size_t v) {
     const vec2 q = plan.p[v];
     const uint32_t f = plan.from[v];
     const auto safe = [&](const Heights& m) {
@@ -1017,7 +1033,7 @@ Mesh formedOver(const BuckPlan& b, double sheet) {
   Heights h(c.size());
   const Polygons in{b.cut};
   const Nearest at{b.cut, b.level};
-  tbb::parallel_for(size_t(0), h.size(), [&](size_t k) {
+  parallelFor(size_t(0), h.size(), [&](size_t k) {
     const vec2 e{c.x(int(k % c.nx)), c.y(int(k / c.nx))};
     const double d = edgeDistance(in, e.x, e.y);
     if (d <= 0) {
@@ -1037,7 +1053,7 @@ std::pair<double, V3> nearestOf(const Car& car, const Mesh& glass) {
   const size_t n = glass.idx.size() / 3;
   std::vector<double> d(n, 9);
   std::vector<V3> at(n);
-  tbb::parallel_for(size_t(0), n, [&](size_t f) {
+  parallelFor(size_t(0), n, [&](size_t f) {
     V3 p[3];
     double longest = 0;
     for (int c = 0; c < 3; ++c)
@@ -1072,14 +1088,20 @@ CabinMade madeOf(Car& car, const CabinRoll& r, const Foot& foot, const Mesh& gla
   b.airTop = sizeOf(p, "air", "top", 1), b.airBelow = sizeOf(p, "air", "below", 2.5), b.airGroove = sizeOf(p, "air", "groove", 0.8), b.label = "FRONT";
   Buck buck;
   Manifold whole;
-  tbb::parallel_for(0, 2, [&](int job) {
+  parallelFor(0, 2, [&](int job) {
     if (job == 0) {
       buck = buckOf(b);
       if (buck.plug.IsEmpty() || buck.plug.Status() != Manifold::Error::NoError) return;
       std::vector<vec2> bores;
       for (const vec2& g : b.groove)
         if (std::none_of(buck.shutAt.begin(), buck.shutAt.end(), [&](const vec2& s) { return s.x == g.x && s.y == g.y; })) bores.push_back(g);
-      whole = (buck.plug + plateOf({buck.foot}, b.border, b.plate, b.airTop, b.airBelow, bores).Translate({0, 0, buck.base})) - buck.cuts;
+      stopPoint();
+      // (its own sides too, so it is never glued in the wrong way round)
+      const SimplePolygon ledge = offsetRing(b.cut, kStep, 0.35);
+      std::vector<Manifold> cuts{buck.cuts};
+      for (const auto& [side, to] : {std::pair<const char*, vec2>{"L", {0, -1}}, {"R", {0, 1}}}) cuts.push_back(nameIn(b, buck.foot[0], ledge, side, to));
+      whole = (buck.plug + plateOf({buck.foot}, b.border, b.plate, b.airTop, b.airBelow, bores).Translate({0, 0, buck.base})) - Manifold::BatchBoolean(cuts, OpType::Add);
+      stopPoint();
       m.buck = meshOf(whole, &m.crossing);
     } else {
       m.off = formedOver(b, q.sheet);
@@ -1121,7 +1143,7 @@ CabinMade madeOf(Car& car, const CabinRoll& r, const Foot& foot, const Mesh& gla
   }
   const size_t skip = std::max<size_t>(1, who.size() / 60000);
   std::vector<double> d(who.size() / skip, 9);
-  tbb::parallel_for(size_t(0), d.size(), [&](size_t i) {
+  parallelFor(size_t(0), d.size(), [&](size_t i) {
     const float* v = &m.buck.pos[size_t(who[i * skip]) * 3];
     if (const auto hit = car.near3->closestPointToPoint({v[0], v[1], v[2]}, 5)) d[i] = hit->distance - q.sheet;
   });
@@ -1149,6 +1171,7 @@ CabinMade madeOf(Car& car, const CabinRoll& r, const Foot& foot, const Mesh& gla
 using namespace glass;
 
 QueryOut glassCabin(const Mesh&, const nlohmann::json& params) {
+  const Stoppable yes;
   const std::shared_ptr<Car> car = carOf(params);
   if (!car) return gone();
   Said said;
@@ -1191,7 +1214,7 @@ QueryOut glassCabin(const Mesh&, const nlohmann::json& params) {
     said.warnings.push_back({{"code", "room-tight"}, {"least", least}, {"at", at3(m->nearest.first <= least ? m->nearest.second : m->roomAt[i])}});
   }
   std::vector<json> windows(q.keys.size());
-  tbb::parallel_for(size_t(0), q.keys.size(), [&](size_t n) {
+  parallelFor(size_t(0), q.keys.size(), [&](size_t n) {
     const Win& w = car->wins[q.keys[n]];
     const CabinRoll::Seat& s = roll->seats[q.keys[n]];
     std::vector<double> near2;
@@ -1238,7 +1261,7 @@ QueryOut glassCabin(const Mesh&, const nlohmann::json& params) {
     line.resize(n);
     std::vector<vec2> away(n);
     std::vector<double> reach(n, 0);
-    tbb::parallel_for(size_t(0), n, [&](size_t i) {
+    parallelFor(size_t(0), n, [&](size_t i) {
       const vec2 t = c[(i + 8) % n] - c[(i + n - 8 % n) % n];
       const double l = std::max(1e-9, std::hypot(t.x, t.y));
       const V3 to{t.y / l, -t.x / l, 0};
@@ -1305,6 +1328,7 @@ QueryOut glassCabin(const Mesh&, const nlohmann::json& params) {
 }
 
 QueryOut glassFacts(const Mesh&, const nlohmann::json& params) {
+  const Stoppable yes;
   const std::shared_ptr<Car> car = carOf(params);
   if (!car) return gone();
   Said said;
@@ -1320,7 +1344,7 @@ QueryOut glassFacts(const Mesh&, const nlohmann::json& params) {
   const double sheet = a.q.sheet, limit = sizeOf(params, "flatLimit", 0.25), thick = sizeOf(params, "thick", 0.8), least = sizeOf(params, "least", 0.4);
   std::shared_ptr<const CabinRoll> roll;
   std::vector<std::shared_ptr<const FlatFit>> flat(car->wins.size());
-  tbb::parallel_for(0, int(car->wins.size()) + 1, [&](int k) {
+  parallelFor(0, int(car->wins.size()) + 1, [&](int k) {
     if (k == int(car->wins.size())) {
       if (!a.q.keys.empty()) roll = rollOf(*car, said, a.q);
     } else if (car->wins[k].inside() && !car->wins[k].shut()) {
@@ -1329,6 +1353,7 @@ QueryOut glassFacts(const Mesh&, const nlohmann::json& params) {
   });
   const std::string no = roll ? roll->why : "kind";
   for (size_t k = 0; k < car->wins.size(); ++k) {
+    stopPoint();
     const Win& w = car->wins[k];
     json can, why = json::object(), f{{"off", 0}, {"limit", limit}, {"type", "plane"}}, depth{{"cabin", nullptr}, {"buck", nullptr}, {"flat", nullptr}, {"print", nullptr}};
     const bool solid = w.solid > 0.5, in = w.inside();

@@ -1,7 +1,7 @@
 // Every sentence of the Glass panel: the ways to make glass, the heads, and one line for each code the
 // engine answers with. Sizes come in through `ctx`, in the user's own units.
 import { idOf, readPiece } from './geometry/glass.ts';
-import type { CarWay, GlassKey, GlassPlan, GlassRow, GlassWarning, GlassWay, GoesPiece, MadeWay, WarningCode, Why, WhyCode } from './geometry/glass.ts';
+import type { CarWay, GlassKey, GlassPlan, GlassRow, GlassWarning, GlassWay, GoesPiece, MadeWay, PrintIn, Templates, WarningCode, Why, WhyCode } from './geometry/glass.ts';
 import type { Vec3 } from './geometry/types.ts';
 
 /** bad: the glass is not made or does not go in; warn: look at it; note: good to know; ok: fine. */
@@ -209,6 +209,59 @@ export function exportWords(n: { cabin: number; buck: number; flat: number; prin
   if (n.flat) return { button: `Export ${plural(n.flat, 'template')}`, hint: `Saves the templates only. ${car}` };
   if (n.print) return { button: `Export ${plural(n.print, 'piece')}`, hint: `Saves the glass only. ${car}` };
   return { button: 'Export buck', hint: `Saves the buck only. ${car}` };
+}
+
+/** What to do with the files, for one way of making the glass: shown after Export and on the build sheet. */
+export interface PrintNote {
+  way: CarWay;
+  title: string;
+  steps: string[];
+  /** Nobody has tried this yet. */
+  warn?: string;
+}
+const COUNTED = 'L1 is the first on the left, counted from the front.';
+const WHICH = { panel: 'The build sheet, and The pieces in the view, tell which is which.', sheet: 'The picture on this sheet tells which is which.', view: 'The pieces, in the view of Glass, tell which is which.' };
+/** n: how many of each are made; which: where one sees which printed glass is which (sheet: the build sheet with its picture, view: that sheet without it). */
+export function printNotes(n: Record<MadeWay, number>, templates: Templates, print: PrintIn, which: keyof typeof WHICH = 'panel'): PrintNote[] {
+  const out: PrintNote[] = [], bucks = n.cabin + n.buck;
+  if (bucks) {
+    const it = bucks === 1 ? 'it' : 'them', name = [n.cabin && 'FRONT, L and R on the cabin buck tell which way round its glass goes.', n.buck && `The name on ${n.cabin ? 'each other' : 'each'} buck tells its window: ${COUNTED}`].filter(Boolean).join(' ');
+    out.push({
+      way: 'buck',
+      title: bucks === 1 ? 'The buck' : 'The bucks',
+      steps: [
+        `Print ${it} solid, in fine layers.`,
+        'Fill the layer lines and sand up to grit 1000. Every line left on the buck shows in the glass.',
+        `Wipe ${it} with soapy water before you form, so the sheet comes off.`,
+        'Let the buck cool before you form the next sheet.',
+        `Cut the sheet along the small step. ${name}`,
+      ],
+      warn: 'Not proven yet: nobody has formed glass over a buck from Anvil. Try one before you count on it.',
+    });
+  }
+  if (n.flat)
+    out.push({
+      way: 'flat',
+      title: n.flat === 1 ? 'The template' : 'The templates',
+      steps: [
+        ...(templates === 'print' ? [] : ['Print the paper at 100 %, and measure the line on it.']),
+        ...(templates === 'both' ? ['Printed or paper: one of the two is enough.'] : []),
+        `Cut the sheet round each template. The name on it tells its window: ${COUNTED}`,
+        'Bend each piece into its window and glue it in from inside. Superglue can turn clear sheet white.',
+      ],
+    });
+  if (n.print)
+    out.push({
+      way: 'print',
+      title: 'The printed glass',
+      steps: [
+        print === 'resin' ? 'Print it solid, with the supports on the inside.' : 'Print it solid, with 100 % infill.',
+        'Sand it finer and finer, then spray on a thin clear coat. That makes it clear.',
+        ...(n.print > 1 ? [`No name is cut into clear glass. ${WHICH[which]}`] : []),
+        'Glue it in from inside. Superglue can turn it white.',
+      ],
+    });
+  return out;
 }
 
 export const FIRST: { way: CarWay; need: string; print: string; top: string; below: string }[] = [

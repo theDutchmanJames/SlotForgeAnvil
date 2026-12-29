@@ -7,7 +7,7 @@
 #include <cstring>
 #include <list>
 
-#include <tbb/parallel_for.h>
+#include "stopjob.h"
 #undef near
 #undef far
 
@@ -102,10 +102,10 @@ void mapOf(const Car& car, Win& w) {
     Grid c = g;
     c.g = g.g * 4, c.nx = g.nx / 4 + 3, c.ny = g.ny / 4 + 3;
     Heights d(c.size()), e(c.size());
-    tbb::parallel_for(0, c.ny, [&](int j) {
+    parallelFor(0, c.ny, [&](int j) {
       for (int i = 0; i < c.nx; ++i) d[c.at(i, j)] = (float)w.s.depth(c.x(i), c.y(j)), e[c.at(i, j)] = (float)edgeDistance(w.outline, c.x(i), c.y(j));
     });
-    tbb::parallel_for(0, g.ny, [&](int j) {
+    parallelFor(0, g.ny, [&](int j) {
       for (int i = 0; i < g.nx; ++i) {
         const size_t q = g.at(i, j);
         w.skin[q] = (float)sample(c, d, g.x(i), g.y(j));
@@ -114,7 +114,7 @@ void mapOf(const Car& car, Win& w) {
       }
     });
   }
-  tbb::parallel_for(0, g.ny, [&](int j) {
+  parallelFor(0, g.ny, [&](int j) {
     for (int i = 0; i < g.nx; ++i) {
       const int a = std::max(0, i - 1), b = std::min(g.nx - 1, i + 1), c = std::max(0, j - 1), d = std::min(g.ny - 1, j + 1);
       const double gx = (w.skin[g.at(b, j)] - w.skin[g.at(a, j)]) / ((b - a) * g.g), gy = (w.skin[g.at(i, d)] - w.skin[g.at(i, c)]) / ((d - c) * g.g);
@@ -123,7 +123,7 @@ void mapOf(const Car& car, Win& w) {
   });
   Mask gap(N, 0), full(N, 0), near2(N, 0);
   Heights far(N, kFar), after(N, kFar);  // the inner side of what stands behind the wall, and what comes after that
-  tbb::parallel_for(size_t(0), N, [&](size_t q) {
+  parallelFor(size_t(0), N, [&](size_t q) {
     const double x = g.x(int(q % g.nx)), y = g.y(int(q / g.nx)), S = w.skin[q];
     if (edge[q] > pad) return;
     double at = S - 5, ent = kFar, wall = kFar, next = kFar, end = kFar, then = kFar;
@@ -161,6 +161,7 @@ void mapOf(const Car& car, Win& w) {
     near2[q] = hung || full[q];
   });
   seePast(g, w, far, after);
+  stopPoint();
   {
     size_t all = 0, open = 0, solid = 0, clear = 0;
     for (size_t q = 0; q < N; ++q)
@@ -183,7 +184,7 @@ void mapOf(const Car& car, Win& w) {
   }
   if (w.opening.empty()) w.opening = w.outline;
   w.side.resize(N);
-  tbb::parallel_for(size_t(0), N, [&](size_t q) { w.side[q] = std::fabs(edge[q]) > 4 ? edge[q] : (float)edgeDistance(w.opening, g.x(int(q % g.nx)), g.y(int(q / g.nx))); });
+  parallelFor(size_t(0), N, [&](size_t q) { w.side[q] = std::fabs(edge[q]) > 4 ? edge[q] : (float)edgeDistance(w.opening, g.x(int(q % g.nx)), g.y(int(q / g.nx))); });
   // The wall, from the opening's edge outwards, carried on where there is none.
   Mask ok(N);
   for (size_t q = 0; q < N; ++q) ok[q] = there(w.wall[q]) && w.side[q] > 0.03;
@@ -229,14 +230,14 @@ json forgotten(const Car& car, const std::vector<std::vector<V3>>& lamps, const 
   for (const Win& w : car.wins) draw(w.points);
   for (const auto& l : lamps) draw(l);
   Mask known(g.size(), 0), found(g.size(), 0), above;
-  tbb::parallel_for(size_t(0), known.size(), [&](size_t c) {
+  parallelFor(size_t(0), known.size(), [&](size_t c) {
     for (const Polygons& r : drawn)
       if (edgeDistance(r, g.x(int(c % g.nx)), g.y(int(c / g.nx))) < 2 * g.g) known[c] = 1;
   });
   for (double down = 0; down < wide; down += wide / 15) {
     if (std::min(trim(lo[0]), trim(hi[0])) - down < lo[2] + 1 && down > 0) break;
     Mask sky(g.size(), 0);
-    tbb::parallel_for(size_t(0), sky.size(), [&](size_t c) {
+    parallelFor(size_t(0), sky.size(), [&](size_t c) {
       const double x = g.x(int(c % g.nx));
       sky[c] = !known[c] && !car.cast->anyHit({x, g.y(int(c / g.nx)), trim(x) - down}, {0, 0, 1});
     });
@@ -386,7 +387,7 @@ json depthOf(const Win& w, const Mesh& glass) {
   constexpr int n = 50;
   std::vector<double> d(n * n, 1e9), got;
   const double out = w.kind == "top" ? w.thick + 2 : 2;
-  tbb::parallel_for(0, n * n, [&](int c) {
+  parallelFor(0, n * n, [&](int c) {
     const double x = lo[0] + (hi[0] - lo[0]) * (c % n + 0.5) / n, y = lo[1] + (hi[1] - lo[1]) * (c / n + 0.5) / n;
     if (edgeDistance(w.opening, x, y) > -0.3) return;
     const V3 q = w.s.inward(x, y);
@@ -485,7 +486,7 @@ std::array<double, 2> ownLine(const Car& car, const std::vector<int>& keys, doub
 
 Heights giveWay(const Car& car, const Grid& g, double clear, const std::function<bool(size_t)>& ok, const std::function<V3(size_t)>& at, const Heights* steep) {
   Heights by(g.size(), 0);
-  tbb::parallel_for(size_t(0), by.size(), [&](size_t c) {
+  parallelFor(size_t(0), by.size(), [&](size_t c) {
     if (!ok(c)) return;
     const int i = int(c % g.nx), j = int(c / g.nx);
     const auto look = [&](const V3& p) {
@@ -518,7 +519,7 @@ Heights giveWay(const Car& car, const Grid& g, double clear, const std::function
   Heights wide(g.size());
   const int n = std::max(1, int(0.4 / g.g));
   for (int pass = 0; pass < 2; ++pass) {
-    tbb::parallel_for(0, g.ny, [&](int j) {
+    parallelFor(0, g.ny, [&](int j) {
       for (int i = 0; i < g.nx; ++i) {
         float m = 0;
         for (int d = -n; d <= n; ++d) m = std::max(m, by[pass ? g.at(i, std::clamp(j + d, 0, g.ny - 1)) : g.at(std::clamp(i + d, 0, g.nx - 1), j)]);
@@ -544,6 +545,7 @@ using namespace glass;
 
 QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
   if (mesh.idx.empty()) throw StepError("The body is empty: an earlier step left nothing.");
+  const Stoppable yes;
   Said said;
   const std::string id = hashOf(mesh, params.dump());
   json ask{{"car", id}};
@@ -553,7 +555,7 @@ QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
   } else {
     car = std::make_shared<Car>();
     car->id = id, car->mesh = mesh, car->wall = std::max(0.2, sizeOf(params, "wall", 1));
-    tbb::parallel_for(0, 2, [&](int k) {
+    parallelFor(0, 2, [&](int k) {
       if (k) car->near3 = std::make_unique<MeshBVH>(car->mesh.pos, car->mesh.idx);
       else car->cast = std::make_unique<RayCaster>(car->mesh.pos, car->mesh.idx);
     });
@@ -569,6 +571,7 @@ QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
       n.thick = sizeOf(w, "thick", 1), n.setback = std::max(0.0, sizeOf(w, "setback", 0)), n.overlap = std::max(0.0, sizeOf(w, "overlap", 0));
       n.points = pointsOf(w.at("points"));
       if (car->find(n.key)) throw StepError("The window " + n.key + " is there twice.");
+      stopPoint();
       car->unread.push_back(n.key);
       if (n.points.size() < 3) continue;
       n.normal = {w.at("normal").at(0).get<double>(), w["normal"].at(1).get<double>(), w["normal"].at(2).get<double>()};
@@ -586,8 +589,9 @@ QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
       car->unread.pop_back();
       car->wins.push_back(std::move(n));
     }
+    stopPoint();
     said.lap("surface");
-    tbb::parallel_for(size_t(0), car->wins.size(), [&](size_t k) { mapOf(*car, car->wins[k]); }, tbb::simple_partitioner());
+    parallelFor(size_t(0), car->wins.size(), [&](size_t k) { mapOf(*car, car->wins[k]); }, tbb::simple_partitioner());
     for (Win& w : car->wins) {
       w.area = CrossSection(w.opening).Area();
       // Its size: across the car or along it, and up its own slope.
@@ -638,6 +642,7 @@ QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
   const double slim = sizeOf(params, "pillarWarn", 2);
   bool hollow = car->wins.empty();
   for (const Win& w : car->wins) {
+    stopPoint();
     json pillars = json::array();
     for (const Win& o : car->wins) {
       if (&o == &w) continue;
@@ -678,6 +683,7 @@ QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
 
 // The model's own glass inside an outline: spots on it. Empty where the model has a hole.
 QueryOut glassCurve(const Mesh& mesh, const nlohmann::json& params) {
+  const Stoppable yes;
   Said said;
   const RayCaster cast(mesh.pos, mesh.idx);
   json curves = json::object();
@@ -712,7 +718,7 @@ QueryOut glassCurve(const Mesh& mesh, const nlohmann::json& params) {
       const double reach = 0.2 * std::max(hi[0] - lo[0], hi[1] - lo[1]) + 1;
       std::vector<V3> spot(n * n);
       std::vector<uint8_t> hit(n * n, 0);
-      tbb::parallel_for(0, n * n, [&](int c) {
+      parallelFor(0, n * n, [&](int c) {
         const double x = lo[0] + (hi[0] - lo[0]) * (c / n + 0.5) / n, y = lo[1] + (hi[1] - lo[1]) * (c % n + 0.5) / n;
         if (!(edgeDistance(poly, x, y) < 0)) return;
         const double from = plane(x, y) - reach, t = cast.first(fr.at(x, y, from), fr.w);

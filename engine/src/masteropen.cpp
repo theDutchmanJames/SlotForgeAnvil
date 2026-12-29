@@ -37,9 +37,6 @@
 #include <unordered_map>
 
 #include <tbb/blocked_range.h>
-#include <tbb/parallel_for.h>
-#include <tbb/parallel_for_each.h>
-#include <tbb/parallel_invoke.h>
 
 #include <manifold/cross_section.h>
 
@@ -50,6 +47,7 @@
 #include "windowfind.h"
 #include "windowglass.h"
 #include "windowguess.h"
+#include "stopjob.h"
 
 #undef near
 #undef far
@@ -107,7 +105,7 @@ Frame frameOf(const Vec3& dir) {
 void shoot(const Mesh& mesh, const RayCaster& cast, Picture& p, const std::function<double(double, double)>& start) {
   p.z.assign(size_t(p.nx) * p.ny, kMiss);
   p.n.assign(p.z.size(), {0, 0, 0});
-  tbb::parallel_for(tbb::blocked_range<int>(0, p.ny, 4), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, p.ny, 4), [&](const tbb::blocked_range<int>& r) {
     for (int j = r.begin(); j < r.end(); ++j)
       for (int i = 0; i < p.nx; ++i) {
         const double x = i * p.g, y = j * p.g, s = start(x, y);
@@ -146,7 +144,7 @@ std::vector<float> distanceTo(const Mask& mark, int nx, int ny) {
       out[q] = float(double(q - v[k]) * (q - v[k]) + a[v[k]]);
     }
   };
-  tbb::parallel_for(tbb::blocked_range<int>(0, nx, 32), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, nx, 32), [&](const tbb::blocked_range<int>& r) {
     std::vector<float> a(ny), b(ny), z(ny + 1);
     std::vector<int> v(ny);
     for (int i = r.begin(); i < r.end(); ++i) {
@@ -155,7 +153,7 @@ std::vector<float> distanceTo(const Mask& mark, int nx, int ny) {
       for (int j = 0; j < ny; ++j) f[size_t(j) * nx + i] = b[j];
     }
   });
-  tbb::parallel_for(tbb::blocked_range<int>(0, ny, 32), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, ny, 32), [&](const tbb::blocked_range<int>& r) {
     std::vector<float> a(nx), b(nx), z(nx + 1);
     std::vector<int> v(nx);
     for (int j = r.begin(); j < r.end(); ++j) {
@@ -267,7 +265,7 @@ std::vector<V2> contourOf(const Mask& m, int nx, int ny, double calm) {
   for (float& x : k) x /= all;
   std::vector<float> t(f.size());
   for (const bool across : {true, false}) {
-    tbb::parallel_for(0, ny, [&](int j) {
+    parallelFor(0, ny, [&](int j) {
       for (int i = 0; i < nx; ++i) {
         float s = k[0] * f[size_t(j) * nx + i];
         for (int q = 1; q <= w; ++q)
@@ -366,7 +364,7 @@ std::vector<V2> hullOf(std::vector<V2> q) {
 }
 Mask maskOf(const std::vector<V2>& l, int nx, int ny) {
   Mask m(size_t(nx) * ny, 0);
-  tbb::parallel_for(0, ny, [&](int j) {
+  parallelFor(0, ny, [&](int j) {
     std::vector<double> x;
     for (size_t i = 0, k = l.size() - 1; i < l.size(); k = i++)
       if ((l[i][1] > j) != (l[k][1] > j)) x.push_back((l[k][0] - l[i][0]) * (j - l[i][1]) / (l[k][1] - l[i][1]) + l[i][0]);
@@ -571,7 +569,7 @@ Cabin cabinOf(const Mesh& mesh, const RayCaster& cast) {
   std::vector<double> h(size_t(nx) * ny, 0);
   const double reach = b.size[1] / 2;
   const auto Y = [&](int j) { return (j - ny / 2) * reach / (ny / 2); };
-  tbb::parallel_for(0, nx, [&](int i) {
+  parallelFor(0, nx, [&](int i) {
     for (int j = 0; j < ny; ++j) {
       const double t = cast.first({b.min[0] + (i + 0.5) * c.L / nx, c.mid[1] + Y(j), b.max[2] + 0.01 * c.H}, {0, 0, -1});
       if (std::isfinite(t)) h[size_t(i) * ny + j] = 1.01 * c.H - t;
@@ -730,7 +728,7 @@ std::vector<Found> paneCandidates(const Car& car, const RayCaster& cast) {
   struct View { Vec3 d; char kind; };
   const std::vector<View> views{{{0, 1, -0.33}, 's'}, {{0, -1, -0.33}, 's'}, {{0.75, 0, -0.6}, 'c'}, {{0.5, 0, -0.87}, 'c'}, {{-0.5, 0, -0.87}, 'c'}, {{-0.85, 0, -0.52}, 'c'}, {{-0.13, 0, -0.99}, 'c'}};
   std::vector<std::vector<Found>> by(views.size());
-  tbb::parallel_for(size_t(0), views.size(), [&](size_t w) {
+  parallelFor(size_t(0), views.size(), [&](size_t w) {
     const Frame f = frameOf(views[w].d);
     Picture p;
     p.u = f.u, p.v = f.v, p.d = f.d, p.g = 0.1;
@@ -1093,7 +1091,7 @@ bool trace(const Car& car, const RayCaster& cast, Found& f, bool brief = false, 
   f.pane.assign(N, NAN), f.frame.assign(N, NAN);
   std::vector<double> proud(N, NAN), level(N, NAN);
   const Mask pane = shrunk(raw, p.nx, p.ny, 2);
-  tbb::parallel_for(size_t(0), N, [&](size_t i) {
+  parallelFor(size_t(0), N, [&](size_t i) {
     const V2 &a = f.poly[(i + N - 1) % N], &b = f.poly[(i + 1) % N], &q = f.poly[i];
     const double l = std::max(1e-9, std::hypot(b[0] - a[0], b[1] - a[1]));
     const V2 out{(b[1] - a[1]) / l, -(b[0] - a[0]) / l};
@@ -1236,7 +1234,7 @@ Mesh sheetOver(const std::vector<V2>& poly, const std::vector<Vec3>& ring, doubl
   const Mask m = grown(in, nx, ny, 1.5);
   std::vector<double> z(m.size(), 0);
   std::vector<size_t> core;
-  tbb::parallel_for(0, ny, [&](int j) {
+  parallelFor(0, ny, [&](int j) {
     for (int i = 0; i < nx; ++i) {
       if (!m[size_t(j) * nx + i]) continue;
       double a = 0, b = 0;
@@ -1473,7 +1471,7 @@ std::vector<Found> lookAgain(const Car& car, const RayCaster& cast, const Cabin&
   }
   // Every edge round a spot that such a window can have: the pane's own, and that of the wall it lies in.
   std::vector<std::vector<WindowEdge>> by(spots.size());
-  tbb::parallel_for(size_t(0), spots.size(), [&](size_t i) {
+  parallelFor(size_t(0), spots.size(), [&](size_t i) {
     const Vec3 in{-spots[i].out[0], -spots[i].out[1], -spots[i].out[2]};
     for (WindowEdge& e : edgesAt(car.mesh, cast, spots[i].at, in, spots[i].back, 300)) {
       const Place at = placeIt(cabin, e.loop, e.normal);
@@ -1543,13 +1541,13 @@ Panes panesOf(const Car& car, const RayCaster& cast, const Cabin& cabin, nlohman
   };
   std::vector<Found> list, holes;
   std::vector<uint8_t> good, goodHoles;
-  tbb::parallel_for(0, 2, [&](int k) {
+  parallelFor(0, 2, [&](int k) {
     std::vector<Found>& l = k ? holes : list;
     std::vector<uint8_t>& g = k ? goodHoles : good;
     l = k ? holeCandidates(car, cast) : paneCandidates(car, cast);
     if (!k) lap("panes");
     g.assign(l.size(), 0);
-    tbb::parallel_for(size_t(0), l.size(), [&](size_t i) {
+    parallelFor(size_t(0), l.size(), [&](size_t i) {
       Found f = l[i];
       g[i] = trace(car, cast, f, true);
       if (!g[i] && f.flush) l[i].flush = true;  // (as it was, for a look at it after all)
@@ -1577,7 +1575,7 @@ Panes panesOf(const Car& car, const RayCaster& cast, const Cabin& cabin, nlohman
   std::vector<size_t> flush;
   for (size_t k = 0; k < list.size(); ++k)
     if (list[k].flush && (list[k].kind != 's' ? !ends : list[k].c[1] < 0 ? !left : !right)) flush.push_back(k);
-  tbb::parallel_for(size_t(0), flush.size(), [&](size_t i) { good[flush[i]] = trace(car, cast, list[flush[i]]); });
+  parallelFor(size_t(0), flush.size(), [&](size_t i) { good[flush[i]] = trace(car, cast, list[flush[i]]); });
   for (const size_t k : flush) take(k);
   // The same one found twice: the better one stays.
   std::stable_sort(all.begin(), all.end(), [](const Found& a, const Found& b) { return a.score > b.score; });
@@ -1603,7 +1601,8 @@ Windows findAll(const Car& car, const RayCaster& cast, const Cabin& cabin, Panes
   std::vector<std::vector<Found>> parts(3);  // (left, right, across: each by itself, at the same time)
   for (Found& f : keep) parts[f.kind != 's' ? 2 : f.c[1] < 0 ? 0 : 1].push_back(std::move(f));
   std::mutex keptLock;
-  tbb::parallel_for_each(parts, [&](std::vector<Found>& l) {
+  parallelFor(size_t(0), parts.size(), [&](size_t part) {
+    std::vector<Found>& l = parts[part];
     std::vector<Strip> stay;
     for (size_t i = 0; i < l.size(); ++i)
       for (size_t j = i + 1; j < l.size(); ++j) {
@@ -1651,7 +1650,7 @@ Windows findAll(const Car& car, const RayCaster& cast, const Cabin& cabin, Panes
   };
   pair();
   // Bridged at one side only: the other side tells how far.
-  tbb::parallel_for(size_t(0), keep.size(), [&, was = keep](size_t i) {
+  parallelFor(size_t(0), keep.size(), [&, was = keep](size_t i) {
     if (keep[i].kind != 's' || keep[i].bridged < 0.02) return;
     for (const Found& b : was) {
       if (b.kind != 's' || b.bridged > 0.3 * keep[i].bridged || !mirrored(was[i], b)) continue;
@@ -1783,7 +1782,7 @@ Low lowOf(const Car& car, const RayCaster& cast, const std::vector<V2>& arches) 
   const double dx = 0.5, dz = 0.05;
   const int nx = int(car.L / dx), nz = int(0.45 * car.H / dz);
   std::vector<double> low(size_t(nx) * 2, NAN);
-  tbb::parallel_for(0, nx * 2, [&](int q) {
+  parallelFor(0, nx * 2, [&](int q) {
     const int i = q / 2;
     const double s = q % 2 ? 1 : -1, x = -car.L / 2 + (i + 0.5) * dx;
     std::vector<double> y(nz, -kInf);
@@ -1823,7 +1822,7 @@ Low lowOf(const Car& car, const RayCaster& cast, const std::vector<V2>& arches) 
   const double g = 0.15;
   const int mx = int((car.L + 2) / g), my = int((car.W + 2) / g);
   std::vector<float> up(size_t(mx) * my, 1e3f);
-  tbb::parallel_for(0, my, [&](int j) {
+  parallelFor(0, my, [&](int j) {
     for (int i = 0; i < mx; ++i) {
       const double t = cast.first({-car.L / 2 - 1 + i * g, -car.W / 2 - 1 + j * g, -1}, {0, 0, 1});
       if (std::isfinite(t)) up[size_t(j) * mx + i] = float(t - 1);
@@ -1919,7 +1918,7 @@ Pair archPair(const Car& car, const RayCaster& cast, double x, double width, dou
   for (int s = 0; s < 2; ++s) {
     y[s].assign(size_t(nx) * nz, -1e3f);
     const double w = s ? 1 : -1;
-    tbb::parallel_for(0, nz, [&](int j) {
+    parallelFor(0, nz, [&](int j) {
       for (int i = 0; i < nx; ++i) {
         const double t = cast.first({r.x0 + i * g, w * (car.W / 2 + 1), r.z0 + j * g}, {0, -w, 0});
         if (std::isfinite(t)) y[s][size_t(j) * nx + i] = float(car.W / 2 + 1 - t);
@@ -2382,7 +2381,7 @@ MasterOpenings masterOpenings(const Mesh& given, const nlohmann::json& params) {
     if (arches || !have) {
       const RayCaster& c = cast();
       const uint64_t whole = out.wheels.empty() ? key : keyOf(given);
-      tbb::parallel_for(size_t(0), rough.size() + 1, [&](size_t i) {
+      parallelFor(size_t(0), rough.size() + 1, [&](size_t i) {
         if (i < rough.size()) { if (arches) now.pairs[i] = archPair(car, c, rough[i]["x"], rough[i]["width"], rough[i]["top"], edge); }
         else if (!have) windows = windowsOf(car, c, key, whole, split, log ? &told : nullptr);
       });
@@ -2490,7 +2489,7 @@ void giveGlass(const Mesh& mesh, List& list, int most = 1200) {
       break;
     }
   }
-  tbb::parallel_for(size_t(0), drawn.size(), [&](size_t i) { list[i]["glass"] = glassOfEdge(mesh, scale, drawn[i], most); });
+  parallelFor(size_t(0), drawn.size(), [&](size_t i) { list[i]["glass"] = glassOfEdge(mesh, scale, drawn[i], most); });
 }
 
 /** Suggested windows for the places where none was found, told as the windows are; the right side is the left one's mirror image. */
@@ -2515,7 +2514,7 @@ nlohmann::json tellGuesses(const Mesh& mesh, const Car& car, const RayCaster& ca
   };
   all.erase(std::remove_if(all.begin(), all.end(), [&](const WindowGuess& g) { return !asked(g); }), all.end());
   std::vector<nlohmann::json> told(all.size());
-  tbb::parallel_for(size_t(0), all.size(), [&](size_t i) {
+  parallelFor(size_t(0), all.size(), [&](size_t i) {
     const WindowGuess& g = all[i];
     WindowEdge e;
     e.loop = g.loop, e.normal = g.normal, e.centre = g.centre, e.area = g.area;
@@ -2588,6 +2587,7 @@ bool lampsLike(const Car& car) { return car.W < 1.2 * car.L && car.H < 1.2 * car
 }  // namespace
 
 QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
+  const Stoppable yes;
   QueryOut q;
   nlohmann::json list = nlohmann::json::array(), rest = nlohmann::json::array(), told = nlohmann::json::array();
   if (given.idx.empty()) {
@@ -2611,7 +2611,12 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   Windows w;
   std::vector<WindowEdge> panes;
   std::vector<nlohmann::json> also, lamps;
-  tbb::parallel_invoke([&] { w = windowsOf(car, cast, key, whole, splitOf(car, params), log ? &told : nullptr); }, [&] {
+  // (at the same time: the windows, and everything else)
+  parallelFor(0, 2, [&](int k) {
+    if (k == 0) {
+      w = windowsOf(car, cast, key, whole, splitOf(car, params), log ? &told : nullptr);
+      return;
+    }
     if (!log) {
       const std::lock_guard<std::mutex> hold(seenLock);
       if (seenOthers.key == key && seenOthers.least == least) {
@@ -2626,7 +2631,7 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
       if (std::none_of(panes.begin(), panes.end(), [&](const WindowEdge& o) { return dot(o.normal, e.normal) > 0.7 && e.area > 0.3 * o.area && shared(e, o.loop, o.area) > 0.6; })) panes.push_back(std::move(e));
     const Cabin cabin = cabinOf(car.mesh, cast);
     also.resize(panes.size());
-    tbb::parallel_for(size_t(0), also.size(), [&](size_t i) {
+    parallelFor(size_t(0), also.size(), [&](size_t i) {
       const WindowEdge& e = panes[i];
       also[i] = toldBack(car, e, std::fabs(e.normal[1]) < 0.2 && std::fabs(e.centre[1]) < std::max(1.5, 0.1 * e.span), {}, 90);
       also[i]["role"] = "other";
@@ -2652,7 +2657,7 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
   lap("found");
   const std::vector<Named> names = namesOf(w.list);
   std::vector<nlohmann::json> out(w.list.size());
-  tbb::parallel_for(size_t(0), out.size(), [&](size_t i) {
+  parallelFor(size_t(0), out.size(), [&](size_t i) {
     const Found& f = w.list[i];
     nlohmann::json& j = out[i];
     j = toldBack(car, edgeOf(f), f.kind != 's' && !f.half, f.askew);
@@ -2691,6 +2696,7 @@ QueryOut windowSet(const Mesh& given, const nlohmann::json& params) {
 }
 
 QueryOut lampSet(const Mesh& given, const nlohmann::json& params) {
+  const Stoppable yes;
   QueryOut q;
   q.value = {{"lamps", nlohmann::json::array()}};
   if (given.idx.empty()) return q;
@@ -2830,7 +2836,7 @@ nlohmann::json windowUnder(const Mesh& mesh, const RayCaster& cast, const Vec3& 
   if (looked || (edges.empty() && std::isfinite(met))) return nullptr;
   std::vector<Found> holes = holeCandidates(car, rays);
   std::vector<double> far_(holes.size(), kInf);
-  tbb::parallel_for(size_t(0), holes.size(), [&](size_t i) {
+  parallelFor(size_t(0), holes.size(), [&](size_t i) {
     if (dot(holes[i].n, dir) < 0 && sure(holes[i])) far_[i] = through(car, holes[i]);
   });
   const size_t first = std::min_element(far_.begin(), far_.end()) - far_.begin();

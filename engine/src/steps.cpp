@@ -207,6 +207,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"round", applyRoundNew},  // Anvil 2.0 (roundedge.cpp)
       {"windows", applyWindowsExact},
       {"lights", applyLightsExact},  // Anvil 2.0 (windowcut.cpp)
+      {"lamps", applyLamps},  // lampmake.cpp
       {"posts", applyPostsExact},  // Anvil 2.0 (windowcut.cpp)
       {"text", applyTextExact},  // Anvil 2.0 (windowcut.cpp); stamps come as texts from the page
       {"stamp", applyTextExact},

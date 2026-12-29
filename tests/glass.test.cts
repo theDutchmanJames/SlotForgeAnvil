@@ -9,8 +9,6 @@ const { applyWindows, glassFor, insetOutline }: typeof import('../src/geometry/w
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 type Mesh = import('../src/geometry/types.ts').Mesh;
 type CarWindow = import('../src/geometry/windows.ts').CarWindow;
-type GlassKind = import('../src/geometry/lenses.ts').GlassKind;
-type LensGlass = import('../src/geometry/lenses.ts').LensGlass;
 
 // The shell is 100 × 40 × 30 with a 1 mm wall, centred on Y = 0; a side
 // window 30 × 12 on its -Y side.
@@ -118,59 +116,13 @@ test('a project with glass outside needs the newer project format', async () => 
   assert.equal(JSON.parse(encodeProjectFile(p)).version, 5);
 });
 
-test('clear parts follow where the glass sits: their face and back on the body, in the rebate or the seat', async () => {
-  const { makeLenses } = await import('../src/geometry/lenses.ts');
-  const { windowOutlines } = await import('../src/geometry/windows.ts');
-  const { bounds } = await import('../src/geometry/engine.ts');
-  const part = (kind: GlassKind, extra: Partial<LensGlass> = {}) => {
-    const g = { kind, thick: 1, depth: 0, overlap: 1.5, minWall: 0.6, ...extra };
-    const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal, glass: g }));
-    const r = makeLenses(body, ol, { wall: 1, clearance: 0.1 });
-    assert.deepEqual(r.info.warnings, []);
-    const s = meshStats(r.car.lenses);
-    assert.equal(s.openEdges, 0);
-    assert.equal(s.faultyEdges, 0);
-    assert.equal(s.parts, 1);
-    return { b: bounds(r.car.lenses.positions), r };
-  };
-  const near = (a: number, b: number, msg: string) => assert.ok(Math.abs(a - b) < 0.02, `${msg}: ${a} not ${b}`);
-  // Flush: face level with the body (y = -20), back on the rebate floor, the clearance smaller.
-  let { b, r } = part('flush');
-  near(b.min[1], -20, 'flush face');
-  near(b.max[1], -19, 'flush back');
-  near(b.min[0], 30.1, 'flush clearance');
-  assert.equal(r.car.plugs.indices.length, 0, 'glass outside is printed only');
-  // On top: lies on the body, the glass thickness proud, the outline's size.
-  ({ b } = part('top'));
-  near(b.min[1], -21, 'top face');
-  near(b.max[1], -20, 'top back');
-  near(b.min[0], 30, 'top size');
-  // Set in, set back 0.3: the flange in the seat, the plug down to the inside of the wall.
-  ({ b } = part('setin', { depth: 0.3 }));
-  near(b.min[1], -19.7, 'set-in face');
-  near(b.max[1], -18.1, 'plug to the inside of the thickened wall');
-  // Inside, set back 0.2: the lens's face that far in.
-  ({ b } = part('inside', { depth: 0.2 }));
-  near(b.min[1], -19.8, 'inside face');
-});
-
-test('a window over an opening the model already has is left uncut, and its clear part spans the opening', async () => {
-  const { makeLenses } = await import('../src/geometry/lenses.ts');
-  const { windowOutlines } = await import('../src/geometry/windows.ts');
+test('a window over an opening the model already has is left uncut', () => {
   // The shell with its side window already open, then the same window drawn on its rim.
   const opened = applyWindows(body, { windows: [side()], depth: 3, fine: true });
   const again = applyWindows(opened, { windows: [side()], depth: 3, fine: true, ...glass });
   assert.equal(again.info.alreadyOpen, 1);
   assert.equal(again.info.cut, 0);
   assert.equal(again.indices.length, opened.indices.length, 'nothing cut, nothing filled in');
-  // The clear part still comes: its face spans the opening, flush with the body round it.
-  const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal }));
-  const r = makeLenses(opened, ol, { wall: 1 });
-  assert.deepEqual(r.info.warnings, []);
-  const P = r.car.lenses.positions;
-  let minY = Infinity;
-  for (let v = 1; v < P.length; v += 3) minY = Math.min(minY, P[v]);
-  assert.ok(Math.abs(minY + 20) < 0.05, `face at ${minY}`);
 });
 
 test('cutting a window keeps small parts the model has elsewhere', async () => {
@@ -208,38 +160,4 @@ test('Check tells pieces laid out side by side from parts that overlap', async (
   const b = box(10, 10, 2, 4);
   assert.equal(checkModel(joinMeshes([b, at(b, 14), at(b, 28)])).overlap, false);
   assert.equal(checkModel(joinMeshes([b, at(b, 5), at(b, 28)])).overlap, true);
-});
-
-test('a clear part\'s lip is narrower where it would run into the body behind the wall', async () => {
-  const { makeLenses } = await import('../src/geometry/lenses.ts');
-  const { windowOutlines } = await import('../src/geometry/windows.ts');
-  const { joinMeshes } = await import('../src/geometry/topology.ts');
-  const { box } = (await import('./shapes.cts')) as unknown as import('./shapes.cts').ShapesModule;
-  // A rib inside, against the wall just below the window, where the lip goes.
-  const rib = box(30, 2, 3, 4);
-  for (let v = 0; v < rib.positions.length; v += 3) (rib.positions[v] += 30), (rib.positions[v + 1] += -19 + 0.15), (rib.positions[v + 2] += 6.5);
-  const car = joinMeshes([body, rib]);
-  const ol = windowOutlines([side()], 0.25).map((o) => ({ name: o.window.name, points: o.points, normal: o.normal }));
-  const r = makeLenses(car, ol, { wall: 1, lipWidth: 0.8, lip: 0.6 });
-  assert.deepEqual(r.info.warnings, []);
-  assert.ok(r.info.notes.some((n) => /lip is narrower/.test(n)), JSON.stringify(r.info.notes));
-  assert.equal(meshStats(r.car.lenses).openEdges, 0);
-});
-
-test('guide lines stay on the surface: broken where they would leave it or drop down a side', async () => {
-  const { surfaceRuns } = await import('../src/geometry/lenses.ts');
-  const square = [[0, 0], [10, 0], [10, 10], [0, 10]];
-  const whole = surfaceRuns(square, () => 5, () => true, 0.5);
-  assert.equal(whole.length, 1);
-  assert.equal(whole[0].closed, true);
-  assert.equal(whole[0].points.length, 80);
-  // Off the surface along the far side: one open run round the other three sides.
-  const off = surfaceRuns(square, () => 5, (_x, y) => y < 9.9, 0.5);
-  assert.equal(off.length, 1);
-  assert.equal(off[0].closed, false);
-  assert.ok(off[0].points.every(([, y]) => y < 9.9));
-  // A cliff (the height jumps) breaks the line too: no segment crosses it.
-  const cliff = surfaceRuns(square, (x) => (x > 5 ? 20 : 5), () => true, 0.5);
-  for (const run of cliff) for (let i = 1; i < run.points.length; i++) assert.ok(Math.abs(run.points[i][2] - run.points[i - 1][2]) <= 2);
-  assert.equal(cliff.length, 2);
 });

@@ -54,10 +54,10 @@ export default [
 <h4>The fit line</h4>
 <p>On Chassis, Tyres, Wheel arches and Stretch a line on the car says what doesn't fit, with a button for each way out:</p>
 <ul class="help-list">
-  <li><b>Wheelbase</b> the arches are further apart, or closer, than the axles. <b>Set chassis to …</b> changes the chassis; <b>Lengthen the body</b> or <b>Shorten the body</b> adds a Stretch step instead.</li>
+  <li><b>Wheelbase</b> the arches are further apart, or closer, than the axles. <b>Set chassis to …</b> changes the chassis; <b>Lengthen the body</b> or <b>Shorten the body</b> adds a Stretch step instead. <b>Fit to my chassis…</b> opens <b>Stretch</b>, with every way to do it.</li>
   <li><b>Front axle</b> not under the middle of the front arch. <b>Line it up</b> moves it.</li>
   <li><b>Tyres stick out</b> <b>Move tyres in</b>, or <b>Widen the body</b>.</li>
-  <li><b>Tyres reach into the top of the arch</b> <b>Fit the tyres under the arch</b>, or <b>Cut the arch round the tyre</b>.</li>
+  <li><b>A tyre comes too close to the body</b> <b>Largest front tyres that fit</b> (or rear), <b>Lowest ride that clears</b>, or <b>Cut the arch round the tyre</b>.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> the suggested chassis only fits the body. Type over every number with your real chassis's sizes, or the fit check is checking the wrong car.</p>`,
   },
@@ -79,7 +79,7 @@ export default [
 <p>Some models have their own axle ends in the wheel wells, right where your axles go. Anvil says so, with a <b>Remove axle ends</b> button: it cuts them off level with the back of the wheel well and closes the wall there. It becomes a step you can switch off.</p>
 <p>Under each pair Anvil shows the outer width across both tyres, and how far inside the body they are, or how far they stick out. It also measures each tyre against the real body: the gap, and where it is (above the tyre at the top of the arch, ahead of or behind it, or beside it at the liner). Parts of the model lying wholly inside a tyre's room, such as the model's own wheels, are left out. The line on the car and the status bar go by this measurement.</p>
 <p><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under <b>Clearance</b>: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</p>
-<p class="help-tip"><b>Tip:</b> if the tyres stick out or reach into the top of the arch, the line on the car offers a fix with one click: move them in, widen the body, fit them under the arch or cut the arch.</p>`,
+<p class="help-tip"><b>Tip:</b> if the tyres stick out or come too close to the body, the line on the car offers a fix with one click: move them in, widen the body, make them the largest that fit or cut the arch.</p>`,
   },
   {
     id: 'clearance',
@@ -129,7 +129,7 @@ export default [
     note: 'Neat, even wheel arch extensions that follow the model’s own arches, joined to the body.',
     words: 'wheel arch extension flare fender wide body rally escort mk1 mk2 group 4 bubble box rivets lip spat cover tyres',
     related: ['arches', 'tyres', 'hollow', 'hammer'],
-    body: `<p>Use it after <b>Hollow</b>, or after <b>Repair › Make solid</b>: the body must be one closed solid. Anvil follows the real edge of each arch, so the front pair and the rear pair come out even.</p>
+    body: `<p>Use it after <b>Hollow</b>: the body must be one closed solid. Anvil follows the real edge of each arch, so the front pair and the rear pair come out even.</p>
 <ul class="help-list">
   <li><b>Escort Mk1 bubble</b> a full, round swell out of the wing.</li>
   <li><b>Escort Mk2 forest</b> a slim, even band. <b>Escort Mk2 tarmac</b> a wider one, wider still at the rear.</li>
@@ -165,7 +165,7 @@ export default [
 <h4>Between the arches</h4>
 <ul class="help-list">
   <li><b>Make it … longer</b> how much to add between the arches. Use a minus number to shorten.</li>
-  <li><b>Where</b>: <b>Where it is plainest</b> puts the length into the plain panels (a door, a sill), so pillars, door edges, window ends and badges keep their shape as far as they can; the step says where most of it went. <b>Evenly</b> makes everything between the arches longer by the same share, as Anvil 1 did. Either way the ends blend in, with no kink.</li>
+  <li><b>Where</b>: <b>Where it is plainest</b> puts the length into the plain panels (a door, a sill), so pillars, door edges, window ends and badges keep their shape as far as they can; the step says where most of it went. <b>Evenly</b> makes everything between the arches longer by the same share, doors and windows too. Either way the ends blend in, with no kink.</li>
   <li><b>Match the chassis</b> fills in the amount that makes the arches line up with your chassis's axles.</li>
   <li><b>Stretch</b> makes the change. Anvil needs to find both wheel arches.</li>
 </ul>

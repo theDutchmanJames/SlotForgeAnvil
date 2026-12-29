@@ -8,12 +8,10 @@ import { nearestPoint, rayCaster } from './rays.ts';
 import type { NearestPoint, RayCast } from './rays.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
-import { makeLenses } from './lenses.ts';
-import type { EngineEdge, EngineWindow, WindowGlass, WindowSet } from './trace.ts';
-import { CUTTING_STEPS, glassFor, windowOutlines, windowState, windowsForEngine } from './windows.ts';
-import { layOut } from './lenses.ts';
+import type { EngineEdge, EngineWindow, FitAnswer, GlassAnswer, LampSet, LampsInfo, WindowGlass, WindowSet } from './trace.ts';
+import { CUTTING_STEPS } from './windows.ts';
+import { lampsPlace, notMade } from './lamplist.ts';
 const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
-import type { LensesResult } from './lenses.ts';
 import type { GlassMeshPart } from './glass.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
@@ -21,21 +19,21 @@ import { grooves } from './detail.ts';
 import { setSolidLibrary, type OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import { onProgress, progressSink } from './progress.ts';
-import { attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps, noEnginePort, whenEngineCloses } from '../engine-native/link.ts';
+import { asJob, attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps, noEnginePort, stopJob, whenEngineCloses } from '../engine-native/link.ts';
 import { replayNative } from '../engine-native/replay.ts';
 import { asStl, joinPieces } from '../engine-native/join.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
 import Module from 'manifold-3d';
 import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
-import type { MeshStats, ReplayCache } from './engine.ts';
+import type { MeshStats, ReplayCache, StepContext } from './engine.ts';
 import type { ModelCheck, Opening } from './repair.ts';
 import type { SolidPreview } from './solid.ts';
 import type { SymmetryReport } from './symmetry.ts';
-import type { WindowsParams } from './windows.ts';
+import type { TapeSpot } from './tape.ts';
 import type { Mesh, Vec3 } from './types.ts';
 import type { Step } from '../project.ts';
 import type { BuiltShape, WorkerArgs, WorkerMethod, WorkerRequest } from './engine-messages.ts';
-export type { BuiltShape, LensRequest, WorkerArgs, WorkerMethod, WorkerRequest, WorkerResponse } from './engine-messages.ts';
+export type { BuiltShape, WorkerArgs, WorkerMethod, WorkerRequest, WorkerResponse } from './engine-messages.ts';
 
 /** A value with the buffers to hand over with it (they are not copied). */
 interface Sent<T> {
@@ -48,7 +46,7 @@ let current: Mesh | null = null; // the last built shape
 let body: Mesh | null = null; // the same before its posts
 let lastSteps: Step[] | null = null;
 let cache: ReplayCache = new Map();
-const ctx: { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id
+const ctx: StepContext & { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id, and the chassis
 let variantCache: ReplayCache = new Map();
 // Square a car up (Scale › Orient): the outline-based angles first, then the
 // engine's fine ones (Anvil 2.0: the car's own mirror plane made upright, and
@@ -122,13 +120,26 @@ function surfaceOf(m: Mesh) {
   return known;
 }
 // The glass: the body it is made for, and the curve of the glass the model had.
-const FITTED_LATER = new Set(['posts', 'mounts', 'lights', 'interior']);
+const FITTED_LATER = new Set(['posts', 'mounts', 'lamps', 'interior']);
 let glassCar: { car: string; mesh: Mesh; params: object } | null = null;
 const curves = new WeakMap<Mesh, Map<string, unknown>>();
 function windowsEngine() {
   const engine = nativeEngine();
   if (!engine) throw Error(`Looking for the windows needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
   return engine;
+}
+
+function lampsEngine() {
+  const engine = nativeEngine();
+  if (!engine) throw Error(`The lamps need Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+  return engine;
+}
+// The body the lamps are cut in: hollowed, its windows cut, and nothing fitted yet; and the tape on it.
+async function beforeLamps(): Promise<{ mesh: Mesh; tape: TapeSpot[] }> {
+  if (!current || !source || !lastSteps) throw Error('No model is built yet.');
+  const steps = lastSteps, to = lampsPlace(steps), before = steps.slice(0, to);
+  const mesh = to === steps.length ? current : (await replayNative(source, before, cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+  return { mesh, tape: before.flatMap((s) => (s.enabled && s.type === 'tape' ? ((s.params.spots ?? []) as TapeSpot[]) : [])) };
 }
 
 const methods = {
@@ -159,6 +170,8 @@ const methods = {
     glassCar = null;
     current = body = lastSteps = checked = openings = walls = skins = solidView = symmetryView = null;
     ctx.parts.clear();
+    // (The chassis was of the car before this one.)
+    ctx.around = null;
     const mesh = source;
     const guess = guessOrient(mesh);
     return { guess: { ...guess, ...(await squareUp(mesh, guess, 'resting')) }, triangles: mesh.indices.length / 3 };
@@ -359,90 +372,35 @@ const methods = {
     const { positions, indices } = await wholeBody();
     return { value: { positions: copy(positions), indices: copy(indices) }, transfer: (v: Mesh) => [v.positions.buffer, v.indices.buffer] };
   },
-  // Lamp glass (printed, and bucks to vac-form it), from the body before its windows are
-  // cut, for every open lamp not left out, each shaped for where its glass sits.
-  async lenses({ opts }) {
-    if (!source || !lastSteps) throw Error('No model is built yet.');
-    const at = lastSteps.findIndex((s) => (s.type === 'windows' || s.type === 'posts') && s.enabled);
-    const uncut = at < 0 ? current! : (await replayNative(source, lastSteps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
-    const win = lastSteps.find((s) => s.type === 'windows' && s.enabled) as Step<WindowsParams> | undefined;
-    const lights = (win?.params.windows ?? []).filter((w) => !(opts.skip ?? []).includes(w.id) && w.lens && windowState(w) === 'open');
-    const gp = win?.params ?? {};
-    const outlines = windowOutlines(lights, 0.25).map((o) => ({
-      name: `${o.window.name}${o.mirrored ? ' (mirrored)' : ''}`,
-      points: o.points,
-      normal: o.normal,
-      glass: { ...glassFor(o.window, gp), minWall: gp.minWall ?? 0.6 },
-    }));
-    // The printed parts from the engine (Anvil 2.0), made from the same surfaces that cut
-    // each opening and trimmed to the cut body, so they fit by construction. The lens
-    // bucks (and every part when the body is not one closed solid) as before.
-    let out: LensesResult;
-    let made: LensesResult | null = null;
-    let pageError: unknown = null;
-    try {
-      made = makeLenses(uncut, outlines, opts);
-    } catch (e) {
-      if (!nativeEngine()) throw e;
-      pageError = e;
-    }
-    let engineMade = false;
-    out = made ?? { car: { lenses: EMPTY_MESH(), plugs: EMPTY_MESH() }, print: { lenses: EMPTY_MESH(), plugs: EMPTY_MESH() }, info: { lights: [], warnings: [], notes: [], offset: 0 } };
-    const engine = nativeEngine();
-    if (engine && lights.length) {
-      try {
-        const { params } = windowsForEngine({ ...gp, windows: lights });
-        const r = await engine.query('clearparts', uncut, { ...params, clearance: opts.clearance, lip: opts.lip, lipWidth: opts.lipWidth, minThick: opts.minThick });
-        const v = r.value as { fitted: boolean; warnings: string[]; parts: { name: string; kind: string; verts: number; tris: number; frame: { o: number[]; u: number[]; v: number[]; w: number[] } }[] };
-        if (v.fitted && v.parts.length) {
-          const P = new Float32Array(r.buffers[0]), I = new Uint32Array(r.buffers[1]);
-          const flat: Mesh[] = [];
-          const lightsInfo: LensesResult['info']['lights'] = [];
-          let pv = 0, pt = 0;
-          for (const part of v.parts) {
-            const { o, u, v: vv, w } = part.frame;
-            const pos = new Float32Array(part.verts * 3);
-            let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
-            for (let k = 0; k < part.verts; k++) {
-              const d = [0, 1, 2].map((j) => P[(pv + k) * 3 + j] - o[j]);
-              const x = d[0] * u[0] + d[1] * u[1] + d[2] * u[2], y = d[0] * vv[0] + d[1] * vv[1] + d[2] * vv[2];
-              pos.set([x, y, -(d[0] * w[0] + d[1] * w[1] + d[2] * w[2])], k * 3);
-              lo = [Math.min(lo[0], x), Math.min(lo[1], y)];
-              hi = [Math.max(hi[0], x), Math.max(hi[1], y)];
-            }
-            // (u, v, -w) turns the part over against the car when u × v = w: turn its triangles round.
-            const cr = [u[1] * vv[2] - u[2] * vv[1], u[2] * vv[0] - u[0] * vv[2], u[0] * vv[1] - u[1] * vv[0]];
-            const flip = cr[0] * w[0] + cr[1] * w[1] + cr[2] * w[2] > 0;
-            const idx = new Uint32Array(part.tris * 3);
-            for (let t = 0; t < part.tris; t++) {
-              const a = I[(pt + t) * 3] - pv, b = I[(pt + t) * 3 + 1] - pv, c = I[(pt + t) * 3 + 2] - pv;
-              idx.set(flip ? [a, c, b] : [a, b, c], t * 3);
-            }
-            flat.push({ positions: pos, indices: idx });
-            lightsInfo.push({ name: part.name, kind: part.kind as LensesResult['info']['lights'][number]['kind'], size: [hi[0] - lo[0], hi[1] - lo[1]] });
-            pv += part.verts;
-            pt += part.tris;
-          }
-          out = {
-            car: { lenses: { positions: P, indices: I }, plugs: out.car.plugs },
-            print: { lenses: layOut(flat, opts.gap ?? 4) ?? EMPTY_MESH(), plugs: out.print.plugs },
-            info: {
-              lights: lightsInfo,
-              warnings: [...v.warnings, ...out.info.warnings.filter((x) => /lens buck/.test(x))],
-              notes: ['Made from the same surfaces that cut each opening, and fitted to the cut body.'],
-              offset: out.info.offset,
-            },
-          };
-          engineMade = true;
-        }
-      } catch (e) {
-        if (!made) throw e;
-      }
-    }
-    // (neither made the parts: the page's own reason)
-    if (!made && !engineMade && pageError) throw pageError;
-    const meshes = [out.car.lenses, out.car.plugs, out.print.lenses, out.print.plugs];
-    return { value: out, transfer: () => meshes.flatMap((m) => [m.positions.buffer, m.indices.buffer]) };
+  // The Lamps panel (src/lampspanel.ts): its lamps are looked for on the body before Hollow, like the windows.
+  async findLamps() {
+    return (await lampsEngine().query('lampset', await wholeBody(), {})).value as LampSet;
+  },
+  async lampFit({ params }) {
+    const engine = lampsEngine();
+    return (await engine.query('lampfit', (await beforeLamps()).mesh, { ...params, ...(ctx.around ? { around: ctx.around } : {}) })).value as FitAnswer;
+  },
+  async lampGlass({ params }) {
+    const engine = lampsEngine(), r = await engine.query('lampglass', (await beforeLamps()).mesh, params), answer = r.value as GlassAnswer;
+    const P = new Float32Array(r.buffers[0]!), I = new Uint32Array(r.buffers[1]!);
+    let v = 0, t = 0;
+    const meshes = answer.parts.map((p): Mesh => {
+      const from = v, m = { positions: P.slice(v * 3, (v + p.verts) * 3), indices: I.slice(t * 3, (t + p.tris) * 3).map((i) => i - from) };
+      v += p.verts;
+      t += p.tris;
+      return m;
+    });
+    return { value: { answer, meshes }, transfer: () => meshes.flatMap((m) => [m.positions.buffer, m.indices.buffer]) };
+  },
+  async lampCut({ params }) {
+    const engine = lampsEngine(), { mesh, tape } = await beforeLamps();
+    const r = await engine.step('lamps', { ...params, ...(ctx.around ? { around: ctx.around } : {}) }, tape, mesh);
+    return { value: { positions: r.positions, indices: r.indices, info: (r.info ?? null) as LampsInfo | null }, transfer: (m: Mesh) => [m.positions.buffer, m.indices.buffer] };
+  },
+  setAround({ mesh }) {
+    // (Three digits: it goes to the engine as text.)
+    ctx.around = mesh && { positions: Array.from(mesh.positions, (x) => Math.round(x * 1000) / 1000), indices: Array.from(mesh.indices) };
+    return null;
   },
   // An added part's file, read once and kept by its id.
   setPart({ id, bytes }) {
@@ -469,15 +427,16 @@ const methods = {
   },
   // A variant: the steps it is made of, built on their own (the model shown
   // stays as it is). Its own cache, emptied when an export run starts.
-  async variant({ steps, fresh }) {
+  async variant({ steps, fresh, scale }) {
     if (!source) throw Error('No model is loaded.');
     if (fresh) variantCache = new Map();
-    const built = await replayNative(source, steps, variantCache, ctx, nativeEngine(), await nativeSteps());
+    const around = ctx.around && scale !== 1 ? { ...ctx.around, positions: ctx.around.positions.map((v) => v * scale) } : ctx.around;
+    const built = await replayNative(source, steps, variantCache, { ...ctx, around }, nativeEngine(), await nativeSteps());
     const { results } = built;
     const { mesh } = await oneSolid(built.mesh);
-    const failed = results.filter((r) => r.state === 'error');
+    const failed = results.filter((r) => r.state === 'error'), lit = steps.find((s) => s.enabled && s.type === 'lamps')?.id;
     return {
-      value: { positions: copy(mesh.positions), indices: copy(mesh.indices), failed: failed.map((r) => r.error) },
+      value: { positions: copy(mesh.positions), indices: copy(mesh.indices), failed: failed.map((r) => r.error), lamps: notMade(results.find((r) => r.id === lit)?.info as LampsInfo | undefined) },
       transfer: (v: Mesh) => [v.positions.buffer, v.indices.buffer],
     };
   },
@@ -597,10 +556,12 @@ type MethodOut = Partial<Sent<unknown>> | null | undefined;
 // one (with a new engine) for the next job.
 whenEngineCloses((why) => postMessage({ engineClosed: why }));
 
-onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessagePort } | { noEngine: string }>) => {
+onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessagePort } | { noEngine: string } | { stop: number }>) => {
   // The desktop side's line to this worker's own native engine (engine-native/link.ts).
   if ('enginePort' in data) return attachEnginePort(data.enginePort);
   if ('noEngine' in data) return noEnginePort(data.noEngine);
+  // Stop, for one job: it answers at once, and the engine keeps the body.
+  if ('stop' in data) return stopJob(data.stop);
   const { id, method, args } = data;
   await ready;
   // How far it is, for the page's progress bar: at most five times a second,
@@ -617,7 +578,7 @@ onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessageP
   };
   onProgress(sink);
   try {
-    const out = await (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut | Promise<MethodOut>)(args);
+    const out = await asJob(id, () => (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut | Promise<MethodOut>)(args));
     if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);
     else postMessage({ id, value: out });
   } catch (e) {

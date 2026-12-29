@@ -19,9 +19,9 @@
 #include <limits>
 
 #include <tbb/blocked_range.h>
-#include <tbb/parallel_for.h>
 
 #include "windowglass.h"
+#include "stopjob.h"
 
 #undef near
 #undef far
@@ -71,7 +71,7 @@ Stand standOf(const Mesh& mesh, const RayCaster& cast, const LampCar& car, doubl
   const double X = car.L / 2 + 1, Y = 1.15 * car.half + 3;
   const int nx = int(2 * X / g) + 1, ny = int(2 * Y / g) + 1;
   std::vector<float> top(size_t(nx) * ny, 0.f);
-  tbb::parallel_for(0, ny, [&](int j) {
+  parallelFor(0, ny, [&](int j) {
     for (int i = 0; i < nx; ++i) {
       const auto h = cast.firstHit({i * g - X, j * g - Y, car.H + 5}, {0, 0, -1});
       if (h.face >= 0 && std::isfinite(h.t)) top[size_t(j) * nx + i] = float(car.H + 5 - h.t);
@@ -140,7 +140,7 @@ void shoot(const Mesh& mesh, const RayCaster& cast, const Stand& stand, Picture&
   p.z.assign(size_t(p.nx) * p.ny, kMiss);
   std::vector<float> square(p.z.size(), 1.f);
   const Vec3 d = stand.way(p.d);
-  tbb::parallel_for(tbb::blocked_range<int>(0, p.ny, 8), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, p.ny, 8), [&](const tbb::blocked_range<int>& r) {
     for (int j = r.begin(); j < r.end(); ++j)
       for (int i = 0; i < p.nx; ++i) {
         const Vec3 from = p.point(i, j, 0);
@@ -153,7 +153,7 @@ void shoot(const Mesh& mesh, const RayCaster& cast, const Stand& stand, Picture&
   });
   // How far the skin is off the line through its neighbours, square to it, over the length of that line's half.
   p.bend.assign(p.z.size(), 0.f);
-  tbb::parallel_for(tbb::blocked_range<int>(0, p.ny, 8), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, p.ny, 8), [&](const tbb::blocked_range<int>& r) {
     const int way[4][2] = {{kArm, 0}, {0, kArm}, {1, 1}, {1, -1}};
     for (int j = std::max(r.begin(), kArm); j < std::min(r.end(), p.ny - kArm); ++j)
       for (int i = kArm; i < p.nx - kArm; ++i) {
@@ -675,7 +675,7 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
   R.nx = int((u1 - u0 + 2) / kPixel) + 1, R.ny = int((v1 - v0 + 2) / kPixel) + 1;
   P[1] = R;
   P[1].o = over(R.o), P[1].u = over(R.u), P[1].v = over(R.v), P[1].d = over(R.d);
-  tbb::parallel_for(0, 2, [&](int s) { shoot(mesh, cast, stand, P[s], deep, end); });
+  parallelFor(0, 2, [&](int s) { shoot(mesh, cast, stand, P[s], deep, end); });
   const int nx = R.nx, ny = R.ny;
   const size_t N = size_t(nx) * ny;
 
@@ -716,7 +716,7 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
   std::vector<std::vector<Patch>> raws(kLevels * 4 + 4);
   std::vector<char> from(raws.size());
   const Size size{2.5, 0.16 * car.half * car.H};
-  tbb::parallel_for(0, kLevels, [&](int t) {
+  parallelFor(0, kLevels, [&](int t) {
     const int map = t < 4 ? 2 : t % 2;
     const float limit = std::array<float, kLevels>{0.16f, 0.3f, 0.5f, 0.8f, 0.3f, 0.3f, 0.8f, 0.8f}[t];
     Mask bent(N);
@@ -732,7 +732,7 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
   });
   // Hollows and holes: where the skin lies below a flat plate that is slid over the car.
   std::vector<float> lids[2];
-  tbb::parallel_for(0, 4, [&](int t) {
+  parallelFor(0, 4, [&](int t) {
     const std::vector<float>& z = depth[t / 2];
     const int r = t % 2 ? 65 : 25;
     auto lid = within(within(z, nx, ny, r, true), nx, ny, r, false);
@@ -748,14 +748,14 @@ std::vector<Seen> lookFrom(const Mesh& mesh, const RayCaster& cast, const LampCa
   for (size_t t = 0; t < raws.size(); ++t)
     for (Patch& p : raws[t]) all.push_back({std::move(p), from[t]});
   // Each ring onto the very line of the bend: the first one outwards, of a hollow the sharpest near it.
-  tbb::parallel_for(size_t(0), all.size(), [&](size_t k) {
+  parallelFor(size_t(0), all.size(), [&](size_t k) {
     const char f = all[k].from;
     const bool hollow = f == 'p' || f == 'q';
     snap(all[k].p.ring, bend[f == 'b' ? 2 : f == 'l' || f == 'q' ? 1 : 0], nx, ny, hollow);
   });
   std::vector<Seen> seen(all.size());
   std::vector<uint8_t> keep(all.size(), 0);
-  tbb::parallel_for(size_t(0), all.size(), [&](size_t k) {
+  parallelFor(size_t(0), all.size(), [&](size_t k) {
     const std::vector<V2>& ring = all[k].p.ring;
     const size_t n = ring.size();
     Seen& s = seen[k];
@@ -1340,7 +1340,7 @@ void outline(FoundLamp& l, bool edges) {
       return (e.what == "narrower" ? fitOf(edge, lamp) : fitOf(lamp, edge)).held < (e.what == "whole" ? 0.9 : 0.96);
     }), l.more.end());
     std::vector<Outlines> fits(l.more.size());
-    tbb::parallel_for(size_t(0), l.more.size(), [&](size_t k) {
+    parallelFor(size_t(0), l.more.size(), [&](size_t k) {
       LampEdge& e = l.more[k];
       fits[k] = outlinesOf(right ? &e.right : nullptr, left ? &e.left : nullptr, false, e.what == "whole", e.cleanRight, e.cleanLeft);
     });
@@ -1380,7 +1380,7 @@ std::vector<FoundLamp> findLamps(const Mesh& mesh, const RayCaster& cast, const 
     for (const double yaw : {0.0, 30.0, 58.0})
       for (const double pitch : {0.0, 32.0}) views.push_back({front, yaw, pitch});
   std::vector<std::vector<Seen>> by(views.size());
-  tbb::parallel_for(size_t(0), views.size(), [&](size_t k) { by[k] = lookFrom(mesh, cast, car, stand, views[k], int(k)); });
+  parallelFor(size_t(0), views.size(), [&](size_t k) { by[k] = lookFrom(mesh, cast, car, stand, views[k], int(k)); });
   for (const bool front : {true, false}) {
     // The same edge from the same or another view: the best look at it.
     std::vector<Seen> all, once;
@@ -1552,7 +1552,7 @@ std::vector<FoundLamp> findLamps(const Mesh& mesh, const RayCaster& cast, const 
         break;
       }
   }
-  tbb::parallel_for(size_t(0), lamps.size(), [&](size_t i) {
+  parallelFor(size_t(0), lamps.size(), [&](size_t i) {
     FoundLamp& l = lamps[i];
     outline(l, edges);
     turnBack(stand, l.right, l.cleanRight), turnBack(stand, l.left, l.cleanLeft);

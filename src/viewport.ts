@@ -38,6 +38,8 @@ export interface SectionCut {
   flip?: boolean;
   /** The cut in grey, as part of a picture, instead of the red of the section tool. */
   plain?: boolean;
+  /** The cut wall in one light colour, as a drawing shows it (the Lamps panel). */
+  white?: boolean;
 }
 /** The colour scale of wall thickness. */
 export interface HeatScale {
@@ -110,6 +112,14 @@ export interface GlassItem {
   front?: boolean;
   /** Moved: 3 × 4 by rows. */
   pose?: number[];
+  /** With cut: the colour of its cut face. */
+  face?: number;
+}
+/** One half of a view that shows the car twice (setSplit): the middle, the way it is looked at from, and half of what shows from top to bottom (mm). */
+export interface HalfView {
+  to: Vec3;
+  eye: Vec3;
+  half: number;
 }
 /** A line of the line tool, with its handles. */
 export interface CurveItem {
@@ -216,7 +226,6 @@ export class Viewport {
   declare loopGroup: THREE.Group | null;
   declare curveGroup: THREE.Group | null;
   declare extras: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null;
-  declare buck: THREE.Group | null;
   declare hollowGroup: THREE.Group | null;
   declare ring: THREE.Mesh;
   /** The windows' glass and outlines (the Windows panel). */
@@ -269,7 +278,8 @@ export class Viewport {
       this.needsRender = false;
       this.key.position.copy(this.camera.position).add(new THREE.Vector3(0, 0, this.size));
       this.showBlueprints();
-      this.renderer.render(this.scene, this.camera);
+      if (this.halves) this.drawHalves();
+      else this.renderer.render(this.scene, this.camera);
       for (const l of this.labels) this.placeLabel(l);
       for (const f of this.onDrawn) f();
     };
@@ -278,6 +288,88 @@ export class Viewport {
 
   render() {
     this.needsRender = true;
+  }
+
+  // ------------------------------------------------------------ the car twice, side by side
+
+  // One scene, two cameras. The mouse turns, moves and zooms the half it is over.
+  private halves: { cam: THREE.OrthographicCamera; to: THREE.Vector3; half: number }[] | null = null;
+  private inHalf = 0;
+  /** Show two sides of the car next to each other; null: one view again, as it stood. */
+  setSplit(views: [HalfView, HalfView] | null) {
+    if (!views && !this.halves) return;
+    const first = !this.halves;
+    this.halves = views && views.map((v) => {
+      const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -20000, 20000), to = new THREE.Vector3(...v.to);
+      cam.up.set(0, 0, 1);
+      cam.position.copy(to).addScaledVector(new THREE.Vector3(...v.eye).normalize(), this.size * 4);
+      cam.lookAt(to);
+      cam.updateMatrixWorld();
+      return { cam, to, half: v.half };
+    });
+    if (this.halves) {
+      this.fitHalves();
+      this.inHalf = 0;
+      if (first) this.halvesFrom = this.controls.target;
+      if (first) for (const e of ['pointermove', 'pointerdown', 'wheel'] as const) this.canvas.addEventListener(e, this.overHalf, { capture: true, passive: true });
+      this.controls.zoomToCursor = false;
+      this.controls.object = this.halves[0]!.cam;
+      this.controls.target = this.halves[0]!.to;
+      this.controls.update();
+    } else {
+      for (const e of ['pointermove', 'pointerdown', 'wheel'] as const) this.canvas.removeEventListener(e, this.overHalf, { capture: true });
+      if (this.halvesFrom) this.controls.target = this.halvesFrom;
+      this.halvesFrom = null;
+      this.makeControls();
+    }
+    this.render();
+  }
+  get split() {
+    return !!this.halves;
+  }
+  private halvesFrom: THREE.Vector3 | null = null;
+  private halfAt(clientX: number): number {
+    const r = this.canvas.getBoundingClientRect();
+    return this.halves && clientX - r.left > r.width / 2 ? 1 : 0;
+  }
+  private readonly overHalf = (e: PointerEvent | WheelEvent) => {
+    if (!this.halves || (e.type === 'pointermove' && e.buttons)) return;
+    const k = this.halfAt(e.clientX);
+    if (k === this.inHalf) return;
+    this.inHalf = k;
+    this.controls.object = this.halves[k]!.cam;
+    this.controls.target = this.halves[k]!.to;
+    this.controls.update();
+  };
+  private fitHalves() {
+    const w = (this.host.clientWidth || 2) / 2, h = this.host.clientHeight || 1;
+    for (const { cam, half } of this.halves ?? []) {
+      cam.left = (-half * w) / h;
+      cam.right = (half * w) / h;
+      cam.top = half;
+      cam.bottom = -half;
+      cam.updateProjectionMatrix();
+    }
+  }
+  private drawHalves() {
+    const w = this.host.clientWidth || 2, h = this.host.clientHeight || 1, half = Math.round(w / 2);
+    this.renderer.setScissorTest(true);
+    this.halves!.forEach(({ cam }, k) => {
+      const x = k ? half : 0, wide = k ? w - half : half;
+      this.renderer.setViewport(x, 0, wide, h);
+      this.renderer.setScissor(x, 0, wide, h);
+      this.key.position.copy(cam.position).add(new THREE.Vector3(0, 0, this.size));
+      this.renderer.render(this.scene, cam);
+    });
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
+  }
+  /** The camera under a spot of the screen, and where in its own picture that spot is. */
+  private lookFrom(event: { clientX: number; clientY: number }): { cam: THREE.Camera; at: THREE.Vector2 } {
+    const r = this.canvas.getBoundingClientRect(), y = -((event.clientY - r.top) / r.height) * 2 + 1, x = (event.clientX - r.left) / r.width;
+    if (!this.halves) return { cam: this.camera, at: new THREE.Vector2(x * 2 - 1, y) };
+    const k = this.halfAt(event.clientX);
+    return { cam: this.halves[k]!.cam, at: new THREE.Vector2((x * 2 - k) * 2 - 1, y) };
   }
 
   // ------------------------------------------------------------ blueprints
@@ -514,6 +606,7 @@ export class Viewport {
     this.perspective.aspect = w / h;
     this.perspective.updateProjectionMatrix();
     this.fitOrtho();
+    this.fitHalves();
     this.render();
   }
 
@@ -529,6 +622,7 @@ export class Viewport {
   }
 
   setPerspective(on: boolean) {
+    this.setSplit(null);
     const from = this.camera,
       to = on ? this.perspective : this.ortho;
     if (from === to) return;
@@ -579,6 +673,7 @@ export class Viewport {
   view(name: string) {
     const v = VIEWS[name];
     if (!v || !this.box) return;
+    this.setSplit(null);
     const center = this.box.getCenter(new THREE.Vector3());
     const size = this.box.getSize(new THREE.Vector3());
     const eye = new THREE.Vector3(...v).normalize();
@@ -835,8 +930,12 @@ export class Viewport {
       normal.setComponent(k, section.flip ? 1 : -1);
       this.clip.set(normal, section.flip ? -section.at : section.at);
       this.clipping.push(this.clip);
-      if (this.insideMaterial) this.insideMaterial.color.set(section.plain ? 0x8a929d : 0xd6383e);
-    } else if (this.insideMaterial) this.insideMaterial.color.set(0x5d6570);
+      if (this.insideMaterial) {
+        // (White: one flat colour, whatever way what is seen of it lies. So the cut wall looks filled.)
+        this.insideMaterial.color.set(section.white ? 0x000000 : section.plain ? 0x8a929d : 0xd6383e);
+        this.insideMaterial.emissive.set(section.white ? 0xe4e8ee : 0x000000);
+      }
+    } else if (this.insideMaterial) this.insideMaterial.color.set(0x5d6570), this.insideMaterial.emissive.set(0x000000);
     for (const m of [this.bodyMaterial, this.insideMaterial, this.original?.material])
       if (m) m.needsUpdate = true;
     this.render();
@@ -902,12 +1001,8 @@ export class Viewport {
 
   pick(event: { clientX: number; clientY: number }): PickHit | null {
     if (!this.body) return null;
-    const r = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((event.clientX - r.left) / r.width) * 2 - 1,
-      -((event.clientY - r.top) / r.height) * 2 + 1,
-    );
-    this.ray.setFromCamera(ndc, this.camera);
+    const { cam, at } = this.lookFrom(event);
+    this.ray.setFromCamera(at, cam);
     this.ray.firstHitOnly = !this.clipping.length;
     const hits = this.bothSides(() => this.ray.intersectObject(this.body!, false));
     // Respect the section cut: ignore what it hides.
@@ -919,8 +1014,8 @@ export class Viewport {
 
   // The pointer's own ray, whether it meets the body or not (a click through an open window).
   rayOf(event: { clientX: number; clientY: number }): { from: Vec3; dir: Vec3 } {
-    const r = this.canvas.getBoundingClientRect();
-    this.ray.setFromCamera(new THREE.Vector2(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1), this.camera);
+    const { cam, at } = this.lookFrom(event);
+    this.ray.setFromCamera(at, cam);
     const { origin, direction } = this.ray.ray;
     // Seen without perspective the ray starts far away: from just outside the body instead.
     const c = this.body?.geometry.boundingSphere?.center;
@@ -1711,14 +1806,20 @@ export class Viewport {
         one.name = it.key;
         one.matrixAutoUpdate = false;
         // (Its depth first: of clear glass only the face nearest the eye is drawn, once.)
-        if (clear && !it.front) {
+        if (clear && !it.front && it.face == null) {
           const depth = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, clippingPlanes }));
           depth.renderOrder = 16;
           depth.raycast = () => {};
           one.add(depth);
         }
-        const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: it.color, roughness: clear ? 0.25 : 0.7, transparent: clear, opacity: it.opacity, depthWrite: !clear, depthTest: !it.front, side: THREE.DoubleSide, clippingPlanes }));
+        const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: it.color, roughness: clear ? 0.25 : 0.7, transparent: clear, opacity: it.opacity, depthWrite: !clear, depthTest: !it.front, side: it.face == null ? THREE.DoubleSide : THREE.FrontSide, clippingPlanes }));
         m.renderOrder = it.front ? 18 : 17;
+        if (it.face != null) {
+          const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: it.face, side: THREE.BackSide, clippingPlanes }));
+          face.renderOrder = 18;
+          face.raycast = () => {};
+          one.add(face);
+        }
         if (it.pick) m.userData.glass = it.key;
         else m.raycast = () => {};
         one.add(m);
@@ -1768,11 +1869,11 @@ export class Viewport {
   }
 
   /** Can this spot on the outside be seen: it faces the view, and nothing of the body is in front. */
-  sees(p: Vec3, normal: Vec3, least = 0.1): boolean {
+  sees(p: Vec3, normal: Vec3, least = 0.1, half = 0): boolean {
     const n = new THREE.Vector3(...normal).normalize(), at = new THREE.Vector3(...p);
-    const to = new THREE.Vector3();
-    if (this.camera === this.ortho) this.camera.getWorldDirection(to).negate();
-    else to.copy(this.camera.position).sub(at).normalize();
+    const to = new THREE.Vector3(), cam = this.halves?.[half]?.cam ?? this.camera;
+    if (cam !== this.perspective) cam.getWorldDirection(to).negate();
+    else to.copy(cam.position).sub(at).normalize();
     if (n.dot(to) < least || !this.body) return n.dot(to) >= least;
     const off = this.size * 0.007;
     this.ray.set(at.addScaledVector(n, off * 0.7).addScaledVector(to, off * 0.5), to);
@@ -1787,6 +1888,7 @@ export class Viewport {
     this.setCamera(to, n, half);
   }
   private setCamera(to: THREE.Vector3, eye: THREE.Vector3, half: number) {
+    this.setSplit(null);
     this.camera.up.set(0, 0, 1);
     this.orthoHalf = half;
     this.ortho.zoom = 1;
@@ -1798,8 +1900,16 @@ export class Viewport {
     this.controls.update();
     this.render();
   }
+  /** The view from here: the middle, the way it is looked at from, and half of what shows from top to bottom (mm). */
+  look(v: HalfView) {
+    this.setCamera(new THREE.Vector3(...v.to), new THREE.Vector3(...v.eye).normalize(), v.half);
+  }
   /** Where the view stands, to come back to with goBack. */
   standing() {
+    if (this.halves) {
+      const { cam, to, half } = this.halves[this.inHalf]!;
+      return { to: to.clone(), eye: cam.position.clone().sub(to).normalize(), half: half / cam.zoom };
+    }
     const half = this.camera === this.ortho ? this.orthoHalf / this.ortho.zoom : this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.perspective.fov / 2));
     return { to: this.controls.target.clone(), eye: this.camera.position.clone().sub(this.controls.target).normalize(), half };
   }
@@ -1816,9 +1926,13 @@ export class Viewport {
   }
 
   // Where a point in the scene is on screen, in page pixels.
-  screenOf(p: Vec3): ScreenPoint {
+  screenOf(p: Vec3, half = 0): ScreenPoint {
+    const r = this.canvas.getBoundingClientRect(), h = this.halves?.[half];
+    if (h) {
+      const v = new THREE.Vector3(...p).project(h.cam);
+      return { x: r.left + ((v.x + 1) / 4 + half / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height, behind: false };
+    }
     const v = new THREE.Vector3(...p).project(this.camera);
-    const r = this.canvas.getBoundingClientRect();
     return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height, behind: v.z > 1 };
   }
 
@@ -1866,35 +1980,6 @@ export class Viewport {
     };
     if (goes) add(goes, new THREE.MeshBasicMaterial({ color: 0xf08a2c, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), 21);
     for (const b of blocks ?? []) add(b.mesh, new THREE.MeshStandardMaterial({ color: b.color, transparent: true, opacity: 0.45, roughness: 0.7, depthWrite: false, side: THREE.DoubleSide }), 18);
-    this.render();
-  }
-
-  // The window buck, see-through amber inside the body.
-  setBuck(mesh: Mesh | null) {
-    if (this.buck) {
-      this.scene.remove(this.buck);
-      this.buck.traverse((o: Disposable) => {
-        o.geometry?.dispose();
-        o.material?.dispose();
-      });
-      this.buck = null;
-    }
-    if (mesh) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
-      geo.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
-      geo.computeVertexNormals();
-      const g = new THREE.Group();
-      const m = new THREE.Mesh(
-        geo,
-        // Seen through the body, like the chassis ghost.
-        new THREE.MeshStandardMaterial({ color: 0xf2b705, transparent: true, opacity: 0.45, roughness: 0.6, depthTest: false, depthWrite: false }),
-      );
-      m.renderOrder = 18;
-      g.add(m);
-      this.buck = g;
-      this.scene.add(g);
-    }
     this.render();
   }
 

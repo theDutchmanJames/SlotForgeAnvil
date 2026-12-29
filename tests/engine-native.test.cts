@@ -1435,9 +1435,9 @@ test('Floor line (Anvil 2.0): an exact cut, raked, and a floor opened with a lip
     const body = { positions: Float32Array.from(withSplitter.positions), indices: withSplitter.triangles };
     const r = await client.step('floor', { mode: 'cut', at: 0.2, lip: 2, openTo: 3 }, [], body);
     assert.equal(meshStats(r).openEdges, 0);
-    let faceLow = Infinity;
-    for (let i = 0; i < r.positions.length; i += 3) if (Math.abs(r.positions[i]! + 20) < 1e-3 && Math.abs(r.positions[i + 1]!) < 7) faceLow = Math.min(faceLow, r.positions[i + 2]!);
-    assert.ok(faceLow < 0.85, 'the front face above the splitter reaches down to it: ' + faceLow);
+    const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
+    const face = rayCaster(r.positions, r.indices)([-50, 1.3, 0.82], [1, 0, 0]) - 50;
+    assert.ok(Math.abs(face + 20) < 1e-3, 'the front face above the splitter reaches down to it: ' + face);
   }
   const pil = box([-2, -2, 0.5], [2, 2, 6]);
   const sP = await client.solid(Float64Array.from(pil.positions), pil.triangles);

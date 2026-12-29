@@ -551,16 +551,17 @@ test('answers stay with their window when a kept strip shifts the numbers', () =
   assert.ok(lost.windows.some((x) => x.changed === false && x.make === 'painted' && x.sides === 'both' && x.outline));
 });
 
-test('lamps and other shapes: a pair is one, taken ones leave the list and are told apart', () => {
+test('other shapes: a taken one leaves the list; lamps are for the Lamps panel, those of an older Anvil too', () => {
   const lamp = (y: number) => ({ ...win('', 'headlamp', 'Headlight', [-55, y, 15]), id: undefined, twin: undefined });
   const plate = { ...win('', 'other', 'Other shape', [60, 0, 12]), id: undefined };
   const set = skoda({ others: [lamp(-15), lamp(15), plate] }), l = W.windowList(set, null, HOLLOW);
-  assert.deepEqual([l.lamps.length, l.others.length, W.pairsText(l.lamps), W.pairsText([]), W.pairsText([...l.lamps, ...l.others])], [1, 1, '1 pair', '', '1 pair + 1']);
-  const { choices, key } = W.useShape(l, l.lamps[0]!), m = W.windowList(set, choices, HOLLOW);
-  assert.deepEqual([m.lamps.length, by(m, key).lamp, by(m, key).sides, by(m, key).name], [0, true, 'both', 'Headlight']);
-  assert.equal(W.nextStep(m).text, 'Cut 4 windows and 1 lamp');
-  assert.equal(W.stepWindows(m).find((s) => s.id === key)!.lens, true);
-  assert.equal(lineOf(W.headLine(m)), '4 windows found. Nothing is cut yet.');
+  assert.deepEqual(l.others.map((o) => o.name), ['Other shape']);
+  const { choices, key } = W.useShape(l, l.others[0]!), m = W.windowList(set, choices, HOLLOW);
+  assert.deepEqual([m.others.length, by(m, key).name], [0, 'Other shape']);
+  assert.equal(W.nextStep(m).text, 'Cut 5 windows');
+  const old = structuredClone(choices) as { windows: object[] };
+  Object.assign(old.windows.at(-1)!, { lamp: true });
+  assert.equal(W.cleanChoices(old)?.windows.length ?? 0, 0);
 });
 
 test('a body that changed under a changed outline: amber until it is looked at', () => {
@@ -859,4 +860,180 @@ test('a window put partly beside the car: one clear message, and it is not cut',
   const shut = W.windowList(set, c, { ...HOLLOW, step, shut: ['rear'], said });
   assert.equal(W.listRows(shut).find((x) => x.key === 'rear')!.text, 'Part of it lies beside the car, so it is not cut. Drag it onto the car.');
   assert.deepEqual(W.panelWarnings(shut, said), ['Windscreen: something else']);
+});
+
+test('a smaller window within a hole the model has lies on the car: that hole is closed first', () => {
+  const l = W.windowList(skoda(), null, HOLLOW), w = { ...by(l, 'rear'), hole: true }, rim = w.found!;
+  const line = (o: Outline) => W.outlineCurve(o, 0.5), left = (o: Outline, hole: Outline | null) => W.onBodyOf(line(o), hole).length;
+  const small = W.growOutline(rim, -1).outline, big = W.growOutline(rim, 1).outline, all = line(big).length;
+  assert.deepEqual([W.holeUnder(l, w), W.holeUnder(l, { ...w, hole: false })], [rim, null]);
+  assert.deepEqual([left(small, rim), left(small, null), left(big, rim)], [0, line(small).length, all], 'only what lies outside it has to lie on the body');
+  const apart = W.moveOutline(rim, [2, 0]).outline, some = left(apart, rim);
+  assert.ok(some > 0 && some < line(apart).length, 'dragged partly out of it, that part');
+  const off = { ...small, points: small.points.map((p) => p.map((v, k) => v + 20 * rim.normal[k]!) as Vec3) };
+  assert.equal(left(off, rim), line(off).length, 'far above the car is not on it');
+  assert.equal(W.onBodyOf(line(W.mirrorOutline(small)), rim).length === 0, Math.abs(w.centre[1]) < 0.5);
+});
+
+test('a new name, or each half by itself, is nothing to build', () => {
+  const l = W.windowList(skoda(), null, HOLLOW), w = by(l, 'screen'), now = (d: Partial<ReturnType<typeof W.startEdit>>) => W.windowList(skoda(), W.doneEdit(l, w, { ...W.startEdit(w), ...d }), HOLLOW);
+  assert.deepEqual([{ name: 'Front glass' }, { apart: true }, { make: 'leave' as const }, { band: true }, { outline: W.growOutline(w.outline!, -0.5).outline }].map((d) => W.sameCut(l, now(d))), [true, true, false, false, false]);
+});
+
+test('an outline that was laid on the body after it was changed again, or undone, is laid wherever it is kept', () => {
+  const was = by(W.windowList(skoda(), null, HOLLOW), 'screen').outline!, at = W.planeOf(was.normal).flat(was.points[0]!);
+  const let1 = W.moveCorner(was, 0, [at[0], at[1] + 1]).outline, moved = let1.points.map((p, i) => Math.hypot(...p.map((v, k) => v - was.points[i]![k]!)) > 0.01);
+  const laid = { ...let1, points: let1.points.map((p, i) => (moved[i] ? p.map((v, k) => v - 0.7 * was.normal[k]!) : p) as Vec3) };
+  assert.equal(W.withLaid(was, let1, laid), was, 'what it was before stays');
+  assert.deepEqual(W.withLaid(structuredClone(let1), let1, laid).points, laid.points, 'taken back and done again');
+  const round = W.withLaid({ ...let1, rounds: let1.rounds.map((r) => r / 2) }, let1, laid);
+  assert.deepEqual([round.points, round.rounds], [laid.points, let1.rounds.map((r) => r / 2)], 'rounded meanwhile');
+  const next = W.moveCorner(let1, 2, W.planeOf(was.normal).flat(let1.points[4]!).map((v) => v * 0.95) as Vec2).outline, both2 = W.withLaid(next, let1, laid);
+  assert.deepEqual([both2.points[0], both2.points[4]], [laid.points[0], next.points[4]], 'another corner dragged meanwhile');
+});
+
+// ------------------------------------------------------------ both halves of a window in the middle
+const mirroredBy = (a: Outline, b: Outline = a) => Math.max(...a.points.map(([x, y, z]) => Math.min(...b.points.map((q) => Math.hypot(q[0] - x, q[1] + y, q[2] - z)))));
+/** A windscreen, a little bent, with four corners. */
+const shield = (): Outline => W.readyOutline('windscreen', [-20, 0, 28], [-0.6, 0, 0.8], [124, 55, 36]);
+const both = (o: Outline, i: number, how: (o: Outline, i: number) => import('../src/geometry/windowlist.ts').Edit, moved = true) => {
+  const h = W.asHalves(o, i);
+  assert.ok(h, 'it has two halves');
+  return { h, e: W.bothHalves(h, how(h.outline, h.i >> 1), moved) };
+};
+
+test('both halves: any corner or side of a windscreen changed, and the other half is its mirror image', () => {
+  const o = shield(), f = W.planeOf(o.normal);
+  assert.ok(W.inMiddle(o) && mirroredBy(o) < 0.001);
+  assert.ok(W.sameOutline(W.sameHalves(o, 'left'), o, 0.001) && W.sameOutline(W.sameHalves(o, 'right'), o, 0.001), 'one that is alike stays as it is, its corners in the same order');
+  for (let k = 0; k < 4; k++) {
+    const at = f.flat(o.points[2 * k]!), to: Vec2 = [at[0] * 0.9, at[1] + 1.2];
+    const { h, e } = both(o, 2 * k, (q, i) => W.moveCorner(q, i, to));
+    assert.equal(e.refused, undefined);
+    assert.equal(h.i, 2 * k, 'numbered as before');
+    const now = f.flat(e.outline.points[2 * k]!);
+    assert.ok(Math.hypot(now[0] - to[0], now[1] - to[1]) < 0.01, 'it is where it was dragged to');
+    assert.ok(mirroredBy(e.outline) < 0.01);
+    assert.equal(e.outline.points.filter((p, i) => i % 2 === 0 && Math.hypot(...p.map((v, x) => v - o.points[i]![x]!)) > 0.5).length, 2, 'only it and its partner');
+    for (const how of [(q: Outline, i: number) => W.moveSide(q, i, [1, 1]), (q: Outline, i: number) => W.bendSide(q, i, 1.5)]) {
+      const s = both(o, 2 * k + 1, how).e;
+      assert.equal(s.refused, undefined);
+      assert.ok(mirroredBy(s.outline) < 0.01);
+      assert.ok(!W.sameOutline(s.outline, o, 0.2));
+    }
+    const r = both(o, 2 * k, (q, i) => W.roundCorner(q, i, 0.7)).e.outline.rounds;
+    assert.equal(r.filter((x) => Math.abs(x - 0.7) < 1e-6).length, 2);
+  }
+  assert.equal(W.bendOf(both(o, 1, (q, i) => W.bendSide(q, i, 1.5)).e.outline, 0), 1.5, 'the bend typed in is the bend there is');
+});
+
+test('both halves: corners come and go in twos, and one in the middle stays in the middle', () => {
+  const o = shield(), f = W.planeOf(o.normal), side = [1, 3, 5, 7].find((i) => Math.abs(o.points[i]![1]) > 5)!;
+  const more = both(o, side, W.addCorner, false).e.outline;
+  assert.deepEqual([W.cornerCount(more), mirroredBy(more) < 0.01], [6, true]);
+  const less = both(more, 2 * W.cornerAt(more, o.points[side]!), W.removeCorner, false).e.outline;
+  assert.deepEqual([W.cornerCount(less), mirroredBy(less) < 0.01], [4, true]);
+  assert.match(both(o, 0, W.removeCorner, false).e.refused!, /at least 3 corners/);
+  // One in the middle of the top: it goes up and down only, also when a side beside it is moved.
+  const top = [1, 3, 5, 7].find((i) => Math.abs(o.points[i]![1]) < 0.01)!, five = both(o, top, W.addCorner, false).e.outline, mid = 2 * W.cornerAt(five, o.points[top]!), h = W.asHalves(five, mid)!;
+  assert.deepEqual([W.cornerCount(five), five.points[mid]![1]], [5, 0]);
+  const at = f.flat(five.points[mid]!), moved = W.bothHalves(h, W.moveCorner(h.outline, h.i / 2, W.aimFor(h, [at[0] + 2, at[1] + 0.8])));
+  assert.deepEqual([moved.refused, moved.outline.points[mid]![1], mirroredBy(moved.outline) < 0.01], [undefined, 0, true]);
+  const beside = both(five, mid + 1, (q, i) => W.moveSide(q, i, [0.5, 0.5])).e;
+  assert.deepEqual([beside.refused, W.cornerCount(beside.outline), mirroredBy(beside.outline) < 0.01], [undefined, 5, true]);
+  // Over the middle of the car: refused, not turned inside out.
+  assert.match(both(o, 0, (q, i) => W.moveCorner(q, i, [-f.flat(q.points[2 * i]!)[0] * 0.5, f.flat(q.points[2 * i]!)[1]])).e.refused!, /cross itself/);
+});
+
+test('halves that are not alike become so by the first change, from the half that was changed', () => {
+  const o = shield(), f = W.planeOf(o.normal), right = [0, 2, 4, 6].find((i) => o.points[i]![1] > 0)!, at = f.flat(o.points[right]!);
+  const odd = W.moveCorner(o, right / 2, [at[0] * 0.95, at[1] + 0.6]).outline;
+  assert.ok(mirroredBy(odd) > 0.5);
+  const left = [0, 2, 4, 6].find((i) => o.points[i]![1] < 0)!;
+  const byLeft = both(odd, left, (q, i) => W.roundCorner(q, i, 1)).e.outline, byRight = both(odd, right, (q, i) => W.roundCorner(q, i, 1)).e.outline;
+  for (const x of [byLeft, byRight]) assert.ok(mirroredBy(x) < 0.01);
+  assert.ok(Math.hypot(...byLeft.points[right]!.map((v, k) => v - o.points[right]![k]!)) < 0.01, 'the left half was as it should be');
+  assert.ok(Math.hypot(...byRight.points[right]!.map((v, k) => v - odd.points[right]![k]!)) < 0.01, 'the right half stays, the left one follows');
+});
+
+test('two halves only where there are two: not at the side, not far off the middle', () => {
+  const side = W.readyOutline('side', [5, -20, 25], [0, -1, 0.1], [124, 55, 36]);
+  assert.deepEqual([W.inMiddle(side), W.asHalves(side, 0)], [false, null]);
+  const o = shield();
+  assert.equal(W.inMiddle({ ...o, points: o.points.map((p) => [p[0], p[1] + 8, p[2]] as Vec3) }), false);
+  // Dragged as a whole it stays in the middle, until it is dragged well to one side.
+  const u = W.planeOf(o.normal).u[1], near = W.moveInMiddle(o, [1 * u, 2]).outline, far = W.moveInMiddle(o, [9 * u, 2]).outline;
+  assert.ok(mirroredBy(near) < 0.01 && !W.sameOutline(near, o, 1));
+  assert.equal(W.inMiddle(far), false);
+  // A round one clicked close to the middle of the roof stands in the middle.
+  assert.ok(mirroredBy(W.readyOutline('round', [5, 0.4, 37], [0, 0.05, 1], [124, 55, 36])) < 0.01);
+});
+
+test('each half by itself is an answer of that window, kept with it', () => {
+  const l = W.windowList(skoda(), null, HOLLOW), w = by(l, 'screen'), d = W.startEdit(w);
+  assert.equal(d.apart, false, 'both halves to start with');
+  assert.equal(W.editChanged(w, { ...d, apart: true }), true);
+  const c = W.cleanChoices(JSON.parse(JSON.stringify(W.doneEdit(l, w, { ...d, apart: true }))))!;
+  assert.deepEqual([c.windows.length, c.windows[0]!.apart], [1, true]);
+  const n = W.windowList(skoda(), c, HOLLOW);
+  assert.equal(W.startEdit(by(n, 'screen')).apart, true);
+  assert.deepEqual(W.stepWindows(n), W.stepWindows(l), 'nothing else is cut for it');
+  assert.deepEqual(W.doneEdit(n, by(n, 'screen'), { ...W.startEdit(by(n, 'screen')), apart: false }).windows, [], 'and taken back it leaves no trace');
+});
+
+// ------------------------------------------------------------ the raised edge
+test('the raised edge: for all, left off or put on for one, and nothing said when it is off', () => {
+  const l = W.windowList(skoda(), null, HOLLOW), off = W.stepWindows(l);
+  assert.ok(off.every((s) => !('band' in s)));
+  assert.deepEqual([W.bandInUse(l), W.hasBand(none, { make: 'open' })], [false, false]);
+  const all = W.setSize(none, { band: { width: 0.6, height: 0.25 } }), on = W.windowList(skoda(), all, HOLLOW);
+  assert.deepEqual([W.bandInUse(on), W.hasBand(all, { make: 'open' }), W.hasBand(all, { make: 'open', band: false }), W.hasBand(all, { make: 'leave' })], [true, true, false, false]);
+  assert.deepEqual(W.stepWindows(on), off, 'the size for all is the step\'s own');
+  // Off for one: a change of that window only, so it is made again.
+  const now = built(on, skoda()), c = W.doneEdit(now, by(now, 'rear'), { ...W.startEdit(by(now, 'rear')), band: false }), n = W.windowList(skoda(), c, now.body);
+  assert.deepEqual(W.stepWindows(n).map((s) => s.band), [undefined, false, undefined, undefined]);
+  assert.equal(W.windowPlan(n).stepChanged, true);
+  assert.equal(by(n, 'side1-').done, true);
+  // On for one, while the others have none: its sizes are still the user's.
+  const one = W.doneEdit(l, by(l, 'rear'), { ...W.startEdit(by(l, 'rear')), band: true });
+  assert.equal(W.bandInUse(W.windowList(skoda(), one, HOLLOW)), true);
+  // Windows Master Hollow opened get it from the step too.
+  const m = W.windowList(skoda(), c, mastered(ALL));
+  assert.deepEqual(W.stepWindows(m).map((s) => [s.openedBy, s.band]), [['master', undefined], ['master', false], ['master', undefined], ['master', undefined]]);
+});
+
+test('the raised edge and its sizes are read back; what cannot be one is left out', () => {
+  const said = (band: unknown) => W.cleanChoices({ ...none, sizes: { band } })?.sizes?.band;
+  assert.deepEqual([said({ width: 0.8, height: 0.3 }), said({ width: 0.8, height: 0.3, off: true }), said({ width: 9, height: 0.3 }), said({ width: '1', height: 0.3 }), said(null)], [{ width: 0.8, height: 0.3 }, { width: 0.8, height: 0.3, off: true }, undefined, undefined, undefined]);
+  const usual = { recess: 0.3, glassThick: 0.6, overlap: 1.5, minWall: 0.6, relief: 0, openSeat: 'lip' as const, seat: null };
+  const mine = W.allSizes(usual, { recess: 0.5, band: { width: 0.8, height: 0.3 } }), again = W.allSizes(usual, W.readSizes(JSON.parse(JSON.stringify(mine))));
+  assert.ok(W.sameSizes(mine, again) && !W.sameSizes(mine, W.allSizes(usual)));
+  assert.ok(W.sameSizes(W.allSizes(usual, { band: { width: 2, height: 1, off: true } }), W.allSizes(usual)), 'off is off, whatever its sizes');
+  assert.equal(W.readSizes('x'), null);
+});
+
+test('the raised edge in the view: round the glass, as wide and as high as it says', () => {
+  const g = { v: [0, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 0], t: [0, 1, 2, 0, 2, 3] }, m = W.bandMesh(g, { width: 0.6, height: 0.25 }), at = (k: number) => m.v.filter((_, i) => i % 3 === k);
+  assert.deepEqual([0, 1, 2].flatMap((k) => [Math.min(...at(k)), Math.max(...at(k))]).map((v) => Math.round(v * 1000) / 1000), [-0.6, 10.6, -0.6, 10.6, 0, 0.25]);
+  assert.equal(m.t.length, 4 * 3 * 6);
+});
+
+test('a window without a raised edge is named, with why; a pair is one line', () => {
+  const b = (id: string, name: string, part: number, why?: string) => ({ id, name, made: part > 0, part, ...(why ? { why } : {}) });
+  assert.deepEqual(W.bandWords([b('screen', 'Windscreen', 1), b('s1', 'Front side window', 0.7, 'edge'), b('s1', 'Front side window (mirrored)', 0.6, 'tape'), b('s2', 'Rear side window', 1), b('s2', 'Rear side window (mirrored)', 0, 'close'), b('rear', 'Rear window', 0, 'solid'), b('roof', 'Roof window', 0, 'new'), b('own1', 'Round window', 0.9, 'tape')]), [
+    'Front side window and round window: the raised edge stops where masking tape lies',
+    'Rear side window: no raised edge on one side, the next window is too close',
+    'Roof window: no raised edge, it did not fit there',
+  ]);
+  assert.deepEqual(W.bandWords(undefined), []);
+});
+
+test('glass that came with corners without a place: those are left out, and no raised edge is drawn from them', () => {
+  const whole = { v: [0, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 0], t: [0, 1, 2, 0, 2, 3] }, torn = { v: [0, 0, 0, 10, 0, 0, 10, 10, 0, null, null, null] as number[], t: [0, 1, 2, 0, 2, 3] };
+  assert.equal(W.soundGlass(whole), whole);
+  const s = W.soundGlass(torn), m = W.mirrorGlass(s);
+  assert.deepEqual([s.v, s.t], [[0, 0, 0, 10, 0, 0, 10, 10, 0], [0, 1, 2]]);
+  // (Also as the engine sent it, and as it was found with the car.)
+  for (const g of [torn, s, m]) assert.deepEqual(W.bandMesh(g, { width: 0.6, height: 0.25 }), { v: [], t: [] });
+  assert.deepEqual(W.withSoundGlass([{ id: 'a', glass: torn }, { id: 'b' }]), [{ id: 'a', glass: s }, { id: 'b' }]);
 });

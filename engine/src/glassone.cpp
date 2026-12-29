@@ -5,10 +5,11 @@
 #include <algorithm>
 #include <cmath>
 
-#include <tbb/parallel_for.h>
+#include <tbb/partitioner.h>
 
 #include "glasscar.h"
 #include "glasstext.h"
+#include "stopjob.h"
 #undef near
 #undef far
 
@@ -67,7 +68,7 @@ Domain domainOf(const Car& car, int self, double glue, double gap, double apart,
   d.why.assign(N, 0);
   // Too steep to lie on; a strip under 0.6 mm (the face of an edge) it bends over.
   Mask steep(N, 0), even(N), wide(N);
-  tbb::parallel_for(size_t(0), N, [&](size_t q) {
+  parallelFor(size_t(0), N, [&](size_t q) {
     const int i = int(q % g.nx), j = int(q / g.nx);
     if (w.side[q] >= 0 && i > 0 && j > 0 && i < g.nx - 1 && j < g.ny - 1)
       steep[q] = std::hypot(w.back[q + 1] - w.back[q - 1], w.back[q + g.nx] - w.back[q - g.nx]) / (2 * g.g) > 1.9;
@@ -77,7 +78,7 @@ Domain domainOf(const Car& car, int self, double glue, double gap, double apart,
   for (size_t q = 0; q < N; ++q) wide[q] = deepIn[q] > 0.3;
   const Heights about = distanceTo(g, wide);
   Mask in(N, 0);
-  tbb::parallel_for(size_t(0), N, [&](size_t q) {
+  parallelFor(size_t(0), N, [&](size_t q) {
     if (w.side[q] < 0) {
       in[q] = 1;
       return;
@@ -118,7 +119,7 @@ Domain domainOf(const Car& car, int self, double glue, double gap, double apart,
   for (int turn = 0; turn < (knife ? 3 : 1); ++turn) {
   const Polygons to = d.area.ToPolygons();
   Mask hit(N, 0);
-  tbb::parallel_for(size_t(0), N, [&](size_t q) {
+  parallelFor(size_t(0), N, [&](size_t q) {
     const double x = g.x(int(q % g.nx)), y = g.y(int(q / g.nx));
     if (!d.why[q] || w.side[q] < 0.1 || edgeDistance(to, x, y) > 0.1) return;
     const V3 p = w.on(x, y, deep(q)[1]);
@@ -144,7 +145,7 @@ struct Faces {
   Heights over[2], given;  // given: how much both gave way to what the map has no cells for
   Polygons rim;  // the part that lies on the wall
   Faces(const Car& car, const Win& w_, double ahead_, double gap, double thick, double glue) : w(w_), ahead(ahead_), r{gap, gap + thick} {
-    tbb::parallel_for(0, 2, [&](int k) { over[k] = rollOver(w.grid, w.back, r[k]); });
+    parallelFor(0, 2, [&](int k) { over[k] = rollOver(w.grid, w.back, r[k]); });
     // Ribs and steps the map has no cells for: measured, and gone round.
     const Grid& g = w.grid;
     given.assign(g.size(), 0);
@@ -198,7 +199,7 @@ struct Faces {
     }
     // The glass itself is smooth, the wall round it less so.
     Heights inner(w.grid.size());
-    tbb::parallel_for(size_t(0), inner.size(), [&](size_t q) { inner[q] = w.skin[q] + float(ahead + r[1]) * w.lean[q]; });
+    parallelFor(size_t(0), inner.size(), [&](size_t q) { inner[q] = w.skin[q] + float(ahead + r[1]) * w.lean[q]; });
     const double far = r[1] + 0.2;
     for (const vec2& p : detail(w.grid, inner, [&](double x, double y) { return sample(w.grid, w.side, x, y) < -far; }, 0.004)) add(p);
     for (const Heights& face : over)
@@ -238,7 +239,7 @@ Manifold plate(const Win& w, const CrossSection& area, const std::vector<vec2>& 
   if (ring.size() < 4) return {};
   const Plan plan = planOf(ring, lines, pts);
   std::vector<V3> inner(plan.p.size()), outer(plan.p.size());
-  tbb::parallel_for(size_t(0), plan.p.size(), [&](size_t i) {
+  parallelFor(size_t(0), plan.p.size(), [&](size_t i) {
     const vec2 p = plan.p[i];
     const std::array<double, 2> z = at(p.x, p.y);
     outer[i] = w.on(p.x, p.y, z[0]), inner[i] = w.on(p.x, p.y, std::max(z[1], z[0] + 0.02));
@@ -275,7 +276,7 @@ json roomOf(const Car& car, const Win& w, const Mesh& glass) {
     if (sample(w.grid, w.side, q.x, q.y) > 0.1) at.push_back(p);
   }
   d.assign(at.size(), 9);
-  tbb::parallel_for(size_t(0), at.size(), [&](size_t i) {
+  parallelFor(size_t(0), at.size(), [&](size_t i) {
     if (const auto h = car.near3->closestPointToPoint({at[i][0], at[i][1], at[i][2]}, 3)) d[i] = h->distance;
   });
   if (d.empty()) return {{"least", nullptr}, {"median", nullptr}};
@@ -289,7 +290,7 @@ Glue seatOf(const Car& car, const Win& w, const CrossSection& area, double asked
   const SimplePolygon ring = ringOf(area, 0.25);
   const size_t n = ring.size();
   g.wide.assign(n, 0), g.at.resize(n);
-  tbb::parallel_for(size_t(0), n, [&](size_t i) {
+  parallelFor(size_t(0), n, [&](size_t i) {
     const vec2 t = ring[(i + 1) % n] - ring[(i + n - 1) % n];
     const double l = std::max(1e-9, std::hypot(t.x, t.y));
     for (double d = 0.1; d <= asked + 1e-6; d += 0.1) {
@@ -353,7 +354,7 @@ One buckFor(Car& car, int self, const Sizes& z) {
   Grid g = w.grid;
   g.y0 = -w.grid.y(w.grid.ny - 1);
   Heights top(g.size());
-  tbb::parallel_for(0, g.ny, [&](int j) {
+  parallelFor(0, g.ny, [&](int j) {
     for (int i = 0; i < g.nx; ++i) top[g.at(i, j)] = -(float)inner(g.x(i), -g.y(j));
   });
   BuckPlan b;
@@ -496,7 +497,7 @@ One printFor(Car& car, int self, const Sizes& z) {
       size.push_back(l / 2), from.push_back({m[0] - 1e-3 * q.x, m[1] - 1e-3 * q.y, m[2] - 1e-3 * q.z}), dir.push_back({-q.x, -q.y, -q.z});
     }
     t.assign(from.size(), 9);
-    tbb::parallel_for(size_t(0), t.size(), [&](size_t i) {
+    parallelFor(size_t(0), t.size(), [&](size_t i) {
       const RayCaster::Hit h = cast.firstHit(from[i], dir[i]);
       if (h.face < 0) return;
       // (only through to its other face: a fold in its own is no thin spot)
@@ -681,7 +682,7 @@ std::shared_ptr<const FlatFit> flatFit(Car& car, Said& said, int self, double sh
       struct Try { double off = 1e9, th = 0, far = 0; };
       const std::vector<double> fars{-60, -100, -180, -400, 5000, 400, 180, 100, 60};
       std::vector<Try> tries(36 * fars.size());
-      tbb::parallel_for(size_t(0), tries.size(), [&](size_t k) {
+      parallelFor(size_t(0), tries.size(), [&](size_t k) {
         Try& t = tries[k];
         t.th = double(k / fars.size()) * 5 / kDeg, t.far = fars[k % fars.size()];
         FlatFit f;
@@ -693,7 +694,7 @@ std::shared_ptr<const FlatFit> flatFit(Car& car, Said& said, int self, double sh
         for (const double d : {-2.5, -1.2, 0.0, 1.2, 2.5})
           for (const double m : {0.8, 1.0, 1.3}) fine.push_back({1e9, tries[k].th + d / kDeg, tries[k].far * (tries[k].far > 4000 ? 1 : m)});
       std::vector<FlatFit> fits(fine.size());
-      tbb::parallel_for(size_t(0), fine.size(), [&](size_t k) { fine[k].off = fitCone(many, mid, fine[k].th, fine[k].far, fits[k], most); });
+      parallelFor(size_t(0), fine.size(), [&](size_t k) { fine[k].off = fitCone(many, mid, fine[k].th, fine[k].far, fits[k], most); });
       size_t at = 0;
       for (size_t k = 1; k < fine.size(); ++k)
         if (fine[k].off < fine[at].off) at = k;
@@ -847,7 +848,7 @@ One flatFor(Car& car, Said& said, int self, const Sizes& z) {
   const CrossSection area(Polygons{f->area});
   const Polygons on = area.ToPolygons();
   Heights own(w.grid.size());
-  tbb::parallel_for(size_t(0), own.size(), [&](size_t q) { own[q] = (float)f->depth(w.grid.x(int(q % w.grid.nx)), w.grid.y(int(q / w.grid.nx))); });
+  parallelFor(size_t(0), own.size(), [&](size_t q) { own[q] = (float)f->depth(w.grid.x(int(q % w.grid.nx)), w.grid.y(int(q / w.grid.nx))); });
   const std::vector<vec2> pts = detail(w.grid, own, [&](double x, double y) { return edgeDistance(on, x, y) < -0.1; }, 0.003, 48);
   o.glass = meshOf(plate(w, area, pts, {}, [&](double x, double y) {
     const double a = f->depth(x, y), e = 0.05, sx = (f->depth(x + e, y) - a) / e, sy = (f->depth(x, y + e) - a) / e;
@@ -927,6 +928,7 @@ Ones oneOf(Car& car, Said& said, int k, Way way, const Sizes& z) {
 }
 
 QueryOut ones(const nlohmann::json& params, Way way) {
+  const Stoppable yes;
   const std::shared_ptr<Car> car = carOf(params);
   if (!car) return gone();
   Said said;
@@ -934,7 +936,7 @@ QueryOut ones(const nlohmann::json& params, Way way) {
   const Sizes z(params);
   const std::vector<int> keys = chosen(*car, params);
   std::vector<Ones> all(keys.size());
-  tbb::parallel_for(size_t(0), keys.size(), [&](size_t i) { all[i] = oneOf(*car, said, keys[i], way, z); }, tbb::simple_partitioner());
+  parallelFor(size_t(0), keys.size(), [&](size_t i) { all[i] = oneOf(*car, said, keys[i], way, z); }, tbb::simple_partitioner());
   json list = json::array();
   out.value["meshes"] = json::array();
   for (const Ones& o : all) {
@@ -979,6 +981,7 @@ QueryOut glassPrint(const Mesh&, const nlohmann::json& params) { return ones(par
 
 // One window, every way side by side: a cut across the middle of its lower edge for each.
 QueryOut glassWindow(const Mesh&, const nlohmann::json& params) {
+  const Stoppable yes;
   const std::shared_ptr<Car> car = carOf(params);
   if (!car) return gone();
   Said said;
@@ -1021,10 +1024,10 @@ QueryOut glassWindow(const Mesh&, const nlohmann::json& params) {
   said.lap("body");
   json ways = json::object();
   std::vector<json> got(3);
-  tbb::parallel_for(0, 3, [&](int way) {
+  parallelFor(0, 3, [&](int way) {
     json r{{"can", false}, {"why", nullptr}, {"depth", nullptr}, {"glue", nullptr}, {"section", nullptr}};
     std::vector<Ones> all(both.size());
-    tbb::parallel_for(size_t(0), both.size(), [&](size_t i) { all[i] = oneOf(*car, said, both[i], Way(way), z); });
+    parallelFor(size_t(0), both.size(), [&](size_t i) { all[i] = oneOf(*car, said, both[i], Way(way), z); });
     r["can"] = std::all_of(all.begin(), all.end(), [](const Ones& a) { return a->piece != nullptr; });
     double depth = -9, weak = 0, gap = 0, through = 1;
     for (const Ones& a : all) {

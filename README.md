@@ -8,7 +8,7 @@
 
 **From any 3D car model to a body you can race.**
 
-SlotForge Anvil turns a downloaded, scanned or modelled car into a light, printable slotcar body. Open an STL and Anvil checks it, repairs it and scales it to 1/32 or 1/24. Then hollow it to an even wall, fit it to your chassis, cut the windows and add the body posts.
+SlotForge Anvil turns a downloaded, scanned or modelled car into a light, printable slotcar body. Open an STL and Anvil checks it, repairs it and scales it to 1/32 or 1/24. Then fit it to your chassis, hollow it with the windows open, make the glass and the lamps, and add the body posts.
 
 Every step stays editable, so you can go back and change a wall, a wheelbase or a window at any time. A final check goes through everything that matters before you print: walls, chassis fit, ground clearance, posts and weight. Then export a print-ready STL for resin or FDM.
 
@@ -52,7 +52,7 @@ Click any picture to open it at full size.
 
 ## Features and functionality
 
-Anvil works along eight menus, roughly in the order you build a body: **Repair, Scale, Chassis, Shell, Shape, Windows, Posts and Glass**. Every action becomes a step in the list on the right, which you can change, switch off or remove later. Undo and redo work as you expect.
+Anvil works along eight menus, roughly in the order you build a body: **Repair, Scale, Shape, Chassis, Shell, Windows, Posts and Glass**. Every action becomes a step in the list on the right, which you can change, switch off or remove later. Undo and redo work as you expect.
 
 ### Open, check and repair
 
@@ -60,7 +60,7 @@ Anvil works along eight menus, roughly in the order you build a body: **Repair, 
 - **A check on every import:** what kind of model it is (solid, hollow shell, single skin or many parts), how thick its walls are, and what is wrong with it.
 - **Light fix:** removes specks and broken triangles, untangles touching surfaces, turns inside-out areas round and closes small holes, without moving the surface you see.
 - **Rebuild:** for a badly broken model. Anvil makes it again as one clean, closed piece on a fine grid: holes, doubled and tangled triangles go, and overlapping parts merge into one. A hollow shell stays a shell. Choose Coarse, Normal or Fine detail.
-- **Symmetrize:** keep the left or the right side and mirror it over the other, so both sides match exactly; the side that goes shows in red. Anvil says how much the two sides differ and where the model's middle really is.
+- **Symmetrize:** keep the left or the right side and mirror it over the other, or take the average of both, so both sides match exactly. The side that goes shows in red. Anvil says how much the two sides differ and where the model's middle really is.
 - **Parts, openings and reduce:** tick which loose parts to keep, close chosen openings with a flat or smooth patch, and thin out the triangles where the surface allows it.
 - **Smooth scan:** for a laser-scanned body. Takes the grain out of the surface and straightens ragged rims around openings and cut edges, while creases and panel lines stay sharp and the body does not shrink. You choose how far the surface, and the rims, may move at most; no triangle turns over.
 
@@ -75,22 +75,21 @@ Anvil works along eight menus, roughly in the order you build a body: **Repair, 
 ### Build the shell
 
 - **Floor line:** cut the underside open at a height, or squish the lower body up onto the line so sills and valances keep their shape. On a body that is already a hollow shell, the wall is closed along the cut, so it prints solid between its skins; the same goes for Slice and Wheel arches.
-- **Hollow:** an even wall built inwards from the outside, which does not move. **Clean out the inside** (on for new steps) first takes away everything that is not the outside: the car is shrunk by the wall, and all inside it and straight below it goes, so seats, a dashboard, an old inner wall, closed wheel arches and a floor go and you get an empty shell, open underneath. Parts thinner than two walls (a wing, a mirror) stay solid. **Lighten the top** thins the wall from the sills up to the roof.
+- **Hollow:** **Master Hollow** makes a slot car body in one go: hollow, light and smooth inside, with the windows and wheel arches open and a flat lower edge. The outside you see does not change. Set the wall, and your own sizes for the roof, sills and pillars if you like, and save them under a name for the next car. Six other kinds are there for models that need them, such as paper-thin scans.
 - **Paint thickness:** paint thinner or thicker spots on the wall.
-- **Masking tape:** tape over a part the tools must leave alone, such as a mirror by a window, a spoiler or a fin (Shape › Masking tape). Window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped; Smooth, Smooth scan and Hammer leave it as it is. Peel tape off again whenever you like. Projects with tape save as format 7.
+- **Masking tape:** tape over a part the tools must leave alone, such as a mirror by a window, a spoiler or a fin (Shape › Masking tape). Window cuts, wheel arches, guide room, lamps, Clean out and Delete keep what is taped; Smooth, Smooth scan and Hammer leave it as it is. Peel tape off again whenever you like.
 - **Hammer:** hammer panels out or in like a real body panel, hold areas with a dolly, and planish out the marks. The wall is rebuilt evenly behind it.
 - **Resin or FDM:** choose how you print, with the material and nozzle; the walls and the weight estimate follow.
 
 ### Fit your chassis
 
 - **A chassis that fits:** Anvil finds the wheel arches and suggests a chassis and tyres. Type over any number to match your own chassis, shown as a blue ghost inside the body.
-- **Clear warnings:** a line on the car says what does not fit (wheelbase, axle position, tyres sticking out or too tall) and fixes it with one click.
+- **Clear warnings:** a line on the car says what does not fit (wheelbase, axle position, tyres sticking out or too close to the body) and fixes it with one click.
 - **Your chassis library:** save a chassis and pick it again for the next body, or share it as an `.anvilchassis` file. Load your printed chassis's own STL to see the real thing inside the body. Sort chassis and parts into folders and sub-folders.
 - **Library in a folder (desktop app):** under Settings › Library, keep the library in a folder of your choice: each chassis is an `.anvilchassis` file and each part an STL, in sub-folders like the library's own. Back it up, sync it with Dropbox or OneDrive, or put files in by hand. Add extra folders, such as a club's shared folder, to show their chassis and parts too.
-- **Parts on the chassis:** add the parts that screw to your chassis, such as body posts or a motor bracket, from their own STL files. Anvil fits each one by its screw holes, turned and resting on the chassis where its holes meet the chassis's. Tick which are on: they show on the chassis, count in the clearance check (body mounts, which are meant to touch the body, are left out), and **Export chassis** saves the chassis with the ticked parts laid out beside it on one plate, ready to print. The parts go with the chassis into your library and into a shared `.anvilchassis` file.
+- **Parts on the chassis:** add the parts that screw to your chassis, such as body posts or a motor bracket, from their own STL files. Anvil fits each one by its screw holes, turned and resting on the chassis where its holes meet the chassis's. Tick which are on: they show on the chassis, count in the clearance check (body mounts, which are meant to touch the body, are left out), and **Export chassis STL** saves the chassis with the ticked parts laid out beside it on one plate, ready to print. The parts go with the chassis into your library and into a shared `.anvilchassis` file.
 - **Stretch and arches:** lengthen, shorten or widen the body between the arches, and cut the arches round the tyres or flare them out.
 - **Tabs:** besides posts, hold the body on with tabs on the inside of the side walls: screw tabs (a flat tab with a screw hole at chassis height, with ribs) or clip tabs (a hook that snaps under the chassis edge). For 1:64 (HO) AFX-style chassis, **AFX mounts**: a block on each side wall with a slot the chassis's side tab snaps into, closed at both ends so the body sits in one place. Click where they go; Mirror puts one on the other side.
-- **LED lights:** click on a headlight or taillight for an LED pocket: a bore through the wall where the light shines out (open, or a thin window for clear resin), with a socket inside that holds the LED straight. 1.8, 3 and 5 mm presets or your own size; on a solid body, a blind hole.
 - **Interior:** a flat cockpit tray shaped to the inside of the side walls, with a driver (helmet, shoulders, torso) and a steering wheel if you like, shown in amber first. Clip it in (ledges grow on the walls and the tray prints on its own beside the car) or join it to the body. Anvil warns when the helmet would touch the roof.
 - **Variants:** from Final check, export other versions of the body in one go: at another scale (1:32 → 1:24) and with or without parts such as the wing or the interior. At another scale every place you set grows with the body, while the wall, posts, tabs, pins, holes and text height stay their real size. Each variant is its own STL file.
 - **Remove axle ends:** when a model has its own axle ends in the wheel wells, one button takes them out.
@@ -99,18 +98,19 @@ Anvil works along eight menus, roughly in the order you build a body: **Repair, 
 - **Body posts:** screw posts or brass-tube sockets, mirrored, reaching from the chassis deck into the wall. A **T-Jet post** type for 1:64 bodies takes the small 1-72 or 2-56 body screws. Make your own post types, with a fit test piece and a loose post to print first.
 - **Remove posts:** a model that came with screw posts you do not want: click a post and it is gone, with its flare and gussets, the wall behind it left whole.
 
-### Windows and glazing
+### Windows, lamps and glass
 
-- **Windows:** open the panel and Anvil finds the windows by itself, shown as blue glass on the car and as one list, left and right as one. What it is not sure of shows in amber and stays closed until you answer. A thin strip between two panes goes with the glass, or stays if you want. One red button does the next thing: Master Hollow opens the windows on a solid body, a clean cut on a hollow one, then on to the glass. Each window is **cut open**, **painted** (closed, with a shallow dent for a crisp edge) or **left** as it is.
-- **Change or add a window:** click its glass and the car turns square to it. Drag dots for the corners, bars for the sides and a knob to bend a side; round each corner with a slider. Nothing is cut until **Done**, then once, as one undo step. To add one, click its glass and Anvil follows the edge, put a **ready shape** on a smooth body (windscreen, side, rear, round or lamp), or click only the corners. Lamps can be opened too.
-- **Where the glass sits:** per window, **inside** (behind the wall, glued in from inside), **outside, flush** (in a rebate, its face level with the body), **outside, on top** (on the body, overlapping the opening) or **set in** (a stepped seat it fills, a press fit). A **set back** sinks the glass into its frame, and each window can have its own glass thickness. Where a rebate would leave the wall too thin, the wall behind it is thickened on the inside.
+- **Windows:** open the panel and Anvil finds the windows by itself, shown as blue glass on the car and as one list, left and right as one. What it is not sure of shows in amber and stays closed until you answer. A thin strip between two windows goes with the glass, or stays if you want. One red button does the next thing: Master Hollow opens the windows on a solid body, a clean cut on a hollow one, then on to the glass. Each window is **cut open**, **painted** (closed, with a shallow dent for a crisp edge) or **left** as it is.
+- **Change or add a window:** click its glass and the car turns square to it. Drag dots for the corners, bars for the sides and a knob to bend a side; round each corner with a slider. On a windscreen or rear window both halves change together. Nothing is cut until **Done**, then once, as one undo step. To add one, click its glass and Anvil follows the edge, put a **ready shape** on a smooth body (windscreen, side, rear or round), or click only the corners.
+- **Raised edge:** a thin edge round the windows, like a rubber seal, if you want one.
+- **Where the glass sits:** per window, **inside** (behind the wall, glued in from inside), **outside, flush** (level with the body), **outside, on top** (over the edge of the opening) or **set in** (it fills the opening and rests on a small step). Each window can have its own glass thickness. Where the wall would get too thin, it is made thicker on the inside.
 - **Glass:** clear windows made to fit from inside, three ways: **clear sheet over a buck** you print (one for the whole cabin or one per window), **flat clear sheet** cut round printed or paper templates, or **printed clear** in resin or filament. No vacuum former needed. Anvil asks once how you make glass and remembers it, shows how deep each glass sits, whether it goes in and where there is little to glue on, and lets any window be made another way. For flat sheet it can make a **level edge** inside round the windows, so the sheet lies down on the wall. Everything exports together.
-- **Lamp glass:** a clear part for each opened lamp, from the same outline that cuts the opening.
+- **Lamps:** Anvil finds the headlights and taillights by itself. Paint each pair, or make it clear glass, with or without an LED behind it, a lens you bought, or an LED without glass. LEDs of 1.8, 3 and 5 mm or your own size: Anvil says which one fits and makes a holder for it. Add a lamp with a click, or put an LED anywhere on the car.
 
 ### Shape and finish
 
 - **Body shaping:** taper or widen a stretch of the body (a different change at its front and rear), and raise or lower it above a height you choose, with smooth blends at both ends. Preview it first, then apply it as a step you can change later; it goes before Hollow, so the walls are made on the shaped body.
-- **Feature layout:** move posts, lights, windows, text or an added part by an exact amount, or repeat them in a row of up to 20 copies. With Mirror on, a light or text and its other side move together.
+- **Feature layout:** move posts, windows, text or an added part by an exact amount, or repeat them in a row of up to 20 copies. With Mirror on, a text and its other side move together.
 - **Panel lines:** shallow panel lines vanish when printed small. Anvil finds the narrow grooves on the outside (shown in red first) and makes them as deep as you set, or only those in your selection.
 - **Text:** race numbers, names and letters in the fonts on your computer, raised out of the body or cut into it, following its curve. Click where it goes; with Mirror on, the other side gets it too, reading the right way round. The letters are kept in the project, so it builds the same anywhere.
 - **Glue tabs:** when a body is cut into pieces (Slice keeping both, or Split off), add strips on the inside of the wall that stick out past the cut, so the other piece slides over them, lines up and has more to glue to. They show in amber before the cut; spread them evenly, add or remove them, slide each along the cut, and set their width, reach, thickness and the room left for the other wall.
@@ -123,8 +123,8 @@ Anvil works along eight menus, roughly in the order you build a body: **Repair, 
 ### Check, then print
 
 - **Look:** colour the body by wall thickness, cut a section through it, show the chassis, or compare with the original model.
-- **Final check:** one list of everything that matters before printing (closed solid, loose pieces, wall thickness, chassis fit, ground clearance, posts, windows, weight and centre of weight), each with a button to the tool that fixes it.
-- **Export STL:** the body, and the buck and separate parts as their own files.
+- **Final check:** one list of everything that matters before printing (closed solid, loose pieces, wall thickness, chassis fit, ground clearance, posts, windows, glass, lamps, weight and centre of weight), each with a button to the tool that fixes it.
+- **Export STL:** the body as STL or 3MF, and the glass, the lamp glass and separate parts as their own files.
 - **Build sheet:** from Final check, a page to keep with the print: sizes, material, estimated weight, chassis, and every step with its settings, notes and warnings.
 - **Step names and notes:** give any step your own name and notes, and search the step list.
 - **Help & Guides:** an article for every tool, with search and a first-body guide. **F1**, or **Help** beside a panel's name, opens the Help drawer at the right with the article for the tool in use; **Help** in the top bar opens the whole guide.
@@ -173,13 +173,13 @@ Choose **Guided setup** on Home and Anvil takes you through it one step at a tim
 1. Choose **Open** and pick an STL of a car. The **Check** opens and says what kind of model it is.
 2. If the check lists faults, choose **Light fix**.
 3. Under **Scale › Scale**, make it **1:32** or **1:24** and choose **Scale**.
-4. Under **Chassis › Chassis**, choose **New chassis that fits** and type over the numbers to match your chassis. Do this before Hollow: the wheel wells are opened round its tyres.
-5. Under **Shell › Hollow**, choose resin or FDM and a wall, then **Hollow**. Switch on **Thickness** to see the wall.
+4. Under **Chassis › Chassis**, choose **New chassis that fits** and type over the numbers to match your chassis. Do this before Hollow, so the body fits before the wall is made.
+5. Under **Shell › Hollow**, choose **Master**, set the wall and choose **Hollow**. It opens the windows and the wheel arches too. Switch on **Thickness** to see the wall.
 6. Choose **Final check**, fix what it points out, then **Export STL**.
 
 ### Updating, backups and moving computers
 
-Anvil checks for a new release when it starts and shows what's new. Choose **Download** to save the new version in your Downloads folder, or **Skip this version**. Open **Settings** (the sliders button in the top bar) to **Check now** or switch off the check at start. Your projects, library and settings stay where they are when you update.
+Anvil checks for a new release when it starts and shows what's new. Choose **Download** to save the new version in your Downloads folder, or **Skip this version**. Open **Settings** (in the File menu, the three dots) to **Check now** or switch off the check at start. Your projects, library and settings stay where they are when you update.
 
 Anvil keeps your last project, the library and its settings in its user-data folder. On Windows this is normally `%APPDATA%/SlotForge Anvil/`, on macOS `~/Library/Application Support/SlotForge Anvil`, and on Linux `~/.config/SlotForge Anvil`. **Help → Show data folder** opens it.
 

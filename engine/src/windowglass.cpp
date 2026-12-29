@@ -22,9 +22,9 @@
 
 #include <tbb/blocked_range.h>
 #include <tbb/enumerable_thread_specific.h>
-#include <tbb/parallel_for.h>
 
 #include "glass.h"
+#include "stopjob.h"
 #undef near
 #undef far
 
@@ -49,7 +49,7 @@ Mesh nearby(const Mesh& m, double scale, const glass::Frame& fr, const double lo
     const double at = fr.o[0] * (*ax[k])[0] + fr.o[1] * (*ax[k])[1] + fr.o[2] * (*ax[k])[2];
     from[k] = (lo[k] + at) / scale, to[k] = (hi[k] + at) / scale;
   }
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, m.faceCount(), 8192), [&](const tbb::blocked_range<size_t>& r) {
+  parallelFor(tbb::blocked_range<size_t>(0, m.faceCount(), 8192), [&](const tbb::blocked_range<size_t>& r) {
     std::vector<uint32_t>& mine = found.local();
     for (size_t f = r.begin(); f < r.end(); ++f) {
       const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
@@ -147,7 +147,7 @@ struct Hem {
       }
     }
     std::vector<double> u(m);
-    tbb::parallel_for(0, m, [&](int k) { u[k] = high(at[k].x, at[k].y); });
+    parallelFor(0, m, [&](int k) { u[k] = high(at[k].x, at[k].y); });
     base.assign(m, 0), over.assign(m, 0);
     std::vector<int> known;
     for (int k = 0; k < m; ++k)
@@ -156,7 +156,7 @@ struct Hem {
     // Where nothing could be told it goes straight from one side to the other.
     std::vector<double> full = u;
     for (size_t q = 0; q < known.size(); ++q) {
-      const int a = known[q], b = known[(q + 1) % known.size()], gap = (b - a + m) % m;
+      const int a = known[q], b = known[(q + 1) % known.size()], gap = known.size() == 1 ? m : (b - a + m) % m;
       for (int e = 1; e < gap; ++e) full[(a + e) % m] = u[a] + (u[b] - u[a]) * e / gap;
     }
     // Things on the frame shorter than 7 mm, and dips shorter than 6, do not count for its height.
@@ -349,7 +349,7 @@ nlohmann::json glassOver(const Mesh& mesh, double scale, const std::vector<Vec3>
 
   const double unit = 1 / scale, fine = std::pow(10, std::ceil(std::log10(1e3 * scale) - 1e-9));
   std::vector<double> v(sheet.at.size() * 3);
-  tbb::parallel_for(size_t(0), sheet.at.size(), [&](size_t i) {
+  parallelFor(size_t(0), sheet.at.size(), [&](size_t i) {
     const double x = sheet.at[i].x, y = sheet.at[i].y;
     // At the edge the frame lifts the glass (Hem). Further in it lies on the most of what most of the body does close by:
     // a slim thing on the glass (a wiper, a strip) comes through and creases nothing.
@@ -399,7 +399,7 @@ QueryOut windowGlass(const Mesh& mesh, const nlohmann::json& params) {
   const double scale = glassScale(mesh);
   const nlohmann::json& list = params.at("outlines");
   std::vector<nlohmann::json> out(list.size());
-  tbb::parallel_for(size_t(0), out.size(), [&](size_t i) {
+  parallelFor(size_t(0), out.size(), [&](size_t i) {
     const nlohmann::json& o = list[i];
     std::vector<Vec3> points;
     for (const auto& p : o.at("points")) points.push_back({p.at(0).get<double>(), p.at(1).get<double>(), p.at(2).get<double>()});

@@ -38,6 +38,8 @@ QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json& params);
 QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params);
 /** Glass: printed clear parts from the same surfaces that cut the windows (windowcut.cpp). */
 QueryOut clearParts(const Mesh& mesh, const nlohmann::json& params);
+QueryOut lampGlass(const Mesh& mesh, const nlohmann::json& params);
+QueryOut lampFit(const Mesh& mesh, const nlohmann::json& params);
 /** The Glass panel. glasscar takes the body and keeps it; the others name it (params.car) and come without a mesh. */
 QueryOut glassCurve(const Mesh& mesh, const nlohmann::json& params);   // the glass the model had (glasscar.cpp)
 QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params);     // look at the body (glasscar.cpp)

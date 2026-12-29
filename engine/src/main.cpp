@@ -2,10 +2,13 @@
 // Reads requests on standard input and answers on standard output
 // (engine/PROTOCOL.md). Solids stay here, named by handles.
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -16,6 +19,7 @@
 
 #include "protocol.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "queries.h"
 
 namespace anvil {
@@ -215,31 +219,106 @@ json opStats() {
   return {{"solids", solids.size()}, {"memory", now}, {"peakMemory", peak}};
 }
 
+// The messages, read on a thread of their own, so a cancel is heard while a job runs. A request may
+// carry a `job`, the asker's own number for what it belongs to; {"op": "cancel", "job": n} stops its steps
+// and queries: those that wait are not begun, and the one that runs ends at its next stopPoint (a tool
+// without any works on to its end). A cancel gets no answer: what it stopped answers that it was.
+class Inbox {
+ public:
+  Inbox() : reader_([this] { read(); }) {}
+  ~Inbox() { reader_.join(); }
+  /** The next request, with the stop flag as it is for that one; false when there are no more. */
+  bool take(Frame& req) {
+    std::unique_lock<std::mutex> hold(lock_);
+    came_.wait(hold, [&] { return over_ || !waiting_.empty(); });
+    if (waiting_.empty()) return false;
+    req = std::move(waiting_.front().frame);
+    running_ = waiting_.front().job;
+    anvil::stopFlag = waiting_.front().stopped;
+    waiting_.pop_front();
+    return true;
+  }
+  /** The request that was taken is dealt with: a cancel for it comes too late. */
+  void done() {
+    std::lock_guard<std::mutex> hold(lock_);
+    running_ = kNone;
+    anvil::stopFlag = false;
+  }
+  /** A message could not be read: the stream is out of step. */
+  bool broken() {
+    std::lock_guard<std::mutex> hold(lock_);
+    return broken_;
+  }
+
+ private:
+  static constexpr int64_t kNone = -1;
+  struct Waiting {
+    Frame frame;
+    int64_t job;
+    bool stopped;
+  };
+  static int64_t jobOf(const json& header) {
+    const auto it = header.find("job");
+    return it != header.end() && it->is_number_integer() && it->get<int64_t>() >= 0 ? it->get<int64_t>() : kNone;
+  }
+  void read() {
+    for (bool more = true; more;) {
+      Frame f;
+      bool broken = false;
+      std::string op;
+      int64_t job = kNone;
+      try {
+        more = anvil::readFrame(stdin, f);
+        if (more) op = f.header.value("op", ""), job = jobOf(f.header);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "anvil-engine: unreadable message: %s\n", e.what());
+        more = false, broken = true;
+      }
+      std::lock_guard<std::mutex> hold(lock_);
+      if (more && op == "cancel") {
+        if (job == kNone) continue;
+        for (Waiting& w : waiting_) w.stopped = w.stopped || w.job == job;
+        if (running_ == job) anvil::stopFlag = true;
+        continue;
+      }
+      if (more) waiting_.push_back({std::move(f), job, false});
+      // (nothing is read after quit, so this thread is at its end when the program is)
+      if (op == "quit") more = false;
+      over_ = !more, broken_ = broken;
+      came_.notify_one();
+    }
+  }
+
+  std::mutex lock_;
+  std::condition_variable came_;
+  std::deque<Waiting> waiting_;
+  int64_t running_ = kNone;
+  bool over_ = false, broken_ = false;
+  std::thread reader_;  // last: it uses the others from its first moment
+};
+
 }  // namespace
 
 int main() {
   anvil::binaryStdio();
   std::fprintf(stderr, "anvil-engine %s ready (%u cores)\n", ANVIL_ENGINE_VERSION, cores());
+  Inbox inbox;
   Frame req;
-  for (;;) {
-    try {
-      if (!anvil::readFrame(stdin, req)) break;
-    } catch (const std::exception& e) {
-      std::fprintf(stderr, "anvil-engine: unreadable message: %s\n", e.what());
-      return 2;  // the stream is out of step; Anvil restarts the engine
-    }
+  while (inbox.take(req)) {
     Frame reply;
     const json id = req.header.value("id", json());
     const std::string op = req.header.value("op", "");
     bool quit = false;
     try {
+      // (cancelled while it waited: nothing of it has begun, so this holds for every tool)
+      if (anvil::stopFlag && (op == "step" || op == "query")) throw anvil::Stopped{};
       if (op == "hello")
       {
         json names = json::array();
         for (const auto& [name, _] : anvil::engineSteps()) names.push_back(name);
         json queries = json::array();
         for (const auto& [name, _] : anvil::engineQueries()) queries.push_back(name);
-        reply.header = {{"version", ANVIL_ENGINE_VERSION}, {"manifold", "4.0.0"}, {"cores", cores()}, {"steps", names}, {"queries", queries}};
+        reply.header = {{"version", ANVIL_ENGINE_VERSION}, {"manifold", "4.0.0"}, {"cores", cores()}, {"steps", names}, {"queries", queries}, {"cancel", true}};
       }
       else if (op == "solid") reply.header = opSolid(req);
       else if (op == "hulls") reply = opHulls(req);
@@ -254,6 +333,9 @@ int main() {
       else if (op == "query") reply = opQuery(req);
       else if (op == "quit") reply.header = json::object(), quit = true;
       else throw std::runtime_error("unknown op: " + op);
+    } catch (const anvil::Stopped&) {
+      reply = Frame{};
+      reply.header = {{"error", "Stopped."}, {"stopped", true}};
     } catch (const json::exception& e) {
       // A setting of the wrong kind (a number left empty arrives as null): said plainly.
       reply = Frame{};
@@ -266,6 +348,7 @@ int main() {
       reply = Frame{};
       reply.header = {{"error", e.what()}};
     }
+    inbox.done();
     reply.header["id"] = id;
     try {
       anvil::writeFrame(stdout, reply);
@@ -277,5 +360,5 @@ int main() {
     }
     if (quit) break;
   }
-  return 0;
+  return inbox.broken() ? 2 : 0;  // (2: Anvil starts the engine again)
 }

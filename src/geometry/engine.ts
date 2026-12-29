@@ -20,7 +20,6 @@ import type { MountsParams } from './mounts.ts';
 import { glueTabs } from './gluetabs.ts';
 import { applyPanelLines, applyText } from './detail.ts';
 import { applyInterior } from './interior.ts';
-import { applyLights } from './lights.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped} from './tape.ts';
 import { applyRaise } from './raise.ts';
@@ -117,6 +116,8 @@ export interface StepContext {
   parts?: Map<string, Mesh>;
   /** The masking tape, for the steps that keep it. */
   tape?: Tape;
+  /** The chassis where it sits on the car, as the engine takes it: for what lies behind a lamp. */
+  around?: { positions: number[]; indices: number[] } | null;
 }
 /** What a step gives back: the new mesh, and what it says about it. */
 export type StepOutput = Mesh & { info?: object };
@@ -655,7 +656,7 @@ const OPS: Record<string, StepOp> = {
   panellines: applyPanelLines,
   text: applyText,
   interior: applyInterior,
-  lights: applyLights,
+  lamps: needsEngine('Lamps'),
   posts: applyPosts,
   unpost: needsEngine('Remove posts'),
   unaxle: needsEngine('Remove axle ends'),
@@ -671,8 +672,8 @@ const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.
 // (reduce: the engine keeps every triangle under tape itself, so it gets the tape but no hold after)
-const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'reduce']);
-const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise', 'chop']);
+const TAPE_CUTS = new Set(['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop']);
+const TAPE_HOLDS = new Set(['smooth', 'scansmooth', 'hammer', 'raise']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
 // first one that changed, so a slow step (reduce, repair) is not repeated

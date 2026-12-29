@@ -6,6 +6,7 @@ import type { Variant } from './variants.ts';
 import type { Chassis } from './geometry/chassis.ts';
 import { cleanGlass, type GlassChoices } from './geometry/glass.ts';
 import { cleanChoices, type WindowChoices } from './geometry/windowlist.ts';
+import { cleanLampChoices, cleanLampsStep, type LampChoices } from './geometry/lamplist.ts';
 
 /** Lengths are kept in mm; this is only how they are shown and typed in. */
 export type Units = 'mm' | 'in';
@@ -54,9 +55,6 @@ export interface PrintSettings {
 // The chassis the body fits: its type lives with the chassis geometry.
 export type { Chassis, Wheels } from './geometry/chassis.ts';
 
-/** Lamp glass settings: geometry/lenses.ts defines them (the parts are made on request, never stored). */
-export type LensSettings = Record<string, unknown>;
-
 /** A project: the imported file plus the list of steps taken on it. */
 export interface Project {
   /** Set once the body is kept on this device. */
@@ -74,7 +72,6 @@ export interface Project {
   parts: Record<string, ProjectFile>;
   /** How the glass is made, and the sizes typed for it (the glass itself is made when it is asked for, never stored). */
   glass: GlassChoices | null;
-  lenses: LensSettings | null;
   variants?: Variant[];
   /** Pictures of the real car behind the body, by view (side, top, front, rear). They never change the body. */
   blueprints?: Partial<Record<BlueprintView, Blueprint>>;
@@ -82,6 +79,8 @@ export interface Project {
   steps: Step[];
   /** What the user answered and chose in the Windows panel (geometry/windowlist.ts). */
   windows?: WindowChoices | null;
+  /** What the user answered and chose in the Lamps panel (geometry/lamplist.ts). */
+  lamps?: LampChoices | null;
   /** The guided setup (guide.ts): where you are in it. Not part of undo. */
   guide?: GuideState;
 }
@@ -149,10 +148,10 @@ interface Snapshot {
   print?: PrintSettings;
   chassis?: Chassis | null;
   glass?: GlassChoices | null;
-  lenses?: LensSettings | null;
   variants?: Variant[];
   steps: Step[];
   windows?: WindowChoices | null;
+  lamps?: LampChoices | null;
 }
 
 export const FORMAT = 'slotforge-anvil-project';
@@ -170,8 +169,9 @@ export const FORMAT = 'slotforge-anvil-project';
 // Version 12 is Anvil 2.2's: Arch extensions, Remove posts, Remove axle ends, and windows rounded by a radius.
 // Version 13 adds Thicken, the Master Hollow, and windows with a rounding for each corner or a level edge for the glass.
 // Version 14 adds how the car's glass is made, which an older Anvil would lose.
-export const VERSION = 14;
-const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'hollow' && s.params.method === 'master') || (s.type === 'windows' && (!!s.params.seat || ((s.params.windows ?? []) as { rounds?: number[] }[]).some((w) => w.rounds?.some((r) => r > 0))));
+// Version 15 adds the lamps made in one step (glass, LEDs, lenses, paint marks), which an older Anvil would skip.
+export const VERSION = 15;
+const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'hollow' && s.params.method === 'master') || (s.type === 'windows' && (!!s.params.seat || (!!s.params.band && !(s.params.band as { off?: boolean }).off) || ((s.params.windows ?? []) as { rounds?: number[]; band?: boolean }[]).some((w) => w.band || w.rounds?.some((r) => r > 0))));
 const anvil22 = (s: Step) =>
   s.type === 'unpost' ||
   s.type === 'unaxle' ||
@@ -179,7 +179,6 @@ const anvil22 = (s: Step) =>
   (s.type === 'windows' && ((s.params.windows ?? []) as { round?: number }[]).some((w) => (w.round ?? 0) > 0));
 const anvil2 = (s: Step) => {
   const p = s.params as Record<string, unknown>;
-  const list = (k: string) => (Array.isArray(p[k]) ? (p[k] as Record<string, unknown>[]) : []);
   return (
     s.type === 'printable' ||
     (s.type === 'hollow' && (p.method === 'field' || p.method === 'scan')) ||
@@ -192,14 +191,13 @@ const anvil2 = (s: Step) => {
     (s.type === 'floor' && (p.atRear != null || p.lip != null || p.openTo != null)) ||
     (s.type === 'panellines' && p.profile != null) ||
     ((s.type === 'text' || s.type === 'stamp') && (p.edges === 'chamfer' || p.edges === 'round')) ||
-    (s.type === 'lights' && list('lights').some((l) => l.shape === 'lamp')) ||
     (s.type === 'addshape' && p.kind === 'rbox')
   );
 };
 const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
-export const fileVersion = (p: Pick<Project, 'steps'> & { glass?: GlassChoices | null }) =>
-  p.glass ? 14 : p.steps.some(after22) ? 13 : p.steps.some(anvil22)
+export const fileVersion = (p: Pick<Project, 'steps'> & { glass?: GlassChoices | null; lamps?: LampChoices | null }) =>
+  p.lamps || p.steps.some((s) => s.type === 'lamps') ? 15 : p.glass ? 14 : p.steps.some(after22) ? 13 : p.steps.some(anvil22)
     ? 12
     : p.steps.some(anvil2)
     ? 11
@@ -237,7 +235,6 @@ export function newProject(fileName: string, bytes: ArrayBuffer, guess: OrientGu
     chassisMesh: null, // { fileName, bytes }: a chassis STL shown as the ghost
     parts: {}, // added parts' files: { [id]: { fileName, bytes } }
     glass: null, // the Glass panel's choices (the glass itself is made on request, never stored)
-    lenses: null, // lamp glass settings (the same)
     source: { fileName, bytes },
     steps: [{ id: newId(), type: 'orient', enabled: true, params: { front: guess.front, up: guess.up, turn: guess.turn ?? 0, tilt: guess.tilt ?? 0, lean: guess.lean ?? 0 } }],
   };
@@ -296,7 +293,7 @@ export const STEP_NAMES: Record<string, string> = {
   panellines: 'Panel lines',
   text: 'Text',
   interior: 'Interior',
-  lights: 'LED lights',
+  lamps: 'Lamps',
   reduce: 'Reduce',
   scansmooth: 'Smooth scan',
 };
@@ -355,13 +352,31 @@ export function createHistory<T = string>(limit = 60): History<T> {
 
 // What undo restores: everything except the imported file.
 export const snapshot = (p: Project) =>
-  JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, glass: p.glass ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], steps: p.steps, windows: p.windows ?? null });
+  JSON.stringify({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, glass: p.glass ?? null, lamps: p.lamps ?? null, variants: p.variants ?? [], steps: p.steps, windows: p.windows ?? null });
 export function restore(project: Project, snap: string): Project {
   const s: Snapshot = JSON.parse(snap);
-  return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, glass: s.glass ?? null, lenses: s.lenses ?? null, variants: s.variants ?? [], steps: s.steps, windows: s.windows ?? null };
+  return { ...project, name: s.name, units: s.units, mirror: s.mirror, protect: s.protect !== false, print: s.print ?? { ...DEFAULT_PRINT }, chassis: s.chassis ?? null, glass: s.glass ?? null, lamps: s.lamps ?? null, variants: s.variants ?? [], steps: s.steps, windows: s.windows ?? null };
 }
 
 // ------------------------------------------------------------ project files
+
+/**
+ * Lamps as an older Anvil made them (LED light steps, windows marked as a lamp) are left out: Lamps makes them now.
+ * Of the Lamps step of today what is damaged is left out.
+ */
+export function withoutOldLamps(steps: Step[]): Step[] {
+  return steps.flatMap((s) => {
+    if (s?.type === 'lights') return [];
+    if (s?.type === 'lamps') {
+      const params = cleanLampsStep(s.params);
+      return params ? [{ ...s, params: params as unknown as StepParams }] : [];
+    }
+    const windows = s?.type === 'windows' && Array.isArray(s.params?.windows) ? (s.params.windows as { lens?: unknown }[]) : null;
+    if (!windows?.some((w) => w?.lens)) return [s];
+    const left = windows.filter((w) => !w?.lens);
+    return left.length ? [{ ...s, params: { ...s.params, windows: left } }] : [];
+  });
+}
 
 function toBase64(bytes: Uint8Array) {
   let s = '';
@@ -387,7 +402,6 @@ export function encodeProjectFile(p: Project) {
     print: p.print,
     chassis: p.chassis ?? null,
     glass: p.glass ?? null,
-    lenses: p.lenses ?? null,
     variants: p.variants ?? [],
     blueprints: Object.fromEntries(Object.entries(p.blueprints ?? {}).map(([v, b]) => [v, { ...b, bytes: undefined, data: toBase64(new Uint8Array(b!.bytes)) }])),
     parts: Object.fromEntries(Object.entries(p.parts ?? {}).map(([id, f]) => [id, { fileName: f.fileName, stl: toBase64(new Uint8Array(f.bytes)) }])),
@@ -395,6 +409,7 @@ export function encodeProjectFile(p: Project) {
     source: { fileName: p.source.fileName, stl: toBase64(new Uint8Array(p.source.bytes)) },
     steps: p.steps,
     windows: p.windows ?? null,
+    lamps: p.lamps ?? null,
     guide: p.guide,
   });
 }
@@ -420,7 +435,6 @@ export function decodeProjectFile(text: string): Project {
     print: { ...DEFAULT_PRINT, ...(data.print ?? {}) },
     chassis: data.chassis ?? null,
     glass: cleanGlass(data.glass),
-    lenses: data.lenses ?? null,
     variants: Array.isArray(data.variants) ? data.variants : [],
     blueprints: Object.fromEntries(
       Object.entries(data.blueprints ?? {})
@@ -430,8 +444,9 @@ export function decodeProjectFile(text: string): Project {
     parts: Object.fromEntries(Object.entries(data.parts ?? {}).map(([id, f]: [string, any]) => [id, { fileName: String(f.fileName || 'part.stl'), bytes: fromBase64(f.stl).buffer }])),
     chassisMesh: data.chassisMesh?.stl ? { fileName: String(data.chassisMesh.fileName || 'chassis.stl'), bytes: fromBase64(data.chassisMesh.stl).buffer } : null,
     source: { fileName: String(data.source.fileName || 'model.stl'), bytes: fromBase64(data.source.stl).buffer },
-    steps: data.steps,
+    steps: withoutOldLamps(data.steps),
     windows: cleanChoices(data.windows),
+    lamps: cleanLampChoices(data.lamps),
     guide: cleanGuide(data.guide),
   };
 }
@@ -448,7 +463,7 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, glass: p.glass ?? null, lenses: p.lenses ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, glass: p.glass ?? null, lamps: p.lamps ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
 const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
 export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {
@@ -542,7 +557,7 @@ export async function listLocal(): Promise<BodyListing[]> {
 export async function loadLocal(id: string): Promise<Project | null> {
   // untrusted: what is kept on this device may be from any Anvil, checked below.
   const p: any = await run([BODIES], 'readonly', (tx) => tx.objectStore(BODIES).get(id));
-  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id, windows: cleanChoices(p.windows), guide: cleanGuide(p.guide) } : null;
+  return p?.source?.bytes && Array.isArray(p.steps) ? { ...p, id, steps: withoutOldLamps(p.steps), windows: cleanChoices(p.windows), lamps: cleanLampChoices(p.lamps), guide: cleanGuide(p.guide) } : null;
 }
 export const touchLocal = (id: string) =>
   run([LIST], 'readwrite', (tx) => {

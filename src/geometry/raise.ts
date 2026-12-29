@@ -25,6 +25,8 @@ export interface RaiseParams {
   by: number;
   /** How wide the blend round the area is, in mm (0: a real step). */
   soft?: number;
+  /** The wall kept behind a sunk area, in mm. */
+  minWall?: number;
 }
 export interface RaiseInfo {
   /** Corners moved the full way, and in the blend. */

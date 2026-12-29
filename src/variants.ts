@@ -2,7 +2,7 @@
 // variant can leave steps out (the wing, the interior) and can be a different
 // scale (1:32 → 1:24). A different scale grows or shrinks the model right
 // after it is oriented and scaled, and every step's positions with it, while
-// what is a real size stays: the wall, posts, tabs, pins, holes, LED sockets,
+// what is a real size stays: the wall, posts, tabs, pins, holes, LEDs,
 // panel line depth and the height of text.
 
 import type { Chassis, Step, StepParams, Wheels } from './project.ts';
@@ -51,12 +51,16 @@ export type ScalableParams = {
   tabs?: { x?: number }[];
   windows?: { points?: Point[]; round?: number; rounds?: number[] }[];
   place?: { x?: number; y?: number; z?: number; scale?: number };
-  lights?: { at?: Point }[];
+  lamps?: { at?: Point; points?: Point[] }[];
   texts?: { at?: Point }[];
 };
 
 const P = <T,>(p: T, f: number): T => (Array.isArray(p) ? (p.map((x: number) => x * f) as T) : p);
 const L = <T,>(v: T, f: number): T => (Number.isFinite(v) ? (((v as number) * f) as T) : v);
+
+// These of its params, the numbers and the lists of numbers, grown or shrunk.
+const more = (p: ScalableParams, names: string[], f: number): Record<string, unknown> => Object.fromEntries(names.filter((k) => p[k] != null).map((k) => [k, Array.isArray(p[k]) ? P(p[k], f) : L(p[k], f)]));
+const points = (p: ScalableParams, f: number) => ((p as unknown as { points?: Point[] }).points ?? []).map((q) => P(q, f));
 
 // Each step type: what in its params is a place or a size of the car.
 const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = {
@@ -67,7 +71,17 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   unaxle: (p, f) => ({ ...p, arches: ((p as unknown as { arches?: { x: number; width: number; top: number }[] }).arches ?? []).map((a) => ({ x: a.x * f, width: a.width * f, top: a.top * f })) }) as unknown as ScalableParams,
   thicken: (p, f) => ({ ...p, wall: L(p.wall, f), min: L((p as unknown as { min?: number }).min, f) }) as unknown as ScalableParams,
   unpost: (p, f) => ({ ...p, spots: ((p as unknown as { spots?: { at: number[] }[] }).spots ?? []).map((s) => ({ ...s, at: P(s.at, f) })) }) as unknown as ScalableParams,
-  floor: (p, f) => ({ ...p, at: L(p.at, f), blend: L(p.blend, f) }),
+  floor: (p, f) => ({ ...p, at: L(p.at, f), blend: L(p.blend, f), ...more(p, ['atRear', 'openTo'], f) }),
+  // (The lean is a slope: it stays.)
+  chop: (p, f) => ({ ...p, ...more(p, ['belt', 'top', 'front', 'rear', 'rake', 'pivot'], f) }),
+  linecut: (p, f) => ({ ...p, points: points(p, f) }),
+  addshape: (p, f) => ({ ...p, at: P(p.at, f), ...more(p, ['size', 'radius', 'fillet', 'depth'], f) }) as ScalableParams,
+  tube: (p, f) => ({ ...p, points: points(p, f), ...more(p, ['depth', 'diameter'], f) }),
+  // (How far it stands out or goes in stays, as with panel lines and text.)
+  stamp: (p, f) => ({ ...p, at: P(p.at, f), ...more(p, ['size', 'height', 'gap'], f) }) as ScalableParams,
+  round: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })), ...more(p, ['size'], f) }),
+  raise: (p, f) => ({ ...p, ...more(p, ['area', 'by', 'soft'], f) }),
+  tape: (p, f) => ({ ...p, spots: ((p as unknown as { spots?: { at: number[]; r: number }[] }).spots ?? []).map((s) => ({ ...s, at: P(s.at, f), r: L(s.r, f) })) }) as unknown as ScalableParams,
   // (The Master Hollow's own height for the lower edge is a place on the car; its measurements are real sizes.)
   hollow: (p, f) => ({ ...p, ...(p.edgeAt != null ? { edgeAt: L(p.edgeAt, f) } : {}), strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
   hammer: (p, f) => ({
@@ -97,13 +111,13 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   symmetrize: (p, f) => ({ ...p, at: L(p.at, f) }),
   solid: (p, f) => ({ ...p, bottom: L(p.bottom, f) }),
   interior: (p, f) => ({ ...p, x0: L(p.x0, f), x1: L(p.x1, f), z: L(p.z, f), helmet: L(p.helmet, f) }),
-  lights: (p, f) => ({ ...p, lights: (p.lights ?? []).map((l) => ({ ...l, at: P(l.at, f) })) }),
+  lamps: (p, f) => ({ ...p, lamps: (p.lamps ?? []).map((l) => ({ ...l, ...(l.at ? { at: P(l.at, f) } : {}), ...(l.points ? { points: l.points.map((q) => P(q, f)) } : {}) })) }),
   text: (p, f) => ({ ...p, texts: (p.texts ?? []).map((t) => ({ ...t, at: P(t.at, f) })) }),
 };
 
 // A Scale step put in before others (before Hollow, so the wall keeps its thickness): the
 // steps after it were placed on the body at its old size, in millimetres; their places
-// (windows, posts, lights, text, …) grow or shrink with it, as a variant's do.
+// (windows, posts, lamps, text, …) grow or shrink with it, as a variant's do.
 export function scaleStepsAfter(steps: Step[], from: number, f: number): Step[] {
   if (!(f > 0) || f === 1) return steps;
   return steps.map((s, i) => (i < from || !SCALE[s.type] ? s : { ...s, params: SCALE[s.type](s.params as ScalableParams, f) as StepParams }));
@@ -150,4 +164,4 @@ export function variantChassis<C extends Chassis | null | undefined>(c: C, f: nu
 }
 
 // The steps a variant can leave out: the ones that add or take away a part.
-export const OPTIONAL_STEPS = ['addpart', 'cutoff', 'text', 'interior', 'lights', 'mounts', 'posts', 'windows', 'panellines', 'slice', 'guidecut'];
+export const OPTIONAL_STEPS = ['addpart', 'cutoff', 'text', 'interior', 'lamps', 'mounts', 'posts', 'windows', 'panellines', 'slice', 'guidecut'];

@@ -7,9 +7,10 @@
 #include <queue>
 #include <unordered_map>
 
-#include <tbb/parallel_for.h>
+#include <tbb/partitioner.h>
 
 #include "glasscar.h"
+#include "stopjob.h"
 #undef near
 #undef far
 
@@ -61,7 +62,7 @@ std::shared_ptr<const Field> fieldOf(const Mesh& mesh, Said& said) {
   f->g = std::max(0.2, std::cbrt(all / 1.2e8));
   for (int k = 0; k < 3; ++k) f->lo[k] = b.min[k] - f->g, f->hi[k] = b.max[k], f->n[k] = int((b.max[k] - b.min[k]) / f->g) + 3;
   f->in.assign(size_t(f->n[0]) * f->n[1] * f->n[2], 0);
-  tbb::parallel_for(0, f->n[0] * f->n[1], [&](int c) {
+  parallelFor(0, f->n[0] * f->n[1], [&](int c) {
     // (a hair off the cell's middle, so no ray runs along an edge of the mesh)
     const double x = f->lo[0] + (c % f->n[0]) * f->g + 0.0131, y = f->lo[1] + (c / f->n[0]) * f->g + 0.0077;
     double z = f->lo[2] - 1, from = 0;
@@ -127,7 +128,7 @@ std::vector<Spot> spotsOf(const Car& car, const Piece& piece, double every) {
         all.push_back({q, 1e9});
       }
   }
-  tbb::parallel_for(size_t(0), all.size(), [&](size_t i) {
+  parallelFor(size_t(0), all.size(), [&](size_t i) {
     for (const V3& e : piece.edge) all[i].edge = std::min(all[i].edge, cabin ? std::hypot(e[0] - all[i].p[0], e[1] - all[i].p[1]) : std::hypot(e[0] - all[i].p[0], e[1] - all[i].p[1], e[2] - all[i].p[2]));
   });
   return all;
@@ -214,6 +215,7 @@ struct Search {
       int end = -1;
       double deep = -1;
       while (!todo.empty()) {
+        stopPoint();
         const auto [c0, c] = todo.top();
         todo.pop();
         const int a = c % A, s = c / A % S, z = c / A / S;
@@ -240,6 +242,7 @@ struct Search {
       path = {pose(start)};
       bool good = true;
       for (const int c : states) {
+        stopPoint();
         for (const Pose& q : between(path.back(), pose(c))) {
           if (hits(all, q)) {
             free[c] = 2, good = false;
@@ -308,7 +311,7 @@ json goesOf(const Car& car, const Piece& piece, const Field& f, double play, dou
   }
   // Straight down: what lies below each spot.
   std::vector<double> below(spots.size(), 1e9);
-  tbb::parallel_for(size_t(0), spots.size(), [&](size_t i) { below[i] = f.cast->first(spots[i].p, {0, 0, -1}); });
+  parallelFor(size_t(0), spots.size(), [&](size_t i) { below[i] = f.cast->first(spots[i].p, {0, 0, -1}); });
   Grid g;
   g.g = 0.5, g.x0 = lo[0] - 1, g.y0 = lo[1] - 1, g.nx = int((hi[0] - lo[0] + 2) / g.g) + 2, g.ny = int((hi[1] - lo[1] + 2) / g.g) + 2;
   Mask shut(g.size(), 0), held(g.size(), 0);
@@ -453,6 +456,7 @@ json goesOf(const Car& car, const Piece& piece, const Field& f, double play, dou
 using namespace glass;
 
 QueryOut glassGoes(const Mesh& mesh, const nlohmann::json& params) {
+  const Stoppable yes;
   const std::shared_ptr<Car> car = carOf(params);
   if (!car) return gone();
   if (mesh.idx.empty()) throw StepError("The body is empty: an earlier step left nothing.");
@@ -466,7 +470,7 @@ QueryOut glassGoes(const Mesh& mesh, const nlohmann::json& params) {
   std::vector<std::string> names;
   for (const auto& p : params.value("pieces", json::array())) names.push_back(p.get<std::string>());
   std::vector<json> all(names.size());
-  tbb::parallel_for(size_t(0), names.size(), [&](size_t i) {
+  parallelFor(size_t(0), names.size(), [&](size_t i) {
     const auto it = car->pieces.find(names[i]);
     all[i] = it == car->pieces.end() ? json{{"piece", names[i]}, {"missing", true}, {"how", nullptr}} : goesOf(*car, *it->second, *f, play, mayBend, known);
   }, tbb::simple_partitioner());

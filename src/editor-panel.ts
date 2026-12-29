@@ -4,6 +4,7 @@
 import { arrangeFeatures, layoutItems, seatOnSurface, shapeSteps, stepMetadata, stepName, supportsLayout } from './editor-operations.ts';
 import type { FeatureItem } from './editor-operations.ts';
 import { buildSheet, escapeHTML as esc } from './build-sheet.ts';
+import type { GlassOnSheet } from './build-sheet.ts';
 import { fromUnits, toUnits, snapshot } from './project.ts';
 import type { BuildResult } from './build-sheet.ts';
 import type { BodyShapeParams } from './geometry/bodyshape.ts';
@@ -42,11 +43,13 @@ export interface EditorToolsApi {
   /** Show the committed build again. */
   restoreView(): unknown;
   download(html: string): void;
+  /** What the Glass panel knows of this car's glass, for the build sheet. */
+  glass?(): Promise<GlassOnSheet | null>;
   error(message: string): void;
 }
 /** Feature layout's fields as typed. item: 'all' or an index. */
 interface LayoutFields {
-  /** Anvil 2.0: moved or copied lights, text and windows put back onto the body. */
+  /** Anvil 2.0: moved or copied text and windows put back onto the body. */
   onSurface?: boolean;
   step: string;
   item: string;
@@ -118,7 +121,7 @@ export function createEditorTools(api: EditorToolsApi) {
     <div class="hint" id="editor-preview-status" role="status"></div>
     <div class="row"><button class="btn sm" data-editor-act="shape-preview">${api.icon('eye')}Preview</button><button class="btn sm ghost" data-editor-act="shape-cancel">Cancel preview</button><button class="btn primary sm" data-editor-act="shape-apply">${editing ? 'Update shaping' : 'Apply shaping'}</button></div>
     ${api.about(
-      '<div class="hint">A new shaping step goes before Hollow and the fitted details, so walls are made on the shaped body. Windows, lights, posts and parts already placed do not follow the new shape: check them afterwards. A coarse mesh has fewer points to bend, so its blends are coarser.</div>',
+      '<div class="hint">A new shaping step goes before Hollow and the fitted details, so walls are made on the shaped body. Windows, posts and parts already placed do not follow the new shape: check them afterwards. A coarse mesh has fewer points to bend, so its blends are coarser.</div>',
       '<div class="hint">A project with body shaping needs this version of Anvil or newer to open. To share it with an older Anvil, export the STL.</div>',
     )}`;
   }
@@ -134,8 +137,8 @@ export function createEditorTools(api: EditorToolsApi) {
     const step = steps.find((s) => s.id === layout.step),
       items = step ? layoutItems(step) : [];
     if (layout.item !== 'all' && Number(layout.item) >= items.length) layout.item = 'all';
-    const head = api.head('Feature layout', 'Move posts, lights, windows, text or an added part by an exact amount, or repeat them in a row.');
-    if (!step) return `${head}<div class="hint">Place posts, lights, windows, text or an added part first.</div>`;
+    const head = api.head('Feature layout', 'Move posts, windows, text or an added part by an exact amount, or repeat them in a row.');
+    if (!step) return `${head}<div class="hint">Place posts, windows, text or an added part first.</div>`;
     const len = (k: 'x' | 'y' | 'z', label: string) => field(`layout-${k}`, label, round(toUnits(layout[k], u), u === 'in' ? 4 : 2), u);
     const itemName = (item: FeatureItem, i: number) => item.name || item.label || (step.type === 'addpart' ? stepName(step) : `${stepName(step)} ${i + 1}`);
     const what = `<div class="f">Placement step<select class="num" style="width:100%" data-editor="layout-step">${steps.map((s) => `<option value="${esc(s.id)}"${s.id === layout.step ? ' selected' : ''}>${esc(stepName(s))}${s.enabled ? '' : ' (off)'}</option>`).join('')}</select></div>
@@ -147,10 +150,10 @@ export function createEditorTools(api: EditorToolsApi) {
     ${api.S('offset', 'Offset', '', `<div class="f">Offset, or spacing between copies<div class="g2">${len('x', 'X (along)')}${len('y', 'Y (across)')}${step.type === 'posts' ? '' : len('z', 'Z (up)')}${field('layout-count', 'Copies', layout.count)}</div>
       ${step.type === 'posts' ? '<span class="hint">Posts move in X and Y: their height follows the body.</span>' : ''}</div>
       <div class="hint">Each copy sits one spacing further on. One click is one undo.</div>`, { open: true })}
-    ${p.mirror ? '<div class="note">Mirror is on: a light or text and its other side move together, mirrored across.</div>' : ''}
-    ${['lights', 'text', 'windows'].includes(step.type) ? `<label class="chk"><input type="checkbox" data-editor="layout-surface" ${layout.onSurface ? 'checked' : ''}>Onto the surface</label><div class="hint">On: what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</div>` : ''}
+    ${p.mirror ? '<div class="note">Mirror is on: a text and its other side move together, mirrored across.</div>' : ''}
+    ${['text', 'windows'].includes(step.type) ? `<label class="chk"><input type="checkbox" data-editor="layout-surface" ${layout.onSurface ? 'checked' : ''}>Onto the surface</label><div class="hint">On: what is moved or copied is put back onto the body where it now is, facing it, so a row of louvres follows a curved bonnet.</div>` : ''}
     <div class="row"><button class="btn sm" data-editor-act="layout-move">Move</button><button class="btn primary sm" data-editor-act="layout-copy">Repeat</button></div>
-    ${api.about('<div class="hint">Positions are measured as they are at this step. With Onto the surface on, what is moved or copied is laid onto the body where it lands, facing it; with it off, lights, text and window outlines keep the direction they face: check them on curved panels. Copies are separate features, not linked.</div>')}`;
+    ${api.about('<div class="hint">Positions are measured as they are at this step. With Onto the surface on, what is moved or copied is laid onto the body where it lands, facing it; with it off, text and window outlines keep the direction they face: check them on curved panels. Copies are separate features, not linked.</div>')}`;
   }
 
   function metadataPanel(step: Step) {
@@ -235,11 +238,11 @@ export function createEditorTools(api: EditorToolsApi) {
           delta: [layout.x, layout.y, source?.type === 'posts' ? 0 : layout.z],
           mirror: !!p.mirror,
         });
-        // Onto the surface: lights, text and window outlines put back onto the body where they now are.
-        const cast = layout.onSurface && source && ['lights', 'text', 'windows'].includes(source.type) ? api.surfaceCast?.() : null;
+        // Onto the surface: text and window outlines put back onto the body where they now are.
+        const cast = layout.onSurface && source && ['text', 'windows'].includes(source.type) ? api.surfaceCast?.() : null;
         if (cast) {
           // only what was moved or copied: the items that are new or whose place changed
-          const key = ({ lights: 'lights', text: 'texts', windows: 'windows' } as Record<string, string>)[source!.type]!;
+          const key = ({ text: 'texts', windows: 'windows' } as Record<string, string>)[source!.type]!;
           const before = ((source!.params as Record<string, unknown>)[key] ?? []) as unknown[];
           const after = ((steps.find((s) => s.id === layout.step)?.params as Record<string, unknown>)[key] ?? []) as unknown[];
           const changed = new Set<number>();
@@ -260,10 +263,16 @@ export function createEditorTools(api: EditorToolsApi) {
           else delete step.editor;
         }, false);
       } else if (act === 'build-sheet') {
-        await api.ready('The build sheet');
+        const p = api.project();
+        let glass: GlassOnSheet | null;
+        // (Its glass is made first when it is not; a change meanwhile: both once more.)
+        do {
+          await api.ready('The build sheet');
+          glass = (await api.glass?.()) ?? null;
+        } while (api.busy() && api.project() === p);
         const r = api.result();
-        if (!r) return;
-        api.download(buildSheet(api.project()!, r));
+        if (!p || !r || api.project() !== p) return;
+        api.download(buildSheet(p, r, new Date(), glass));
       }
     } catch (error) {
       status('');

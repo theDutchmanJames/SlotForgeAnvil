@@ -14,14 +14,15 @@ export default [
       <li><b>Automatic</b>: each post reaches exactly from the chassis to the body.</li>
       <li><b>Fixed length</b>: longer than needed, with a groove that marks where to cut it at the chassis.</li>
       <li><b>Gap above the chassis deck</b> (with a chassis) leaves room between the posts and the deck. Without a chassis you set <b>Bottom of the posts (height)</b> instead.</li>
-      <li><b>Place posts</b>, then click on the body. The Under and Top views make it easy. With Mirror on, the other side gets one too; a post close to the centre line goes on it. <b>Done placing</b> stops.</li>
+      <li><b>Click on the body</b> where a post goes: you can start as soon as the tool opens. The Under and Top views make it easy. With Mirror on, the other side gets one too; a post close to the centre line goes on it. <b>Done placing</b> stops, <b>Place posts</b> starts again.</li>
       <li><b>Generate posts from the chassis</b> puts a post over each of your chassis's mounts: the spots kept with it (a chassis from SlotForge Frame brings its own), and each part marked <b>Body mount</b> under <b>Chassis › Parts on the chassis</b>. When the chassis says how high its mounts are, each post reaches down to the top of its own mount. When you move the chassis, its posts move with it. A post placed by hand close to a mount gets <b>Put it on the mounts</b>.</li>
-      <li><b>Placed</b> lists each post, measured behind the front axle (or the nose). <b>◀</b> and <b>▶</b> move it 0.5 mm along, <b>⇤</b> and <b>⇥</b> in and out; its mirror twin moves with it. A post on a mount moves together with its mount on the chassis. The bin removes one, <b>Remove all</b> removes them all.</li>
+      <li><b>Placed</b> lists each post, measured behind the front axle (or the nose). The <b>−</b> and <b>+</b> buttons beside <b>Along</b> and <b>Out</b> move it 0.5 mm; its twin on the other side moves with it. A post on a mount moves together with its mount on the chassis. The bin removes one, <b>Remove all</b> removes them all.</li>
       <li><b>A chassis from SlotForge Frame</b> grows a body mount under a post you place by hand (a pair with Mirror on, since Frame's mounts off the centre line come in pairs), and the bin takes a post's mount away with it. The chassis is built again each time. <b>Remove all</b> keeps the mounts. If a mount lands where the plate is open, Frame says the chassis is in separate pieces: move the post until it sits on a rail.</li>
       <li><b>Keep these spots with the chassis</b> stores where the posts are with the chassis, with the height of their mounts. Save the chassis to the library to use them on your next body. To take your posts back to Frame you need not keep them first: <b>Chassis › Save, print or send › Save file for Frame</b> writes them as they are now.</li>
       <li><b>Joint with the body</b>: each post's top follows the inside of the roof and sinks into the wall, so it holds all round. <b>Closest to the outside</b> is how far under the outside it stops (or 40% of the wall, if that is more), so it never shows through. <b>Gussets</b> adds 2 or 4 thin ribs from the post up to the wall, for stiffness on long posts.</li>
     </ul>
-    <p>Once the body is hollow (one closed solid), the posts are joined to it in the build, flare and all: the body is one solid in Anvil, not only in the exported file. Anvil warns when a post is long and thin, when its hole reaches into the wall, or when two posts run into each other.</p>
+    <p>On a hollow body the posts are joined to the wall, so the body is one piece. Anvil warns when a post is long and thin, when its hole reaches into the wall, or when two posts run into each other.</p>
+    <p>A post needs the roof over it: one that stands in a window is not made. Anvil names it under the list and in <b>Final check</b>, and also a post that stands only partly in a window. Move it with the buttons, or remove it.</p>
     <p>Changing the type or a length rebuilds the posts already placed.</p>
     <p class="help-tip"><b>Tip:</b> if you change the chassis after placing posts, Anvil says so. Choose <b>Follow the chassis</b> to make the posts again for the new chassis.</p>`,
   },
@@ -42,7 +43,7 @@ export default [
       <li><b>Placed</b> lists each tab. The bin removes one, <b>Remove all</b> removes them all.</li>
       <li><b>Rebuild with these sizes</b> makes the placed tabs again, for example after the chassis changed.</li>
     </ul>
-    <p>Once the body is hollow (one closed solid), each tab is joined to it in the build: its outer side follows the real side wall and stops a little under the outside, so it holds all along and never shows through. The hook, slot or screw hole stays exactly as you set it.</p>
+    <p>On a hollow body each tab is joined to the wall. Its outer side follows the side wall and stops a little under the outside, so it holds all along and never shows through. The hook, slot or screw hole stays exactly as you set it.</p>
     <p>Tabs already placed follow a size you change.</p>
     <p class="help-tip"><b>Tip:</b> Anvil will not put two tabs on top of each other: click a little further along the wall for the next one.</p>`,
   },
@@ -65,7 +66,7 @@ export default [
       <li><b>Clicked</b> lists your clicks. The arrow puts a post back.</li>
       <li>It becomes a <b>Remove posts</b> step in the <b>Steps</b> list, which you can switch off.</li>
     </ul>
-    <p>Posts that are part of the body need a body that is one closed solid. If Anvil says it is not, use <b>Repair › Make solid</b> or <b>Shell › Hollow › Wrap</b> first.</p>
+    <p>Posts that are part of the body need a body that is one closed solid. If Anvil says it is not, use <b>Repair › Rebuild</b> or <b>Shell › Hollow</b> first.</p>
     <p class="help-tip"><b>Tip:</b> posts you placed in Anvil come off under <b>Posts › Posts</b>.</p>`,
   },
   {

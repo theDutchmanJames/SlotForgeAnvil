@@ -37,6 +37,8 @@ export interface Chassis {
   wheelbaseMax?: number | null;
   /** Ground clearance under the body. */
   clearance: number;
+  /** The height of the track, for this clearance on this body (on): it stays there when a step cuts the bottom of the body. */
+  stand?: { z: number; clearance: number; on: string };
   /** Deck height above the ground. */
   deck: number;
   /** How far ahead of the front axle the guide is. */

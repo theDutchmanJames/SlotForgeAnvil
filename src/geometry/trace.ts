@@ -134,6 +134,108 @@ export interface EngineLamp extends Omit<EngineWindow, 'role' | 'glass'> {
 export interface LampSet {
   lamps: EngineLamp[];
 }
+// ---- the lamps' cut, fit and glass (engine/src/lampmake.cpp); geometry/lamplist.ts asks and reads them
+/** An LED (mm). collarLong: how long its collar is. */
+export interface LedSize {
+  d: number;
+  length: number;
+  collar: number;
+  collarLong: number;
+}
+/** One lamp as "lamps", "lampfit" and "lampglass" take it: with its outline, or at a spot for an LED put on by hand. */
+export interface StepLamp {
+  id: string;
+  name: string;
+  make: 'glass' | 'glassled' | 'led' | 'glow' | 'lens' | 'dent' | 'line';
+  points?: Vec3[];
+  at?: Vec3;
+  normal: Vec3;
+  led?: LedSize;
+  lens?: number;
+  whole?: boolean;
+  aim?: 'ahead' | 'surface';
+  /** Degrees; above 0 the light goes up. */
+  tilt?: number;
+  back?: 'open' | 'closed';
+  round?: boolean;
+  overTape?: boolean;
+}
+/** The step "lamps". */
+export interface LampsParams {
+  sizes: Record<'glass' | 'room' | 'glue' | 'ledge' | 'wall' | 'lensDeep' | 'lensRoom' | 'holder' | 'ledRoom' | 'wires' | 'skin' | 'dent' | 'line' | 'box' | 'wheel', number>;
+  lamps: StepLamp[];
+  /** A mark of the chassis that stood behind them when they were made; null: none. Left out: not known. */
+  beside?: string | null;
+}
+/** Where an LED really comes: the middle of its tip, and the way into the car. */
+export interface LedSpot {
+  tip: Vec3;
+  dir: Vec3;
+}
+/** What the step says. notes: hole, solid, lens, wide, behind, off, deep, sideways, glow, tape, beside, ledge, seen, holder, thin, shut, shows
+ *  (lamplist.ts has the words for them; one it does not know is said in general). led: null when it has none. */
+export interface LampsInfo {
+  made: number;
+  lamps: { id: string; name: string; make: string; made: boolean; hole: boolean; floor?: boolean; solid: boolean; wall: number; see: number; led?: LedSpot | null; notes: string[] }[];
+  warnings: string[];
+  notClosed?: boolean;
+}
+export interface FitVerdict {
+  verdict: 'fits' | 'tight' | 'no';
+  why?: 'wide' | 'behind' | 'shows' | 'thin' | 'off' | 'hole' | 'solid' | '';
+  /** What the step would say about it. */
+  notes?: string[];
+  /** What it meets behind the lamp, where the engine tells. */
+  meets?: 'wheel' | 'chassis' | 'body';
+  left?: number;
+  /** Its end behind the outside. */
+  deep?: number;
+  tip?: Vec3;
+  dir?: Vec3;
+}
+/** One lamp in the answer to "lampfit". off: it does not lie on the body, and nothing else is told. */
+export interface FitLamp {
+  id: string;
+  off: boolean;
+  hole?: boolean;
+  /** With hole: only a hollow in the model, closed at the back, so an LED can go in through its floor. */
+  floor?: boolean;
+  solid?: boolean;
+  wall?: number;
+  size?: [number, number];
+  round?: boolean;
+  across?: number;
+  area?: number;
+  /** The share one sees through, inside the ledge. */
+  see?: number;
+  lens?: { largest: number };
+  leds: { key: string; glass: FitVerdict; bare: FitVerdict; glow: FitVerdict }[];
+  /** Asked with `together`: what the step makes of it, beside all others that were asked. */
+  made?: boolean;
+  led?: LedSpot | null;
+  notes?: string[];
+}
+export interface FitAnswer {
+  lamps: FitLamp[];
+}
+/** One piece in the answer to "lampglass". thick: on average; least and leastAt: its thinnest spot, where the engine tells. */
+export interface GlassLampPart {
+  id: string;
+  name: string;
+  verts: number;
+  tris: number;
+  hole: boolean;
+  floor?: boolean;
+  thick: number;
+  least?: number;
+  leastAt?: Vec3;
+  size: [number, number];
+  frame: { o: Vec3; u: Vec3; v: Vec3; w: Vec3 };
+}
+export interface GlassAnswer {
+  parts: GlassLampPart[];
+  missing: string[];
+}
 /** The same for the page: pairs as one window. */
 export interface FoundWindows {
   windows: TracedWindow[];

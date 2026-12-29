@@ -7,6 +7,7 @@ import type { BrowserWindow as Window, IpcMainInvokeEvent, MenuItemConstructorOp
 import type { UpdateCheckModule } from './update-check.cts';
 import type { LibraryFoldersModule } from './library-folders.cts';
 import type { EngineProcessModule } from './engine-process.cts';
+import type { SavedFilesModule } from './saved-files.cts';
 const { app, BrowserWindow, Menu, dialog, shell, session, ipcMain, net, MessageChannelMain }: typeof import('electron') = require('electron');
 const fs: typeof import('node:fs') = require('node:fs');
 const path: typeof import('node:path') = require('node:path');
@@ -14,6 +15,7 @@ const path: typeof import('node:path') = require('node:path');
 const { UpdateCheck }: UpdateCheckModule = require('./update-check.cts');
 const { LibraryFolders }: LibraryFoldersModule = require('./library-folders.cts');
 const { EngineProcess }: EngineProcessModule = require('./engine-process.cts');
+const { followSave }: SavedFilesModule = require('./saved-files.cts');
 
 const ROOT = path.resolve(__dirname, '..');
 const HOMEPAGE: string = require('../package.json').homepage;
@@ -252,6 +254,14 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', () => app.quit());
 
+  // The page says "saved" only when its file is: it hears here how each one ended.
+  const followSaves = () =>
+    session.defaultSession.on('will-download', (_event, item) =>
+      followSave(item, file => {
+        if (win && !win.isDestroyed()) win.webContents.send('file:saved', file);
+      }),
+    );
+
   function openWindow() {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
       callback(permission === 'clipboard-sanitized-write'),
@@ -333,6 +343,7 @@ if (!app.requestSingleInstanceLock()) {
         return app.exit(1);
       }
       menu();
+      followSaves();
       openWindow();
     })
     .catch(e => {

@@ -44,7 +44,7 @@ export function stepMetadata(name: unknown, notes: unknown): Required<StepEditor
 // ------------------------------------------------------------ feature layout
 
 // Where each placement step keeps its items (an added part is one item).
-export const LAYOUT_KEYS: Record<string, string | null> = { posts: 'posts', lights: 'lights', windows: 'windows', text: 'texts', addpart: null };
+export const LAYOUT_KEYS: Record<string, string | null> = { posts: 'posts', windows: 'windows', text: 'texts', addpart: null };
 export const supportsLayout = (s: Pick<Step, 'type'>) => Object.hasOwn(LAYOUT_KEYS, s.type);
 export const layoutItems = (s: Pick<Step, 'type' | 'params'>): FeatureItem[] => (s.type === 'addpart' ? [(s.params.place ?? {}) as FeatureItem] : ((s.params[LAYOUT_KEYS[s.type]!] ?? []) as FeatureItem[]));
 
@@ -63,24 +63,24 @@ function translate(item: FeatureItem, type: string, delta: number[]): FeatureIte
   return q;
 }
 
-// Lights and text keep their other side as an item of its own: the same
+// Text keeps its other side as an item of its own: the same
 // place with Y turned round. Returns, per item, the index of its twin or -1.
 function twinsOf(items: FeatureItem[], type: string): number[] {
-  if (type !== 'lights' && type !== 'text') return items.map(() => -1);
+  if (type !== 'text') return items.map(() => -1);
   const near = (a: number[], b: number[]) => Math.abs(a[0] - b[0]) < 1e-3 && Math.abs(a[1] + b[1]) < 1e-3 && Math.abs(a[2] - b[2]) < 1e-3;
   return items.map((a, i) => (Math.abs(a.at?.[1] ?? 0) < 1e-3 ? -1 : items.findIndex((b, j) => j !== i && b.at && near(a.at!, b.at))));
 }
 
 // opts: item ('all' or an index), mode ('move' or 'copy'), count (copies),
 // delta (mm, the spacing between copies), mirror (keep left and right mirrored:
-// a light or text and its other side move as a pair, the other side the other
+// a text and its other side move as a pair, the other side the other
 // way across).
-// Feature layout, onto the surface (Anvil 2.0): lights and text of a step put
+// Feature layout, onto the surface (Anvil 2.0): the text of a step put
 // back onto the body where they now are, facing it, and window outlines' points
 // onto it along their facing (a row of louvres follows a curved bonnet).
 // cast(origin, dir): the first hit on the body, its distance and facing.
 // only: the items to seat (those just moved or copied); the rest stay exactly as they were
-// (seated again, a raised letter would land on its own top, a light in its own bore).
+// (seated again, a raised letter would land on its own top).
 export function seatOnSurface(steps: Step[], id: string, cast: (o: number[], d: number[]) => { t: number; n: number[] } | null, only?: ReadonlySet<number>): { steps: Step[]; seated: number } {
   let seated = 0;
   const onto = (p: number[], n: number[]) => {
@@ -93,7 +93,7 @@ export function seatOnSurface(steps: Step[], id: string, cast: (o: number[], d: 
     return { at: o.map((x, k) => Math.round((x - u[k]! * h.t) * 1e4) / 1e4), normal: face.map((x) => Math.round(x * 1e4) / 1e4) };
   };
   const out = steps.map((s) => {
-    if (s.id !== id || !['lights', 'text', 'windows'].includes(s.type)) return s;
+    if (s.id !== id || !['text', 'windows'].includes(s.type)) return s;
     const key = LAYOUT_KEYS[s.type]!;
     const items = ((s.params[key] ?? []) as FeatureItem[]).map((item, i) => {
       const q = structuredClone(item);
@@ -170,7 +170,7 @@ export function arrangeFeatures(steps: Step[], id: string, { item = 'all', mode 
 
 // Steps a new shaping step goes before: the shell and everything fitted to it,
 // so walls, arches, openings and details are made on the shaped body.
-const AFTER_SHAPING = new Set(['floor', 'hollow', 'hammer', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
+const AFTER_SHAPING = new Set(['floor', 'hollow', 'hammer', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
 
 // A new step list with the shaping added, or the edited step changed in place.
 export function shapeSteps(steps: Step[], params: BodyShapeParams, editingId: string | null = null): Step[] {

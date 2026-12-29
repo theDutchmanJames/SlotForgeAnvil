@@ -37,6 +37,13 @@ export interface PostsParams {
   /** Anvil 2.0: ribs from each post's side up to the wall: 0, 2 or 4. */
   gussets?: number;
 }
+/** A post with less of its top under the body than this is named: a bare spot or two at the edge of its flare holds as well. */
+export const POST_COVER = 0.9;
+/** How one post came out: is it made, and how much of its top has the body over it (0 to 1). */
+export interface PostStand {
+  made: boolean;
+  roof: number;
+}
 /** A mesh built of plain arrays, as revolve makes it. */
 export interface ArrayMesh {
   positions: number[];
@@ -131,7 +138,7 @@ export function postProfile(t: PostType, zb: number, zt: number, zCut: number | 
 //   base:   height of the posts' bottom (chassis deck + float gap)
 //   length: fixed length (hangs from the body; cut to fit), else automatic
 // A post's own base / length win over the shared ones.
-export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, length = 0, segments = 32 }: PostsParams): Mesh & { info: { made: number; bodyBottom: number; warnings: string[] } } {
+export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, length = 0, segments = 32 }: PostsParams): Mesh & { info: { made: number; bodyBottom: number; warnings: string[]; stands: PostStand[] } } {
   const t = checkPostType(type);
   const posts = list.map((p) => ({ ...p, base: p.base ?? base, length: p.length ?? length }));
   const zs = mesh.positions.filter((_, i) => i % 3 === 2);
@@ -142,6 +149,7 @@ export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, lengt
   const warnings: { post?: PostSpot & { base: number; length: number }; text: string }[] = [];
   const reach = t.outer / 2 + (t.fillet ?? 0);
   const up: Vec3 = [0, 0, 1];
+  const stands: PostStand[] = [];
   let made = 0;
   for (const post of posts) {
     // The underside of the body across the whole (flared) top of the post.
@@ -165,8 +173,10 @@ export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, lengt
     }
     if (!hits || !samples.slice(0, 7).some(([dx, dy]) => cast([post.x + dx, post.y + dy, post.base], up) !== Infinity)) {
       warnings.push({ post, text: 'No body above this post' });
+      stands.push({ made: false, roof: hits / samples.length });
       continue;
     }
+    stands.push({ made: true, roof: hits / samples.length });
     top = Math.max(top, low + 0.05);
     const auto = top - post.base;
     if (auto < t.outer * 0.5) warnings.push({ post, text: 'Very short: the body is almost on the chassis here' });
@@ -186,8 +196,64 @@ export function applyPosts(mesh: Mesh, { posts: list = [], type, base = 0, lengt
     indices: Uint32Array.from(idx),
     // bodyBottom: the lowest point before the posts, so the chassis does not
     // drop when a long fixed-length post hangs below the body.
-    info: { made, bodyBottom, warnings: warnings.map((w) => (w.post ? `${w.text} (at ${w.post.x.toFixed(1)}, ${w.post.y.toFixed(1)})` : w.text)) },
+    info: { made, bodyBottom, stands, warnings: warnings.map((w) => (w.post ? `${w.text} (at ${w.post.x.toFixed(1)}, ${w.post.y.toFixed(1)})` : w.text)) },
   };
+}
+
+// Seen from above: how much of a round spot lies in a closed outline (0 to 1).
+function shareInside(x: number, y: number, r: number, outline: readonly Vec3[]): number {
+  let n = 0;
+  const spots: Vec2[] = [[x, y], ...Array.from({ length: 16 }, (_, k): Vec2 => [x + r * Math.cos((k * Math.PI) / 8), y + r * Math.sin((k * Math.PI) / 8)])];
+  for (const [px, py] of spots) {
+    let inside = false;
+    for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+      const [ax, ay] = outline[i]!, [bx, by] = outline[j]!;
+      if (ay > py !== by > py && px < ((bx - ax) * (py - ay)) / (by - ay) + ax) inside = !inside;
+    }
+    if (inside) n++;
+  }
+  return n / spots.length;
+}
+
+/**
+ * What is wrong with the posts, in words, each by its number in the list ("Post 3"): one that stands in a
+ * window or has no body over it, and what the step warned of. A post with the body over (nearly) all of its top has
+ * nothing to tell. stands: from the step's info (left out by an older engine: then only the posts that were
+ * not made are known). windows: the open windows, by name.
+ */
+export function postTroubles(p: Pick<PostsParams, 'posts' | 'type'>, info: { warnings?: readonly string[]; stands?: readonly PostStand[] } | null | undefined, windows: readonly { name: string; points: readonly Vec3[] }[] = []): string[] {
+  const posts = p.posts ?? [], out: string[] = [], bare = new Set<number>();
+  const at = (w: string) => {
+    const m = / \(at (-?[\d.]+), (-?[\d.]+)\)$/.exec(w);
+    return m ? posts.findIndex((q) => Math.abs(q.x - +m[1]!) < 0.051 && Math.abs(q.y - +m[2]!) < 0.051) : -1;
+  };
+  for (const w of info?.warnings ?? []) if (/^No body above this post/.test(w)) bare.add(at(w));
+  // Posts with the same trouble in one sentence, a left and right pair for one.
+  const same = new Map<string, { many: string; no: number[] }>();
+  posts.forEach((q, i) => {
+    const s = info?.stands?.[i], none = s ? !s.made : bare.has(i);
+    if (!none && !(s && s.roof < POST_COVER)) return;
+    const r = p.type.outer / 2 + (p.type.fillet ?? 0);
+    const over = windows.map((w) => ({ name: w.name.toLowerCase(), share: shareInside(q.x, q.y, r, w.points) })).sort((a, b) => b.share - a.share)[0];
+    const where = over && over.share > 0 ? over.name : '';
+    const [one, many] = none
+      ? where
+        ? [`stands in the ${where}: there is no roof over it, so it is not made. Move it.`, `stand in the ${where}: there is no roof over them, so they are not made. Move them.`]
+        : ['has no body over it, so it is not made. Move it.', 'have no body over them, so they are not made. Move them.']
+      : where
+        ? [`stands partly in the ${where}. Move it.`, `stand partly in the ${where}. Move them.`]
+        : ['is only partly under the body. Move it.', 'are only partly under the body. Move them.'];
+    if (!same.has(one!)) same.set(one!, { many: many!, no: [] });
+    same.get(one!)!.no.push(i + 1);
+  });
+  for (const [one, { many, no }] of same) out.push(no.length === 1 ? `Post ${no[0]} ${one}` : `Posts ${no.slice(0, -1).join(', ')} and ${no.at(-1)} ${many}`);
+  for (const w of info?.warnings ?? []) {
+    const i = at(w);
+    if (/^No body above this post/.test(w) && i >= 0) continue;
+    const text = i < 0 ? w : `Post ${i + 1}: ${w.replace(/ \(at [^)]*\)$/, '').replace(/^[A-Z]/, (c) => c.toLowerCase())}`;
+    out.push(/[.!?]$/.test(text) ? text : `${text}.`);
+  }
+  return out;
 }
 
 // A single loose post, standing on Z = 0, to print separately.

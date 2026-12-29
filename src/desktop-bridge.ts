@@ -36,6 +36,13 @@ export interface BridgeAnswer<T = unknown> {
   code?: string;
 }
 
+/** How a file the page saved ended. url: the address it was given by; name: as it is called on the disk. */
+export interface SavedFile {
+  url: string;
+  state: 'saved' | 'cancelled' | 'failed';
+  name: string;
+}
+
 export interface DesktopBridge {
   desktop: true;
   platform: string;
@@ -44,6 +51,8 @@ export interface DesktopBridge {
   onUpdateChange(callback: () => void): void;
   /** Library folders: get, choose-main, choose-extra, inside, forget, show, scan, read, write, remove, mkdir, rmdir. */
   library(action: string, payload?: unknown): Promise<BridgeAnswer | undefined>;
+  /** Called when a file from the page is on the disk, or its save window was closed without saving. */
+  onFileSaved?(callback: (file: SavedFile) => void): void;
   /**
    * Starts a native engine (Anvil 2.0) for one geometry worker. Its message port
    * arrives as a window message { slotforgeEnginePort: token } carrying the port.

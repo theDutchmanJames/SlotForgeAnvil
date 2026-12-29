@@ -7,8 +7,8 @@
 import { mirrorPoint, roundedClosedCurve } from './curve.ts';
 import { PLACE_NAMES, isLamp, windowFromEdge, windowsFromSet } from './trace.ts';
 import type { EngineEdge, EngineWindow, FinderSettings, GlassMesh, TracedWindow, WindowPlace, WindowRole, WindowSet } from './trace.ts';
-import { readEdge } from './windows.ts';
-import type { CarWindow, GlassKind, LevelEdge, WindowState } from './windows.ts';
+import { USUAL_BAND, readBand, readEdge } from './windows.ts';
+import type { BandMade, CarWindow, GlassKind, LevelEdge, RaisedEdge, WindowState } from './windows.ts';
 import type { MasterInfo } from './masterhollow.ts';
 import type { Vec2, Vec3 } from './types.ts';
 
@@ -78,8 +78,10 @@ export interface SavedWindow {
   /** The changed outline, or an added window's. */
   outline?: Outline;
   glass?: GlassSeat;
-  /** A light. */
-  lamp?: boolean;
+  /** The raised edge round this one, when it is not as the others. */
+  band?: boolean;
+  /** A window in the middle whose two halves are changed each by itself. */
+  apart?: boolean;
   /** The body the outline was laid on (the page's own mark for it): on another one the page measures whether it still fits. */
   on?: string;
   /** Anvil kept it by itself when the body changed (geometry/windowcarry.ts): let go once it is found again. */
@@ -117,6 +119,8 @@ export interface WindowSizes {
   openSeat?: 'lip' | 'frame';
   /** A level edge inside round the windows this step opens; null: none; left out: as Master Hollow has it. */
   seat?: LevelEdge | null;
+  /** A raised edge outside round the windows, like a rubber seal; left out: none. */
+  band?: RaisedEdge;
 }
 
 /** A window for the Windows step. openedBy: Master Hollow cut it, so it is only passed on. */
@@ -170,7 +174,6 @@ export interface ListWindow {
   guess: boolean;
   /** The user put a window of his own over it: no line in the list, and off. */
   replaced: boolean;
-  lamp: boolean;
   changed: boolean;
   /** The body under a changed or added outline is no longer the same. */
   bodyChanged: boolean;
@@ -229,8 +232,7 @@ export interface WindowList {
   guesses: ListWindow[];
   /** Which settings of the suggestions there is a use for, and the starting pillar width (mm). */
   guessing: { pillar: boolean; sides: boolean; usual: number | null };
-  /** Lamps and other shapes with an edge, not in the list yet. */
-  lamps: TracedWindow[];
+  /** Other shapes with an edge, not in the list yet. (The lamps have their own panel: geometry/lamplist.ts.) */
   others: TracedWindow[];
   /** Keys of the windows with a slim strip in them, whether it goes or stays. */
   thin: string[];
@@ -271,7 +273,27 @@ export const outlineCorners = (o: Outline) => o.points.map((_, i) => i % 2 === 0
 export const outlineCurve = (o: Outline, step = 0.3): Vec3[] => roundedClosedCurve(o.points, outlineCorners(o), o.rounds, step);
 /** The same on the other side of the car; a corner still comes first. */
 export const mirrorOutline = (o: Outline): Outline => ({ points: flip(o.points.map(mirrorPoint)), rounds: flip(o.rounds), normal: mirrorPoint(o.normal) });
-export const mirrorGlass = (g: GlassMesh): GlassMesh => ({ v: g.v.map((x, i) => (i % 3 === 1 ? -x : x)), t: g.t.map((_, i) => g.t[i - (i % 3) + ((2 * (i % 3)) % 3)]!) });
+/** Glass whose border is not known: only the part inside it is drawn. */
+type Shown = GlassMesh & { torn?: true };
+const checked = new WeakMap<GlassMesh, Shown>();
+/** Glass as it can be drawn: everything that comes from the engine goes through here first. Where the engine found no body beside the outline it may send no place for a corner: what hangs on that is left out, not drawn to the middle of the car. */
+export function soundGlass(g: GlassMesh): GlassMesh {
+  let s = checked.get(g);
+  if (!s) {
+    const ok = Array.from({ length: g.v.length / 3 }, (_, i) => [0, 1, 2].every((k) => Number.isFinite(g.v[3 * i + k])));
+    s = g;
+    if (ok.includes(false)) {
+      s = { v: [], t: [], torn: true };
+      const at = ok.map((o, i) => (o ? s!.v.push(g.v[3 * i]!, g.v[3 * i + 1]!, g.v[3 * i + 2]!) / 3 - 1 : -1));
+      for (let i = 0; i < g.t.length; i += 3) if ([0, 1, 2].every((k) => ok[g.t[i + k]!])) s.t.push(at[g.t[i]!]!, at[g.t[i + 1]!]!, at[g.t[i + 2]!]!);
+    }
+    checked.set(g, s);
+  }
+  return s;
+}
+/** The same for all that has glass. */
+export const withSoundGlass = <T extends { glass?: GlassMesh }>(l: readonly T[]): T[] => l.map((x) => (x.glass ? { ...x, glass: soundGlass(x.glass) } : x));
+export const mirrorGlass = (g: GlassMesh): GlassMesh => ({ ...((g as Shown).torn ? { torn: true } : {}), v: g.v.map((x, i) => (i % 3 === 1 ? -x : x)), t: g.t.map((_, i) => g.t[i - (i % 3) + ((2 * (i % 3)) % 3)]!) });
 /** The side of the car an outline lies on. */
 export const homeSide = (o: Outline): 'left' | 'right' => (middleOf(o.points)[1] < 0 ? 'left' : 'right');
 /** A window's outline on one side of the car. */
@@ -298,7 +320,7 @@ const isSaved = (a: SavedWindow, b: SavedWindow) => a.id === b.id && apart(a.at,
 function trimmed(s: SavedWindow): SavedWindow | null {
   const q = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as unknown as SavedWindow;
   if (q.glass && !Object.values(q.glass).some((v) => v !== undefined)) delete q.glass;
-  return q.own || ['tick', 'make', 'name', 'sides', 'outline', 'glass', 'lamp'].some((k) => k in q) ? q : null;
+  return q.own || ['tick', 'make', 'name', 'sides', 'outline', 'glass', 'band', 'apart'].some((k) => k in q) ? q : null;
 }
 // One window's answer changed; all others stay as they are.
 // (An answer of the user's: so it is looked at, and it is his own from now on.)
@@ -389,6 +411,25 @@ export function scaleChoices(c: WindowChoices, f: number): WindowChoices {
   return out;
 }
 
+/** The measurements from a project file or a saved set: what is damaged is left out. Null: nothing is left. */
+export function readSizes(d: unknown): WindowSizes | null {
+  // untrusted: checked here, field by field.
+  const q = d as any, sizes: WindowSizes = {};
+  if (!q || typeof q !== 'object') return null;
+  for (const k of ['recess', 'glassThick', 'overlap', 'minWall', 'relief'] as const) if (good(q[k]) && (k === 'relief' ? q[k] >= 0 : q[k] > 0)) sizes[k] = q[k];
+  if (q.openSeat === 'frame') sizes.openSeat = 'frame';
+  if ('seat' in q) sizes.seat = readEdge(q.seat);
+  const band = readBand(q.band);
+  if (band) sizes.band = band;
+  return Object.keys(sizes).length ? sizes : null;
+}
+/** All measurements of a saved set or of this car. usual: the starting values. */
+export type AllSizes = Required<WindowSizes>;
+export const allSizes = (usual: Omit<AllSizes, 'band'>, own?: WindowSizes | null): AllSizes => ({ band: { ...USUAL_BAND, off: true }, ...usual, ...own });
+export function sameSizes(a: AllSizes, b: AllSizes): boolean {
+  const l = (s: AllSizes) => [s.recess, s.glassThick, s.overlap, s.minWall, s.relief, +(s.openSeat === 'frame'), s.seat?.width ?? 0, s.seat?.wall ?? 0, s.seat?.depth ?? 0, ...(s.band.off ? [0, 0] : [s.band.width, s.band.height])], m = l(b);
+  return l(a).every((v, i) => Math.abs(v - m[i]!) < 0.0015);
+}
 /** Read back from a project file or this device: what is damaged is left out. Null: nothing was chosen. */
 export function cleanChoices(d: unknown): WindowChoices | null {
   // untrusted: checked here, field by field.
@@ -402,8 +443,9 @@ export function cleanChoices(d: unknown): WindowChoices | null {
       : undefined;
   const c = newChoices();
   for (const s of Array.isArray(q.windows) ? q.windows : []) {
-    const role = oneOf<WindowRole>(s?.role, ['windscreen', 'rear', 'side', 'roof', 'headlamp', 'taillamp', 'other']);
-    if (!s || typeof s.id !== 'string' || !vec(s.at) || !good(s.size) || !role) continue;
+    const role = oneOf<WindowRole>(s?.role, ['windscreen', 'rear', 'side', 'roof', 'other']);
+    // (A lamp of an older Anvil is left out: Lamps makes them now.)
+    if (!s || s.lamp === true || typeof s.id !== 'string' || !vec(s.at) || !good(s.size) || !role) continue;
     const shape = outline(s.outline);
     if (s.own === true && !shape) continue;
     const seat = s.glass && typeof s.glass === 'object' ? { glass: oneOf<GlassKind>(s.glass.glass, ['inside', 'flush', 'top', 'setin']), thick: good(s.glass.thick) && s.glass.thick > 0 ? s.glass.thick : undefined, depth: good(s.glass.depth) && s.glass.depth >= 0 ? s.glass.depth : undefined } : undefined;
@@ -421,7 +463,8 @@ export function cleanChoices(d: unknown): WindowChoices | null {
       sides: oneOf<Sides>(s.sides, ['both', 'left', 'right', 'centre']),
       outline: shape,
       glass: seat && (Object.fromEntries(Object.entries(seat).filter(([, v]) => v !== undefined)) as GlassSeat),
-      lamp: typeof s.lamp === 'boolean' ? s.lamp : undefined,
+      band: typeof s.band === 'boolean' ? s.band : undefined,
+      apart: s.apart === true || undefined,
       on: shape && typeof s.on === 'string' ? s.on.slice(0, 40) : undefined,
       carried: s.carried === true || undefined,
       check: s.check === true || undefined,
@@ -433,11 +476,8 @@ export function cleanChoices(d: unknown): WindowChoices | null {
   c.keepStrips = [...new Set((Array.isArray(q.keepStrips) ? q.keepStrips : []).filter((x: unknown) => typeof x === 'string'))] as string[];
   Object.assign(c, setGuessing(c, { pillar: q.guessPillar, sides: q.guessSides }));
   c.sits = oneOf<GlassKind>(q.sits, ['inside', 'flush', 'top', 'setin']) ?? 'inside';
-  const sizes: WindowSizes = {};
-  for (const k of ['recess', 'glassThick', 'overlap', 'minWall', 'relief'] as const) if (good(q.sizes?.[k]) && (k === 'relief' ? q.sizes[k] >= 0 : q.sizes[k] > 0)) sizes[k] = q.sizes[k];
-  if (q.sizes?.openSeat === 'frame') sizes.openSeat = 'frame';
-  if (q.sizes && 'seat' in q.sizes) sizes.seat = readEdge(q.sizes.seat);
-  if (Object.keys(sizes).length) c.sizes = sizes;
+  const sizes = readSizes(q.sizes);
+  if (sizes) c.sizes = sizes;
   return c.windows.length || c.none.length || c.keepStrips.length || c.strip != null || c.sits !== 'inside' || c.sizes || c.guessPillar || c.guessSides ? c : null;
 }
 
@@ -526,7 +566,7 @@ const overlap = (a: Outline, b: Outline) => Math.max(covers(a, b), covers(a, mir
 const outlineOf = (w: TracedWindow): Outline => tidy({ points: w.points, rounds: w.rounds, normal: w.normal });
 
 // A line without a window: a place where none was found, or a suggestion.
-const bareLine = (line: Pick<ListWindow, 'key' | 'name' | 'role' | 'sides' | 'state'> & Partial<ListWindow>): ListWindow => ({ ids: {}, place: placeOf(line.role), why: '', make: 'open', from: 'found', own: false, guess: false, replaced: false, lamp: false, changed: false, bodyChanged: false, check: false, offCar: false, hole: false, opened: [], done: true, shut: false, outline: null, found: null, doubt: [], glass: [], seat: {}, centre: [0, 0, 0], size: 0, facing: [0, 0, 1], spot: { at: [0, 0, 0], size: 0 }, seen: null, saved: null, ...line });
+const bareLine = (line: Pick<ListWindow, 'key' | 'name' | 'role' | 'sides' | 'state'> & Partial<ListWindow>): ListWindow => ({ ids: {}, place: placeOf(line.role), why: '', make: 'open', from: 'found', own: false, guess: false, replaced: false, changed: false, bodyChanged: false, check: false, offCar: false, hole: false, opened: [], done: true, shut: false, outline: null, found: null, doubt: [], glass: [], seat: {}, centre: [0, 0, 0], size: 0, facing: [0, 0, 1], spot: { at: [0, 0, 0], size: 0 }, seen: null, saved: null, ...line });
 /** The suggestions no window was made of yet. */
 function guessLines(list: WindowList, set: PanelSet): ListWindow[] {
   const c = list.choices, windows = list.windows.filter((w) => w.outline);
@@ -550,7 +590,7 @@ function guessLines(list: WindowList, set: PanelSet): ListWindow[] {
 /** The whole list. set: null while Anvil is still looking. */
 export function windowList(set: PanelSet | null, choices: WindowChoices | null | undefined, body: BodyNow, more: ListExtras = {}): WindowList {
   const c = choices ?? newChoices();
-  const list: WindowList = { kind: 'looking', windows: [], strips: [], kept: [], usualStrip: set?.usual?.strip ?? null, guesses: [], guessing: { pillar: false, sides: false, usual: null }, lamps: [], others: [], thin: [], notes: set?.notes ?? [], body, choices: c };
+  const list: WindowList = { kind: 'looking', windows: [], strips: [], kept: [], usualStrip: set?.usual?.strip ?? null, guesses: [], guessing: { pillar: false, sides: false, usual: null }, others: [], thin: [], notes: set?.notes ?? [], body, choices: c };
   if (!set) return list;
   list.kind = set.openCar ? 'opencar' : set.windows.length ? 'closed' : 'smooth';
   const isOpen = new Set((body.master?.windows ?? []).filter((w) => w.opened).map((w) => w.id));
@@ -587,7 +627,6 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
       own,
       guess: false,
       replaced: false,
-      lamp: s?.lamp ?? isLamp({ role }),
       changed: !!s?.outline && !own && !sameOutline(s.outline, shape),
       bodyChanged: off && !beside,
       check: !!s?.check && state === 'ticked',
@@ -640,7 +679,7 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
   list.windows = list.windows.map((w, i) => ({ w, i })).sort((a, b) => RANK[a.w.role] - RANK[b.w.role] || (a.w.role === 'side' && b.w.role === 'side' ? a.w.centre[0] - b.w.centre[0] : 0) || a.i - b.i).map((x) => x.w);
 
   const taken = list.windows.filter((w) => w.own && w.outline).map((w) => w.outline!);
-  for (const w of windowsFromSet({ openCar: set.openCar, missing: set.missing, notes: set.notes, others: set.others, windows: [], strips: [], kept: [], usual: { strip: 0 } }).others) if (!taken.some((o) => overlap(o, outlineOf(w)) > 0.6)) (isLamp(w) ? list.lamps : list.others).push(w);
+  for (const w of windowsFromSet({ openCar: set.openCar, missing: set.missing, notes: set.notes, others: set.others, windows: [], strips: [], kept: [], usual: { strip: 0 } }).others) if (!taken.some((o) => overlap(o, outlineOf(w)) > 0.6)) if (!isLamp(w)) list.others.push(w);
   for (const w of list.windows) w.replaced = w.state === 'off' && taken.some((o) => over(o, w));
   list.strips = stripsOf(list, set.strips ?? [], false);
   list.kept = stripsOf(list, set.kept ?? [], true);
@@ -673,7 +712,7 @@ function stripsOf(list: WindowList, strips: EngineStrip[], kept: boolean): ListS
 const seatOf = (list: WindowList, w: ListWindow) => w.seat.glass ?? list.choices.sits;
 const wanted = (w: ListWindow) => w.state === 'ticked' && !!w.outline;
 // Can Master Hollow open this side by itself: as found, and with the glass behind the wall.
-const forMaster = (list: WindowList, w: ListWindow, side: Side) => w.state === 'ticked' && w.make === 'open' && !w.changed && !w.lamp && !!w.ids[side] && sidesOf(w.sides).includes(side) && seatOf(list, w) === 'inside';
+const forMaster = (list: WindowList, w: ListWindow, side: Side) => w.state === 'ticked' && w.make === 'open' && !w.changed && !!w.ids[side] && sidesOf(w.sides).includes(side) && seatOf(list, w) === 'inside';
 
 /** Master Hollow's settings about windows. Lay them over the panel's: { ...params, ...masterWindows(list) }. */
 export interface MasterWindows {
@@ -723,6 +762,15 @@ export function readMaster(list: WindowList, p: { openWindows?: boolean; windows
   return c;
 }
 
+/** The hole the model has where a window is; the step closes it when the window gets another shape. (Also under a window of the user's own.) */
+export const holeUnder = (list: WindowList, w: ListWindow, outline = w.outline): Outline | null => (w.own ? list.windows.find((x) => x.replaced && x.hole && outline && over(outline, x))?.found : w.hole ? w.found : null) ?? null;
+/** The spots of an outline that have to lie on the body: all but those within a hole that is closed first. */
+export function onBodyOf(points: readonly Vec3[], hole: Outline | null): Vec3[] {
+  if (!hole) return [...points];
+  const f = planeOf(hole.normal), rim = outlineCurve(hole, 0.5), flat = rim.map(f.flat), high = rim.map((p) => dot(p, f.n)), near = 0.25 * sizeOf(hole), lo = Math.min(...high) - near, hi = Math.max(...high) + near;
+  return points.filter((p) => { const h = dot(p, f.n); return h < lo || h > hi || !insideOf(flat, f.flat(p)); });
+}
+
 /** opened: what Master Hollow has opened ('asked': all it is asked to; for the step made together with it). */
 function windowSteps(list: WindowList, w: ListWindow, hollow: boolean, opened: 'asked' | null): StepWindow[] {
   if (!wanted(w)) return [];
@@ -730,8 +778,8 @@ function windowSteps(list: WindowList, w: ListWindow, hollow: boolean, opened: '
   if (!hollow && w.make === 'open') return [];
   const byMaster = (s: Side) => forMaster(list, w, s) && (opened === 'asked' || w.opened.includes(s));
   const sides = sidesOf(w.sides), did = sides.filter(byMaster), rest = sides.filter((s) => !byMaster(s));
-  // Another shape where the model has a hole: that hole is closed first. (Also under a window of the user's own.)
-  const hole = w.own ? list.windows.find((x) => x.replaced && x.hole && over(w.outline!, x))?.found : w.hole && w.changed ? w.found : null;
+  // Another shape where the model has a hole: that hole is closed first.
+  const hole = w.own || w.changed ? holeUnder(list, w) : null;
   const state: WindowState = w.make === 'open' ? 'open' : w.make === 'leave' ? 'solid' : w.hole ? 'fill' : 'recess';
   const one = (part: Side[], id: string, master: boolean): StepWindow => {
     const o = part.length > 1 ? w.outline! : outlineOn(w.outline!, part[0]!), was = hole && (part.length > 1 ? outlineOn(hole, homeSide(o)) : outlineOn(hole, part[0]!));
@@ -747,7 +795,7 @@ function windowSteps(list: WindowList, w: ListWindow, hollow: boolean, opened: '
       shape: true,
       state,
       ...(w.make === 'open' ? { ...w.seat, glass: seatOf(list, w) } : {}),
-      ...(w.lamp ? { lens: true } : {}),
+      ...(w.saved?.band !== undefined && w.make !== 'leave' ? { band: w.saved.band } : {}),
       role: w.role,
       ...(was && !master && w.make !== 'leave' ? { was: { points: was.points, corners: outlineCorners(was), rounds: was.rounds, normal: was.normal } } : {}),
       ...(master ? { openedBy: 'master' as const } : {}),
@@ -763,7 +811,7 @@ function windowSteps(list: WindowList, w: ListWindow, hollow: boolean, opened: '
  */
 export const stepWindows = (list: WindowList, as: 'now' | 'master' = 'now'): StepWindow[] => list.windows.flatMap((w) => windowSteps(list, w, as === 'master' || list.body.hollow, as === 'master' ? 'asked' : null));
 
-const cutKey = (w: StepWindow) => JSON.stringify([w.points.map((p) => p.map((v) => Math.round(v * 500))), (w.rounds ?? []).map((v) => Math.round(v * 500)), !!w.mirror, w.state, w.state === 'open' ? [w.glass ?? 'inside', w.thick ?? 0, w.depth ?? 0] : 0, w.openedBy ?? '']);
+const cutKey = (w: StepWindow) => JSON.stringify([w.points.map((p) => p.map((v) => Math.round(v * 500))), (w.rounds ?? []).map((v) => Math.round(v * 500)), !!w.mirror, w.state, w.state === 'open' ? [w.glass ?? 'inside', w.thick ?? 0, w.depth ?? 0] : 0, w.openedBy ?? '', ...(w.band === undefined ? [] : [w.band])]);
 /** The windows for the step made together with a Master Hollow run. openWindows false: it leaves every window closed, so only the painted ones are made; the rest wait for the Windows panel. */
 export const stepWithMaster = (list: WindowList, openWindows: boolean): StepWindow[] => (openWindows ? stepWindows(list, 'master') : stepWindows({ ...list, body: { hollow: false } }));
 
@@ -787,7 +835,7 @@ export function layoutChoices(list: WindowList, was: readonly StepWindow[], now:
       let no = 1;
       while (c.windows.some((x) => x.id === `own${no}`)) no++;
       const side = homeSideAt(middleOf(outline.points));
-      c.windows.push({ id: `own${no}`, at: middleOf(outline.points).map(fine) as Vec3, size: fine(sizeOf(outline)), role: w?.role ?? 'other', own: true, from: 'shape', tick: true, name: s.name, sides: s.mirror ? 'both' : side, outline, ...(w && w.make !== 'open' ? { make: w.make } : {}), ...(w && Object.keys(w.seat).length ? { glass: { ...w.seat } } : {}), ...(s.lens ? { lamp: true } : {}) });
+      c.windows.push({ id: `own${no}`, at: middleOf(outline.points).map(fine) as Vec3, size: fine(sizeOf(outline)), role: w?.role ?? 'other', own: true, from: 'shape', tick: true, name: s.name, sides: s.mirror ? 'both' : side, outline, ...(w && w.make !== 'open' ? { make: w.make } : {}), ...(w && Object.keys(w.seat).length ? { glass: { ...w.seat } } : {}), ...(w?.saved?.band !== undefined ? { band: w.saved.band } : {}) });
     }
   });
   return c;
@@ -795,7 +843,7 @@ export function layoutChoices(list: WindowList, was: readonly StepWindow[], now:
 
 /** Do two lists of step windows cut the same? names: and are they called the same. */
 export const sameStep = (a: readonly StepWindow[], b: readonly StepWindow[], names = false) =>
-  a.length === b.length && a.every((w) => b.some((x) => x.id === w.id && cutKey(x) === cutKey(w) && (!names || (x.name === w.name && !!x.lens === !!w.lens))));
+  a.length === b.length && a.every((w) => b.some((x) => x.id === w.id && cutKey(x) === cutKey(w) && (!names || x.name === w.name)));
 
 const inStep = (list: WindowList, s: StepWindow) => (list.body.step ?? []).some((x) => x.id === s.id && cutKey(x) === cutKey(s));
 // Is there nothing left to do for it?
@@ -851,6 +899,52 @@ export function glassWanted(list: WindowList, have: ReadonlyMap<string, GlassMes
 /** One outline as "windowglass" wants it; its id is its outlineKey. */
 export const glassQuery = (o: Outline) => ({ id: outlineKey(o), points: o.points, corners: outlineCorners(o), rounds: o.rounds, normal: o.normal });
 
+// ------------------------------------------------------------ the raised edge
+
+/** Is the raised edge on for all windows. */
+export const bandForAll = (c: WindowChoices) => !!c.sizes?.band && !c.sizes.band.off;
+/** Does a window get one, by its own answer or that for all. */
+export const hasBand = (c: WindowChoices, w: { make: WindowMake; band?: boolean }) => w.make !== 'leave' && (w.band ?? bandForAll(c));
+/** Its sizes show: it is on for all, or for one of the windows. */
+export const bandInUse = (list: WindowList) => bandForAll(list.choices) || list.windows.some((w) => wanted(w) && w.make !== 'leave' && w.saved?.band);
+/**
+ * The raised edge as it will lie: from the glass's own border out along the glass, that wide and
+ * that high. For the view only; the engine lays the real one on the body.
+ */
+export function bandMesh(glass: GlassMesh, e: RaisedEdge): GlassMesh {
+  const g = soundGlass(glass);
+  if ((g as Shown).torn) return { v: [], t: [] };
+  const at = (i: number): Vec3 => [g.v[3 * i]!, g.v[3 * i + 1]!, g.v[3 * i + 2]!], next = new Map<number, { to: number; n: Vec3 }>(), twice = new Set<string>();
+  // (The same corner may be there twice: by its place.)
+  const same = new Map<string, number>(), id = g.v.length ? Array.from({ length: g.v.length / 3 }, (_, i) => { const k = at(i).map((v) => v.toFixed(4)).join(); if (!same.has(k)) same.set(k, i); return same.get(k)!; }) : [];
+  for (let i = 0; i < g.t.length; i += 3) for (let k = 0; k < 3; k++) twice.add(`${id[g.t[i + k]!]}>${id[g.t[i + ((k + 1) % 3)]!]}`);
+  for (let i = 0; i < g.t.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => id[g.t[i + k]!]!) as [number, number, number], A = at(a), B = at(b), C = at(c), n = unit(cross([B[0] - A[0], B[1] - A[1], B[2] - A[2]], [C[0] - A[0], C[1] - A[1], C[2] - A[2]]));
+    for (const [p, q] of [[a, b], [b, c], [c, a]] as const) if (p !== q && !twice.has(`${q}>${p}`)) next.set(p, { to: q, n });
+  }
+  const out: GlassMesh = { v: [], t: [] };
+  while (next.size) {
+    const loop: { p: Vec3; n: Vec3; o: Vec3 }[] = [], first = next.keys().next().value!;
+    for (let i = first; next.has(i); ) {
+      const { to, n } = next.get(i)!, p = at(i), q = at(to);
+      next.delete(i);
+      if (apart(p, q) > 1e-5) loop.push({ p, n, o: unit(cross([q[0] - p[0], q[1] - p[1], q[2] - p[2]], n)) });
+      i = to;
+    }
+    if (loop.length < 3) continue;
+    const from = out.v.length / 3, m = loop.length;
+    loop.forEach(({ p, n, o }, i) => {
+      const was = loop[(i + m - 1) % m]!, sum: Vec3 = [o[0] + was.o[0], o[1] + was.o[1], o[2] + was.o[2]], up = unit([n[0] + was.n[0], n[1] + was.n[1], n[2] + was.n[2]]), s = (2 * e.width) / Math.max(1, dot(sum, sum));
+      for (const [far, high] of [[0, 0], [0, e.height], [s, e.height], [s, 0]] as const) out.v.push(...([0, 1, 2].map((k) => p[k]! + far * sum[k]! + high * up[k]!) as Vec3));
+      for (let k = 0; k < 3; k++) {
+        const a = from + 4 * i + k, b = from + 4 * ((i + 1) % m) + k;
+        out.t.push(a, a + 1, b, b, a + 1, b + 1);
+      }
+    });
+  }
+  return out;
+}
+
 // ------------------------------------------------------------ the words
 
 /** A line with its first words in bold. */
@@ -884,10 +978,7 @@ export interface NextStep {
 }
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 const s = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-const counted = (l: readonly ListWindow[]) => {
-  const lamps = l.filter((w) => w.lamp).length, w = l.length - lamps;
-  return [w && s(w, 'window'), lamps && s(lamps, 'lamp')].filter(Boolean).join(' and ');
-};
+const counted = (l: readonly ListWindow[]) => s(l.length, 'window');
 export const isAsk = (w: ListWindow) => w.state === 'unsure' || w.state === 'missing' || w.check;
 // Amber, and not cut.
 const waits = (w: ListWindow) => isAsk(w) && !w.check;
@@ -896,7 +987,7 @@ export const toCheck = (list: WindowList) => list.windows.filter(isAsk).length;
 
 /** The first line under the title. */
 export function headLine(list: WindowList): Line {
-  const w = list.windows.filter((x) => !x.replaced), asks = toCheck(list), real = w.filter((x) => isWindow(x) && !waits(x) && !x.lamp);
+  const w = list.windows.filter((x) => !x.replaced), asks = toCheck(list), real = w.filter((x) => isWindow(x) && !waits(x));
   if (list.kind === 'looking') return { bold: 'Looking for the windows\u2026', text: 'You can turn the car meanwhile.' };
   if (list.body.waiting) return { bold: list.body.waiting === 'build' ? 'Working on the car\u2026' : 'Looking at the car\u2026', text: 'You can turn it meanwhile.' };
   if (!w.some(isWindow)) {
@@ -963,7 +1054,7 @@ export function nextStep(list: WindowList): NextStep {
     if (!used.length && !list.windows.some((w) => w.state === 'ticked')) return without();
     const open = on.filter((w) => w.make === 'open'), painted = used.length - open.length;
     // (An edge it could not follow is nothing to open here.)
-    const blue = open.length === 0 ? '' : ` and opens ${open.length === 1 ? `the ${asks ? 'blue ' : ''}${open[0]!.lamp ? 'lamp' : 'window'}` : asks ? `the ${counted(open).replace(/^(\d+) /, (_, n: string) => (n === '1' ? 'blue ' : `${n} blue `))}` : `these ${counted(open)}`}`;
+    const blue = open.length === 0 ? '' : ` and opens ${open.length === 1 ? `the ${asks ? 'blue ' : ''}window` : asks ? `the ${counted(open).replace(/^(\d+) /, (_, n: string) => (n === '1' ? 'blue ' : `${n} blue `))}` : `these ${counted(open)}`}`;
     const rest = painted ? ` ${painted === 1 ? 'The painted one stays' : `The ${painted} painted ones stay`} closed.` : '';
     return { kind: 'master', text: 'Go to Master Hollow', red: true, hint: { bold: 'The body is still solid.', text: `Master Hollow makes it hollow${blue}.${rest}` } };
   }
@@ -990,6 +1081,27 @@ export function viewLine(list: WindowList): Line {
   if (used.length && used.every((w) => w.done)) return { bold: used.length === 1 ? 'This window is done.' : 'These windows are done.', text: used.length === 1 ? 'Click it to change it.' : 'Click one to change it.' };
   return { bold: 'Is the blue glass right?', text: 'Click a window to change it.' };
 }
+const NO_BAND: Record<string, [string, string]> = {
+  tape: ['masking tape lies beside it', 'where masking tape lies'],
+  high: ['something stands up from the body beside it', 'where something stands up from the body'],
+  close: ['the next window is too close', 'where the next window is too close'],
+  edge: ['the body ends or turns away beside it', 'where the body ends or turns away'],
+};
+/** Which windows got no raised edge, or not all the way round, and why. (One that was not made at all has its own warning.) */
+export function bandWords(bands: readonly BandMade[] | undefined): string[] {
+  const out = new Map<string, string[]>(), seen = new Set<string>(), least = (b: BandMade) => (b.made ? (b.part ?? 1) : 0);
+  for (const b of bands ?? []) {
+    if (seen.has(b.id)) continue;
+    seen.add(b.id);
+    const all = bands!.filter((x) => x.id === b.id), bad = all.filter((x) => least(x) < 0.99 && !['off', 'crossed', 'shut', 'solid', 'small'].includes(x.why ?? '')).sort((x, y) => least(x) - least(y));
+    if (!bad.length) continue;
+    const none = least(bad[0]!) <= 0, why = NO_BAND[bad[0]!.why ?? '']?.[none ? 0 : 1], name = b.name.replace(' (mirrored)', ''), side = bad.length < all.length ? ' on one side' : '';
+    const what = none ? `no raised edge${side}, ${why ?? 'it did not fit there'}` : `the raised edge${side} stops ${why ?? 'part of the way'}`;
+    out.set(what, [...(out.get(what) ?? []), name]);
+  }
+  // (Windows with the same reason in one line.)
+  return [...out].map(([what, names]) => `${names.map((x, i) => `${i ? (i === names.length - 1 ? ' and ' : ', ') : ''}${i ? x[0]!.toLowerCase() + x.slice(1) : x}`).join('')}: ${what}`);
+}
 /** A size in words, in the project's units. */
 export type Size = (mm: number) => string;
 const inMm: Size = (mm) => `${mm.toFixed(1)} mm`;
@@ -1014,11 +1126,6 @@ export const masterNote = (list: WindowList) => (list.body.hollow && list.window
 export const stripNote = (list: WindowList, t: ListStrip, size: Size = inMm) => {
   const w = list.windows.find((x) => x.key === t.window), gone = !!w?.done;
   return `The thin strip in the ${t.name.toLowerCase()} (${size(t.width)}${gone ? '' : ', white on the car'}) ${gone ? 'was cut away too' : 'will be cut away too'}.`;
-};
-/** "1 pair", "1 pair + 2", '' for none: lamps and other shapes. */
-export const pairsText = (l: readonly { mirror: boolean }[]) => {
-  const p = l.filter((w) => w.mirror).length, o = l.length - p;
-  return [p ? s(p, 'pair') : '', o || ''].filter(Boolean).join(' + ');
 };
 /** The choices on a window's own page. */
 export function makeChoices(w: ListWindow): { make: WindowMake; text: string; hint: string }[] {
@@ -1070,7 +1177,6 @@ export interface NewWindow {
   role?: WindowRole;
   name?: string;
   sides?: Sides;
-  lamp?: boolean;
   /** The middle of the suggestion it is made from. */
   guess?: Vec3;
   bounds?: { min: Vec3; size: Vec3 };
@@ -1091,7 +1197,7 @@ export function addWindow(list: WindowList, n: NewWindow): { choices: WindowChoi
   for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
   const ys = outline.points.map((p) => p[1]), aside = Math.min(...ys) > 0.5 || Math.max(...ys) < -0.5;
   const sides = n.sides ?? (aside ? 'both' : 'centre');
-  c.windows.push({ id: `own${no}`, at: middleOf(outline.points).map(fine) as Vec3, size: fine(sizeOf(outline)), role, own: true, from: n.from, tick: true, name, sides, outline, ...(n.guess ? { guess: n.guess.map(fine) as Vec3 } : {}), ...(n.lamp ?? isLamp({ role }) ? { lamp: true } : {}) });
+  c.windows.push({ id: `own${no}`, at: middleOf(outline.points).map(fine) as Vec3, size: fine(sizeOf(outline)), role, own: true, from: n.from, tick: true, name, sides, outline, ...(n.guess ? { guess: n.guess.map(fine) as Vec3 } : {}) });
   c.none = c.none.filter((p) => p !== role);
   return { choices: c, key: `own${no}` };
 }
@@ -1108,8 +1214,8 @@ export function useEdge(list: WindowList, e: EngineEdge & Partial<EngineWindow>,
   const outline = outlineOfEdge(e);
   return outline && addWindow(list, { role: e.role, name: more.place ? undefined : e.name, ...more, outline, from: 'click' });
 }
-/** Take a lamp or other shape of the list's `lamps` or `others`. */
-export const useShape = (list: WindowList, w: TracedWindow) => addWindow(list, { outline: outlineOf(w), from: 'found', role: w.role, name: w.name, sides: w.mirror ? 'both' : homeSideAt(w.centre), lamp: isLamp(w) });
+/** Take another shape of the list's `others`. */
+export const useShape = (list: WindowList, w: TracedWindow) => addWindow(list, { outline: outlineOf(w), from: 'found', role: w.role, name: w.name, sides: w.mirror ? 'both' : homeSideAt(w.centre) });
 
 /** A window being changed: a copy. Nothing is saved before doneEdit. */
 export interface WindowDraft {
@@ -1119,11 +1225,12 @@ export interface WindowDraft {
   sides: Sides;
   outline: Outline;
   seat: GlassSeat;
-  lamp: boolean;
+  band?: boolean;
+  apart: boolean;
 }
-export const startEdit = (w: ListWindow): WindowDraft => structuredClone({ key: w.key, name: w.name, make: w.make, sides: w.sides, outline: w.outline!, seat: w.seat, lamp: w.lamp });
+export const startEdit = (w: ListWindow): WindowDraft => structuredClone({ key: w.key, name: w.name, make: w.make, sides: w.sides, outline: w.outline!, seat: w.seat, band: w.saved?.band, apart: !!w.saved?.apart });
 export const editChanged = (w: ListWindow, d: WindowDraft) =>
-  d.name.trim() !== w.name || d.make !== w.make || d.sides !== w.sides || d.lamp !== w.lamp || JSON.stringify([d.seat.glass, d.seat.thick, d.seat.depth]) !== JSON.stringify([w.seat.glass, w.seat.thick, w.seat.depth]) || !sameOutline(d.outline, w.outline);
+  d.name.trim() !== w.name || d.make !== w.make || d.sides !== w.sides || d.band !== w.saved?.band || d.apart !== !!w.saved?.apart || JSON.stringify([d.seat.glass, d.seat.thick, d.seat.depth]) !== JSON.stringify([w.seat.glass, w.seat.thick, w.seat.depth]) || !sameOutline(d.outline, w.outline);
 /** Done: the whole change as one new set of choices (so one undo step). A change is also a yes. */
 export function doneEdit(list: WindowList, w: ListWindow, d: WindowDraft): WindowChoices {
   if (!editChanged(w, d)) return clone(list.choices);
@@ -1131,8 +1238,9 @@ export function doneEdit(list: WindowList, w: ListWindow, d: WindowDraft): Windo
   if (d.name.trim() && d.name.trim() !== w.name) change.name = d.name.trim();
   if (d.make !== w.make) change.make = d.make === 'open' ? undefined : d.make;
   if (d.sides !== w.sides) change.sides = d.sides;
-  if (d.lamp !== w.lamp) change.lamp = d.lamp;
   change.glass = { ...d.seat };
+  change.band = d.band;
+  change.apart = d.apart || undefined;
   if (!sameOutline(outline, w.outline)) (change.outline = !w.own && sameOutline(outline, w.found) ? undefined : outline), (change.sides = d.sides);
   if (w.own) {
     if (change.outline) (change.at = middleOf(outline.points).map(fine) as Vec3), (change.size = fine(sizeOf(outline)));
@@ -1140,12 +1248,14 @@ export function doneEdit(list: WindowList, w: ListWindow, d: WindowDraft): Windo
   change.tick = w.own || w.why ? true : undefined;
   return patch(list.choices, w, change);
 }
+/** Do two lists ask the same of the body? (Another name, or how a window's page works, changes nothing on the car.) */
+export const sameCut = (a: WindowList, b: WindowList) => sameStep(stepWindows(a), stepWindows(b));
 /** "It fits" for a window that stayed when the body changed: as it is now. */
 export const windowStays = (c: WindowChoices, w: ListWindow) => patch(c, w, { tick: true });
 /** "It fits" after the body changed: the outline laid on the body again by the page. */
 export const windowFits = (c: WindowChoices, w: ListWindow, laid: Outline) => patch(c, w, { outline: tidy(laid), tick: true, ...(w.own ? { at: middleOf(laid.points).map(fine) as Vec3, size: fine(sizeOf(laid)) } : {}) });
 
-export type ReadyKind = 'windscreen' | 'side' | 'rear' | 'round' | 'lamp';
+export type ReadyKind = 'windscreen' | 'side' | 'rear' | 'round';
 const turned = (r: number): [number, number][] => Array.from({ length: 8 }, (_, i) => { const a = ((i + 1) * Math.PI) / 4; return [r * Math.cos(a), r * Math.sin(a)]; });
 // w: a share of the car's length (side, round, lamp) or width (screens); h: of its length. Points about 1 across.
 const READY: Record<ReadyKind, { name: string; w: number; h: number; round: number; pts: [number, number][] }> = {
@@ -1153,16 +1263,16 @@ const READY: Record<ReadyKind, { name: string; w: number; h: number; round: numb
   side: { name: 'Side window', w: 0.18, h: 0.085, round: 0.12, pts: [[-0.5, -0.5], [0, -0.5], [0.5, -0.5], [0.48, 0], [0.42, 0.5], [0.06, 0.54], [-0.26, 0.46], [-0.4, 0]] },
   rear: { name: 'Rear window', w: 0.62, h: 0.11, round: 0.12, pts: [[-0.5, -0.5], [0, -0.55], [0.5, -0.5], [0.46, 0], [0.4, 0.5], [0, 0.55], [-0.4, 0.5], [-0.46, 0]] },
   round: { name: 'Window', w: 0.07, h: 0.07, round: 0.15, pts: turned(0.5) },
-  lamp: { name: 'Lamp', w: 0.08, h: 0.045, round: 0.3, pts: [[-0.5, -0.5], [0, -0.5], [0.5, -0.5], [0.5, 0], [0.5, 0.5], [0, 0.5], [-0.5, 0.5], [-0.5, 0]] },
 };
 export const READY_KINDS = Object.keys(READY) as ReadyKind[];
 /** A ready shape round a spot on the body (facing: of the body there), still flat: the page lays it on the body. size: of the car. */
 export function readyOutline(kind: ReadyKind, at: Vec3, facing: Vec3, size: Vec3): Outline {
-  const r = READY[kind], small = kind === 'round' || kind === 'lamp', f = unit(facing);
+  const r = READY[kind], small = kind === 'round', f = unit(facing);
   const side = kind === 'side' || (small && Math.abs(f[1]) >= Math.max(Math.abs(f[0]), Math.abs(f[2])));
   // A screen faces straight along the car; a side window straight out of it.
-  const n = small ? f : side ? unit(Math.abs(f[1]) < 0.15 ? [0, at[1] < 0 ? -1 : 1, 0.2] : [0, f[1], f[2]]) : unit(Math.abs(f[0]) < 0.15 ? [kind === 'rear' ? 1 : -1, 0, 1] : [f[0], 0, f[2]]);
-  const middle: Vec3 = side || small || Math.abs(at[1]) > size[1] * 0.12 ? at : [at[0], 0, at[2]];
+  const centred = small && !side && Math.abs(at[1]) < 0.1 * r.w * size[0];
+  const n = small ? (centred ? unit([f[0], 0, f[2]]) : f) : side ? unit(Math.abs(f[1]) < 0.15 ? [0, at[1] < 0 ? -1 : 1, 0.2] : [0, f[1], f[2]]) : unit(Math.abs(f[0]) < 0.15 ? [kind === 'rear' ? 1 : -1, 0, 1] : [f[0], 0, f[2]]);
+  const middle: Vec3 = side || (small && !centred) || (!small && Math.abs(at[1]) > size[1] * 0.12) ? at : [at[0], 0, at[2]];
   // Across: towards the tail on the car's side, over the car elsewhere; up, along the glass.
   const e: Vec3 = side ? [1, 0, 0] : [0, 1, 0], across = unit([0, 1, 2].map((k) => e[k]! - dot(e, n) * n[k]!) as Vec3);
   const up = cross(n, across), sign = up[2] < -1e-9 || (Math.abs(up[2]) < 1e-9 && up[0] > 0) ? -1 : 1;
@@ -1455,6 +1565,95 @@ export const growOutline = (o: Outline, by: number): Edit =>
     q.c = c;
     return undefined;
   });
+
+// ------------------------------------------------------------ both halves of a window in the middle
+
+type Half = 'left' | 'right';
+/** Does it lie across the middle of the car, about as far to the left as to the right? */
+export function inMiddle(o: Outline): boolean {
+  const y = o.points.map((p) => p[1]), lo = Math.min(...y), hi = Math.max(...y);
+  return lo < -0.5 && hi > 0.5 && Math.abs(lo + hi) < 0.2 * (hi - lo);
+}
+/**
+ * One half mirrored to the other. A corner within `near` of the middle of the car is its own partner.
+ * The corners keep their numbers where there are as many as before. Null: it does not cross the middle once above and once below.
+ */
+export function sameHalves(o: Outline, from: Half, near = Math.max(0.3, 0.02 * sizeOf(o))): Outline | null {
+  const n = cornerCount(o), s = from === 'left' ? -1 : 1, c = (i: number) => o.points[2 * ((i + n) % n)]!, m = (i: number) => o.points[2 * ((i + n) % n) + 1]!, r = (i: number) => o.rounds[2 * ((i + n) % n)] ?? 0;
+  const side = (i: number) => (Math.abs(c(i)[1]) <= near ? 0 : Math.sign(c(i)[1]) * s), on = Array.from({ length: n }, (_, i) => i).filter((i) => side(i) > 0), starts = on.filter((i) => side(i - 1) <= 0);
+  if (starts.length !== 1) return null;
+  const a = starts[0]!, b = a + on.length - 1, level = (p: Vec3): Vec3 => [p[0], 0, p[2]];
+  // Where a side runs over the middle: its top or its lowest point there.
+  const over = (i: number): Vec3 => {
+    const [p, q, e] = [c(i), m(i), c(i + 1)], at = (t: number) => [0, 1, 2].map((k) => p[k]! * (1 - t) * (1 - 2 * t) + 4 * q[k]! * t * (1 - t) + e[k]! * t * (2 * t - 1)) as Vec3;
+    let lo = 0, hi = 1;
+    for (let k = 0; k < 40; k++) { const t = (lo + hi) / 2; if (at(t)[1] * p[1] > 0) lo = t; else hi = t; }
+    return level(at((lo + hi) / 2));
+  };
+  // Corner, its rounding, the middle of the side after it.
+  const all: [Vec3, number, Vec3][] = [], last = side(b + 1) === 0, first = side(a - 1) === 0;
+  for (let i = a; i < b; i++) all.push([c(i), r(i), m(i)]);
+  if (last) all.push([c(b), r(b), m(b)], [level(c(b + 1)), r(b + 1), mirrorPoint(m(b))]);
+  else all.push([c(b), r(b), over(b)]);
+  for (let i = b; i > a; i--) all.push([mirrorPoint(c(i)), r(i), mirrorPoint(m(i - 1))]);
+  if (first) all.push([mirrorPoint(c(a)), r(a), mirrorPoint(m(a - 1))], [level(c(a - 1)), r(a - 1), m(a - 1)]);
+  else all.push([mirrorPoint(c(a)), r(a), over(a - 1)]);
+  if (all.length < 3) return null;
+  let turn = 0, least = Infinity;
+  for (let t = 0; t < all.length; t++) {
+    const d = all.length === n ? all.reduce((q, _, i) => q + apart(all[(i + t) % n]![0], c(i)), 0) : apart(all[t]![0], c(0));
+    if (d < least - 1e-9) (least = d), (turn = t);
+  }
+  const l = all.map((_, i) => all[(i + turn) % all.length]!);
+  return tidy({ points: l.flatMap(([p, , q]) => [p, q]), rounds: l.flatMap(([, x]) => [x, 0]), normal: [o.normal[0], 0, o.normal[2]] });
+}
+/** An outline ready to be changed on both halves at once, and which half and which of its points is changed. */
+export interface Halves {
+  outline: Outline;
+  from: Half;
+  /** Among its points: a corner is an even one, the middle of a side an odd one. */
+  i: number;
+}
+const nearestPoint = (o: Outline, p: Vec3, odd: number) => {
+  let best = odd;
+  for (let i = odd; i < o.points.length; i += 2) if (apart(o.points[i]!, p) < apart(o.points[best]!, p)) best = i;
+  return best;
+};
+/** The corner nearest to a spot. */
+export const cornerAt = (o: Outline, p: Vec3) => nearestPoint(o, p, 0) / 2;
+/** A window in the middle dragged as a whole: it stays in the middle, until it is dragged well to one side. */
+export function moveInMiddle(o: Outline, by: Vec2): Edit {
+  const free = moveOutline(o, by), y = o.points.map((p) => p[1]);
+  return inMiddle(o) && inMiddle(free.outline) ? moveOutline(o, [-(Math.min(...y) + Math.max(...y)) / 2 / (planeOf(o.normal).u[1] || 1), by[1]]) : free;
+}
+/** Null: it is not one with two halves, and is changed as any other. */
+export function asHalves(o: Outline, i: number): Halves | null {
+  const p = inMiddle(o) ? o.points[i] : undefined, from: Half = p && p[1] > Math.max(0.3, 0.02 * sizeOf(o)) ? 'right' : 'left', outline = p && sameHalves(o, from);
+  return outline ? { outline, from, i: nearestPoint(outline, p!, i % 2) } : null;
+}
+/** An outline with the spots of another that were laid on the body since: from as they were, to as they lie there. */
+export function withLaid(o: Outline, from: Outline, to: Outline): Outline {
+  let any = false;
+  const points = o.points.map((p) => {
+    const i = from.points.findIndex((q) => apart(p, q) < 1e-3), l = i < 0 ? p : to.points[i]!;
+    any ||= apart(p, l) > 0;
+    return l;
+  });
+  return any ? { ...o, points } : o;
+}
+/** The spot a corner is dragged to: one in the middle of the car stays there. */
+export const aimFor = (h: Halves, to: Vec2): Vec2 => (h.i % 2 === 0 && h.outline.points[h.i]![1] === 0 ? [0, to[1]] : to);
+/** A change made to one half (of h.outline), made to the other as well. moved: no corner came or went. */
+export function bothHalves(h: Halves, e: Edit, moved = true): Edit {
+  if (e.refused) return e;
+  // (A corner in the middle of the car stays there, also when a side beside it is moved.)
+  const middle = (p: Vec3, i: number): Vec3 => (moved && i % 2 === 0 && h.outline.points[i]![1] === 0 ? [p[0], 0, p[2]] : p);
+  const outline = sameHalves({ ...e.outline, points: e.outline.points.map(middle) }, h.from, 0.001);
+  if (moved && outline?.points.length !== h.outline.points.length) return { outline: h.outline, refused: CROSS };
+  if (!outline) return { outline: h.outline, refused: 'A window needs at least 3 corners.' };
+  const ok = change(outline, () => undefined);
+  return ok.refused ? { outline: h.outline, refused: ok.refused } : { outline };
+}
 
 /** "The top", "the front" …: how a side is called. */
 export function sideName(o: Outline, side: number): string {

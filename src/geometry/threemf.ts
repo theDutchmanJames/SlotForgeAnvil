@@ -47,8 +47,8 @@ export function zipStored(files: { name: string; data: Uint8Array; packed?: Uint
   return out;
 }
 
-/** The pieces of a mesh (triangles joined by shared corners), biggest first; specks of under minTriangles go. */
-export function meshPieces({ positions, indices }: Mesh, minTriangles = 20): Mesh[] {
+/** The pieces of a mesh (triangles joined by shared corners), biggest first. All of them: see isCrumb for the specks. */
+export function meshPieces({ positions, indices }: Mesh): Mesh[] {
   const n = positions.length / 3, parent = new Int32Array(n);
   for (let i = 0; i < n; i++) parent[i] = i;
   const find = (x: number): number => {
@@ -68,7 +68,6 @@ export function meshPieces({ positions, indices }: Mesh, minTriangles = 20): Mes
   }
   const out: Mesh[] = [];
   for (const tris of groups.values()) {
-    if (tris.length < minTriangles) continue;
     const map = new Map<number, number>(), pos: number[] = [], idx: number[] = [];
     for (const t of tris)
       for (let k = 0; k < 3; k++) {
@@ -82,24 +81,68 @@ export function meshPieces({ positions, indices }: Mesh, minTriangles = 20): Mes
   return out.sort((a, b) => b.indices.length - a.indices.length);
 }
 
+const CRUMB_VOLUME = 0.001;  // mm³: a cube of 0.1 mm
+const SCRAP_AREA = 1;  // mm²
+
+/** Every edge met as often one way as the other (corners at the same spot count as one). */
+function isClosed({ positions: P, indices: I }: Mesh): boolean {
+  const ids = new Map<string, number>(), edges = new Map<string, number>();
+  const at = (v: number) => {
+    const key = `${P[v * 3]! + 0},${P[v * 3 + 1]! + 0},${P[v * 3 + 2]! + 0}`;
+    let id = ids.get(key);
+    if (id === undefined) ids.set(key, (id = ids.size));
+    return id;
+  };
+  for (let t = 0; t < I.length; t += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = at(I[t + k]!), b = at(I[t + ((k + 1) % 3)]!);
+      if (a === b) continue;
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      edges.set(key, (edges.get(key) ?? 0) + (a < b ? 1 : -1));
+    }
+  for (const n of edges.values()) if (n) return false;
+  return true;
+}
+
+/** Volume and skin, measured from the piece's own first corner: a flat open sheet holds nothing wherever it is, and small volumes do not drown in rounding. */
+function measure({ positions: P, indices: I }: Mesh): { volume: number; area: number } {
+  const o = (I[0] ?? 0) * 3, at = (v: number, k: number) => P[v * 3 + k]! - P[o + k]!;
+  let volume = 0, area = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t]!, b = I[t + 1]!, c = I[t + 2]!;
+    const ax = at(a, 0), ay = at(a, 1), az = at(a, 2);
+    const ux = at(b, 0) - ax, uy = at(b, 1) - ay, uz = at(b, 2) - az, vx = at(c, 0) - ax, vy = at(c, 1) - ay, vz = at(c, 2) - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    volume += (ax * nx + ay * ny + az * nz) / 6;
+    area += Math.hypot(nx, ny, nz) / 2;
+  }
+  return { volume, area };
+}
+
+/**
+ * A piece no printer can make: closed with next to nothing in it, or a tiny scrap of open skin.
+ * Never by its number of triangles: a plain box or flat pad has only 12.
+ */
+export function isCrumb(piece: Mesh): boolean {
+  const { volume, area } = measure(piece);
+  const empty = Math.abs(volume) < CRUMB_VOLUME, scrap = area < SCRAP_AREA;
+  if (!empty && !scrap) return false;
+  return isClosed(piece) ? empty : scrap;
+}
+
 // A shell shut inside another piece (a sealed hollow: its volume is negative) is no
 // object of its own: on its own a slicer would take it for an inside-out part. It goes
 // into the object of the smallest piece around it, as that piece's cavity.
 export function withVoids(pieces: Mesh[]): Mesh[] {
   const info = pieces.map((p) => {
-    const P = p.positions, I = p.indices;
-    let v = 0;
-    for (let t = 0; t < I.length; t += 3) {
-      const a = I[t]! * 3, b = I[t + 1]! * 3, c = I[t + 2]! * 3;
-      v += (P[a]! * (P[b + 1]! * P[c + 2]! - P[b + 2]! * P[c + 1]!) - P[a + 1]! * (P[b]! * P[c + 2]! - P[b + 2]! * P[c]!) + P[a + 2]! * (P[b]! * P[c + 1]! - P[b + 1]! * P[c]!)) / 6;
-    }
+    const P = p.positions, v = measure(p).volume;
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < P.length; i++) (lo[i % 3] = Math.min(lo[i % 3]!, P[i]!)), (hi[i % 3] = Math.max(hi[i % 3]!, P[i]!));
     return { v, lo, hi };
   });
   const into = pieces.map(() => -1);
   info.forEach((q, i) => {
-    if (!(q.v < 0)) return;
+    if (!(q.v < -CRUMB_VOLUME)) return;
     let best = -1, size = Infinity;
     info.forEach((o, j) => {
       if (j === i || !(o.v > 0) || ![0, 1, 2].every((k) => o.lo[k]! <= q.lo[k]! && o.hi[k]! >= q.hi[k]!)) return;
@@ -127,10 +170,10 @@ export function withVoids(pieces: Mesh[]): Mesh[] {
   return out;
 }
 
-/** The files of a 3MF of the mesh: each piece its own object (a sealed hollow kept with the piece around it), in millimetres. */
+/** The files of a 3MF of the mesh: each piece its own object (a sealed hollow kept with the piece around it, crumbs left out), in millimetres. */
 function files3MF(mesh: Mesh, title: string): { name: string; data: Uint8Array }[] {
   const enc = new TextEncoder();
-  const pieces = withVoids(meshPieces(mesh));
+  const pieces = withVoids(meshPieces(mesh).filter((p) => !isCrumb(p)));
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const objects: string[] = [], items: string[] = [];
   pieces.forEach((p, i) => {
@@ -184,7 +227,8 @@ export function placeForPrint({ positions, indices }: Mesh, how: 'model' | 'roof
 /** Shells shut inside a closed body (their volume comes out negative): hollows that trap resin. */
 export function trappedHollows(mesh: Mesh): { volume: number; at: [number, number, number]; size: [number, number, number] }[] {
   const out: { volume: number; at: [number, number, number]; size: [number, number, number] }[] = [];
-  for (const p of meshPieces(mesh, 8)) {
+  for (const p of meshPieces(mesh)) {
+    if (p.indices.length < 24) continue;
     let v = 0;
     const P = p.positions, I = p.indices;
     for (let t = 0; t < I.length; t += 3) {

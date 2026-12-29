@@ -245,10 +245,10 @@ export interface GlassOpening {
   curve: Vec3[];
 }
 const mean = (l: readonly Vec3[], k: number) => l.reduce((s, p) => s + p[k]!, 0) / l.length;
-/** The open windows of the Windows step, each side for itself, and the open lamps' outlines. */
-export function glassOpenings(step: WindowsParams | null | undefined): { openings: GlassOpening[]; lamps: Vec3[][] } {
+/** The open windows of the Windows step, each side for itself. */
+export function glassOpenings(step: WindowsParams | null | undefined): { openings: GlassOpening[] } {
   const open = ((step?.windows ?? []) as StepWindow[]).filter((w) => windowState(w) === 'open');
-  const openings = windowOutlines(open.filter((w) => !w.lens), 0.4).map((o): GlassOpening => {
+  const openings = windowOutlines(open, 0.4).map((o): GlassOpening => {
     const w = o.window as StepWindow, y = mean(o.points, 1), g = glassFor(w, step ?? {}), side = Math.abs(y) < 1 ? 'C' : y < 0 ? 'L' : 'R';
     return { key: `${w.id}:${side}`, id: w.id, pair: w.mirror && side !== 'C' ? `${w.id}:${side === 'L' ? 'R' : 'L'}` : null, role: w.role ?? 'other', name: w.name, label: '', kind: g.kind, thick: g.thick, setback: g.depth, overlap: g.overlap, points: o.points, normal: o.normal, curve: [] };
   });
@@ -259,7 +259,7 @@ export function glassOpenings(step: WindowsParams | null | undefined): { opening
     const side = sideOf(o.key), first = (l: string) => (all.some((x) => x.label === l) ? next('W') : l);
     o.label = o.role === 'windscreen' ? first('FRONT') : o.role === 'rear' ? first('REAR') : side !== 'C' ? next(side) : o.role === 'roof' ? first('TOP') : next('W');
   }
-  return { openings: all, lamps: windowOutlines(open.filter((w) => w.lens), 0.4).map((o) => o.points) };
+  return { openings: all };
 }
 
 /** One row of the panel: a window, on one side or both. */
@@ -548,7 +548,7 @@ export interface GlassLayout extends Timed, WithMeshes {
 /** Each question by its name without `glass`: what is sent, and what comes back. */
 export interface GlassAsks {
   curve: [{ windows: { key: GlassKey; points: Vec3[]; normal: Vec3 }[] }, GlassCurve];
-  car: [{ wall: number; windows: GlassOpening[]; lamps: Vec3[][]; pillarWarn: number }, GlassCar];
+  car: [{ wall: number; windows: GlassOpening[]; pillarWarn: number }, GlassCar];
   facts: [{ car: string; sheet: number; room: number; gap: { flat: number; print: number }; glue: { cabin: number; one: number }; forward: number; forwardShare: number; flatLimit: number; thick: number; least: number }, GlassFacts];
   cabin: [CabinAsk, GlassCabin];
   buck: [{ car: string; keys: GlassKey[]; sheet: number; room: number; glue: number; glueWarn: number; forward: number; skirt: number; draft: number; plate: number; border: number; air: Air; apart: number; pillarWarn: number }, GlassPieces<BuckPiece>];

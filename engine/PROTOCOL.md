@@ -34,7 +34,8 @@ vertex numbers (three per triangle). Nothing is rounded on the way.
 
 | op | Request | Reply |
 |---|---|---|
-| `hello` | | `version`, `manifold`, `cores` |
+| `hello` | | `version`, `manifold`, `cores`, `cancel: true` |
+| `cancel` | `job` | no answer. A `step` or `query` with the same `job` number that still waits is not begun; one that runs ends at its next stop point, and a tool without stop points works on to its end. What was stopped answers `{"error": "Stopped.", "stopped": true}`; the engine keeps its bodies |
 | `solid` | buffers: positions, triangles | `handle`, `tris`; error if the mesh is not a closed solid |
 | `hulls` | buffers: points (f64 xyz), starts (u32, one per hull, into the points) | buffer: handles (u32), one per hull |
 | `union` | buffer: handles | `handle` |

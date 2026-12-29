@@ -1,9 +1,11 @@
 // The geometry worker's line to the native engine (Anvil 2.0). The desktop
 // side hands each new geometry worker a message port that leads to its own
 // engine program; the engine stops when the worker does (Stop, or a crash).
-import { EngineClient } from './client.ts';
+import { EngineClient, encodeFrame } from './client.ts';
 
 let client: EngineClient | null = null;
+// Writes to the engine past the client: a cancel, which gets no answer.
+let post: (bytes: Uint8Array) => void = () => {};
 // The steps the engine runs itself (its hello), as Anvil moves over.
 let ported: ReadonlySet<string> = new Set();
 let portedQueries: ReadonlySet<string> = new Set();
@@ -33,10 +35,8 @@ export function noEnginePort(why: string) {
 
 /** Takes the port the page passed on from the desktop side. */
 export function attachEnginePort(port: MessagePort) {
-  const c = new EngineClient({
-    // Copied, not transferred: Electron's side of the port drops transferred buffers.
-    send: (bytes) => port.postMessage(bytes),
-  });
+  // Copied, not transferred: Electron's side of the port drops transferred buffers.
+  const send = (bytes: Uint8Array) => port.postMessage(bytes), c = new EngineClient({ send });
   port.onmessage = ({ data }: MessageEvent<Uint8Array | { closed: string }>) => {
     if (data instanceof Uint8Array) c.receive(data);
     else if (data && typeof data === 'object' && 'closed' in data) {
@@ -50,6 +50,7 @@ export function attachEnginePort(port: MessagePort) {
   };
   port.start();
   client = c;
+  post = send;
   state = { running: true, why: '' };
   const hello = c.hello().then(
     (h) => void ((ported = new Set(h.steps ?? [])), (portedQueries = new Set(h.queries ?? []))),
@@ -59,9 +60,81 @@ export function attachEnginePort(port: MessagePort) {
   void hello.then(portCame);
 }
 
+// ------------------------------------------------------------ Stop, for one job
+
+/** One job of the page, by its number (the worker's own message id). */
+interface Job {
+  id: number;
+  stopped: boolean;
+  /** Its answer is given at once: it was stopped. */
+  end(): void;
+}
+const jobs = new Map<number, Job>();
+// The job whose method starts right now: the engine it takes is its own.
+let starting: Job | null = null;
+
+/** It was stopped. gone: nobody may remember it as this step's own fault (geometry/engine.ts, replaySteps). */
+export class StoppedError extends Error {
+  gone = true;
+  stopped = true;
+  constructor() {
+    super('Stopped.');
+  }
+}
+
+/** The engine for one job: its steps and questions carry the job's number, and none is asked once it was stopped. */
+function engineOf(c: EngineClient, job: Job | null): EngineClient {
+  if (!job) return c;
+  const own = Object.create(c) as EngineClient;
+  // (What only takes a moment, or lets go of a solid, is always done.)
+  own.request = async (op, args = {}, buffers = []) => {
+    if (op !== 'step' && op !== 'query') return c.request(op, args, buffers);
+    if (job.stopped) throw new StoppedError();
+    try {
+      return await c.request(op, { ...args, job: job.id }, buffers);
+    } catch (e) {
+      throw job.stopped ? new StoppedError() : e;
+    }
+  };
+  return own;
+}
+
+/**
+ * Runs one job so that stopJob can end it. start takes its engine (nativeEngine, engineFor) before it
+ * waits for anything: what is asked of that engine belongs to the job.
+ */
+export function asJob<T>(id: number, start: () => T | Promise<T>): Promise<T> {
+  const job: Job = { id, stopped: false, end: () => {} };
+  const ended = new Promise<never>((_, no) => (job.end = () => no(new StoppedError())));
+  jobs.set(id, job);
+  starting = job;
+  let work: Promise<T>;
+  try {
+    work = Promise.resolve(start());
+  } catch (e) {
+    work = Promise.reject(e);
+  } finally {
+    starting = null;
+  }
+  return Promise.race([work, ended]).finally(() => jobs.delete(id));
+}
+
+/**
+ * Ends one job; the engine and the bodies in it stay. The job answers at once that it was stopped. The
+ * engine ends its part at the next stopPoint of that tool (engine/src/stopjob.h); a tool without one
+ * works on to its end, and the next question waits for that.
+ */
+export function stopJob(id: number) {
+  const job = jobs.get(id);
+  if (!job) return;
+  job.stopped = true;
+  if (client) post(encodeFrame({ op: 'cancel', job: id }));
+  job.end();
+}
+
 /** The engine, or null when there is none (not in the desktop app, or it stopped). */
 export function nativeEngine(): EngineClient | null {
-  return client;
+  return client && engineOf(client, starting);
 }
 
 /** The steps the engine runs itself; waits for its first answer. */
@@ -72,8 +145,9 @@ export async function nativeSteps(): Promise<ReadonlySet<string>> {
 
 /** The engine, if it answers this question itself (queries.cpp); waits for its first answer. */
 export async function engineFor(query: string): Promise<EngineClient | null> {
+  const job = starting;
   await ready;
-  return client && portedQueries.has(query) ? client : null;
+  return client && portedQueries.has(query) ? engineOf(client, job) : null;
 }
 
 export function engineState() {

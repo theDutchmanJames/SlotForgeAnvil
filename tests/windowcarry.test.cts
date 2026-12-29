@@ -148,3 +148,11 @@ test('a moved outline faces the way it lies now', () => {
   assert.ok(flat.normal[2] > o.normal[2] + 0.05 && flat.normal[0] < 0, `${flat.normal}`);
   assert.equal(C.moveOutlineBy(o, (p) => p), o);
 });
+
+test('a window with its own answer about the raised edge keeps it when the body changes', () => {
+  const l = W.windowList(car(), null, HOLLOW), c = W.patchWindow(l.choices, l.windows.find((w) => w.key === 'rear')!, { band: false });
+  assert.equal(follow(car(), car(), c).list.windows.find((w) => w.key === 'rear')!.saved!.band, false);
+  // Not found any more: it stays by itself, with that answer.
+  const gone = follow(car(), setOf([screen(), ...pair(1, 'Side window', 5)]), c);
+  assert.equal(gone.choices.windows.find((w) => w.role === 'rear')!.band, false);
+});

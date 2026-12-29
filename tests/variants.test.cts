@@ -80,3 +80,16 @@ test('variant chassis: grown with the body', () => {
   assert.equal(g.front.diameter, 24);
   assert.equal(variantChassis(c, 1), c);
 });
+
+test('variant at another scale: what a step says about places on the car grows along, real sizes stay', () => {
+  const made: [string, object, object][] = [
+    ['chop', { belt: 10, top: 20, front: -30, rear: 40, rake: 3, pivot: 5, lean: 0.2 }, { belt: 20, top: 40, front: -60, rear: 80, rake: 6, pivot: 10, lean: 0.2 }],
+    ['tape', { spots: [{ at: [1, 2, 3], r: 4 }] }, { spots: [{ at: [2, 4, 6], r: 8 }] }],
+    ['linecut', { points: [[1, 2, 3]], width: 0.4 }, { points: [[2, 4, 6]], width: 0.4 }],
+    ['floor', { mode: 'cut', at: 2, atRear: 3, openTo: 4 }, { at: 4, atRear: 6, openTo: 8 }],
+  ];
+  for (const [type, was, want] of made) {
+    const p = variantSteps([steps[0], { id: 'x', type, enabled: true, params: was } as unknown as Step], { id: 'big', from: 24, to: 12 })[2].params as Record<string, unknown>;
+    for (const [k, v] of Object.entries(want)) assert.deepEqual(p[k], v, `${type} ${k}`);
+  }
+});

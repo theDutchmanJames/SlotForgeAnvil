@@ -5,6 +5,10 @@
 import type { Database, SqlJsStatic } from 'sql.js';
 import { readGlassSet } from './geometry/glass.ts';
 import type { GlassSetData } from './geometry/glass.ts';
+import { readLampSet } from './geometry/lamplist.ts';
+import { readSizes } from './geometry/windowlist.ts';
+import type { WindowSizes } from './geometry/windowlist.ts';
+import type { LampSizeSet } from './geometry/lamplist.ts';
 import { readMeasures } from './geometry/masterhollow.ts';
 import type { MasterMeasures } from './geometry/masterhollow.ts';
 import type { Chassis } from './project.ts';
@@ -60,6 +64,10 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS hollow_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Your own sizes for the glass, under a name. data: GlassSetData as JSON.
   'CREATE TABLE IF NOT EXISTS glass_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
+  // Your own sizes for the lamps and LEDs, under a name. data: LampSizeSet as JSON.
+  'CREATE TABLE IF NOT EXISTS lamp_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
+  // Your own sizes for the windows, under a name. data: WindowSizes as JSON.
+  'CREATE TABLE IF NOT EXISTS window_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Add-on parts (wings, scoops, drivers): their STL and how they were last placed.
   'CREATE TABLE IF NOT EXISTS parts (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, stl BLOB NOT NULL, stl_name TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)',
   // Folders, also empty ones. root: '' for the library itself (inside Anvil,
@@ -235,6 +243,58 @@ export function saveGlassSet(db: Database, name: string, set: GlassSetData) {
 }
 export function deleteGlassSet(db: Database, id: string) {
   db.run('DELETE FROM glass_sets WHERE id = ?', [id]);
+}
+
+// ------------------------------------------------------------ saved sets (Lamps)
+
+export type LampSet = LampSizeSet & { id: string; name: string };
+export function listLampSets(db: Database): LampSet[] {
+  const rows = db.exec('SELECT id, name, data FROM lamp_sets ORDER BY name COLLATE NOCASE')[0];
+  return ((rows?.values ?? []) as [string, string, string][]).flatMap(([id, name, data]) => {
+    let d: unknown = null;
+    try {
+      d = JSON.parse(data);
+    } catch {
+      // (a damaged row is left out, the others stay)
+    }
+    const s = readLampSet(d);
+    return s ? [{ ...s, id, name }] : [];
+  });
+}
+// Saved again under a name that is there already, it replaces that one.
+export function saveLampSet(db: Database, name: string, set: LampSizeSet) {
+  const n = setName(name);
+  const id = listLampSets(db).find((s) => s.name.toLowerCase() === n.toLowerCase())?.id ?? `l${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  db.run('INSERT OR REPLACE INTO lamp_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify(readLampSet(set)), Date.now()]);
+  return id;
+}
+export function deleteLampSet(db: Database, id: string) {
+  db.run('DELETE FROM lamp_sets WHERE id = ?', [id]);
+}
+
+export type WindowSizesSet = WindowSizes & { id: string; name: string };
+export function listWindowSets(db: Database): WindowSizesSet[] {
+  const rows = db.exec('SELECT id, name, data FROM window_sets ORDER BY name COLLATE NOCASE')[0];
+  return ((rows?.values ?? []) as [string, string, string][]).flatMap(([id, name, data]) => {
+    let d: unknown = null;
+    try {
+      d = JSON.parse(data);
+    } catch {
+      // (a damaged row is left out, the others stay)
+    }
+    const s = readSizes(d);
+    return s ? [{ ...s, id, name }] : [];
+  });
+}
+// Saved again under a name that is there already, it replaces that one.
+export function saveWindowSet(db: Database, name: string, set: WindowSizes) {
+  const n = setName(name);
+  const id = listWindowSets(db).find((s) => s.name.toLowerCase() === n.toLowerCase())?.id ?? `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  db.run('INSERT OR REPLACE INTO window_sets (id, name, data, updated) VALUES (?, ?, ?, ?)', [id, n, JSON.stringify(readSizes(set)), Date.now()]);
+  return id;
+}
+export function deleteWindowSet(db: Database, id: string) {
+  db.run('DELETE FROM window_sets WHERE id = ?', [id]);
 }
 
 // ------------------------------------------------------------ add-on parts

@@ -14,9 +14,12 @@
 //      the proportions best; as wide as a share of the cabin, and never past
 //      where the skin turns away to the side.
 //   4. The side windows: from the front pillar to the rear one, split by length.
+//      The last one ends by the car itself: beside the rear window's side, a
+//      pillar before it, on a flat back running out in a point.
 // Where one of these gives no sense there is no suggestion; without a place for
 // side windows there is no closed cabin, so nothing at all.
 #include "windowguess.h"
+#include "stopjob.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +27,6 @@
 #include <numeric>
 #include <optional>
 
-#include <tbb/parallel_for.h>
 
 #undef near
 #undef far
@@ -53,6 +55,9 @@ struct Proportions {
 constexpr Proportions kFront{.87, .07, .04, .05, .15, .6, 1, 16, 78, .90, 50};
 constexpr Proportions kRear{.80, .09, .17, .10, .14, .45, 1.6, 8, 92, .82, 38};
 constexpr double kHatch = .93;    // the rear window's width on a steep back
+constexpr double kBehind = .020, kBehindHatch = .055;  // the pillar between the last side window and the rear window: on a flat back, on a steep one
+constexpr double kPoint = .30;    // how far down the rear window a side window that runs out in a point goes
+constexpr double kLevel = .026;   // the last side window's top keeps at least this much before it turns down
 constexpr double kTwo = .25, kThree = .48;  // side glass from this length on: two windows, three
 
 double degrees(double rise, double run) { return std::atan2(rise, run) / kRad; }
@@ -98,7 +103,7 @@ Map soft(const Map& m, int k) {
   Row g(6 * k + 1);
   for (int e = -3 * k; e <= 3 * k; ++e) g[e + 3 * k] = std::exp(-.5 * e * e / double(k * k));
   Map a(m.nx, m.ny), w(m.nx, m.ny), o(m.nx, m.ny);
-  tbb::parallel_for(0, m.nx, [&](int i) {
+  parallelFor(0, m.nx, [&](int i) {
     for (int j = 0; j < m.ny; ++j) {
       double s = 0, n = 0;
       for (int e = std::max(-3 * k, -j); e <= std::min(3 * k, m.ny - 1 - j); ++e)
@@ -106,7 +111,7 @@ Map soft(const Map& m, int k) {
       a(i, j) = s, w(i, j) = n;
     }
   });
-  tbb::parallel_for(0, m.nx, [&](int i) {
+  parallelFor(0, m.nx, [&](int i) {
     for (int j = 0; j < m.ny; ++j) {
       if (!std::isfinite(m(i, j))) continue;
       double s = 0, n = 0;
@@ -258,7 +263,7 @@ struct Body {
     const auto X = [](int i) { return clampTo(i * h, 2e-5, 1 - 2e-5); };  // (on the car's very ends a ray may slip past)
     top = Map(N + 1, 2 * ny + 1, kNo);
     Map left(N + 1, nz), right(N + 1, nz);
-    tbb::parallel_for(0, N + 1, [&](int i) {
+    parallelFor(0, N + 1, [&](int i) {
       for (int j = 0; j <= 2 * ny; ++j) {
         const double t = shoot({X(i), (j - ny) * h, H + .01}, {0, 0, -1});
         if (std::isfinite(t)) top(i, j) = H + .01 - t;
@@ -291,11 +296,11 @@ struct Body {
         if (!std::isfinite(v)) v = kNo;
       return reach(reach(r, k, true, kNo), k, false, kNo);
     };
-    tbb::parallel_for(0, m.nx, [&](int i) {
+    parallelFor(0, m.nx, [&](int i) {
       const Row o = open(Row(&m(i, 0), &m(i, 0) + m.ny));
       for (int j = 0; j < m.ny; ++j) a(i, j) = o[j];
     });
-    tbb::parallel_for(0, m.ny, [&](int j) {
+    parallelFor(0, m.ny, [&](int j) {
       Row r(m.nx);
       for (int i = 0; i < m.nx; ++i) r[i] = m(i, j);
       r = open(std::move(r));
@@ -609,7 +614,7 @@ Pane centrePane(const Body& b, const Cabin& c, const Stretch& s, const Proportio
   const double far = 1;
   Map seen(2 * b.ny + 1, nv);
   const auto spot = [&](double y, double v, double w) { return Vec3{B[0] + v * dx + w * n[0], y, B[1] + v * dz + w * n[1]}; };
-  tbb::parallel_for(0, seen.nx, [&](int i) {
+  parallelFor(0, seen.nx, [&](int i) {
     for (int j = 0; j < nv; ++j) {
       const double w = far - b.shoot(spot((i - b.ny) * h, (j - m) * h, far), {-n[0], 0, -n[1]}, far - .06);
       if (w > -.12) seen(i, j) = w;
@@ -696,14 +701,15 @@ std::vector<Pane> sidePanes(const Body& b, const Cabin& c, const Pane& screen, c
   if (rear) head = rear->a[0], xe = head + .5 * (rear->b[0] - head) - .040, run = xe - head, lean = std::min(.45, .5 / std::tan(std::min(rear->angle, 88.0) * kRad));
   // The top edge: where the flank turns over into the roof, always a rail below the roof (on a fastback the rail grows towards the tail).
   const int i0 = int(front(zb) * N), i1 = std::min(N, int(std::min(xe + .03, .97) * N));
-  Row tx, tz;
-  for (int i = i0; i <= i1; ++i) {
-    if (!(i * h > front(zb + .6 * Hc))) continue;
+  const auto under = [&](int i) {
     const double rail = .15 + std::max(0.0, pillar - rules.usual) / Hc + (rear && rear->angle < 45 ? .17 * clampTo((i * h - head + .10) / std::max(run + .10, .02), 0, 1) : 0);
     int j = int((zb + .3 * Hc) / h);
     while (j < b.nz && b.lean(i, j) < c.least + 27) ++j;
-    tx.push_back(i * h), tz.push_back(std::max(std::min({j * h - .01 * Hc, b.line[i] - rail * Hc, zb + .86 * Hc}), zb + .12 * Hc));
-  }
+    return std::max(std::min({j * h - .01 * Hc, b.line[i] - rail * Hc, zb + .86 * Hc}), zb + .12 * Hc);
+  };
+  Row tx, tz;
+  for (int i = i0; i <= i1; ++i)
+    if (i * h > front(zb + .6 * Hc)) tx.push_back(i * h), tz.push_back(under(i));
   if (tx.size() < 12) throw No{"no room for side windows"};
   const Curve rail = through(tx, tz, 3);
   const auto T = [&](double x) { return rail(clampTo(x, tx.front(), tx.back())); };
@@ -809,11 +815,12 @@ std::vector<Pane> sidePanes(const Body& b, const Cabin& c, const Pane& screen, c
     }
   }
   while (back && apart(flat.back(), *back) < pillar) xe -= .001, flat = build(front);
-  const auto covered = [&] {
+  const auto knobs = [&](const Outline& l) {
     int n = 0;
-    for (const Outline& l : flat) inside(b.knob, cells(l.line), [&](int i, int j) { n += b.knob(i, j) > 0; });
-    return n > 5;
+    inside(b.knob, cells(l.line), [&](int i, int j) { n += b.knob(i, j) > 0; });
+    return n;
   };
+  const auto covered = [&] { return std::accumulate(flat.begin(), flat.end(), 0, [&](int n, const Outline& l) { return n + knobs(l); }) > 5; };
   // A mirror on the front corner: the front window starts behind it. (One further back stands where the window goes: no suggestion.)
   const double latest = front.x + .3 * (xe - front(zb));
   while (covered()) {
@@ -823,6 +830,68 @@ std::vector<Pane> sidePanes(const Body& b, const Cabin& c, const Pane& screen, c
       flat = build(front);
     } catch (const No&) {
       return {};
+    }
+  }
+  // The last window's own end. Its top runs on under the roof, then beside the rear window's side, a pillar before it: on a steep back
+  // down to the belt, on a flat one towards a point, cut off short and square.
+  if (back) {
+    double top = -1e9, foot = 1e9, most = 0;
+    for (const Vec3& p : back->at) top = std::max(top, p[2]), foot = std::min(foot, p[2]), most = std::max(most, -p[1]);
+    Row sz, sx;
+    for (const Vec3& p : back->at)
+      if (p[1] < 0 && p[1] < -most + (most - back->headHalf) * (p[2] - foot) / (top - foot) + .012) sz.push_back(p[2]), sx.push_back(p[0]);
+    const Curve side = through(sz, sx, 1);
+    const double steep = clampTo((rear->angle - 32) / 10, 0, 1), by = std::min(side.c[1], -.02);  // (it goes back `by` for each part up)
+    const double before = std::max(pillar, (kBehind + (kBehindHatch - kBehind) * steep) * std::min(1.0, pillar / rules.usual)) * std::hypot(1, by);
+    const V2 p = flat.back().point.front(), tp = flat.back().point[flat.back().point.size() - 2];
+    const auto belt = [&](double x) { return zb + slope * (x - (front(zb) + xe) / 2); };
+    const int from = int(tp[0] / h), till = std::min(N, std::max(from + 2, int(.97 * N)));
+    // Where its rear edge would cut the top off at the very front, a short piece of top stays: the edge leans less, the pillar a little slimmer
+    // up there, never slimmer than asked. (Else the window is a triangle, its top under the next one's.)
+    const auto ahead = [&](double z, double gap) { return side.c[0] + by * (z - side.mid) - gap; };
+    const double kz = under(std::min(N, int((tp[0] + kLevel) / h))), kx = std::min(tp[0] + kLevel, ahead(kz, pillar * std::hypot(1, by)));
+    const double fx = ahead(p[1], before), more = std::max(0.0, kx - ahead(kz, before));
+    const double leans = std::min((fx - ahead(kz, before) - more) / std::max(kz - p[1], .01), -by);
+    const auto edge = [&](double x) { return more > 0 && leans > .02 ? p[1] + (fx - x) / leans : side.mid + (x + before - side.c[0]) / by; };
+    Row high;
+    for (int i = from; i <= till; ++i) high.push_back(std::max(std::min(under(i), edge(i * h)), zb - .1 * Hc));
+    high = soft(high, 2);
+    const auto C = [&](double x) {
+      const double at = clampTo(x / h - from, 0, high.size() - 1.001);
+      return high[size_t(at)] + (high[size_t(at) + 1] - high[size_t(at)]) * (at - int(at));
+    };
+    const double last = std::min(till * h, rear->a[0] + (kPoint + (1 - kPoint) * steep) * (rear->b[0] - rear->a[0]));
+    double end = tp[0];  // (no sliver: on a flat back a short end stays)
+    while (end < last && C(end) - belt(end) > .003 + .011 * (1 - steep) && std::fabs(b.turn(int(end / h), int((belt(end) + .2 * Hc) / h))) < 25) end += h / 2;
+    for (; end > std::max(tp[0], p[0]) + .02; end -= h / 2) {
+      const V2 k{end, C(end)};
+      const double up = k[1] - belt(end), fall = clampTo((C(end - .01) - k[1]) / .01, 0, .6) * (1 - steep);
+      std::vector<V2> corner{p, {up > .012 ? end - fall * up : end, belt(end)}};
+      if (up > .012) corner.push_back(k);
+      const V2 a = corner.back();
+      // (a corner more where the top turns down, or bends too much for one curve)
+      const double l = std::hypot(a[0] - tp[0], a[1] - tp[1]);
+      const auto off = [&](double x) { return ((C(x) - tp[1]) * (a[0] - tp[0]) - (x - tp[0]) * (a[1] - tp[1])) / l; };
+      const double mid = off((a[0] + tp[0]) / 2);
+      double most = 0, bend = tp[0], rest = 0;
+      for (double x = tp[0]; x < a[0]; x += h / 2) {
+        const double u = (x - tp[0]) / (a[0] - tp[0]);
+        if (off(x) > most) most = off(x), bend = x;
+        rest = std::max(rest, std::fabs(off(x) - 4 * u * (1 - u) * mid));
+      }
+      const double turn = degrees(tp[1] - C(bend), bend - tp[0]), then = degrees(C(bend) - a[1], a[0] - bend);
+      if (bend > tp[0] + .02 && (rest > .004 || then - turn > 20)) corner.push_back({bend, C(bend)});
+      corner.push_back(tp);
+      Row bow(corner.size(), 0), round(corner.size(), std::min(.012, .35 * (tp[1] - p[1])));
+      round.front() *= .7;
+      for (size_t i = up > .012 ? 2 : 1; i + 1 < corner.size(); ++i) {
+        const V2 &c0 = corner[i], &c1 = corner[i + 1];
+        bow[i] = clampTo((C((c0[0] + c1[0]) / 2) - (c0[1] + c1[1]) / 2) * (c0[0] - c1[0]) / std::hypot(c0[0] - c1[0], c0[1] - c1[1]), 0, .02);
+      }
+      Outline o = rounded(corner, bow, round);
+      if (apart(o, *back) < pillar || hangs(b.side, cells(o.line)) || knobs(o) > 5) continue;
+      flat.back() = std::move(o);
+      break;
     }
   }
   std::vector<Pane> out;
@@ -910,7 +979,7 @@ std::vector<WindowGuess> guessWindows(const RayCaster& cast, const Vec3& lo, con
   // (a slab, a stick or a tower is no car)
   const double L = hi[0] - lo[0], wide = (hi[1] - lo[1]) / L, high = (hi[2] - lo[2]) / L;
   if (!(L > 0 && wide > .2 && wide < 1 && high > .1 && high < 1)) return out;
-  tbb::parallel_for(0, ways, [&](int k) {
+  parallelFor(0, ways, [&](int k) {
     try {
       Body b(cast, lo, hi, width, k == 1);
       Guess g = guessOf(b, rules);

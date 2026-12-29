@@ -9,6 +9,8 @@ import * as T from './glasswords.ts';
 import { glassPDF } from './glasspdf.ts';
 import { glassCard } from './glasscards.ts';
 import type { CarWay, GlassAsk, GlassAsks, GlassChoices, GlassKey, GlassMeshPart, GlassPiece, GlassSizes, GlassWay, KnownThing, MadeWay, PrintIn } from './geometry/glass.ts';
+import type { GlassLine, GlassOnSheet } from './build-sheet.ts';
+import type { SavedFile } from './desktop-bridge.ts';
 import type { GlassSet } from './library-db.ts';
 import type { WindowsParams } from './geometry/windows.ts';
 import type { Mesh, Vec2, Vec3 } from './geometry/types.ts';
@@ -28,8 +30,10 @@ export interface GlassPanelApi {
   looking(): boolean;
   viewport: Viewport;
   ask<K extends GlassAsk>(ask: K, params: GlassAsks[K][0]): Promise<GlassAsks[K][1]>;
-  /** The windows the model came with open, taken over into a Windows step when there is none. */
-  takeWindows(): Promise<void>;
+  /** The windows the model came with open, taken over into a Windows step when there is none. False: Anvil did not look (stopped, or it could not). */
+  takeWindows(): Promise<void | false>;
+  /** Stops what the engine works on for this panel, with the look for the windows; the body stays in it. */
+  stop?(): void;
   /** What the Windows panel found: an open car has no windows to fill. Null: not known (yet). */
   carKind(): string | null;
   hollow(): boolean;
@@ -43,8 +47,6 @@ export interface GlassPanelApi {
   /** What the body is printed in. */
   process(): PrintIn;
   bed(): Vec2 | null;
-  /** Open lamps: their glass has its own tool. */
-  lamps(): number;
   /** A point in words: how far from the front, and the side. */
   place(at: Vec3): string;
   stepName(step: Step): string;
@@ -60,9 +62,10 @@ export interface GlassPanelApi {
   toast(text: string, kind?: string): void;
   /** What going on leads to, on its button. */
   onward(): string;
-  go(to: 'master' | 'windows' | 'repair' | 'scale' | 'shell' | 'lenses' | 'on'): void;
+  go(to: 'master' | 'windows' | 'repair' | 'scale' | 'shell' | 'on'): void;
   sets: { list(): GlassSet[]; save(name: string, set: G.GlassSetData): Promise<void>; remove(id: string): Promise<void> };
-  save(name: string, data: Uint8Array | Mesh, type: string): void;
+  /** Answers when the file is on the disk, or its save window was closed. */
+  save(name: string, data: Uint8Array | Mesh, type: string): Promise<SavedFile>;
   /** The view was turned from here; back: as it was before. */
   viewTurned(back?: boolean): void;
 }
@@ -103,6 +106,29 @@ const picture = (w: MadeWay | 'none') => `<svg class="gw" viewBox="0 0 20 20" fi
 const FIGURE = `<svg class="gfig" viewBox="0 0 244 96"><path d="M12 84h220v-9H12z" fill="#8f6a2c"/><path d="M40 75 46 50h152l6 25z" fill="#b78839"/><path d="M50 50C58 24 82 16 122 16s64 8 72 34z" fill="#d9a349"/><path d="M42 47.500h7C57 21 81 13 122 13s65 8 73 34.500h7" fill="none" stroke="#8cc6ff" stroke-width="2"/><g font-size="10.500" fill="var(--ink2)"><text x="122" y="42" text-anchor="middle" fill="#2a1d06" font-weight="600">buck</text><text x="122" y="66" text-anchor="middle" fill="#2a1d06" font-weight="600">skirt</text><text x="122" y="94.500" text-anchor="middle">plate</text><text x="6" y="24">sheet</text><path d="M36 21 62 27M8 48h30M206 48h30" stroke="var(--muted)" fill="none" stroke-dasharray="3 2"/><text x="207" y="42">cut</text></g></svg>`;
 const cap = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1);
 const lower = (s: string) => s.slice(0, 1).toLowerCase() + s.slice(1);
+
+/** Each loose piece of a mesh, seen from above: a line stretched round it. */
+function roundOf(m: Mesh): Vec2[][] {
+  const up = Int32Array.from({ length: m.positions.length / 3 }, (_, i) => i), top = (i: number) => {
+    while (up[i] !== i) i = up[i] = up[up[i]!]!;
+    return i;
+  };
+  for (let t = 0; t < m.indices.length; t += 3) for (const k of [1, 2]) up[top(m.indices[t + k]!)] = top(m.indices[t]!);
+  const by = new Map<number, Vec2[]>();
+  for (let i = 0; i < up.length; i++) {
+    const r = top(i), l = by.get(r);
+    (l ?? by.set(r, []).get(r)!).push([m.positions[i * 3]!, m.positions[i * 3 + 1]!]);
+  }
+  const half = (l: Vec2[]) => {
+    const out: Vec2[] = [];
+    for (const q of l) {
+      for (let a = out.at(-2), b = out.at(-1); a && b && (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) <= 0; a = out.at(-2), b = out.at(-1)) out.pop();
+      out.push(q);
+    }
+    return out.slice(0, -1);
+  };
+  return [...by.values()].filter((l) => l.length > 3).map((l) => (l.sort((a, b) => a[0] - b[0] || a[1] - b[1]), [...half(l), ...half(l.reverse())]));
+}
 
 export function createGlassPanel(api: GlassPanelApi) {
   const { viewport } = api;
@@ -146,7 +172,7 @@ export function createGlassPanel(api: GlassPanelApi) {
   const bounds = () => api.result()!.stats.bounds;
   const sizes = (c = choices()) => G.sizesNow(G.glassScale(api.built(), bounds().size[0]!), c, memory, printIn());
   const step = () => api.built().find((s) => s.enabled && s.type === 'windows');
-  const none = { openings: [] as G.GlassOpening[], lamps: [] as Vec3[][] };
+  const none = { openings: [] as G.GlassOpening[] };
   const opened = new WeakMap<object, typeof none>();
   function car() {
     const s = step();
@@ -175,7 +201,12 @@ export function createGlassPanel(api: GlassPanelApi) {
   // Each answer of the engine with the question it was: the same question is not asked again.
   const got = new Map<string, { key: string; value: unknown }>();
   let running: Promise<void> | null = null,
-    failed: { key: string; why: string } | null = null,
+    failed: { key: string; why: string; stopped?: true } | null = null,
+    // Stop was pressed, and what it is about is not known yet; and how often it was pressed.
+    halted = false,
+    stops = 0,
+    // The body, by its number, whose windows Anvil did not look for: stopped, or it could not. known: the Windows panel had them all the same.
+    unlooked: { token: number; stopped: boolean; known: boolean } | null = null,
     doing: string | null = null,
     waiting: ReturnType<typeof setTimeout> | null = null,
     // What the last whole glass was made on.
@@ -196,13 +227,13 @@ export function createGlassPanel(api: GlassPanelApi) {
   let asked: { on: unknown[]; is: { jobs: Job[]; whole: boolean } } | null = null,
     answers = 0;
   function workOut(): { jobs: Job[]; whole: boolean } {
-    const { openings, lamps } = car(), z = sizes(), c = choices(), way = wayNow(), jobs: Job[] = [], part = { jobs, whole: false };
+    const { openings } = car(), z = sizes(), c = choices(), way = wayNow(), jobs: Job[] = [], part = { jobs, whole: false };
     // (The body as built, by its number: the same questions about another body are other questions.)
     const on = `${api.token()}|`;
     jobs.push(job('curve', 'curve', { windows: openings.map(({ key, points, normal }) => ({ key, points, normal })) }, on));
     if (!fresh(jobs[0]!)) return part;
     const { curves } = answer('curve', 'curve')!;
-    const look = job('car', 'car', { wall: api.wall(), windows: openings.map((o) => ({ ...o, curve: curves[o.key] ?? [] })), lamps, pillarWarn: z.pillarWarn }, on);
+    const look = job('car', 'car', { wall: api.wall(), windows: openings.map((o) => ({ ...o, curve: curves[o.key] ?? [] })), pillarWarn: z.pillarWarn }, on);
     jobs.push(look);
     if (!fresh(look)) return part;
     const id = answer('car', 'car')!.car, facts = job('facts', 'facts', G.asks.facts(id, z));
@@ -246,7 +277,8 @@ export function createGlassPanel(api: GlassPanelApi) {
     return !!j && fresh(j);
   };
   const wanted = () => !!api.project() && !!api.result() && !api.busy() && !choices().off && car().openings.length > 0;
-  const stuck = () => failed != null && questions().jobs.some((j) => j.key === failed!.key);
+  const stuck = () => halted || (failed != null && questions().jobs.some((j) => j.key === failed!.key));
+  const stopped = () => halted || (stuck() && !!failed!.stopped);
   /** What is made is there; whether it goes in may still be looked at: nothing waits for that. */
   function glassReady() {
     if (!wanted()) return false;
@@ -268,21 +300,32 @@ export function createGlassPanel(api: GlassPanelApi) {
     // (Cleared after it is set: with nothing to ask it is over at once.)
     return (running ??= ask().finally(() => {
       running = doing = null;
+      halted = false;
       if (api.project()) api.renderPanel();
     }));
   }
   async function ask() {
     for (;;) {
       // (Only while the panel is open, or a file waits for it.)
-      if (!wanted() || (!active && !saving)) return;
+      if (!wanted() || (!active && !holds)) return;
       const next = questions().jobs.find((j) => !fresh(j));
       if (!next || next.key === failed?.key) return;
+      if (halted) {
+        halted = false;
+        failed = { key: next.key, why: 'Stopped.', stopped: true };
+        return;
+      }
       doing = next.id;
-      const from = api.project();
+      const from = api.project(), before = stops;
       let value: unknown;
       try {
         value = await api.ask(next.ask, next.params);
       } catch (e) {
+        // (Stopped by the user: no fault. What comes after it is seen above.)
+        // (Pieces of it may be in the engine already: the answer of before no longer tells what is there.)
+        const was = got.get(next.id);
+        if (was && (G.MADE_WAYS as readonly string[]).includes(next.id)) got.set(next.id, { ...was, key: '' }), answers++;
+        if (stops !== before) continue;
         if (api.project() === from && wanted() && questions().jobs.some((j) => j.key === next.key)) failed = { key: next.key, why: (e as Error).message };
         continue;
       }
@@ -313,8 +356,19 @@ export function createGlassPanel(api: GlassPanelApi) {
     }, ms);
   }
   let typed = false,
-    saving = false,
+    // What waits for the glass, with the panel closed or not.
+    holds = 0,
     again: string | null = null;
+  /** Makes what is not made yet, with the panel closed too. */
+  async function makeAll(p: Project) {
+    holds++;
+    try {
+      // (What was on its way may have stopped with the panel closed.)
+      while (making() && api.project() === p) await make();
+    } finally {
+      holds--;
+    }
+  }
 
   // ---------------------------------------------------------- what is said of it
 
@@ -457,6 +511,7 @@ export function createGlassPanel(api: GlassPanelApi) {
 
   function panel(): string {
     const p = api.project();
+    hear();
     if (!p || !api.result()) return '';
     if (choices().off) return `${api.head('Glass', '<b>No glass on this car.</b> Final check will not ask for it.')}${card('Changed your mind?', 'Anvil can still make clear glass for it.', btn('on', 'Make glass for this car', 'ghost wide'))}${foot('', btn('go|on', api.onward(), 'primary'))}`;
     const { openings } = car();
@@ -471,13 +526,22 @@ export function createGlassPanel(api: GlassPanelApi) {
     const kind = api.carKind();
     if (kind === 'opencar')
       return `${api.head('Glass', '<b>Nothing to do here.</b> This is an open car, without windows.')}<div class="gck">${line('check', 'ok', '<b>No glass needed.</b> Final check will not ask for it.')}</div>${card('Does yours have a small screen?', 'Add it in Windows. Its glass then shows up here.', btn('go|windows', 'Add a screen in Windows', 'ghost wide'))}${foot('', btn('go|on', api.onward(), 'primary'))}`;
-    if (looking()) return `${api.head('Glass', '<b>Looking for the open windows…</b>')}<div class="gprog"><i style="width:30%"></i></div>`;
+    if (looking()) return `${api.head('Glass', '<b>Looking for the open windows…</b>')}${progress(30, searching())}`;
+    const not = unseen();
+    if (not) return `${api.head('Glass', `<b>${not.bold}</b> ${not.text}`)}${foot('', btn('again', 'Look again', 'primary'))}`;
     const hollow = api.hollow();
-    return `${api.head('Glass', '<b>No open windows on this body.</b>')}${lampLine()}${card('Painted windows?', 'Then you are done here. Closed windows need no glass.', btn('off', 'No glass on this car', 'ghost wide'))}${card('Want clear glass?', hollow ? 'Open the windows first, in Windows. Then come back here.' : 'Open the windows first. This body is still solid: Master Hollow makes it hollow and opens the windows in one go. Then come back here.', hollow ? btn('go|windows', 'Go to Windows', 'primary') : btn('go|master', 'Go to Master Hollow', 'primary'))}`;
+    return `${api.head('Glass', '<b>No open windows on this body.</b>')}${card('Painted windows?', 'Then you are done here. Closed windows need no glass.', btn('off', 'No glass on this car', 'ghost wide'))}${card('Want clear glass?', hollow ? 'Open the windows first, in Windows. Then come back here.' : 'Open the windows first. This body is still solid: Master Hollow makes it hollow and opens the windows in one go. Then come back here.', hollow ? btn('go|windows', 'Go to Windows', 'primary') : btn('go|master', 'Go to Master Hollow', 'primary'))}`;
   }
   /** A model that came with its windows open has no Windows step yet: are they still to be taken? */
-  const looking = () => api.busy() || taking || (!step() && taken !== api.token());
-  const lampLine = () => (api.lamps() ? `<div class="gck">${line('eye', '', `<b>Lamp glass</b> has its own tool. ${link('go|lenses', 'Go to it')}`)}</div>` : '');
+  const looking = () => api.busy() || searching();
+  // (Drawn just before sync asks for them.)
+  const searching = () => !api.busy() && !unseen() && (taking || (!step() && taken !== api.token()));
+  /** Anvil did not look for the windows of this body: so it cannot say that there are none. */
+  const unseen = () => (unlooked?.token !== api.token() ? null : unlooked.stopped ? { bold: 'Stopped.', text: 'Anvil has not looked for the windows yet.' } : { bold: 'Anvil could not look for the windows.', text: '' });
+  /** The Windows panel found them since: they are taken from there. */
+  function hear() {
+    if (unlooked && !unlooked.known && !taking && api.carKind() != null) (unlooked = null), (taken = -1);
+  }
 
   function firstPage(): string {
     return `${api.head('Glass', '<b>How will you make the glass?</b> Anvil asks this once and remembers it for your next car.')}
@@ -485,7 +549,7 @@ export function createGlassPanel(api: GlassPanelApi) {
       <div>${picture('print')}<span><b>Only a printer?</b> Take printed. Clear resin gives the clearest print. Clear filament stays a little milky.</span></div>
       <div>${picture('flat')}<span><b>Neither?</b> Flat sheet does the side windows. It sits deeper, and you leave the others open or have them made.</span></div></div>
       <div class="hint">You can change your mind later, for the whole car or for one window.</div>
-      ${problem()}${changing ? btn('unchange', `Keep it as it was: ${lower(T.WAY_NAMES[wayNow()!])}`, 'ghost sm') : ''}
+      ${problem()}${making() ? progress() : searching() ? progress(30, true) : ''}${changing ? btn('unchange', `Keep it as it was: ${lower(T.WAY_NAMES[wayNow()!])}`, 'ghost sm') : ''}
       ${foot('Windows painted on? Then you need no glass.', btn('off', 'No glass on this car', 'ghost wide'))}`;
   }
   /** What this car allows, for the three cards. */
@@ -499,8 +563,8 @@ export function createGlassPanel(api: GlassPanelApi) {
     return { ok: can.length === all.length, html: `<b>This car:</b> ${esc(T.canWords(all, can, way === 'flat' && curve ? 'curve' : 'other', about))}` };
   }
 
-  /** Why nothing more is made: the engine's own words. */
-  const problem = () => (stuck() ? box({ tone: 'bad', bold: 'Anvil could not make the glass.', text: failed!.why, buttons: [{ act: 'again', text: 'Try again' }] }) : '');
+  /** Why nothing more is made: Stop, or the engine's own words. */
+  const problem = () => (stopped() ? `<div class="row"><span class="hint" style="flex:1"><b>Stopped.</b> Look again?</span>${btn('again', 'Look again', 'sm')}</div>` : stuck() ? box({ tone: 'bad', bold: 'Anvil could not make the glass.', text: failed!.why, buttons: [{ act: 'again', text: 'Try again' }] }) : '');
   function changedStep(): string | null {
     const now = api.built();
     if (!madeOn || madeOn === now) return null;
@@ -527,26 +591,39 @@ export function createGlassPanel(api: GlassPanelApi) {
       const warn = w === 'ask' || says.some((s) => (s.tone === 'warn' || s.tone === 'bad') && s.keys?.some((k) => r.keys.includes(k))) || deep?.keys.some((k) => r.keys.includes(k));
       return `<button type="button" class="wr gr${w === 'none' || w === 'ask' ? ' off' : ''}" data-act="gl" data-v="page|${esc(r.keys[0]!)}">${picture(w === 'ask' ? 'none' : w)}<b>${esc(r.name)}${ways.size > 1 ? ' <small>two ways</small>' : ''}</b>${warn && !busy ? api.icon('warn').replace('class="ico', 'class="ico wa') : ''}<span class="r">${right}</span><span class="go">›</span></button>`;
     };
-    const wait = busy ? (changed ? `<div class="gwn">${api.icon('warn')}<div><b>The car changed: ${esc(changed)}.</b> Anvil is making the glass again to fit. Your own sizes stay as you set them.</div></div>${bar()}` : `<div class="gck"><div class="one"><span>${api.busy() ? '<b>The car is being built.</b> Its glass follows.' : '<b>Making the glass…</b> You can go on looking round the car.'}</span></div></div>${bar()}`) : '';
-    const x = T.exportWords({ cabin: n('cabin') && answer('cabin', 'cabin')?.made ? 1 : 0, buck: piecesOf('buck').length, flat: piecesOf('flat').length, print: piecesOf('print').length }, templates()), planned = T.exportWords({ cabin: n('cabin') ? 1 : 0, buck: n('buck'), flat: n('flat'), print: n('print') }, templates());
+    const wait = busy ? (changed ? `<div class="gwn">${api.icon('warn')}<div><b>The car changed: ${esc(changed)}.</b> Anvil is making the glass again to fit. Your own sizes stay as you set them.</div></div>${progress()}` : `<div class="gck"><div class="one"><span>${api.busy() ? '<b>The car is being built.</b> Its glass follows.' : '<b>Making the glass…</b> You can go on looking round the car.'}</span></div></div>${progress()}`) : '';
+    const x = T.exportWords(counts(), templates()), planned = T.exportWords({ cabin: n('cabin') ? 1 : 0, buck: n('buck'), flat: n('flat'), print: n('print') }, templates());
     const wrong = bad.length > 0, ready = !busy && made > 0, name = (ready ? x : planned).button;
     const what = n('cabin') && !n('buck') && !n('flat') && !n('print') ? 'the buck' : 'the glass';
     const hint = busy ? (fit && doing ? `Export waits for the new ${way === 'buck' ? 'buck' : 'glass'}.` : 'Export waits until the glass is ready.') : !made ? (used.every((w) => w === 'none' || w === 'ask') ? 'There is nothing to export yet.' : `There is no ${way === 'buck' ? 'buck' : 'glass'} to export yet.`) : wrong ? `You can still export ${what}.` : x.hint;
     return `${api.head('Glass', `<b>${esc(head.bold)}</b> ${esc(head.text)}`)}
       <div class="ghow">${picture(way)}<b>${T.WAY_NAMES[way]}</b>${link('change', 'Change')}</div>
       ${way === 'buck' ? `<div class="seg full">${([['cabin', 'One for the cabin'], ['window', 'One per window']] as const).map(([v, t]) => `<button type="button" data-act="gl" data-v="per|${v}" class="${(c.per ?? 'cabin') === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''}
-      ${changed ? wait : ''}${problem()}${bad.map(box).join('')}${boxes.map(box).join('')}
+      ${notes ? noteCard() : ''}${changed ? wait : ''}${problem()}${bad.map(box).join('')}${boxes.map(box).join('')}
       <div class="wl"><div class="wr ghd"><span>Window</span><span>${way === 'print' ? 'you see straight through' : 'glass sits back'}</span></div>${rows.map(row).join('')}</div>
       ${way === 'print' && !busy && piecesOf('print').length ? `<div class="hint">The rest is a rim round the edge, about ${size(sizes().thick + sizes().gapPrint, 0)} wide. It holds the glass behind the wall, and you can see it.</div>` : ''}
       ${busy ? (changed ? '' : wait) : `${lines.length ? `<div class="gck">${lines.map(lineOf).join('')}</div>` : ''}`}
       ${sheetFields(way)}
       ${api.sec('more', 'More', 'room, sizes, saved sets', morePart(way, new Set(used)))}
-      ${foot(esc(hint), btn('export', `${api.icon('export')}${name}`, ready && !wrong ? 'primary' : 'wide', busy && made ? '' : ready ? '' : ' disabled'))}`;
+      ${foot(`${esc(hint)}${ready && !notes ? ` ${link('notes', 'How to print it')}` : ''}`, btn('export', `${api.icon('export')}${name}`, ready && !wrong ? 'primary' : 'wide', busy && made ? '' : ready ? '' : ' disabled'))}`;
   }
-  function bar(): string {
-    const { jobs } = questions(), done = jobs.filter(fresh).length, all = Math.max(jobs.length + 1, 6);
-    return `<div class="gprog"><i style="width:${Math.max(6, Math.round((100 * done) / all))}%"></i></div>`;
+  /** How far it is, with a small Stop; not for a build, which has its own on the busy bar. */
+  function progress(share?: number, stop = making()): string {
+    if (share == null) {
+      const { jobs } = questions(), done = jobs.filter(fresh).length, all = Math.max(jobs.length + 1, 6);
+      share = Math.max(6, Math.round((100 * done) / all));
+    }
+    const line = `<div class="gprog" style="flex:1"><i style="width:${share}%"></i></div>`;
+    return stop && api.stop ? `<div class="row">${line}${btn('stop', 'Stop', 'sm ghost', ' title="Stop looking. The car stays as it is"')}</div>` : line;
   }
+
+  // A build sheet waits for the glass.
+  let sheeting = false;
+  // What to do with the files: shown after Export, or when asked for, until it is closed.
+  let notes = false;
+  const counts = () => ({ cabin: G.keysOf(planNow() ?? {}, 'cabin').length && answer('cabin', 'cabin')?.made ? 1 : 0, buck: piecesOf('buck').length, flat: piecesOf('flat').length, print: piecesOf('print').length });
+  const notesNow = () => T.printNotes(counts(), templates(), printIn());
+  const noteCard = () => notesNow().map((n, i, l) => `<div class="gcard gnotes"><h4>${n.title}</h4><ol class="hint" style="margin:0;padding-left:18px">${n.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>${n.warn ? `<div class="gck">${line('warn', 'wa', esc(n.warn))}</div>` : ''}${i === l.length - 1 ? btn('notes', 'Close', 'sm ghost', ' style="align-self:flex-start"') : ''}</div>`).join('');
 
   // ---------------------------------------------------------- the settings
 
@@ -595,8 +672,7 @@ export function createGlassPanel(api: GlassPanelApi) {
       ${cabin ? `<label class="chk"><input type="checkbox" data-field="gl-fwd"${z.forwardShare <= 1 ? ' checked' : ''}>Bring glass forward into its opening</label>${z.forwardShare <= 1 ? `<div class="set"><span>when this much of it can follow</span>${api.num('gl-forwardShare', Math.round(z.forwardShare * 100), '%')}</div>` : ''}
       <div class="gs2">Where the sheet is cut</div>${duo(['Height, front', cutField('front')], ['Height, back', cutField('rear')], ['Cabin from', cutField('from')], ['Cabin to', cutField('to')])}<div class="hint">The green line on the car. Anvil keeps it below the windows. The cabin is measured from the nose.${c.cut ? ` ${link('uncut', "Use Anvil's own height")}` : ''}</div>` : ''}
       ${used.has('flat') ? `<div class="gs2">Sizes of the flat glass</div>${duo(['Room to the wall', field('gapFlat')], ['Edge to glue', field('glueOne', 1)], ['Templates, thick', field('template', 1)], ['May stay off by', field('flatLimit')])}<div class="hint">A window that curves more than the last size needs another way.</div>` : ''}
-      ${used.has('print') ? `<div class="gs2">Sizes of the printed glass</div>${duo(['Room to the wall', field('gapPrint')], ['Rim, wide', field('glueOne', 1)], ...(way === 'print' ? [] : ([['Glass, thick', field('thick')], printSelect()] as [string, string][])), ['Thinnest printable', field('least')])}` : ''}
-      <div class="gs2">Lamp glass</div><div class="hint">${api.lamps() ? `${api.lamps() === 1 ? 'One lamp is' : `${api.lamps()} lamps are`} open on this body. ${link('go|lenses', 'Make the lamp glass')}` : 'No open lamps on this body.'}</div>`;
+      ${used.has('print') ? `<div class="gs2">Sizes of the printed glass</div>${duo(['Room to the wall', field('gapPrint')], ['Rim, wide', field('glueOne', 1)], ...(way === 'print' ? [] : ([['Glass, thick', field('thick')], printSelect()] as [string, string][])), ['Thinnest printable', field('least')])}` : ''}`;
   }
 
   // ---------------------------------------------------------- the page of one window
@@ -802,8 +878,24 @@ export function createGlassPanel(api: GlassPanelApi) {
       }
       api.renderPanel();
     },
+    stop: () => {
+      stops++;
+      halted = true;
+      if (taking) unlooked = { token: api.token(), stopped: true, known: api.carKind() != null }, (halted = false);
+      api.stop?.();
+      // (Between two questions nothing runs: what comes next is what was stopped.)
+      if (!taking) void make();
+      api.renderPanel();
+    },
+    notes: () => {
+      notes = !notes;
+      api.renderPanel();
+      if (notes) document.querySelector('#panel')!.scrollTop = 0;
+    },
     again: () => {
       failed = null;
+      halted = false;
+      if (unlooked) (unlooked = null), (taken = -1);
       void make();
       api.renderPanel();
     },
@@ -892,14 +984,10 @@ export function createGlassPanel(api: GlassPanelApi) {
       if (!wayNow()) return api.toast('Open Glass first, and choose how to make it.');
       api.toast('Anvil is still making the glass. It is saved when it is ready.');
       failed = null;
-      saving = true;
-      try {
-        // (What was on its way may have stopped with the panel closed.)
-        while (making() && api.project() === p) await make();
-      } finally {
-        saving = false;
-      }
+      halted = false;
+      await makeAll(p);
       if (api.project() !== p) return;
+      if (stopped()) return api.toast('Stopped: no glass was saved.');
       if (!glassReady()) return api.toast((failed as { why: string } | null)?.why ?? 'The glass was not saved: it is not made yet.', 'bad');
     }
     const files: [string, Uint8Array | Mesh, string][] = [], stl = 'model/stl', plan = planNow()!;
@@ -917,9 +1005,19 @@ export function createGlassPanel(api: GlassPanelApi) {
     }
     if (piecesOf('print').length) sheets('pieces', 'clear glass');
     if (!files.length) return api.toast('There is no glass to export yet.', 'bad');
-    for (const [name, data, type] of files) api.save(name, data, type);
-    const smooth = files.some(([n]) => /buck/.test(n)) ? ' Print the buck solid and smooth it before you form.' : files.some(([n]) => /pdf$/.test(n)) ? ' Print the paper at 100 %.' : '';
-    api.toast(`${files.length === 1 ? 'Saved' : `${files.length} files saved`}: ${files.map(([n]) => n).join(', ')}.${smooth}`);
+    // (One save window at a time; closed without saving, the rest is not asked for.)
+    const done: string[] = [];
+    for (const [name, data, type] of files) {
+      const f = await api.save(name, data, type);
+      if (f.state !== 'saved') break;
+      done.push(f.name);
+    }
+    if (!done.length || api.project() !== p) return;
+    notes = true;
+    api.toast(`${done.length === 1 ? 'Saved' : `${done.length} files saved`}: ${done.join(', ')}.${active ? '' : ' How to print it: see Glass.'}`);
+    if (!active) return;
+    api.renderPanel();
+    document.querySelector('#panel')!.scrollTop = 0;
   }
 
   // ---------------------------------------------------------- on the car
@@ -1020,6 +1118,8 @@ export function createGlassPanel(api: GlassPanelApi) {
   const open = () => active && !!api.result() && !choices().off && !!wayNow() && !changing && car().openings.length > 0;
   function draw() {
     if (!active) return;
+    // (The look for the windows shows here, with its Stop: not on the busy bar as well.)
+    host.classList.toggle('glass-looks', !!api.project() && searching());
     const first = !choices().off && (car().openings.length > 0 || (!!api.project() && looking())) && (!wayNow() || changing);
     cards.hidden = !first;
     host.classList.toggle('glass-cards', first);
@@ -1067,7 +1167,7 @@ export function createGlassPanel(api: GlassPanelApi) {
 
   function say(): { bold: string; text: string; icon: string } | null {
     if (choices().off) return { bold: 'No glass on this car.', text: '', icon: 'check' };
-    if (!car().openings.length) return api.carKind() === 'opencar' ? { bold: 'Open car.', text: 'It has no windows to fill.', icon: 'check' } : looking() ? null : { bold: 'All windows are closed.', text: 'There is nothing to make glass for.', icon: 'window' };
+    if (!car().openings.length) return api.carKind() === 'opencar' ? { bold: 'Open car.', text: 'It has no windows to fill.', icon: 'check' } : looking() ? null : { ...(unseen() ?? { bold: 'All windows are closed.', text: 'There is nothing to make glass for.' }), icon: 'window' };
     if ((making() || api.busy()) && wayNow()) return fit ? { bold: 'Making the new glass,', text: `with ${size(fit.to)} room to the wall.`, icon: 'buck' } : { bold: 'Making the glass…', text: '', icon: 'buck' };
     if (page) return { bold: 'Click another window', text: 'to see how its glass is made.', icon: 'look' };
     if (view === 'print' && piecesOf('flat').length && !G.keysOf(planNow()!, 'cabin').length && !piecesOf('buck').length) return { bold: 'Cut the sheet round each template,', text: 'then bend it into its window.', icon: 'window' };
@@ -1108,7 +1208,7 @@ export function createGlassPanel(api: GlassPanelApi) {
       }
       if (way === 'ask') stretch(singles('flat').find((x) => x.key === o.key)?.why?.lines);
       const d = depthOf(o.key), busy = making() && (way === 'ask' || way === 'none' || !isNow(way));
-      const small = page && !chosen ? '' : way === 'none' ? 'no glass' : way === 'ask' ? 'will not follow' : busy ? '' : way === 'print' && wayNow() === 'print' && !page ? p?.made ? `${Math.round((p as G.PrintPiece).through * 100)}% clear` : 'too thin' : back(d);
+      const small = page && !chosen ? '' : way === 'none' ? 'no glass' : way === 'ask' ? 'will not follow' : busy ? '' : way === 'print' && wayNow() === 'print' && !page ? p?.made ? `${Math.round((p as G.PrintPiece).through * 100)}% clear` : 'too thin' : d == null ? '' : back(d);
       marks.push({ at: w?.middle ?? (o.points[0] as Vec3), text: o.name, small, normal: w?.normal ?? o.normal, cls: chosen ? 'pick' : way === 'ask' || deep?.keys.includes(o.key) || says.some((s) => s.tone !== 'note' && s.tone !== 'ok' && s.keys?.includes(o.key)) ? 'amber' : '', ...(page ? {} : { beside: whole }) });
     }
     keyBox.innerHTML = `<i></i>${esc([...yellow].join(', or ').replace(/or ([A-Z])/, (_, c) => `or ${c.toLowerCase()}`))}`;
@@ -1278,7 +1378,7 @@ export function createGlassPanel(api: GlassPanelApi) {
       if (!active) return;
       active = changing = false;
       layer.hidden = true;
-      host.classList.remove('glass-cards');
+      host.classList.remove('glass-cards', 'glass-looks');
       cancelAnimationFrame(playing);
       view = 'car';
       page = spot = null;
@@ -1293,15 +1393,24 @@ export function createGlassPanel(api: GlassPanelApi) {
     active = true;
     layer.hidden = false;
     followFit();
+    hear();
     if (api.result() && !api.busy() && !choices().off) {
       // A model that came with its windows open has no Windows step yet: they are taken once for each body.
       if (!step() && taken !== api.token() && !taking) {
-        taken = api.token();
+        const token = (taken = api.token());
         taking = true;
-        void api.takeWindows().finally(() => {
-          taking = false;
-          if (active && api.project()) api.renderPanel();
-        });
+        void api
+          .takeWindows()
+          .then((looked) => {
+            // (Asked for again already, or the panel is closed: it looks again when it opens.)
+            if (looked !== false || unlooked || taken !== token) return;
+            if (active) unlooked = { token: api.token(), stopped: false, known: api.carKind() != null };
+            else taken = -1;
+          })
+          .finally(() => {
+            taking = false;
+            if (active && api.project()) api.renderPanel();
+          });
       }
       if (making() || checking()) soon(typed ? 400 : 0);
     }
@@ -1331,19 +1440,55 @@ export function createGlassPanel(api: GlassPanelApi) {
       got.clear();
       answers++;
       fitSeen = JSON.stringify(api.project()?.glass?.fit ?? null);
-      failed = fit = page = spot = madeOn = standing = goingPiece = naming = null;
-      typingFormer = typingSheet = changing = false;
+      failed = unlooked = fit = page = spot = madeOn = standing = goingPiece = naming = null;
+      typingFormer = typingSheet = changing = halted = notes = false;
       had = null;
       view = 'car';
       taken = -1;
       shownNow = '';
+    },
+    /** The same as sheet, made first when it is not (any more). */
+    async sheetMade(): Promise<GlassOnSheet | null> {
+      const p = api.project();
+      if (sheeting) throw Error('The build sheet follows as soon as the glass is ready.');
+      if (p && wayNow() && making()) {
+        api.toast('Anvil is making the glass. The build sheet follows when it is ready.');
+        sheeting = true;
+        try {
+          await makeAll(p);
+        } finally {
+          sheeting = false;
+        }
+      }
+      return api.project() === p ? this.sheet() : null;
+    },
+    /** The glass for the build sheet, as far as it is made; null when there is none, or no way was chosen. */
+    sheet(): GlassOnSheet | null {
+      const plan = api.project() && api.result() && !choices().off ? planNow() : null;
+      if (!plan || !car().openings.length) return null;
+      const z = sizes();
+      const lines = car().openings.map((o): GlassLine => {
+        const way = plan[o.key]!.way, known = way === 'none' || way === 'ask' || !isNow(way) ? undefined : way === 'cabin' ? answer('cabin', 'cabin')!.made : singles(way).find((p) => p.key === o.key)?.made;
+        return { key: o.key, way, label: o.label, thick: way === 'none' || way === 'ask' ? null : way === 'print' ? z.thick : z.sheet, ...(known === undefined ? {} : { made: known }) };
+      });
+      const n = (w: MadeWay) => lines.filter((l) => l.way === w && l.made !== false).length, lay = isNow('pieces') ? answer('pieces', 'layout')! : null;
+      const beds = (lay?.meshes ?? []).flatMap((m, i) => {
+        const items = lay!.sheets[i]?.items ?? [], shapes = roundOf(m), all = shapes.flat();
+        if (!items.length || !all.length) return [];
+        const [x0, x1, y0, y1] = [Math.min(...all.map((q) => q[0])), Math.max(...all.map((q) => q[0])), Math.min(...all.map((q) => q[1])), Math.max(...all.map((q) => q[1]))];
+        const put = (q: Vec2): Vec2 => [q[0] - (x0 + x1) / 2, q[1] - (y0 + y1) / 2], middle = (l: Vec2[]) => [0, 1].map((k) => (Math.min(...l.map((q) => q[k]!)) + Math.max(...l.map((q) => q[k]!))) / 2);
+        // (The piece round its spot: the one whose middle lies nearest.)
+        const near = (at: readonly number[]) => shapes.reduce((a, b) => (Math.hypot(middle(b)[0]! - at[0]!, middle(b)[1]! - at[1]!) < Math.hypot(middle(a)[0]! - at[0]!, middle(a)[1]! - at[1]!) ? b : a));
+        return [{ size: [x1 - x0 + 8, y1 - y0 + 8] as Vec2, at: items.map((it) => ({ label: opening(G.readPiece(it.piece).key)?.label ?? '', at: put([it.at[0], it.at[1]]), shape: near(it.at).map(put) })) }];
+      });
+      return { lines, beds, notes: T.printNotes({ cabin: Math.min(1, n('cabin')), buck: n('buck'), flat: n('flat'), print: n('print') }, templates(), printIn(), beds.length ? 'sheet' : 'view') };
     },
     /** The row of Final check. */
     finalRow(): { state: 'ok' | 'warn' | 'bad'; text: string; label?: string } | null {
       if (choices().off) return { state: 'ok', text: 'No glass on this car.' };
       if (!car().openings.length) return api.carKind() === 'opencar' ? { state: 'ok', text: 'No glass needed.' } : null;
       if (!wayNow() || !got.has('car') || !madeOn) return { state: 'warn', text: 'Not made yet.', label: 'Make it' };
-      if (!glassReady()) return { state: 'warn', text: stuck() ? `Anvil could not make it. ${failed!.why}` : 'Made before the last change.', label: stuck() ? 'Look' : 'Make it' };
+      if (!glassReady()) return { state: 'warn', text: stopped() ? 'Not made: it was stopped.' : stuck() ? `Anvil could not make it. ${failed!.why}` : 'Made before the last change.', label: stuck() && !stopped() ? 'Look' : 'Make it' };
       const { says, made } = told(), bad = says.filter((s) => s.tone === 'bad'), look = says.filter((s) => s.tone === 'bad' || s.tone === 'warn');
       const first = look[0] && `${look[0].bold} ${look[0].text}`.trim(), more = look.length > 1 ? ` ${look.length - 1} more to look at.` : '';
       if (bad.length && !made) return { state: 'bad', text: `${first}${more}`, label: 'Look' };

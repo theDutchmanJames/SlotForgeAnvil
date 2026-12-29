@@ -197,6 +197,8 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"wallspots", wallSpots},  // the wall by its surface, and its thin spots (wallthick.cpp)
       {"walls", wallThicknessMap},  // on every core (wallthick.cpp)
       {"clearparts", clearParts},  // Anvil 2.0 (windowcut.cpp)
+      {"lampglass", lampGlass},  // the lamps (lampmake.cpp)
+      {"lampfit", lampFit},
       {"glasscurve", glassCurve},  // the Glass panel (glasscar.cpp and beside it)
       {"glasscar", glassCar},
       {"glassfacts", glassFacts},

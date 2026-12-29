@@ -21,7 +21,6 @@
 #include <vector>
 
 #include <tbb/blocked_range.h>
-#include <tbb/parallel_for.h>
 
 #include "mesh.h"
 #include "outline.h"
@@ -30,6 +29,7 @@
 #include "masteropen.h"
 #include "windowfind.h"
 #include "windowglass.h"
+#include "stopjob.h"
 
 namespace anvil {
 namespace {
@@ -71,7 +71,7 @@ Picture look(const Mesh& mesh, const RayCaster& cast, const Vec3& o, const Vec3&
   p.nx = 2 * (int)std::ceil(halfW / g) + 1, p.ny = 2 * (int)std::ceil(halfH / g) + 1;
   p.z.assign(size_t(p.nx) * p.ny, kFar);
   p.nd.assign(p.z.size(), 0);
-  tbb::parallel_for(tbb::blocked_range<int>(0, p.ny), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, p.ny), [&](const tbb::blocked_range<int>& r) {
     for (int j = r.begin(); j < r.end(); ++j)
       for (int i = 0; i < p.nx; ++i) {
         const auto h = cast.firstHit(p.point(i, j, start), p.d);
@@ -209,7 +209,7 @@ std::vector<int> openingsOf(const Picture& p, const Patches& r) {
 // looked for close by and a little wider (a soft crease on a scan).
 std::vector<uint8_t> creasesOf(const Picture& p, const Patches& r) {
   std::vector<uint8_t> m(p.z.size(), 0);
-  tbb::parallel_for(tbb::blocked_range<int>(0, p.ny), [&](const tbb::blocked_range<int>& rr) {
+  parallelFor(tbb::blocked_range<int>(0, p.ny), [&](const tbb::blocked_range<int>& rr) {
     for (int j = rr.begin(); j < rr.end(); ++j)
       for (int i = 0; i < p.nx; ++i) {
         const size_t c = p.at(i, j);
@@ -575,7 +575,7 @@ QueryOut windowAt(const Mesh& mesh, const nlohmann::json& params) {
     edges.back().update(placeOf(mesh, cast, e));
   }
   const double scale = glassScale(mesh);
-  tbb::parallel_for(size_t(0), edges.size(), [&](size_t i) { edges[i]["glass"] = glassOfEdge(mesh, scale, edges[i]); });
+  parallelFor(size_t(0), edges.size(), [&](size_t i) { edges[i]["glass"] = glassOfEdge(mesh, scale, edges[i]); });
   q.value = {{"edges", edges}, {"at", {at[0], at[1], at[2]}}, {"met", hit.face >= 0}};
   return q;
 }
@@ -602,7 +602,7 @@ std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, doubl
   // Every candidate, from every side, roughly.
   struct Rough { Edge e; double square; };
   std::vector<std::vector<Rough>> byView(dirs.size());
-  tbb::parallel_for(size_t(0), dirs.size(), [&](size_t w) {
+  parallelFor(size_t(0), dirs.size(), [&](size_t w) {
     const double half = car.diag / 2 * 1.03, g = std::max(0.15, 2 * half / 480);
     const Picture p = look(mesh, cast, mid, dirs[w], half, half, g, -half * 1.1);
     const Patches parts = partsOf(p);
@@ -663,7 +663,7 @@ std::vector<WindowEdge> findEdges(const Mesh& mesh, const RayCaster& cast, doubl
     if (std::none_of(tries.begin(), tries.end(), [&](const Edge& e) { return e.opening == r.e.opening && same(e, r.e); })) tries.push_back(std::move(r.e));
   // The second look at each, on every core.
   std::vector<std::vector<Edge>> fine(tries.size());
-  tbb::parallel_for(size_t(0), tries.size(), [&](size_t k) { fine[k] = refine(mesh, cast, car.side * 0.3, tries[k], false, kind == EdgeKind::panes ? 200 : 280); });
+  parallelFor(size_t(0), tries.size(), [&](size_t k) { fine[k] = refine(mesh, cast, car.side * 0.3, tries[k], false, kind == EdgeKind::panes ? 200 : 280); });
   std::vector<Edge> found;
   for (size_t k = 0; k < tries.size(); ++k) {
     if (fine[k].empty()) continue;

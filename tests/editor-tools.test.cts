@@ -54,12 +54,12 @@ test('post patterns preserve hardware sizes, mirror flags and independent items;
   assert.throws(()=>arrangeFeatures(input,'p',{delta:[0,0,1]}));assert.throws(()=>arrangeFeatures(input,'p',{count:21,delta:[1,0,0]}));
   assert.throws(()=>arrangeFeatures(input,'p',{delta:[0,0,0]}));assert.deepEqual(input,before);
 });
-test('window movement preserves relative outline, facing and corner flags; light copies preserve direction',()=>{
+test('window movement preserves relative outline, facing and corner flags; text copies preserve direction',()=>{
   const windows=[step('w','windows',{windows:[{id:'a',points:[[1,2,3],[4,2,3],[4,2,6]],normal:[0,1,0],corners:[true,false,true],mirror:true}]})];
   const r=(arrangeFeatures(windows,'w',{mode:'move',item:'0',delta:[5,0,2]})[0].params.windows as FeatureItem[])[0];
   assert.deepEqual(r.points,[[6,2,5],[9,2,5],[9,2,8]]);assert.deepEqual(r.normal,[0,1,0]);assert.deepEqual(r.corners,[true,false,true]);
-  const lights=[step('l','lights',{lights:[{at:[10,20,30],normal:[0,1,0],d:3}]})];
-  const l=(arrangeFeatures(lights,'l',{delta:[2,0,0]})[0].params.lights as FeatureItem[])[1];assert.deepEqual(l.at,[12,20,30]);assert.equal(l.d,3);
+  const texts=[step('l','text',{texts:[{at:[10,20,30],normal:[0,1,0],d:3}]})];
+  const l=(arrangeFeatures(texts,'l',{delta:[2,0,0]})[0].params.texts as FeatureItem[])[1];assert.deepEqual(l.at,[12,20,30]);assert.equal(l.d,3);
 });
 test('added part copies retain asset and rotation with fresh step IDs, without duplicating source files',()=>{
   const s=step('a','addpart',{part:'asset',join:false,place:{x:1,y:2,z:3,rx:20,pair:true,scale:1}});
@@ -89,16 +89,16 @@ test('only projects containing body shaping require the new file format, prevent
   saved.version=99;assert.throws(()=>decodeProjectFile(JSON.stringify(saved)),/newer Anvil/);
 });
 
-test('with Mirror on, a light or text and its other side move and repeat as a mirrored pair', () => {
-  const lights = [step('l', 'lights', { lights: [{ at: [10, 15, 5], normal: [0, 1, 0], d: 3 }, { at: [10, -15, 5], normal: [0, -1, 0], d: 3 }, { at: [0, 0, 8], normal: [-1, 0, 0], d: 2 }] })];
+test('with Mirror on, a text and its other side move and repeat as a mirrored pair', () => {
+  const items = [step('l', 'text', { texts: [{ at: [10, 15, 5], normal: [0, 1, 0], d: 3 }, { at: [10, -15, 5], normal: [0, -1, 0], d: 3 }, { at: [0, 0, 8], normal: [-1, 0, 0], d: 2 }] })];
   // Moving one of the pair outward moves its other side outward too.
-  const moved = arrangeFeatures(lights, 'l', { mode: 'move', item: '0', delta: [2, 1, 0], mirror: true })[0].params.lights as FeatureItem[];
+  const moved = arrangeFeatures(items, 'l', { mode: 'move', item: '0', delta: [2, 1, 0], mirror: true })[0].params.texts as FeatureItem[];
   assert.deepEqual(moved.map((l) => l.at), [[12, 16, 5], [12, -16, 5], [0, 0, 8]]);
   // Without Mirror only the chosen one moves, the way it was told.
-  const plain = arrangeFeatures(lights, 'l', { mode: 'move', item: '0', delta: [2, 1, 0] })[0].params.lights as FeatureItem[];
+  const plain = arrangeFeatures(items, 'l', { mode: 'move', item: '0', delta: [2, 1, 0] })[0].params.texts as FeatureItem[];
   assert.deepEqual(plain.map((l) => l.at), [[12, 16, 5], [10, -15, 5], [0, 0, 8]]);
-  // Repeating all: each pair stays mirrored, the light on the centre line just moves along.
-  const copied = arrangeFeatures(lights, 'l', { count: 1, delta: [0, 3, 0], mirror: true })[0].params.lights as FeatureItem[];
+  // Repeating all: each pair stays mirrored, the one on the centre line just moves along.
+  const copied = arrangeFeatures(items, 'l', { count: 1, delta: [0, 3, 0], mirror: true })[0].params.texts as FeatureItem[];
   assert.deepEqual(copied.slice(3).map((l) => l.at), [[10, 18, 5], [10, -18, 5], [0, 3, 8]]);
   const texts = [step('t', 'text', { texts: [{ label: '7', at: [50, 20, 10], normal: [0, 1, 0] }, { label: '7', at: [50, -20, 10], normal: [0, -1, 0], flip: true }] })];
   const t = arrangeFeatures(texts, 't', { mode: 'move', item: '1', delta: [-5, 0, 1], mirror: true })[0].params.texts as FeatureItem[];

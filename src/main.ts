@@ -29,7 +29,6 @@ import { PIN_DEFAULTS, cutoffPreview, splitTabPreview } from './geometry/cutoff.
 import { GLUE_DEFAULTS, spreadTabs } from './geometry/gluetabs.ts';
 import { TEXT_FONTS, traceText } from './textoutline.ts';
 import { INTERIOR_DEFAULTS, interiorPieces } from './geometry/interior.ts';
-import { LED_SIZES, LIGHT_DEFAULTS } from './geometry/lights.ts';
 import { OPTIONAL_STEPS, scaleStepsAfter, variantFactor, variantSteps } from './variants.ts';
 import { fitReport, frontRear, suggestChassis } from './geometry/chassis.ts';
 import { BLUEPRINT_AXES, bodyTopEdge, carInPicture } from './geometry/blueprintfit.ts';
@@ -63,19 +62,27 @@ import {
   saveGlassSet,
   listGlassSets,
   deleteGlassSet,
+  saveLampSet,
+  listLampSets,
+  deleteLampSet,
+  saveWindowSet,
+  listWindowSets,
+  deleteWindowSet,
   savePostType,
 } from './library-db.ts';
-import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost } from './geometry/posts.ts';
+import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost, postTroubles } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
-import { inDoubt, movingSteps } from './geometry/windowcarry.ts';
-import { CUTTING_STEPS, GLASS_DEFAULTS, glassOf, readEdge, usualEdge, windowOutlines, windowState } from './geometry/windows.ts';
+import { bodyMoves, inDoubt, moveOutlineBy, movingSteps, stepOutline } from './geometry/windowcarry.ts';
+import { CUTTING_STEPS, GLASS_DEFAULTS, readEdge, usualEdge, windowState } from './geometry/windows.ts';
 import { mirrorPoint } from './geometry/curve.ts';
 import { createWindowsPanel, type WindowsPanelApi } from './windowspanel.ts';
-import { layoutChoices, masterWindows, newChoices, notForMaster, openGuesses, readMaster, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
+import { bandWords, layoutChoices, masterWindows, newChoices, notForMaster, openGuesses, readMaster, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
 import { createGlassPanel } from './glasspanel.ts';
-import { LENS_DEFAULTS } from './geometry/lenses.ts';
+import { createLampsPanel } from './lampspanel.ts';
+import { followWords, lampsPlace, madeCount, scaleLampChoices, shortMark, variantWords } from './geometry/lamplist.ts';
+import { chassisAround } from './geometry/lamppage.ts';
 import { joinMeshes } from './geometry/topology.ts';
-import { tapeField, touchedFaces } from './geometry/tape.ts';
+import { touchedFaces } from './geometry/tape.ts';
 import {
   DEFAULT_PRINT,
   MATERIALS,
@@ -109,30 +116,29 @@ import type * as THREE from 'three';
 import type { Database } from 'sql.js';
 import type { BuildResult, BuildStats, StepOutcome } from './build-sheet.ts';
 import type { UpdateUIApi } from './update-ui.ts';
-import type { DesktopBridge } from './desktop-bridge.ts';
+import type { DesktopBridge, SavedFile } from './desktop-bridge.ts';
 import type { ThemeKey } from './app-theme.ts';
 import type { Variant } from './variants.ts';
 import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
-import type { OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { LampCut, LampGlassMade, OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
-import type { ChassisPlacement, GlassSet, HollowSet } from './library-db.ts';
+import type { ChassisPlacement, GlassSet, HollowSet, LampSet as LampSetRow, WindowSizesSet } from './library-db.ts';
 import { MASTER_SIZES, isTicked, masterChoices, masterOpened, masterParams, masterPocket, masterSize, masterWeight, sameMeasures, setMasterSize, tickOpening } from './geometry/masterhollow.ts';
 import type { MasterChoices, MasterInfo, MasterMeasures, MasterOpenings, MasterParams, MasterSize } from './geometry/masterhollow.ts';
 import type { ModelCheck, Opening } from './geometry/repair.ts';
 import type { SolidPreview } from './geometry/solid.ts';
 import type { SymmetryReport, SymmetrySide } from './geometry/symmetry.ts';
+import { glassOpenings } from './geometry/glass.ts';
 import type { GlassAsk, GlassAsks, KnownThing, PrintIn } from './geometry/glass.ts';
-import type { LensesResult } from './geometry/lenses.ts';
-import type { EngineEdge, EngineWindow, WindowGlass, WindowSet } from './geometry/trace.ts';
-import type { CarWindow, LevelEdge, WindowsParams } from './geometry/windows.ts';
+import type { EngineEdge, EngineWindow, FitAnswer, LampSet, LampsInfo, LampsParams, WindowGlass, WindowSet } from './geometry/trace.ts';
+import type { BandMade, CarWindow, LevelEdge, WindowsParams } from './geometry/windows.ts';
 import type { Cut, CutGlue, CutGlueTab, CutoffParams, CutoffPreview, SplitOptions } from './geometry/cutoff.ts';
 import type { ClearanceHit } from './geometry/clearance.ts';
 import type { InteriorParams } from './geometry/interior.ts';
-import type { Light, LightsParams, LightSettings } from './geometry/lights.ts';
 import type { MountsParams, MountTab } from './geometry/mounts.ts';
-import type { ArrayMesh, PostSpot, PostsParams, PostType } from './geometry/posts.ts';
+import type { ArrayMesh, PostSpot, PostsParams, PostStand, PostType } from './geometry/posts.ts';
 import type { ChassisPart } from './geometry/chassisparts.ts';
 import type { HammerBlow, HammerOptions, Dolly } from './geometry/hammer.ts';
 import type { FloorParams, HollowDetail, HollowParams, WallStroke } from './geometry/shell.ts';
@@ -249,10 +255,14 @@ interface EngineAnswers {
   pointsUnder: Vec3[];
   outlinesOff: number[];
   wholeBody: Mesh;
-  lenses: LensesResult;
+  findLamps: LampSet;
+  lampFit: FitAnswer;
+  lampGlass: LampGlassMade;
+  lampCut: LampCut;
+  setAround: null;
   setPart: { triangles: number };
   skins: Int8Array;
-  variant: Mesh & { failed: string[] };
+  variant: Mesh & { failed: string[]; lamps: Parameters<typeof variantWords>[0] };
   grooves: { faces: Uint8Array; count: number };
   symmetry: SymmetryReport;
   solid: SolidPreview;
@@ -269,12 +279,10 @@ type EngineInfo = { running: false; why: string } | { running: true; version: st
 interface Job {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+  method: WorkerMethod;
   /** Its place on the progress bar. */
   work: number;
 }
-
-/** The lamp glass's settings: LENS_DEFAULTS and the project's. */
-type LensSettings = typeof LENS_DEFAULTS & { wall?: number; skip?: string[] } & Record<string, unknown>;
 
 /** A chassis post spot, kept with the chassis: along from the front axle, out from the centre. */
 /** The chassis as the panels read it: with the post spots kept on it. */
@@ -352,7 +360,7 @@ interface StepLineParams {
   posts: PostSpot[];
   type?: { name?: string };
   length: number;
-  lights: Light[];
+  lamps: unknown[];
   z: number;
   driver?: boolean;
   mount?: string;
@@ -526,7 +534,6 @@ type LinesUi = { depth: number; radius: number; min: number; onlySel: boolean; p
 type TextUi = { value: string; font: string; height: number; depth: number; mode: string; angle: number };
 /** Text and Detail stamps, Anvil 2.0: the letters' edges. */
 type EdgeUi = { edges: 'sharp' | 'chamfer' | 'round'; edgeSize: number };
-type LightUi = LightSettings & { size: string };
 type TabSizes = typeof TAB_DEFAULTS;
 type TabsUi = { kind: keyof TabSizes; screw: TabSizes['screw']; clip: TabSizes['clip']; afx: TabSizes['afx']; edge: number | null | undefined; catchZ: number | null | undefined };
 type SmoothUi = { radius: number; strength: number; keepEdges: boolean };
@@ -553,7 +560,9 @@ interface Ui {
   shutLines?: boolean;
   raise?: { out: boolean; by: number; soft: number };
   /** Chop top: the settings being tried, for a new step (editingId null) or the one being changed. */
-  chop?: ChopParams & { editingId: string | null; keepRake?: boolean };
+  chop?: ChopParams & { editingId: string | null; keepRake?: boolean; /** The step as these were read from it. */ was?: string; /** Set on a body with another Chop still in or out: set again on the right one. */ early?: boolean };
+  /** "Chop again" was pressed: the panel is on a second Chop, not on the one that is there. */
+  chopAgain?: boolean;
   linecut?: LineCutParams & { editingId: string | null; drawing: boolean };
   shape?: ShapeParams & { editingId: string | null; placed: boolean };
   tube?: TubeParams & { editingId: string | null; drawing: boolean };
@@ -614,7 +623,6 @@ interface Ui {
   postsFor?: string | null;
   postDraft?: PostDraft | null;
   postTest?: { wall: number; length: number } & Record<string, number>;
-  light?: LightUi;
   varBusy?: boolean;
   smooth?: SmoothUi;
   tape?: TapeUi;
@@ -754,6 +762,7 @@ const editor = createEditorTools({
   preview: (steps) => call('previewSteps', { steps }),
   showPreview: (r) => viewport.setModel(r as Build),
   restoreView: () => result && showResult(result),
+  glass: () => glassPanel.sheetMade(),
   download: (html) => download(fileName('stl').replace(/\.stl$/, ' build sheet.html'), html, 'text/html'),
   error: (message) => toast(message, 'bad'),
 });
@@ -765,6 +774,7 @@ let worker: Worker | null = null,
   loaded = false,
   buildToken = 0;
 const jobs = new Map<number, Job>();
+const QUIET = new Set<WorkerMethod>(['glass', 'lampFit', 'lampGlass', 'lampCut', 'setAround', 'windowGlass']);
 function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<EngineAnswers[M]> {
   if (!worker) {
     worker = new EngineWorker();
@@ -794,8 +804,8 @@ function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<
   }
   return new Promise<EngineAnswers[M]>((resolve, reject) => {
     const id = ++jobId;
-    // (The Glass panel shows its own progress, and leaves the view free.)
-    jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, work: method === 'glass' ? 0 : work.start(WORK_LABEL[method] ?? 'Working') });
+    // (The Glass and Lamps panels show their own progress, and leave the view free.)
+    jobs.set(id, { method, resolve: resolve as (value: unknown) => void, reject, work: QUIET.has(method) ? 0 : work.start(WORK_LABEL[method] ?? 'Working') });
     worker!.postMessage({ id, method, args });
   });
 }
@@ -842,6 +852,12 @@ function engineStopped(why: string) {
 // a new one starts with the next job). The change that started a build is
 // taken back, and the body shown stays the last one built.
 const STOPPED = 'Stopped.';
+// Jobs the engine can stop by themselves (engine/src/stopjob.h): it and the body in it stay.
+const STOPPABLE = new Set<WorkerMethod>(['glass', 'findWindows', 'findLamps']);
+/** Stops the running jobs of these kinds, and nothing else. Each fails at once with STOPPED. */
+function stopJobs(...methods: WorkerMethod[]) {
+  for (const [id, job] of jobs) if (methods.includes(job.method)) worker?.postMessage({ stop: id });
+}
 // How to take back the change whose build is running (a change: undo it;
 // Undo: redo it; Redo: undo it), so Stop can put the body back as it was.
 let takeBackBuild: 'undo' | 'redo' | null = null;
@@ -849,6 +865,12 @@ let takeBackBuild: 'undo' | 'redo' | null = null;
 let lastWorkLabel = '';
 function stopWork() {
   if (!worker || !jobs.size) return;
+  // (Anvil only looks for something: the body in the engine stays.)
+  if (!ui.busy && [...jobs.values()].every((job) => STOPPABLE.has(job.method))) {
+    stopJobs(...STOPPABLE);
+    toast('Stopped.');
+    return;
+  }
   const takeBack = ui.busy ? takeBackBuild : null;
   // Stopped while a body opens, nothing built yet: the step it was on is
   // switched off (undo switches it on again), so the rest of the body opens.
@@ -871,7 +893,9 @@ function stopWork() {
     const snap = takeBack === 'undo' ? history.undo(snapshot(project)) : history.redo(snapshot(project));
     if (snap) {
       project = restore(project, snap);
+      const at = ui.editStep;
       ui.editStep = null;
+      chopStays(at);
       scheduleSave();
     }
   }
@@ -925,14 +949,18 @@ function buildSteps() {
     const at = firstHollow();
     steps = steps.map((s, i) => ((i >= at || s.id === out) && s.enabled ? { ...s, enabled: false } : s));
   }
-  // The windows were laid on another body than this one (the top was chopped since, say): they are
+  // The windows and lamps were laid on another body than this one (the top was chopped since, say): they are
   // left out, and put in again as soon as Anvil has looked where they are now (followWindows).
-  const on = (s: Step) => (s.type === 'windows' && s.enabled ? (s.params as WindowsParams).on : undefined), mark = steps.some(on) ? winPanel.markOf(steps) : '';
-  windowsOut = steps.some((s) => on(s) && on(s) !== mark);
+  const on = (s: Step) => ((s.type === 'windows' || s.type === 'lamps') && s.enabled ? (s.params as WindowsParams).on : undefined), mark = steps.some(on) ? winPanel.markOf(steps) : '';
+  windowsOut = steps.some((s) => s.type === 'windows' && on(s) && on(s) !== mark);
+  lampsOut = steps.some((s) => s.type === 'lamps' && on(s) && on(s) !== mark);
   if (mark) movedBy.set(mark, movingSteps(beforeCut(steps)));
-  return windowsOut ? steps.map((s) => (on(s) ? { ...s, params: { ...s.params, windows: [] } } : s)) : steps;
+  if (windowsOut) steps = steps.map((s) => (s.type === 'windows' && on(s) ? { ...s, params: { ...s.params, windows: [] } } : s));
+  // (Which chassis lies behind the lamps is part of how they are cut.)
+  return steps.map((s) => (s.type !== 'lamps' || !s.enabled ? s : lampsOut ? { ...s, enabled: false } : { ...s, params: { ...s.params, beside: aroundSent } }));
 }
 let windowsOut = false,
+  lampsOut = false,
   // The build the windows could not be looked for on: not tried again until something is built or Anvil has looked.
   followFailed = -1;
 // The bodies the windows were laid on, by their mark: the steps that moved things by a known rule.
@@ -941,29 +969,33 @@ const beforeCut = (steps: readonly Step[]) => {
   const on = steps.filter((s) => s.enabled), at = on.findIndex((s) => CUTTING_STEPS.has(s.type));
   return at < 0 ? on : on.slice(0, at);
 };
-/** Anvil itself is about to make the windows on the changed body. */
-const windowsFollow = () => windowsOut && followFailed !== buildToken && builtKey === 'false:';
-// The body changed under the windows: every one that was made stays, on the new body, as part of that same change.
+/** Anvil itself is about to make the windows and lamps on the changed body. */
+const windowsFollow = () => (windowsOut || lampsOut) && followFailed !== buildToken && builtKey === 'false:';
+// The body changed under the windows and lamps: every one that was made stays, on the new body, as part of that same change.
 let followRun: Promise<void> | null = null;
 const followWindows = () => (followRun ??= follow().finally(() => (followRun = null)));
 async function follow() {
   for (let i = 0; i < 20; i++) {
-    const step = project && windowsStep();
-    if (!step || !windowsFollow() || ui.busy || !result || (!wholeCar && (SHAPING.has(ui.pointer) || ui.panel === 'raise'))) return;
-    const from = project!, token = buildToken, said = from.windows;
-    const kept = await winPanel.carry((step.params.windows ?? []) as StepWindow[], movedBy.get(step.params.on ?? '') ?? null, movingSteps(beforeCut(from.steps)));
+    const step = project && windowsOut ? windowsStep() : null, lit = project && lampsOut ? lampsStep() : null;
+    if ((!step && !lit) || !windowsFollow() || ui.busy || !result || (!wholeCar && (SHAPING.has(ui.pointer) || ui.panel === 'raise'))) return;
+    const from = project!, token = buildToken, said = from.windows, lamps = from.lamps, now = movingSteps(beforeCut(from.steps));
+    const kept = step && (await winPanel.carry((step.params.windows ?? []) as StepWindow[], movedBy.get(step.params.on ?? '') ?? null, now));
+    if (project !== from) return;
+    const keptLamps = lit && (kept || !step) ? await lampsPanel.carry(movedBy.get((lit.params as { on?: string }).on ?? '') ?? null, now) : null;
     if (project !== from) return;
     // (Something was built or answered meanwhile: look again.)
-    if (token !== buildToken || ui.busy || from.windows !== said) continue;
-    if (!kept) {
+    if (token !== buildToken || ui.busy || from.windows !== said || from.lamps !== lamps) continue;
+    if ((step && !kept) || (lit && !keptLamps)) {
       followFailed = token;
-      toast('The body changed, and Anvil could not look where the windows are now. They are left out until it can: open Windows.', 'bad');
+      toast('The body changed, and Anvil could not look where the windows and lamps are now. They are left out until it can: open Windows or Lamps.', 'bad');
       return renderPanel();
     }
-    from.windows = kept.choices;
-    setWindowsStep(stepWindows(kept.list));
+    if (kept) (from.windows = kept.choices), setWindowsStep(stepWindows(kept.list));
+    if (keptLamps) (from.lamps = keptLamps.choices), setLampsStep(keptLamps.step);
     scheduleSave();
-    if (kept.ask.length) {
+    const words = keptLamps && followWords(keptLamps.ask, keptLamps.lost);
+    if (words) toast(words, 'bad');
+    if (kept?.ask.length) {
       const one = kept.ask.length === 1;
       toast(`The body changed under ${one ? `the ${kept.ask[0]!.toLowerCase()}` : `${kept.ask.length} windows`}. ${one ? 'It stays as it was' : 'They stay as they were'}, but may not fit any more: look in Windows.`, 'bad');
     }
@@ -984,7 +1016,7 @@ function rebuild(takeBack: 'undo' | 'redo' | null = null): Promise<void> {
 // What is exported is the car as the steps say, never the body of before.
 let builtToken = -1,
   stops = 0;
-const carDone = () => !ui.busy && !building && builtToken === buildToken && builtKey === 'false:' && !windowsOut;
+const carDone = () => !ui.busy && !building && builtToken === buildToken && builtKey === 'false:' && !windowsOut && !lampsOut;
 /** Waits for what is being built, builds what an open tool leaves out, and lets the windows follow. False: it could not be. */
 async function carBuilt(): Promise<boolean> {
   if (carDone()) return true;
@@ -1005,7 +1037,7 @@ async function carBuilt(): Promise<boolean> {
       } else {
         await followWindows();
         // (Neither made nor being made: Anvil could not look.)
-        if (windowsOut && !building) return false;
+        if ((windowsOut || lampsOut) && !building) return false;
       }
     }
     return false;
@@ -1015,7 +1047,7 @@ async function carBuilt(): Promise<boolean> {
     if (!wholeCar && project) syncQuick();
   }
 }
-const notMade = (what: string) => `${what} was not saved: the car is not built yet.${windowsOut ? ' Its windows are not on the changed body: open Windows first.' : ''}`;
+const notMade = (what: string) => `${what} was not saved: the car is not built yet.${windowsOut ? ' Its windows are not on the changed body: open Windows first.' : lampsOut ? ' Its lamps are not on the changed body: open Lamps first.' : ''}`;
 let waitsFor = '';
 /** Before anything of the car is exported. what: what follows, in words. */
 async function carReady(what: string): Promise<boolean> {
@@ -1047,34 +1079,48 @@ async function whenReady(what: string, then: () => unknown) {
 async function build(takeBack: 'undo' | 'redo' | null) {
   if (!project) return;
   editor.stopPreview();
-  const token = ++buildToken;
+  const from = project,
+    token = ++buildToken,
+    // (Another car was opened, or none is open now: nobody waits for this one.)
+    over = () => token !== buildToken || !project || project.source !== from.source;
   takeBackBuild = takeBack;
   builtQuick = shapingQuick();
   builtKey = quickKey();
   setBusy(true);
   try {
     if (!loaded) {
-      const info = await call('load', { bytes: project!.source.bytes });
+      const info = await call('load', { bytes: from.source.bytes });
+      if (over()) return;
       sourceTriangles = info.triangles;
       loaded = true;
       partsSent.clear();
+      aroundSent = null;
     }
     // Added parts' files go to the worker once.
     for (const [id, f] of Object.entries(project!.parts ?? {}))
       if (!partsSent.has(id)) {
         await call('setPart', { id, bytes: f.bytes.slice(0) });
+        if (over()) return;
         partsSent.add(id);
       }
+    // (A new worker does not know the chassis yet. On the first build of all nothing is known of its height.)
+    if (result && lampsStep()) await sendAround();
+    if (over()) return;
     const sent = buildSteps().map((s) => ({ ...s }));
     const r = await call('build', { steps: sent });
-    if (token !== buildToken) return;
+    if (over()) return;
     result = r;
     builtToken = token;
     builtSteps = sent;
+    keepGround();
     selection = new Uint8Array(r.stats.triangles);
     selectedCount = 0;
     showResult(r);
     clearMeasure();
+    // (The chassis stands on the height of the body, and that is known now: the lamps are cut again for it, once.)
+    const lit = sent.find((s) => s.type === 'lamps' && s.enabled)?.params as { beside?: string | null } | undefined;
+    if (lit && lit.beside !== aroundMark() && !aroundTwice) (aroundTwice = true), void building?.then(() => rebuild('undo'));
+    else aroundTwice = false;
     const broken = r.results.filter((s) => s.state === 'error');
     if (broken.length) toast(`${broken.length} step${broken.length > 1 ? 's' : ''} could not be done. See the step list.`, 'bad');
     if (exportWhenBuilt) {
@@ -1083,7 +1129,7 @@ async function build(takeBack: 'undo' | 'redo' | null) {
       void building?.then(() => actions.export!(''));
     }
   } catch (e) {
-    if (token === buildToken) toast((e as Error).message, 'bad');
+    if (!over()) toast((e as Error).message, 'bad');
   } finally {
     if (token === buildToken) setBusy(false), (takeBackBuild = null);
     renderAll();
@@ -1094,6 +1140,7 @@ async function build(takeBack: 'undo' | 'redo' | null) {
 // The built body in the view, with the looks switched on (also after a preview).
 function showResult(r: Build) {
   winPanel.bodyShown();
+  lampsPanel.bodyShown();
   viewport.setModel(r);
   viewport.setShowOriginal(ui.look.original);
   applyHeat();
@@ -1185,7 +1232,7 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   findWindows: 'Looking for the windows',
   windowAt: 'Following the edge',
   wholeBody: 'Showing the body before the cut',
-  lenses: 'Making the lamp glass',
+  findLamps: 'Looking for the lamps',
   skins: 'Finding the outer skin',
   grooves: 'Finding the panel lines',
   symmetry: 'Checking the symmetry',
@@ -1207,6 +1254,7 @@ async function openFile(file: File, inGuide = false) {
       loaded = false;
       const info = await call('load', { bytes });
       loaded = true;
+      aroundSent = null;
       sourceTriangles = info.triangles;
       const p = newProject(file.name, bytes, info.guess);
       if (inGuide) p.guide = newGuide(true);
@@ -1253,7 +1301,9 @@ function resetTools(panel: string) {
   ui.closeLoops = new Set();
   winPanel.reset();
   glassPanel.reset();
-  lensJob.result = lensJob.error = null;
+  lampsPanel.reset();
+  carSavedAs = '';
+  masterFrom = false;
   partMeshes.clear();
   partsShown = null;
   viewport.setExtras(null);
@@ -1371,8 +1421,7 @@ const homeActions: Record<string, (data: DOMStringMap) => unknown> = {
   async file({ id }) {
     const p = await loadLocal(id!);
     if (!p) return toast('That body could not be read.', 'bad');
-    download(fileName('anvil', p), encodeProjectFile(p), 'application/json');
-    toast('Saved as a project file. It holds the original model and all its steps.');
+    if (isSaved(await download(fileName('anvil', p), encodeProjectFile(p), 'application/json'))) toast('Saved as a project file. It holds the original model and all its steps.');
   },
   async copy({ id }) {
     const p = await loadLocal(id!);
@@ -1406,20 +1455,48 @@ $('#home').addEventListener('input', (e) => {
 function fileName(ext: string, p = project) {
   return `${(p!.name || 'body').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'body'}.${ext}`;
 }
-function download(name: string, data: BlobPart | Uint8Array, type: string) {
+// The save windows that are open, by the address of their file: the desktop side tells how each one ended.
+const saving = new Map<string, (file: SavedFile) => void>();
+const desktopTells = !!(globalThis as { slotforgeDesktop?: DesktopBridge }).slotforgeDesktop?.onFileSaved;
+(globalThis as { slotforgeDesktop?: DesktopBridge }).slotforgeDesktop?.onFileSaved?.((file) => {
+  saving.get(file.url)?.(file);
+  saving.delete(file.url);
+});
+/** Saves a file through the save window. The answer comes when it is on the disk, or when it is not saved: say "saved" only then. */
+async function download(name: string, data: BlobPart | Uint8Array, type: string): Promise<SavedFile> {
   const url = URL.createObjectURL(new Blob([data as BlobPart], { type }));
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
   document.body.append(a);
+  // (A desktop side that cannot tell: then nobody knows more than that it was given.)
+  const file = new Promise<SavedFile>((ends) => (desktopTells ? void saving.set(url, ends) : ends({ url, state: 'saved', name })));
   a.click();
   a.remove();
+  const ended = await file;
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+  if (ended.state === 'failed') toast(`${name} was not saved: it could not be written there. Try another folder.`, 'bad');
+  return ended;
+}
+const isSaved = (file: SavedFile) => file.state === 'saved';
+
+/** Undo and Redo: the project as it was then. The body is built again only when that is another body. */
+function goTo(snap: string, takeBack: 'undo' | 'redo') {
+  const body = () => JSON.stringify([buildSteps(), project!.mirror, project!.protect, project!.print]), was = body();
+  project = restore(project!, snap);
+  const at = ui.editStep;
+  ui.editStep = null;
+  chopStays(at);
+  scheduleSave();
+  if (!result || !loaded || ui.busy || building || builtToken !== buildToken || body() !== was) return void rebuild(takeBack);
+  renderAll();
+  drawGhost();
 }
 
 // Every change to the project goes through here, so undo always works.
 function commit(change: () => unknown, rebuildAfter = true) {
   editor.stopPreview();
+  if (builtToken === buildToken) keepGround();
   history.push(snapshot(project!));
   change();
   scheduleSave();
@@ -1444,7 +1521,9 @@ function addOrUpdateStep(type: string, params: ParamsOf, also?: () => void) {
       ui.scale.editingId = ui.slice.editingId = ui.cutoff.editingId = null;
     }
     also?.();
+    if (type === 'hollow') lampsInOrder();
   });
+  if (type === 'hollow' && masterFrom) void backToLamps();
 }
 
 // ------------------------------------------------------------ rendering
@@ -1482,10 +1561,10 @@ const MENUS: Menu[] = [
   {
     id: 'windows',
     name: 'Windows',
-    tools: [['windows', 'window', 'Windows'], ['lights', 'bulb', 'LED lights']],
+    tools: [['windows', 'window', 'Windows'], ['lamps', 'bulb', 'Lamps']],
   },
   { id: 'posts', name: 'Posts', tools: [['posts', 'post', 'Posts', 'Place'], ['tabs', 'tab', 'Tabs', 'Place'], ['posteditor', 'wrench', 'Post editor', 'Your own'], ['unpost', 'trash', 'Remove posts', 'The model’s own']] },
-  { id: 'buck', name: 'Glass', tools: [['buck', 'buck', 'Glass'], ['lenses', 'bulb', 'Lamp glass']] },
+  { id: 'buck', name: 'Glass', tools: [['buck', 'buck', 'Glass']] },
 ];
 
 // The rail on the view: the pointer's tools in groups, each with its key.
@@ -1617,7 +1696,10 @@ function guideLine(id: string): string {
   if (id === 'chassis') return p.chassis ? p.chassis.name : 'none set yet';
   if (id === 'arches') return on('arches', 'floor').length ? 'changed' : 'as modelled';
   if (id === 'hollow') return on('hollow').length ? 'hollowed' : 'not hollowed yet';
-  if (id === 'windows') return windowsStep() ? n(allWindows().length, 'window') : 'none yet';
+  if (id === 'windows') {
+    const lamps = (lampsStep()?.params.lamps as unknown[] | undefined)?.length ?? 0, l = [windowsStep() && n(allWindows().length, 'window'), lamps && n(lamps, 'lamp')].filter(Boolean);
+    return l.join(', ') || 'none yet';
+  }
   if (id === 'posts') return postsStep() ? n(postsStep()!.params.posts!.length, 'post') : 'none yet';
   if (id === 'extras') {
     const k = p.steps.filter((s) => s.enabled !== false && EXTRA_TOOLS.includes(STEP_PANEL[s.type] ?? '')).length;
@@ -1792,7 +1874,7 @@ function applySection() {
     const [lo, hi] = axisRange(ui.section.axis);
     ui.section.at = Math.min(hi, Math.max(lo, ui.section.at));
     viewport.setSection(ui.section);
-  } else viewport.setSection(glassPanel.section());
+  } else viewport.setSection(glassPanel.section() ?? lampsPanel.section());
 }
 
 // ------------------------------------------------------------ the side panel
@@ -1837,7 +1919,25 @@ function numField(field: string, value: unknown, units: string, step = 'any', at
   return `<span class="num"><input data-field="${field}" type="number" step="${step}" value="${value}"${attrs ? ' ' + attrs : ''}>${units ? `<small>${units}</small>` : ''}</span>`;
 }
 
+// A number was typed and the next thing is a button: the panel is drawn again only after that click, or the button would be gone under it.
+let pressing = false,
+  panelOwed = false;
+document.addEventListener('pointerdown', (e) => {
+  const on = document.activeElement as HTMLElement | null, el = e.target as Element | null;
+  pressing = e.button === 0 && !!on && on !== el && on.matches('#panel :is(input, textarea):not([type=range], [type=checkbox])') && !!el?.closest?.('#panel');
+}, true);
+const letGo = () => {
+  pressing = false;
+  setTimeout(() => panelOwed && renderPanel());
+};
+for (const what of ['click', 'pointercancel'] as const) window.addEventListener(what, letGo, true);
+// (Let go beside it there is no click.)
+window.addEventListener('pointerup', () => setTimeout(() => pressing && letGo(), 60), true);
+
 function renderPanel() {
+  if (pressing) return void (panelOwed = true);
+  panelOwed = false;
+  if (project) chopStays();
   // Picking up or putting down the hammer, or opening or leaving Raise, on a hollowed body: build the body to match.
   queueMicrotask(syncQuick);
   // Leaving Chop top without applying: the body goes back as it was.
@@ -1880,7 +1980,6 @@ function renderPanel() {
     symmetry: panelSymmetry,
     panellines: panelLines,
     interior: panelInterior,
-    lights: panelLights,
     variants: panelVariants,
     text: panelText,
     reduce: panelReduce,
@@ -1901,7 +2000,7 @@ function renderPanel() {
     unpost: panelUnpost,
     windows: () => winPanel.panel(),
     buck: () => glassPanel.panel(),
-    lenses: panelLenses,
+    lamps: () => lampsPanel.panel(),
     smooth: panelSmooth,
     eraser: panelEraser,
     blueprint: panelBlueprint,
@@ -1922,15 +2021,16 @@ function renderPanel() {
   renderGuide();
   drawSeparateParts();
   drawPostMarks(panel === 'posts');
-  drawWindowLines(panel === 'lenses');
   // (The panel that closes goes first: both draw on the car.)
   if (panel !== 'buck') glassPanel.sync(false);
+  if (panel !== 'lamps') lampsPanel.sync(false);
   showWindowsPanel(panel === 'windows');
-  const clear = panel === 'buck' || panel === 'lenses';
+  const clear = panel === 'buck';
   if (clear && !glassOpen && ui.look.thickness) actions.look('thickness');
   glassOpen = clear;
   if (panel === 'buck') glassPanel.sync(true);
-  drawLenses(panel === 'lenses' ? lensPreview() : null);
+  if (panel === 'lamps' && !lampsPanel.open && ui.look.thickness) actions.look('thickness');
+  if (panel === 'lamps') lampsPanel.sync(true);
   drawStepped(panel === 'hollow');
   drawMaster(masterOpen());
   applyGuide();
@@ -2402,7 +2502,7 @@ function sliceJointField(u: Project['units']) {
   return `<div class="f">Joint<span class="seg">${[['plain', 'Plain'], ['tabs', 'Glue tabs'], ['lap', 'Lap'], ['pins', 'Pins']].map(([k, n]) => `<button data-act="slice-joint" data-v="${k}" class="${j === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>
     ${j === 'lap' ? `<div class="g2"><span class="fx">Lip length${numField('slice-lapdepth', round(toUnits(s.lapDepth ?? Math.max(1.5, wall * 2), u), 2), u)}</span><span class="fx">Fit clearance${numField('slice-clearance', round(toUnits(s.clearance ?? 0.15, u), 3), u)}</span></div>` : ''}
     ${j === 'pins' ? `<div class="g3"><span class="fx">Pins${numField('slice-pins', s.pins ?? 3, '')}</span><span class="fx">Diameter${numField('slice-pindia', round(toUnits(s.pinDiameter ?? 1, u), 2), u)}</span><span class="fx">Length${numField('slice-pinlen', round(toUnits(s.pinLength ?? 2, u), 2), u)}</span></div><div class="g2"><span class="fx">Fit clearance${numField('slice-clearance', round(toUnits(s.clearance ?? 0.15, u), 3), u)}</span></div>` : ''}
-    <div class="hint">${j === 'plain' ? 'Plain: the two cut faces meet, to glue flat.' : j === 'tabs' ? 'Glue tabs: strips inside the wall that stick out past the cut, as below.' : j === 'lap' ? 'Lap: a lip on one piece (the inner half of the wall) slides into a rebate in the other, so the two line up and have more to glue to. With the engine, on a closed body.' : 'Pins: pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall. With the engine, on a closed body.'}</div>`;
+    <div class="hint">${j === 'plain' ? 'Plain: the two cut faces meet, to glue flat.' : j === 'tabs' ? 'Glue tabs: strips inside the wall that stick out past the cut, as below.' : j === 'lap' ? 'Lap: a lip on one piece (the inner half of the wall) slides into a step in the other, so the two line up and have more to glue to. With the engine, on a closed body.' : 'Pins: pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall. With the engine, on a closed body.'}</div>`;
 }
 function sliceBestSection(u: Project['units']) {
   const s = ui.slice,
@@ -2498,6 +2598,7 @@ function panelSlice(editing?: Step<SliceParams>) {
     ${S('keep', 'Keep', keepName ?? '', keep, { open: true })}
     ${S('best', 'Best place to slice', s.best?.list.length ? `${s.best.list.length} found` : '', sliceBestSection(u))}
     ${s.keep === 'both' && (s.joint ?? 'tabs') === 'tabs' ? S('glue', 'Glue tabs', glueSum('slice'), glueSection('slice', [['below', KEEP_NAMES[s.axis]!.below!], ['above', KEEP_NAMES[s.axis]!.above!]], editing ? null : glueNow('slice')), { open: !!glueOf('slice') }) : ''}
+    ${editing ? stepWarnings(editing) : ''}
     <div class="row"><button class="btn primary sm" data-act="slice-apply">${editing ? 'Update step' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">The cut is closed, so a hollow shell\'s wall stays solid between its skins.</div>')}`;
 }
@@ -2583,8 +2684,8 @@ function panelStepInfo(editing: Step<DeleteParams>) {
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', thicken: 'paint', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lights: 'lights', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { unaxle: 'chassis', thicken: 'shell', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', thicken: 'paint', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lamps: 'lamps', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { unaxle: 'chassis', thicken: 'shell', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lamps: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -3444,7 +3545,7 @@ function panelMaster(editing?: Step) {
     <div class="hint">${o.edge === 'keep' ? 'The lower edge keeps the shape the car has.' : o.edgeAt != null ? `Cut level at your own height, ${fmtLen(o.edgeAt - low, u)} above the lowest point of the car.` : found?.edge ? `Cut level at the height Anvil found, ${fmtLen(found.edge.z - low, u)} above the lowest point of the car.` : 'Cut level, at the height Anvil finds.'}</div>`;
   const more = `<div class="g2">${MASTER_SIZES.map((k) => `<span class="fx" title="${MASTER_TEXT[k][1]}">${MASTER_TEXT[k][0]}${numField(`ms-${k}`, round(toUnits(masterSize(o, k), u), 3), u)}</span>`).join('')}</div>
     <div class="hint">These follow the wall until you set your own. <b>Pillars</b> is their depth inwards: from outside they stay as slim as the car has them. <b>Roundness inside</b> is the radius of a ball that fits everywhere inside.</div>
-    <div class="f"><span class="fx" title="A strip between two panes that is slimmer than this goes with the glass, and the two become one window. Empty: as Anvil does it">Slimmest strip between windows${numField('ms-strip', o.strip == null ? '' : round(toUnits(o.strip, u), 3), u, 'any', 'placeholder="usual" min="0"')}</span></div>
+    <div class="f"><span class="fx" title="A strip between two windows that is slimmer than this goes with the glass, and the two become one window. Empty: as Anvil does it">Slimmest strip between windows${numField('ms-strip', o.strip == null ? '' : round(toUnits(o.strip, u), 3), u, 'any', 'placeholder="usual" min="0"')}</span></div>
     <label class="chk"><input type="checkbox" data-act="ms-seat" ${o.seat ? 'checked' : ''}>Level edge for the glass</label>
     ${o.seat ? `<div class="g2"><span class="fx" title="How wide it runs round each window">Width${numField('ms-seat-width', round(toUnits(o.seat.width, u), 3), u)}</span><span class="fx" title="It never makes the wall thinner than this, but for the very edge of the opening">Thinnest wall there${numField('ms-seat-wall', round(toUnits(o.seat.wall, u), 3), u)}</span><span class="fx" title="How far behind the outside of the glass it lies. Empty: as shallow as the wall allows">Depth${numField('ms-seat-depth', o.seat.depth ? round(toUnits(o.seat.depth, u), 3) : '', u, 'any', 'placeholder="auto" min="0"')}</span></div>` : ''}
     <div class="hint">Leaves the wall inside level round each window, so flat sheet lies on it all round and sits less deep. The outside does not change; the posts between the windows get weaker.</div>
@@ -3518,7 +3619,7 @@ function panelScanHollow(editing?: Step) {
   const touching = (info?.wheels ?? []).filter((w) => w.touches > 0);
   const wellText = ch
     ? `<div class="hint">Each arch stays as the body has it. Behind it, what the model has in the wheel well (its own wheels, tubs, liners, a well roof lower than the tyre) is taken out round the chassis's tyres, and the wall does not grow into the tyres' room. The bodywork is never cut.</div>
-      ${touching.length ? `<div class="note warn" style="font-weight:400">The tyres touch the bodywork at ${touching.map((w) => w.wheel).join(', ')}: the body is not cut there. Check the chassis (Chassis › Fit), or raise the body.</div>` : ''}
+      ${touching.length ? `<div class="note warn" style="font-weight:400">The tyres touch the bodywork at ${touching.map((w) => w.wheel).join(', ')}: the body is not cut there. Check the chassis (Chassis › Chassis), or raise the body.</div>` : ''}
       ${stale ? '<div class="note warn" style="font-weight:400">The chassis has changed since this step was made. Update the step to empty the wells for it.</div>' : ''}`
     : `<div class="note warn" style="font-weight:400">Set a chassis first: the wheel wells are emptied round its tyres. Without one, the wells stay as the model has them, and may block the wheels.</div>
       <div class="row"><button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button></div>
@@ -3573,7 +3674,7 @@ function panelWrap(editing?: Step) {
   const touching = (info?.wheels ?? []).filter((w) => w.touches > 0);
   const wellText = ch
     ? `<div class="hint">Each arch stays as the body has it. Behind it, what the model has inside the wheel well (tubs, liners, a well roof lower than the tyre) is taken out round the chassis's tyres, so they turn freely. The bodywork is never cut.</div>
-      ${touching.length ? `<div class="note warn" style="font-weight:400">The tyres touch the bodywork at ${touching.map((w) => w.wheel).join(', ')}: the body is not cut there. Check the chassis (Chassis › Fit), or raise the body.</div>` : ''}
+      ${touching.length ? `<div class="note warn" style="font-weight:400">The tyres touch the bodywork at ${touching.map((w) => w.wheel).join(', ')}: the body is not cut there. Check the chassis (Chassis › Chassis), or raise the body.</div>` : ''}
       ${stale ? '<div class="note warn" style="font-weight:400">The chassis has changed since this step was made. Update the step to empty the wells for it.</div>' : ''}`
     : `<div class="note warn" style="font-weight:400">Set a chassis first: the wheel wells are emptied round its tyres. Without one, the wells stay as the model has them, and may block the wheels.</div>
       <div class="row"><button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button></div>
@@ -4081,7 +4182,23 @@ function bodyBottom() {
   const info = first && result!.results.find((r) => r.id === first.id)?.info;
   return info?.bodyBottom ?? result!.stats.bounds.min[2];
 }
-const groundZ = () => bodyBottom() - project!.chassis!.clearance;
+const groundZ = () => {
+  const c = project!.chassis!;
+  return c.stand && c.stand.clearance === c.clearance ? c.stand.z : bodyBottom() - c.clearance;
+};
+// The chassis stays where it is when a step takes something off the bottom of the body, or hangs something under it
+// (Master Hollow's flat edge, Floor line, a rake): the gap under the body changes, not the place of the tyres.
+// Another model, scale or way up is another body: the gap is kept there. Asked before every change and after every build.
+function keepGround() {
+  const c = project?.chassis;
+  if (!c || !result) return;
+  const on = shortMark(JSON.stringify([project!.source.fileName, project!.steps.filter((s) => s.enabled && (s.type === 'scale' || s.type === 'orient')).map((s) => [s.type, s.params])]));
+  const s = c.stand, bottom = bodyBottom();
+  if (s && s.on === on && s.clearance === c.clearance) {
+    const clearance = round(bottom - s.z, 3);
+    if (Math.abs(clearance - c.clearance) > 0.002) project!.chassis = { ...c, clearance, stand: { ...s, clearance } };
+  } else project!.chassis = { ...c, stand: { z: bottom - c.clearance, clearance: c.clearance, on } };
+}
 // The model's height above the track when not set: a model from Frame already stands on it.
 const stlHeight = (s: ChassisStl) => (s.origin === 'axle' ? 0 : 0.5);
 
@@ -4667,7 +4784,9 @@ function renderFitBar(show: boolean) {
   }
   const c = project!.chassis,
     u = project!.units,
-    r = fitReport(c, a);
+    r = fitReport(c, a),
+    // (The tyres are measured by themselves.)
+    hits = clearanceNow().parts.filter((p) => !/tyre/i.test(p.label)).map((p) => p.label.toLowerCase());
   let html = '';
   if (r.problems.includes('wheelbase')) {
     const longer = r.wheelbaseOff! > 0;
@@ -4696,10 +4815,13 @@ function renderFitBar(show: boolean) {
     } else if (tall)
       html = `<div><b>The ${tall} tyres reach into the top of the arch.</b></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-small" data-v="${tall}">Fit the tyres under the arch</button><button class="btn ghost sm" data-act="arch-cut" data-v="${tall}">Cut the arch round the tyre</button></div>`;
+    else if (hits.length)
+      html = `<div><b>The body hits the ${hits.join(' and the ')}.</b><br><span class="muted">The tyres fit.</span></div>
+        <div class="acts"><button class="btn primary sm" data-act="tool" data-v="clearance">Show me</button></div>`;
     else html = `<div><b style="color:var(--ok)">Body and chassis fit.</b><br><span class="muted">Arches line up with the axles; ${gaps ? `the tyres clear the body by ${fmtLen(Math.min(...gaps.map((g) => g.gap ?? Infinity)), u, 2)} or more (measured)` : 'tyres clear the body'}.</span></div>`;
   }
   // (Measured on the body, a tyre's fit is the measurement's, not the arch guess.)
-  const bad = (tyreGaps() ? r.problems.filter((p) => !p.endsWith('tall')) : r.problems).length > 0 || !!tightestTyre();
+  const bad = (tyreGaps() ? r.problems.filter((p) => !p.endsWith('tall')) : r.problems).length > 0 || !!tightestTyre() || hits.length > 0;
   bar.innerHTML = `${icon(bad ? 'warn' : 'check')}${html}`;
   bar.classList.toggle('ok', !bad);
   bar.hidden = false;
@@ -4833,7 +4955,7 @@ function addBeforeHollow(type: string, params: ParamsOf) {
       return editing.params;
     }
     const step = { id: newId(), type, enabled: true, params: params as StepParams };
-    const at = project!.steps.findIndex((s) => (s.type === 'hollow' || s.type === 'windows') && s.enabled);
+    const at = project!.steps.findIndex((s) => (s.type === 'hollow' || s.type === 'windows' || s.type === 'lamps') && s.enabled);
     if (at < 0) project!.steps.push(step);
     else {
       project!.steps.splice(at, 0, step);
@@ -5076,7 +5198,7 @@ function panelArchFlare(editing?: Step<FlareParams>) {
     ${S('shape', 'Fine-tune', `feet ${o.foot}% · shoulder ${o.shoulder}%`, `${slider('foot', 'Feet', 'faded', 'full', 'How much of the arch is left at the bottom of the body.')}${slider('shoulder', 'Shoulder', 'soft', 'crease', 'How the arch leaves the wing.')}
       <span class="fx">Thickness${n('fl-thick', o.thick)}</span>${flag('apart', 'Left and right each their own')}${flag('clear', 'Take old flares off first')}${flag('open', 'Open the arch up behind it')}${project!.chassis ? flag('tyres', 'Make the opening clear my tyres') : ''}`, { open: true })}
     <div class="row"><button class="btn primary sm" data-act="flare-apply">${icon('arch')}${step ? 'Update arches' : 'Make the arches'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    ${about('<div class="hint">The body must be one closed solid: use it after Hollow, or after Repair › Make solid.</div>', '<div class="hint">Left and right get the same arch where the model is the same on both sides.</div>')}`;
+    ${about('<div class="hint">The body must be one closed solid: use it after Hollow.</div>', '<div class="hint">Left and right get the same arch where the model is the same on both sides.</div>')}`;
 }
 
 // ------------------------------------------------------------ posts
@@ -5297,6 +5419,17 @@ function moveChassis(change: (c: Chassis) => void) {
   if (moved) rebuild();
 }
 
+/** The windows that are open in the body as built, each side for itself. */
+function openWindowsNow(): { name: string; points: readonly Vec3[] }[] {
+  const step = builtSteps.find((s) => s.enabled && s.type === 'windows');
+  if (step) return glassOpenings(step.params as WindowsParams).openings;
+  return holesNow().flatMap((w) => (w.sides === 'both' ? [w.outline!.points, w.outline!.points.map(mirrorPoint)] : [w.outline!.points]).map((points) => ({ name: w.name, points })));
+}
+/** Windows that are open without a Windows step, as far as Anvil has looked: holes in the model, or opened by Master Hollow. */
+const holesNow = () => (winPanel.list()?.windows ?? []).filter((w) => w.outline && !w.shut && (w.hole || w.opened.length));
+/** What is wrong with the posts, in words. */
+const postsWrong = (step: Pick<Step<PostsParams>, 'id' | 'params'>) => postTroubles(step.params, result!.results.find((r) => r.id === step.id)?.info as { warnings?: string[]; stands?: PostStand[] } | undefined, openWindowsNow());
+
 function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: string | null } }>) {
   const o = postOptions(),
     u = project!.units,
@@ -5339,7 +5472,7 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
     ${c?.frame && posts.length ? frameStatus() : ''}
     ${step && offMounts().length ? `<div class="note warn">${offMounts().length === 1 ? 'A post is' : `${offMounts().length} posts are`} close to a mount on the chassis but not over it.<button class="btn sm" data-act="post-snap">Put ${offMounts().length === 1 ? 'it' : 'them'} on the mounts</button></div>` : ''}
     ${step && Math.abs(step.params.base! - postBase()) > 0.01 ? `<div class="note warn">The chassis has changed since the posts were placed.<button class="btn sm" data-act="post-follow">Follow the chassis</button></div>` : ''}
-    ${(info?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
+    ${(step ? postsWrong(step) : []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
     ${placing ? '<div class="hint">Click on the body. The Under and Top views make it easy to place them.</div>' : ''}
     ${spots.length ? `<div class="row"><button class="btn primary sm" data-act="post-spots">${icon('post')}Generate posts from the chassis</button></div>
@@ -5570,8 +5703,8 @@ function panelVariants() {
   const card = (v: Variant, i: number) => {
     const f = variantFactor(v);
     const left = optional.filter((s) => v.off?.includes(s.id)).length;
-    return S(`v${i}`, esc(v.name || `Variant ${i + 1}`), `1:${v.from ?? '–'} → 1:${v.to ?? '–'}${left ? ` · ${left} left out` : ''}`, `<div class="row"><span class="num" style="width:100%"><input data-field="var-${i}-name" type="text" value="${esc(v.name)}" style="font-family:var(--font-ui)"></span><button class="btn sm icon ghost" data-act="var-remove" data-v="${i}" title="Remove this variant">${icon('trash')}</button></div>
-      <div class="row">Scale 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-from" type="number" min="1" step="any" value="${v.from ?? ''}"></span>`} → 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-to" type="number" min="1" step="any" value="${v.to ?? ''}"></span>`}<span class="hint">${f === 1 ? 'same size' : `× ${round(f, 3)}`}</span></div>
+    return S(`v${i}`, esc(v.name || `Variant ${i + 1}`), `1:${esc(String(v.from ?? '–'))} → 1:${esc(String(v.to ?? '–'))}${left ? ` · ${left} left out` : ''}`, `<div class="row"><span class="num" style="width:100%"><input data-field="var-${i}-name" type="text" value="${esc(v.name)}" style="font-family:var(--font-ui)"></span><button class="btn sm icon ghost" data-act="var-remove" data-v="${i}" title="Remove this variant">${icon('trash')}</button></div>
+      <div class="row">Scale 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-from" type="number" min="1" step="any" value="${esc(String(v.from ?? ''))}"></span>`} → 1:${`<span class="num" style="width:64px"><input data-field="var-${i}-to" type="number" min="1" step="any" value="${esc(String(v.to ?? ''))}"></span>`}<span class="hint">${f === 1 ? 'same size' : `× ${round(f, 3)}`}</span></div>
       ${optional.length ? `<div class="hint">Leave out:</div>${optional
         .map((s) => `<label class="chk"><input type="checkbox" data-field="var-${i}-off-${s.id}" ${v.off?.includes(s.id) ? 'checked' : ''}>${STEP_NAMES[s.type]}<span class="muted" style="font-size:11.5px">&nbsp;· ${stepDetail(s, states.get(s.id)?.info)}</span></label>`)
         .join('')}` : ''}`, { open: true });
@@ -5580,7 +5713,7 @@ function panelVariants() {
   return `${head('Variants', 'Other versions of this body, exported in one go.')}
     ${vs.map(card).join('')}
     <div class="row"><button class="btn sm" data-act="var-add">${icon('plus')}Add a variant</button></div>
-    ${scaled ? `<div class="hint">At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LED sockets, panel line depth and text height stay their real size.${project!.chassis ? ' Posts and tabs stay where they are on the body: check they suit your chassis at that scale.' : ''}</div>` : ''}
+    ${scaled ? `<div class="hint">At another scale the body grows or shrinks with every place you set, while the wall, posts, tabs, pins, holes, LEDs and their holders, panel line depth and text height stay their real size.${lampsStep() ? ' Glass is not in these files. At another scale the lamp glass is another size too: scale the car itself to export it.' : ''}${project!.chassis ? ' Posts and tabs stay where they are on the body: check they suit your chassis at that scale.' : ''}</div>` : ''}
     <div class="row"><button class="btn primary sm" data-act="var-export"${vs.length && !ui.varBusy ? '' : ' disabled'}>${icon('export')}${ui.varBusy ? 'Exporting…' : `Export ${vs.length} variant${vs.length === 1 ? '' : 's'}`}</button></div>
     ${about('<div class="hint">A variant can be at another scale (1:32 → 1:24) and with or without parts such as the wing or the interior. Each comes out as its own STL file.</div>')}`;
 }
@@ -5591,81 +5724,29 @@ async function variantsOut() {
   if (!vs.length || ui.varBusy) return;
   ui.varBusy = true;
   renderPanel();
+  const files: Promise<SavedFile>[] = [];
   try {
     for (const [i, v] of vs.entries()) {
       toast(`Building ${v.name || `variant ${i + 1}`}…`);
-      const m = await call('variant', { steps: variantSteps(project!.steps, v), fresh: i === 0 });
+      const m = await call('variant', { steps: variantSteps(project!.steps, v), fresh: i === 0, scale: variantFactor(v) });
       if (m.failed.length) toast(`${v.name}: ${m.failed.length} step${m.failed.length === 1 ? '' : 's'} could not be done: ${m.failed[0]}`, 'bad');
+      // (LEDs and lenses keep their real size, so on a smaller car one may have no room.)
+      const lampWords = variantWords(m.lamps);
+      if (lampWords) toast(`${v.name || `Variant ${i + 1}`}: ${lampWords}`, 'bad');
       // As Export does: the same file kind, placed the same way for printing.
       const pr = printOf(), placed = placeForPrint({ positions: m.positions, indices: m.indices }, pr.place ?? 'model');
       const base = `${fileName('stl').replace(/\.stl$/, '')} - ${(v.name || `variant ${i + 1}`).replace(/[\\/:*?"<>|]+/g, '-')}`;
-      if (pr.format === '3mf') download(`${base}.3mf`, await encode3MFPacked(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/3mf');
-      else download(`${base}.stl`, encodeSTL(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/stl');
+      if (pr.format === '3mf') files.push(download(`${base}.3mf`, await encode3MFPacked(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/3mf'));
+      else files.push(download(`${base}.stl`, encodeSTL(placed, `SlotForge Anvil · ${project!.name} · ${v.name}`), 'model/stl'));
     }
-    toast(`${vs.length} variant${vs.length === 1 ? '' : 's'} exported.`);
+    const n = (await Promise.all(files)).filter(isSaved).length;
+    if (n) toast(`${n === vs.length ? n : `${n} of ${vs.length}`} variant${vs.length === 1 ? '' : 's'} exported.`);
   } catch (e) {
     toast((e as Error).message, 'bad');
   } finally {
     ui.varBusy = false;
     renderPanel();
   }
-}
-
-// ------------------------------------------------------------ LED lights
-
-function lightOptions() {
-  ui.light ??= { size: 'led3', ...LIGHT_DEFAULTS };
-  return ui.light!;
-}
-// The LED lights step to change, even while it is switched off.
-const lightsStep = () => (project!.steps.find((s) => s.type === 'lights') ?? null) as Step<LightsParams & { lights: Light[] }> | null;
-const currentLights = () => lightsStep()?.params.lights ?? [];
-function setLights(lights: Light[]) {
-
-  commit(() => {
-    const step = lightsStep();
-    if (!lights.length && step) project!.steps = project!.steps.filter((s: Step<object>) => s !== step);
-    else if (step) step.params = { lights };
-    else if (lights.length) project!.steps.push({ id: newId(), type: 'lights', enabled: true, params: { lights } });
-  });
-}
-
-function placeLight(hit: PickHit) {
-  const o = lightOptions();
-  const n = hit.normal.toArray().map((x) => round(x, 4)) as Vec3;
-  const at = hit.point.toArray().map((x) => round(x, 3)) as Vec3;
-  const l: Light = { at, normal: n, d: o.d, length: o.length, clearance: o.clearance, tube: o.tube, mode: o.mode, skin: o.skin, aim: o.aim ?? 'ahead', tilt: o.tilt ?? 0, shape: o.shape ?? 'spot', back: o.back ?? 'open' };
-  const add = [l];
-  if (project!.mirror && Math.abs(at[1]) > o.d) add.push({ ...l, at: [at[0], -at[1], at[2]], normal: [n[0], -n[1], n[2]] });
-  setLights([...currentLights(), ...add]);
-}
-
-function panelLights(editing?: Step<LightsParams & { lights: Light[] }>) {
-  const o = lightOptions(),
-    u = project!.units;
-  const lights = (editing ?? lightsStep())?.params.lights ?? [];
-  const placing = ui.pointer === 'lightplace';
-  const f = (key: 'd' | 'length' | 'clearance' | 'tube' | 'skin', label: string) => `<span class="fx">${label}${numField(`lt-${key}`, round(toUnits(o[key], u), 2), u)}</span>`;
-  return `${head('LED lights', 'Pockets for LEDs behind the headlights and taillights.')}
-    ${S('led', 'LED', `${o.size === 'own' ? 'Other' : LED_SIZES[o.size]?.name ?? ''} · ${fmtLen(o.d, u, 1)}`, `<span class="seg">${Object.entries(LED_SIZES).map(([k, s]) => `<button data-act="lt-size" data-v="${k}" class="${o.size === k ? 'on' : ''}">${s.name}</button>`).join('')}<button data-act="lt-size" data-v="own" class="${o.size === 'own' ? 'on' : ''}">Other</button></span>
-    <div class="g2">${f('d', 'LED diameter')}${f('length', 'LED length')}${f('clearance', 'Room round it')}${f('tube', 'Socket wall')}</div>`)}
-    ${S('light', 'The light comes through', o.mode === 'window' ? 'a thin window' : 'an open hole', `<span class="seg"><button data-act="lt-mode" data-v="open" class="${o.mode === 'open' ? 'on' : ''}">An open hole</button><button data-act="lt-mode" data-v="window" class="${o.mode === 'window' ? 'on' : ''}">A thin window</button></span>
-      <div class="hint">${o.mode === 'open' ? 'Fill the hole with clear glue or a lens.' : 'A thin skin stays on the outside: print in clear or light resin so the light shows through.'}</div>
-    ${o.mode === 'window' ? `<div class="g2">${f('skin', 'Skin left on the outside')}</div>` : ''}`, { open: true })}
-    ${S('aim', 'Aim and shape', `${o.aim === 'surface' ? 'along the surface' : 'straight ahead or back'} · ${o.shape === 'lamp' ? 'the whole lamp' : 'a round spot'}`, `<div class="f">Aim<span class="seg"><button data-act="lt-set" data-v="aim|ahead" class="${o.aim !== 'surface' ? 'on' : ''}">Straight ahead or back</button><button data-act="lt-set" data-v="aim|surface" class="${o.aim === 'surface' ? 'on' : ''}">Along the surface</button></span><span class="hint">Straight ahead: a headlight shines forward, a taillight back, wherever the panel faces. Along the surface: square to the body where you click.</span></div>
-      <div class="g2"><span class="fx">Tilt up${numField('lt-tilt', round(o.tilt ?? 0, 1), '°')}</span></div>
-      <div class="f">What lights up<span class="seg"><button data-act="lt-set" data-v="shape|spot" class="${o.shape !== 'lamp' ? 'on' : ''}">A round spot</button><button data-act="lt-set" data-v="shape|lamp" class="${o.shape === 'lamp' ? 'on' : ''}">The whole lamp</button></span><span class="hint">${o.shape === 'lamp' ? 'The pocket takes the lamp\'s outline: open the lamp in Windows › Lamps, then click inside it. A light box behind it holds the LED, pushed in from behind.' : 'A round bore the LED\'s size.'}</span></div>
-      ${o.shape !== 'lamp' ? `<div class="f">Back of the socket<span class="seg"><button data-act="lt-set" data-v="back|open" class="${o.back !== 'closed' ? 'on' : ''}">Open</button><button data-act="lt-set" data-v="back|closed" class="${o.back === 'closed' ? 'on' : ''}">Closed, legs through</button></span><span class="hint">Closed: no light gets into the cabin; the LED goes in from the front, its legs through two small holes.</span></div>` : ''}`)}
-    ${lights.length ? S('list', 'Placed', `${lights.length} light${lights.length === 1 ? '' : 's'}`, `<div class="plist">${lights
-      .map((l, i) => `<div class="prow"><span><b>Light ${i + 1}</b><small>${fmtLen(l.d!, u, 1)} LED · ${l.mode === 'window' ? 'thin window' : 'open'} · ${l.at[0] < (result!.stats.bounds.min[0] + result!.stats.bounds.max[0]) / 2 ? 'front' : 'rear'}, ${l.at[1] > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="lt-remove" data-v="${i}" title="Remove this light">${icon('trash')}</button></div>`)
-      .join('')}</div>`, { open: true }) : ''}
-    ${editing ? stepWarnings(editing) : lightsStep() ? stepWarnings(lightsStep()!) : ''}
-    ${placing ? '<div class="note">Click on the middle of a headlight or taillight.</div>' : ''}
-    <div class="row">${placing ? '<button class="btn sm" data-act="pointer" data-v="look">Done placing</button>' : `<button class="btn primary sm" data-act="pointer" data-v="lightplace">${icon('bulb')}Place lights</button>`}</div>
-    ${about(
-      '<div class="hint">Each pocket is a bore through the wall where the light shines out, and a socket inside that holds the LED straight. Click on a light to place one.</div>',
-      `<div class="hint">Place lights after Hollow: the socket goes on the inside of the finished wall. On a solid body the pocket is a blind hole as deep as the LED.${project!.mirror ? ' Mirror is on: the other side gets one too.' : ''}</div>`,
-    )}`;
 }
 
 // ------------------------------------------------------------ interior
@@ -5881,15 +5962,24 @@ function setWindowsStep(windows: CarWindow[]) {
   if (at >= 0) steps.splice(at, 1);
   const from = steps.findIndex((s) => s.type === 'hollow' && s.enabled) + 1, posts = steps.findIndex((s, i) => i >= from && s.type === 'posts');
   steps.splice(posts < 0 ? steps.length : posts, 0, step as Step);
+  lampsInOrder();
+}
+const lampsStep = () => project!.steps.find((s) => s.type === 'lamps' && s.enabled) ?? null;
+/** The Lamps step stands after Hollow and Windows, and before what is fitted in the car. */
+function lampsInOrder() {
+  const step = lampsStep(), rest = project!.steps.filter((s) => s !== step);
+  if (!step || project!.steps.findLastIndex((s) => (s.type === 'hollow' || s.type === 'windows') && s.enabled) < project!.steps.indexOf(step)) return;
+  rest.splice(lampsPlace(rest), 0, step);
+  project!.steps = rest;
+}
+/** What the lamps become, in the Lamps step (null: no step). Inside commit. */
+function setLampsStep(params: LampsParams | null) {
+  const was = project!.steps.find((s) => s.type === 'lamps'), rest = project!.steps.filter((s) => s.type !== 'lamps');
+  if (params?.lamps.length) rest.splice(lampsPlace(rest), 0, { id: was?.id ?? newId(), type: 'lamps', enabled: true, params: { ...params, on: winPanel.markOf(project!.steps) } as unknown as StepParams, ...(was?.editor ? { editor: was.editor } : {}) } as Step);
+  project!.steps = rest;
 }
 
 // The glass settings of the windows step, with defaults for this print.
-const GLASS_NAMES = [
-  ['inside', 'Inside', 'Behind the wall, glued in from inside. The opening is the outline'],
-  ['flush', 'Outside, flush', 'In a rebate on the outside, its face level with the body'],
-  ['top', 'Outside, on top', 'On the outside, overlapping the opening, standing proud by its thickness'],
-  ['setin', 'Set in', 'A stepped seat: the pane fills the opening and rests on the step, a press fit'],
-];
 function glassSettings(step = windowsStep()) {
   const p: WindowsParams = step?.params ?? {};
   return {
@@ -5907,21 +5997,10 @@ const masterStepNow = () => project!.steps.find((s) => s.enabled && s.type === '
 /** The level edge of the Master Hollow: the other windows get the same, unless told otherwise in Windows. */
 const masterEdge = (): LevelEdge | null => masterStepNow()?.params.seat ?? null;
 
-// The outlines of the Windows step on the car, for the lamp glass.
-let windowsShown = false;
-function drawWindowLines(show: boolean) {
-  if (!show || !result) {
-    if (windowsShown) viewport.curves(null);
-    windowsShown = false;
-    return;
-  }
-  viewport.curves(windowOutlines(allWindows(), 0.4).map((o) => ({ points: o.points, closed: true, color: windowState(o.window) === 'open' ? 0x8cc6ff : 0x7d8793 })));
-  windowsShown = true;
-}
-
-/** A Scale went in before the windows: what the user said about them grows with it. */
+/** A Scale went in before the windows and lamps: what the user said about them grows with it. */
 function scaleWindows(factor: number) {
   if (project!.windows && factor > 0 && factor !== 1) project!.windows = scaleChoices(project!.windows, factor);
+  if (project!.lamps && factor > 0 && factor !== 1) project!.lamps = scaleLampChoices(project!.lamps, factor);
 }
 
 // The Windows panel itself is in windowspanel.ts.
@@ -5969,6 +6048,18 @@ const winPanelApi: WindowsPanelApi = {
   },
   size: (mm) => fmtLen(mm, project!.units, project!.units === 'in' ? 3 : 1),
   sizes: () => windowSizes(),
+  sets: {
+    list: windowSetList,
+    usual: () => ({ glassThick: printOf().process === "resin" ? 0.6 : 1, overlap: GLASS_DEFAULTS.overlap, minWall: PRINT_WALLS[printOf().process].min, recess: 0.3, relief: 0, openSeat: "lip" as const, seat: masterEdge() }),
+    async save(name, set) {
+      await changeLibrary((db) => saveWindowSet(db, name, set));
+      windowSets.list = listWindowSets(await library());
+    },
+    async remove(id) {
+      await changeLibrary((db) => deleteWindowSet(db, id));
+      windowSets.list = listWindowSets(await library());
+    },
+  },
   render: () => renderAll(),
   renderPanel: () => renderPanel(),
   head: (title, text) => head(title, text),
@@ -6004,9 +6095,11 @@ const winPanel = createWindowsPanel(winPanelApi);
 // ------------------------------------------------------------ glass
 
 // A model that came with its windows open needs no cut, so it may have no Windows step yet: Glass takes the open windows from the panel.
-async function windowsForGlass() {
+async function windowsForGlass(): Promise<void | false> {
   if (windowsStep()) return;
   const from = project, list = await winPanel.settled();
+  // (Not looked, stopped say: that is no answer.)
+  if (!list && project === from && !ui.busy) return false;
   if (!list || project !== from || ui.busy || windowsStep()) return;
   const plan = windowPlan(list), open = plan.step.filter((w) => w.state === 'open' && !plan.open.some((x) => x.key === w.id || w.id.startsWith(`${x.key}/`)));
   if (!list.body.hollow || plan.again || !open.length) return;
@@ -6024,7 +6117,7 @@ function placeInWords(at: Vec3) {
 }
 /** The steps that opened a window for glass from inside: they can leave a level edge round it. */
 function edgeSteps(): Step[] {
-  const hollow = masterStepNow(), step = windowsStep(), open = (step?.params.windows ?? []).filter((w) => windowState(w) === 'open' && !w.lens && (w.glass ?? 'inside') === 'inside');
+  const hollow = masterStepNow(), step = windowsStep(), open = (step?.params.windows ?? []).filter((w) => windowState(w) === 'open' && (w.glass ?? 'inside') === 'inside');
   return [...(hollow && open.some((w) => w.openedBy) ? [hollow] : []), ...(open.some((w) => !w.openedBy) ? [step!] : [])] as unknown as Step[];
 }
 /** What stands in the car, with the step that put it there. */
@@ -6071,6 +6164,7 @@ const glassPanel = createGlassPanel({
   viewport,
   ask: <K extends GlassAsk>(ask: K, params: GlassAsks[K][0]) => onBody('glass', { ask, params }) as Promise<GlassAsks[K][1]>,
   takeWindows: windowsForGlass,
+  stop: () => stopJobs('glass', 'findWindows'),
   carKind: () => winPanel.list()?.kind ?? null,
   hollow: () => builtSteps.some((s) => s.enabled && s.type === 'hollow') || !!winPanel.list()?.body.hollow,
   wall: () => hollowWall() ?? 1,
@@ -6103,7 +6197,6 @@ const glassPanel = createGlassPanel({
     const bed = printOf().bed;
     return bed ? [bed[0], bed[1]] : null;
   },
-  lamps: () => lensLights().length,
   place: placeInWords,
   stepName: (step) => STEP_NAMES[step.type] ?? step.type,
   commit,
@@ -6119,7 +6212,7 @@ const glassPanel = createGlassPanel({
   go(to) {
     if (to === 'master') return winPanelApi.goMaster();
     if (to === 'on') return guided() ? actions.gnext('') : actions.final();
-    actions['final-go']!({ windows: 'windows', repair: 'fix', scale: 'scale', shell: 'floor', lenses: 'lenses' }[to]);
+    actions['final-go']!({ windows: 'windows', repair: 'fix', scale: 'scale', shell: 'floor' }[to]);
   },
   sets: {
     list: glassSetList,
@@ -6134,112 +6227,158 @@ const glassPanel = createGlassPanel({
   },
   save(name, data, type) {
     const file = `${fileName('stl').replace(/\.stl$/, '')} ${name}`;
-    download(file, data instanceof Uint8Array ? data : encodeSTL(data, `SlotForge Anvil · ${name.replace(/\.\w+$/, '')} · ${project!.name}`), type);
+    return download(file, data instanceof Uint8Array ? data : encodeSTL(data, `SlotForge Anvil · ${name.replace(/\.\w+$/, '')} · ${project!.name}`), type);
   },
   viewTurned: (back) => winPanelApi.viewTurned(back),
 });
 
-// ------------------------------------------------------------ lamp glass
-// (Still made the old way, by geometry/lenses.ts and the engine's clearparts: it gets its own step.)
-
-function lensSettings() {
-  const s = { ...LENS_DEFAULTS, ...(project!.lenses ?? {}) } as LensSettings;
-  s.wall ??= hollowWall() ?? 1;
-  return s as LensSettings & { wall: number };
-}
-function setLensSetting(key: string, value: unknown) {
-  commit(() => (project!.lenses = { ...lensSettings(), [key]: value }), false);
-}
-// The open lamps.
-const lensLights = () => allWindows().filter((w) => w.lens && windowState(w) === 'open');
-// The last ones made: kept until the body or the settings change.
-const lensJob: { result: LensesResult | null; key: string | null; busy: boolean; error: string | null; show: string } = { result: null, key: null, busy: false, error: null, show: 'lens' };
-const lensKey = () => JSON.stringify([buildToken, lensSettings()]);
-async function makeLensesNow() {
-  lensJob.busy = true;
-  lensJob.error = null;
-  renderPanel();
-  try {
-    lensJob.result = await call('lenses', { opts: lensSettings() });
-    lensJob.key = lensKey();
-  } catch (e) {
-    lensJob.error = (e as Error).message;
-    lensJob.result = null;
-  }
-  lensJob.busy = false;
-  renderPanel();
-}
-function lensPreview() {
-  const r = lensJob.result;
-  if (!r) return null;
-  const m = lensJob.show === 'buck' ? r.car.plugs : r.car.lenses;
-  return m.indices.length ? m : null;
+// Your own saved sets of window sizes, from the library.
+const windowSets: { list: WindowSizesSet[] | null; busy: boolean } = { list: null, busy: false };
+function windowSetList(): WindowSizesSet[] {
+  if (windowSets.list || windowSets.busy) return windowSets.list ?? [];
+  windowSets.busy = true;
+  library()
+    .then((db) => (windowSets.list = listWindowSets(db)))
+    .catch(() => (windowSets.list = []))
+    .finally(() => {
+      windowSets.busy = false;
+      if (project && ui.menu === 'windows') renderPanel();
+    });
+  return [];
 }
 
-let lensesShown: Mesh | null = null;
-function drawLenses(m: Mesh | null) {
-  if (m !== lensesShown) viewport.setBuck(m);
-  lensesShown = m;
+// ------------------------------------------------------------ lamps
+
+// Your own saved sets of lamp sizes, from the library.
+const lampSets: { list: LampSetRow[] | null; busy: boolean } = { list: null, busy: false };
+function lampSetList(): LampSetRow[] {
+  if (lampSets.list || lampSets.busy) return lampSets.list ?? [];
+  lampSets.busy = true;
+  library()
+    .then((db) => (lampSets.list = listLampSets(db)))
+    .catch(() => (lampSets.list = []))
+    .finally(() => {
+      lampSets.busy = false;
+      if (project && lampsPanel.open) renderPanel();
+    });
+  return [];
+}
+// The chassis on the car as the engine has it for what lies behind a lamp: a mark, null for none.
+let aroundSent: string | null = null,
+  aroundTwice = false;
+function aroundMark(): string | null {
+  const c = project!.chassis;
+  if (!c || !result) return null;
+  chassisMeshPlaced(true);
+  return shortMark(JSON.stringify([c.frontX, c.wheelbase, c.deck, c.guideAhead, c.front, c.rear, groundZ(), c.stl ? chassisMeshKey(true) : null]));
+}
+async function sendAround() {
+  const mark = aroundMark();
+  if (mark === aroundSent) return;
+  await call('setAround', { mesh: mark ? chassisAround(project!.chassis!, groundZ(), project!.chassis!.stl ? chassisMeshPlaced(true) : null) : null });
+  aroundSent = mark;
+}
+/** Something asked about the lamps: the engine knows the chassis first. */
+async function onLamps<M extends 'lampFit' | 'lampGlass' | 'lampCut'>(method: M, args: WorkerArgs[M]): Promise<EngineAnswers[M]> {
+  if (building) await building;
+  else if (!loaded && project && result) await rebuild();
+  await sendAround();
+  return call(method, args);
+}
+// The car as it was saved: a mark of its steps as they were built. (Undo to that same car, and it is saved again.)
+let builtMark: { of: readonly Step[] | null; is: string } = { of: null, is: '' };
+function carMark(): string {
+  if (builtMark.of !== builtSteps) builtMark = { of: builtSteps, is: shortMark(JSON.stringify(builtSteps.filter((s) => s.enabled).map((s) => [s.type, s.params]))) };
+  return builtMark.is;
+}
+let carSavedAs = '',
+  // Master Hollow was opened from Lamps: back there when the wall is made.
+  masterFrom = false;
+async function backToLamps() {
+  masterFrom = false;
+  const from = project;
+  await building;
+  if (project !== from || !result || ui.panel !== 'hollow' || !result.results.some((r) => r.state === 'ok' && project!.steps.find((s) => s.id === r.id)?.type === 'hollow')) return;
+  actions['final-go']!('lamps');
+  toast('The wall is made. Your lamps are as you chose them: make them now.');
 }
 
-function panelLenses() {
-  const s = lensSettings(),
-    u = project!.units;
-  const r = lensJob.result,
-    stale = r && lensJob.key !== lensKey();
-  const f = (k: string, label: string, digits = 2) => `<span class="fx">${label}${numField(`ln-${k}`, round(toUnits(s[k] as number, u), digits), u)}</span>`;
-  const wins = lensLights();
-  const skip = new Set(s.skip ?? []);
-  const chosen = wins.filter((w) => !skip.has(w.id));
-  const kinds = new Set(chosen.map(glassOf));
-  const gs = glassSettings();
-  const name = (k: string) => GLASS_NAMES.find((g) => g[0] === k)![1].toLowerCase();
-  const list = wins
-    .map(
-      (w) => `<label class="chk"><input type="checkbox" data-field="cp-include" data-win="${w.id}" ${skip.has(w.id) ? '' : 'checked'}>${esc(w.name)}${w.mirror ? ' (both sides)' : ''}<span class="muted" style="font-size:12px"> · glass ${name(glassOf(w))}${w.depth! > 0 ? `, set back ${fmtLen(w.depth!, u, 2)}` : ''}</span></label>`,
-    )
-    .join('');
-  const done = r && !stale;
-  const bucks = done && r.print.plugs.indices.length;
-  return `${head('Lamp glass', 'Clear glass for the open lamps. The windows have their own, under Glass.')}
-    ${wins.length ? '' : '<div class="hint">No open lamps on this body. Open one in Windows first.</div>'}
-    ${wins.length ? S('for', 'Lamps', `${chosen.length} of ${wins.length}`, `<div class="f">Make glass for<div>${list}</div></div>`) : ''}
-    ${wins.length ? S(
-      'parts',
-      'Printed parts',
-      `${fmtLen(s.clearance, u, 2)} clearance`,
-      `<div class="f">Printed parts<div class="g2">${f('clearance', 'Fit clearance')}${kinds.has('inside') ? `${f('lipWidth', 'Lip width')}${f('lip', 'Lip thickness')}` : ''}${f('wall', 'Body wall')}${f('minThick', 'Thinnest printable')}</div>
-      <span class="hint">With the engine each part is made from the same surfaces that cut its opening and fitted to the cut body, so it cannot run into it. A part thinner than <b>Thinnest printable</b> anywhere is warned about. ${kinds.has('inside') ? 'Glass inside: the part fills the opening, the fit clearance smaller, with a lip behind the wall so it cannot be pushed through. ' : ''}${kinds.size && [...kinds].some((k) => k !== 'inside') ? `Glass on the outside is ${fmtLen(gs.glassThick, u, 2)} thick (or the window's own thickness), as set under Windows.` : ''}</span></div>`,
-      { open: true },
-    ) : ''}
-    ${
-      kinds.has('inside')
-        ? S(
-            'buck',
-            'Lens buck',
-            `${fmtLen(s.sheet, u, 2)} sheet`,
-            `<div class="f">Lens buck, for glass inside<span class="hint">Vac-form clear sheet over it and glue the lens in from the inside.</span>
-      <div class="g2">${f('sheet', 'Sheet thickness')}${f('allowance', 'Fit allowance')}${f('margin', 'Glue margin', 1)}${f('skirt', 'Skirt', 1)}${f('plinth', 'Plinth', 1)}
-      <span class="fx">Draft${numField('ln-draft', s.draft, '°')}</span>${f('guide', 'Guide line height')}</div></div>`,
-          )
-        : ''
-    }
-    ${lensJob.error ? `<div class="note bad">${esc(lensJob.error)}</div>` : ''}
-    ${stale ? '<div class="note warn">The body or the settings changed since it was made. Make it again before exporting.</div>' : ''}
-    ${
-      done
-        ? `${r.car.plugs.indices.length ? `<div class="f">Show on the car<span class="seg">${[['lens', 'Printed parts'], ['buck', 'Lens bucks']].map(([k, n]) => `<button data-act="lens-show" data-v="${k}" class="${lensJob.show === k ? 'on' : ''}">${n}</button>`).join('')}</span></div>` : ''}
-          <div class="note">${r.info.lights.map((l) => `${esc(l.name)}: ${fmtLen(l.size[0], u, 1)} × ${fmtLen(l.size[1], u, 1)}, glass ${name(l.kind ?? 'inside')}`).join('<br>')}</div>
-          ${r.info.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
-          ${(r.info.notes ?? []).map((w) => `<div class="note">${esc(w)}</div>`).join('')}`
-        : ''
-    }
-    <div class="row"><button class="btn primary sm" data-act="lens-make"${lensJob.busy || !chosen.length ? ' disabled' : ''}>${icon('bulb')}${lensJob.busy ? 'Making the lamp glass…' : r ? 'Make it again' : 'Make the lamp glass'}</button>${done ? `<button class="btn sm" data-act="lens-export" data-v="lens">${icon('export')}Export lamp glass</button>${bucks ? `<button class="btn sm" data-act="lens-export" data-v="buck">${icon('export')}Export lens bucks</button>` : ''}` : ''}</div>
-    ${about(
-      '<div class="hint">Each part is made from the same outline that cuts the opening, and shaped for where its glass sits (set under Windows): inside fills the opening with a lip behind the wall, flush sits in the rebate level with the body, on top lies on the body over the opening, set in fills the rebate and the opening. The face and the back follow the body exactly. Print them in clear resin or clear filament.</div>',
-      `<div class="hint">Print the parts outside up, in fine layers; polish or clear-coat them for the clearest glass. Clear filament comes out see-through but a little milky; sanding and a clear coat help.${bucks ? ' Print the bucks solid in fine layers and smooth them: layer lines show through the formed sheet.' : ''}</div>`,
-    )}`;
-}
+/** Anvil could not look whether the body is hollow: its windows are not told then either. */
+const bodyUnseen = () => winPanelApi.shell() === 'failed' && !winPanel.bodyNow().hollow;
+// The Lamps panel itself is in lampspanel.ts.
+const lampsPanel = createLampsPanel({
+  project: () => project,
+  result: () => result,
+  built: () => builtSteps,
+  busy: () => ui.busy,
+  looking: () => ui.pointer === 'look',
+  bodyKey: () => winPanel.bodyKey(),
+  body() {
+    const { hollow, waiting } = winPanel.bodyNow();
+    return { hollow, ...(waiting ? { waiting } : {}) };
+  },
+  openCar() {
+    const l = winPanel.list();
+    if (l) return l.kind === 'opencar';
+    if (winPanel.lookFailed) return false;
+    if (!ui.busy) void winPanel.known().then(() => project && lampsPanel.open && renderPanel());
+    return null;
+  },
+  lookFailed: bodyUnseen,
+  process: () => printOf().process as PrintIn,
+  chassis: aroundMark,
+  viewport,
+  find: () => onBody('findLamps'),
+  windowAt: (q) => onBody('windowAt', q),
+  fit: (params) => onLamps('lampFit', { params }),
+  lampGlass: (params) => onLamps('lampGlass', { params }),
+  lampCut: (params) => onLamps('lampCut', { params }),
+  glass: winPanelApi.glass,
+  drape: winPanelApi.drape,
+  pointsUnder: winPanelApi.pointsUnder,
+  outlinesOff: winPanelApi.outlinesOff,
+  wholeBody: winPanelApi.wholeBody,
+  showBody: winPanelApi.showBody,
+  commit,
+  quiet(change) {
+    change();
+    scheduleSave();
+  },
+  setStep: setLampsStep,
+  section: () => applySection(),
+  render: () => renderAll(),
+  renderPanel: () => renderPanel(),
+  head,
+  sec: (id, title, sum, body) => S(id, title, sum, body, { open: false }),
+  num: numField,
+  icon,
+  toast,
+  sets: {
+    list: lampSetList,
+    async save(name, set) {
+      await changeLibrary((db) => saveLampSet(db, name, set));
+      lampSets.list = listLampSets(await library());
+    },
+    async remove(id) {
+      await changeLibrary((db) => deleteLampSet(db, id));
+      lampSets.list = listLampSets(await library());
+    },
+  },
+  async saveGlass(mesh, pieces) {
+    return isSaved(await download(`${fileName('stl').replace(/\.stl$/, '')} lamp glass, ${pieces} piece${pieces === 1 ? '' : 's'}.stl`, encodeSTL(mesh, `SlotForge Anvil · lamp glass · ${project!.name}`), 'model/stl'));
+  },
+  saveCar: () => void actions.export(),
+  carSaved: () => carSavedAs === carMark(),
+  carWas: () => !!carSavedAs,
+  goMaster() {
+    winPanelApi.goMaster();
+    masterFrom = true;
+  },
+  goRepair: () => void actions['final-go']!('fix'),
+  goOn: () => (guided() ? actions.gnext('') : actions['final-go']!('posts')),
+  viewTurned: (back) => winPanelApi.viewTurned(back),
+});
+(window as unknown as { __anvilLamps?: () => string }).__anvilLamps = () => JSON.stringify(lampsPanel.state());
 
 // ------------------------------------------------------------ smooth
 
@@ -6274,7 +6413,7 @@ function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
 // ------------------------------------------------------------ masking tape
 
 // The steps that leave what is taped alone (see TAPE_CUTS and TAPE_HOLDS in engine.js).
-const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lights', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube'];
+const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'slice', 'cutoff', 'floor'];
 function tapeOptions() {
   ui.tape ??= { mode: 'tape', radius: round(Math.hypot(...result!.stats.bounds.size) * 0.02, 1) };
   return ui.tape;
@@ -6464,7 +6603,7 @@ function panelTape(editing?: Step<{ spots?: TapeSpot[] }>) {
     <div class="row"><span class="hint">${n} taped spot${n === 1 ? '' : 's'}</span>${n ? '<button class="btn sm ghost" data-act="tape-clear">Peel it all off</button>' : ''}</div>
     ${ui.pointer === 'tape' ? '<button class="btn sm" data-act="pointer" data-v="look">Done taping</button>' : `<button class="btn primary sm" data-act="pointer" data-v="tape">${icon('tape')}Start taping</button>`}
     ${about(
-      '<div class="hint">Hollow, window cuts, wheel arches, guide room, LED bores, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</div>',
+      '<div class="hint">Hollow, window cuts, wheel arches, guide room, lamps, Clean out and Delete keep what is taped. Smooth, Smooth scan and Hammer leave it as it is.</div>',
       '<div class="hint">A part already cut away comes back when you tape where it was: the steps are done again with the tape on.</div>',
     )}`;
 }
@@ -6598,7 +6737,7 @@ function panelEraser() {
     <div class="row"><button class="btn sm" data-act="sel-grow"${selectedCount ? '' : ' disabled'}>Grow</button><button class="btn sm" data-act="sel-shrink"${selectedCount ? '' : ' disabled'}>Shrink</button><button class="btn sm ghost" data-act="sel-clear">Clear</button></div>
     <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Erase, leave open</button><button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount ? '' : ' disabled'}>Erase and patch</button></div>
     ${protectActive() ? '<div class="hint">Protect outside is on: only the inside of the body can be picked. Switch it off (on the left) to erase on the outside.</div>' : ''}
-    ${about('<div class="hint">Erasing takes away only the triangles you pick, so on a hollowed body it opens one skin. To open a headlight or a window right through the wall with a clean edge, draw its outline under <b>Windows</b> and set it to Open.</div>', '<div class="row"><button class="btn sm ghost" data-act="tool" data-v="windows">Go to Windows…</button></div>')}`;
+    ${about('<div class="hint">Erasing takes away only the triangles you pick, so on a hollowed body it opens one skin. To open a window right through the wall with a clean edge, use <b>Windows</b>. For a headlight or a taillight, use <b>Lamps</b>.</div>', '<div class="row"><button class="btn sm ghost" data-act="tool" data-v="windows">Go to Windows…</button></div>')}`;
 }
 
 // ------------------------------------------------------------ raise or sink
@@ -6613,8 +6752,10 @@ function panelRaise(editing?: Step<RaiseParams>) {
     u = project!.units;
   if (editing)
     return `${head('Raise or sink', `This step moves ${(editing.params.area ? editing.params.area.length / 9 : runCount(editing.params.faces ?? [])).toLocaleString()} triangles ${editing.params.by >= 0 ? 'out' : 'in'} by ${fmtLen(Math.abs(editing.params.by), u, 2)}${editing.params.soft ? `, with a ${fmtLen(editing.params.soft, u, 1)} soft edge` : ''}.`)}
+      ${madeWarnings('raise', editing)}
       <div class="note">To change it, undo or remove the step, then select and raise again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
   return `${head('Raise or sink', 'Select an area first, then push it out or in: a bonnet bulge, side skirts, a lip, or a recess for a number plate.')}
+    ${madeWarnings('raise')}
     ${S(
       'how',
       'How far',
@@ -6646,6 +6787,19 @@ function chopPivot() {
     a = lookup('arches');
   return a?.arches.length === 2 ? round(a.arches[1]!.x, 3) : round(b.min[0]! + b.size[0]! * 0.78, 3);
 }
+/**
+ * The windows as they lie on the body in the view: those of the Windows step, else those Anvil found. The step's may
+ * lie on another body (the chopped one, while the Chop itself is left out to be changed): then what Anvil found on
+ * this one counts first, and the others (the user's own outlines, or nothing looked for here) are moved back.
+ */
+function windowsInView(): { role?: string; points: readonly Vec3[] }[] {
+  const { windows = [], on } = (windowsStep()?.params ?? {}) as { windows?: StepWindow[]; on?: string };
+  if (windows.length && (!on || on === winPanel.bodyMark())) return windows;
+  const list = (winPanel.list()?.windows ?? []).filter((w) => w.outline && !w.guess && !(windows.length && (w.own || w.changed))), was = on ? movedBy.get(on) : undefined, b = result!.stats.bounds;
+  const move = was && bodyMoves(was, movingSteps(beforeCut(builtSteps)), b.min[0]!, b.max[0]!)[0]!;
+  const others = move ? windows.filter((w) => !list.some((x) => x.key === w.id.split('/')[0])) : [];
+  return [...list.map((w) => ({ role: w.role, points: w.outline!.points })), ...others.map((w) => ({ role: w.role, points: moveOutlineBy(stepOutline(w), move!).points }))];
+}
 // Chop top, Find the lines (Anvil 2.0): the side windows' openings (from the
 // openings list, else the windows drawn in Windows): the window line just
 // under their lowest point, the roof edge just over their highest.
@@ -6655,10 +6809,7 @@ function chopFindLines(): { belt: number; top: number } | null {
     zmid = (b.min[2]! + b.max[2]!) / 2;
   const loops: ArrayLike<number>[] = [];
   for (const o of lookup('openings') ?? []) loops.push(o.points);
-  const win = project!.steps.find((s) => s.type === 'windows' && s.enabled)?.params as { windows?: { points: number[][] }[] } | undefined;
-  for (const w of win?.windows ?? []) loops.push(w.points.flat());
-  // (What the Windows panel found, when it has looked.)
-  if (!win) for (const w of winPanel.list()?.windows ?? []) if (w.role === 'side' && w.outline && !w.lamp && !w.guess) loops.push(w.outline.points.flat());
+  for (const w of windowsInView()) if (!w.role || w.role === 'side') loops.push(w.points.flat());
   let lo = Infinity, hi = -Infinity;
   for (const pts of loops) {
     let side = 0, n = 0, zl = Infinity, zh = -Infinity, xl = Infinity, xh = -Infinity;
@@ -6692,31 +6843,53 @@ function chopFindLines(): { belt: number; top: number } | null {
   return { belt: round(lo - 0.3, 2), top: round(hi + 0.3, 2) };
 }
 // Keep the windscreen's rake: how far the windscreen's front edge goes along
-// per mm up (seen from the side, near the middle), between the two lines.
+// per mm up (seen from the side), between the two lines.
 function windscreenLean(belt: number, top: number): number {
+  const cap = (v: number) => Math.max(-5, Math.min(5, v));
+  // The windscreen's own outline, where Anvil knows it: from the middle of its lower edge to that of its upper edge.
+  const known = windowsInView().find((w) => w.role === 'windscreen')?.points;
+  if (known?.length) {
+    const zs = known.map((p) => p[2]), lo = Math.min(...zs), hi = Math.max(...zs);
+    const end = (z: number) => known.filter((p) => Math.abs(p[2] - z) < (hi - lo) * 0.2).reduce((a, p) => (p[0] < a[0] ? p : a));
+    const a = end(lo), b = end(hi);
+    if (hi - lo > 1) return cap((b[0] - a[0]) / (b[2] - a[2]));
+  }
   const P = result!.positions;
   const levels = 8, xs: number[] = [];
   for (let k = 0; k <= levels; k++) {
     const z = belt + ((top - belt) * k) / levels;
     let x = Infinity;
-    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i + 1]!) < 4 && Math.abs(P[i + 2]! - z) < (top - belt) / levels / 2) x = Math.min(x, P[i]!);
+    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i + 2]! - z) < (top - belt) / levels / 2) x = Math.min(x, P[i]!);
     xs.push(x);
   }
   const ok = xs.map((x, k) => [x, belt + ((top - belt) * k) / levels] as const).filter(([x]) => Number.isFinite(x));
   if (ok.length < 3) return 0;
-  // Least squares of x on z.
-  const n = ok.length, mz = ok.reduce((s, [, z]) => s + z, 0) / n, mx = ok.reduce((s, [x]) => s + x, 0) / n;
-  let sxz = 0, szz = 0;
-  for (const [x, z] of ok) (sxz += (x - mx) * (z - mz)), (szz += (z - mz) ** 2);
-  return szz > 0 ? Math.max(-5, Math.min(5, sxz / szz)) : 0;
+  // The middle one of all slopes between two levels: the bonnet or a mirror at one level does not count.
+  const slopes = ok.flatMap(([x, z], i) => ok.slice(i + 1).map(([x2, z2]) => (x2 - x) / (z2 - z))).sort((a, b) => a - b);
+  return cap(slopes[slopes.length >> 1]!);
 }
 
+/** The Chop the menu opens: the last one that is on. */
+const chopStep = () => project!.steps.findLast((s) => s.type === 'chop' && s.enabled) as Step<ChopParams> | undefined;
+/**
+ * Undo, Stop or a step taken away can leave Chop top open without its step: it goes on with that step when it is still
+ * there, else with the Chop the menu opens, unless a second one was asked for. at: the step it was on.
+ */
+function chopStays(at: string | null = null) {
+  if (ui.panel !== 'chop' || ui.editStep) return;
+  const steps = project!.steps, there = steps.find((s) => s.id === at && s.type === 'chop') ?? chopStep();
+  if (!there) ui.chopAgain = false;
+  else if (!ui.chopAgain) ui.editStep = there.id;
+}
 function chopOptions(editing?: Step<ChopParams>) {
-  const b = result!.stats.bounds;
-  if (editing && ui.chop?.editingId !== editing.id) ui.chop = { ...editing.params, editingId: editing.id };
-  else if (!editing && (!ui.chop || ui.chop.editingId)) {
-    const h = b.size[2]!;
-    ui.chop = { belt: round(b.min[2]! + h * 0.6, 2), top: round(b.min[2]! + h * 0.88, 2), front: 0, rear: 0, rake: 0, pivot: chopPivot(), editingId: null };
+  const b = result!.stats.bounds, was = JSON.stringify((editing ?? chopStep())?.params);
+  // (Also when the step itself changed, or for a second Chop the one it starts from: Undo.)
+  if (editing && (ui.chop?.editingId !== editing.id || ui.chop.was !== was)) ui.chop = { ...editing.params, editingId: editing.id, was };
+  else if (!editing && (!ui.chop || ui.chop.editingId || ui.chop.was !== was || (ui.chop.early && builtKey === quickKey()))) {
+    const h = b.size[2]!, last = chopStep()?.params;
+    // (On top of another Chop: that one's lines, the roof edge as far down as the roof came.)
+    const belt = last?.belt ?? round(b.min[2]! + h * 0.6, 2), top = last ? round(Math.max(belt + 1, last.top - Math.min(last.front, last.rear)), 2) : round(b.min[2]! + h * 0.88, 2);
+    ui.chop = { belt, top, front: 0, rear: 0, rake: 0, pivot: chopPivot(), editingId: null, was, early: builtKey !== quickKey() };
   }
   return ui.chop!;
 }
@@ -6726,9 +6899,17 @@ function chopTape(): TapeSpot[] {
   const at = editing >= 0 ? editing : steps.findIndex((s) => CHOP_BEFORE.has(s.type));
   return (at < 0 ? steps : steps.slice(0, at)).filter((s) => s.enabled && s.type === 'tape').flatMap((s) => ((s.params as { spots?: TapeSpot[] }).spots ?? []));
 }
+/** How far the roof comes forward per mm it comes down. */
+const chopLean = (o: NonNullable<typeof ui.chop>) => {
+  if (o.keepRake === false || !(o.front || o.rear)) return 0;
+  // (The same lines: the slope the step has. Measured again it could differ a little, and move a roof nobody touched.)
+  const was = project!.steps.find((s) => s.id === o.editingId)?.params as ChopParams | undefined;
+  return was?.lean && was.belt === round(o.belt, 3) && was.top === round(o.top, 3) ? was.lean : round(windscreenLean(o.belt, o.top), 4);
+};
 // The preview: the shown body moved exactly as the step will, and the band.
 function chopPreview() {
-  if (!result || !chopOpen() || !ui.chop) {
+  // (The body in the view is still the one with this Chop in it: it is built without it first.)
+  if (!result || !chopOpen() || !ui.chop || builtKey !== quickKey()) {
     viewport.previewWarp(null);
     viewport.bandGuide(null);
     return;
@@ -6739,10 +6920,9 @@ function chopPreview() {
   try {
     checkChop(o);
     // (The preview leans the roof forward as the step will.)
-    const lean = o.keepRake !== false && (o.front || o.rear) ? windscreenLean(o.belt, o.top) : 0;
-    const move = chopMover({ ...o, ...(lean ? { lean } : {}) }, b.min[0]!, b.max[0]!), tape = tapeField(chopTape());
-    // Taped corners stay where they are, as in the step.
-    viewport.previewWarp(o.front || o.rear || o.rake ? (tape ? (out, i) => tape([out[i]!, out[i + 1]!, out[i + 2]!]) > 0 && move(out, i) : move) : null);
+    const lean = chopLean(o);
+    // (What is under the tape is not lowered, and the metal eases down round it, as in the step.)
+    viewport.previewWarp(o.front || o.rear || o.rake ? chopMover({ ...o, ...(lean ? { lean } : {}) }, b.min[0]!, b.max[0]!, chopTape()) : null);
   } catch {
     viewport.previewWarp(null);
   }
@@ -6759,7 +6939,7 @@ function panelChop(editing?: Step<ChopParams>) {
     `<div class="f">${label}<div class="row"><input type="range" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="mono" id="${field}-val">${fmtLen(v, u, d)}</span></div></div>`;
   const arches = lookup('arches')?.arches.length === 2;
   return `${head(editing ? 'Change chop top' : 'Chop top', 'Bring the roof down by cutting the pillars shorter, as with a real chopped roof, and rake the body nose down.')}
-    ${chopTape().length ? '<div class="note">Parts under masking tape stay where they are.</div>' : ''}
+    ${chopTape().length ? '<div class="note">Parts under masking tape are not lowered: the metal round them eases down to the rest. Rake turns the whole car, those parts too.</div>' : ''}
     ${S('band', 'The windows', `${fmtLen(o.belt - lo, u, 1)} to ${fmtLen(o.top - lo, u, 1)} up`, `<div class="row"><button class="btn sm" data-act="chop-find">${icon('target')}Find the lines</button></div>${slider('chop-belt', 'Window line (blue)', lo, hi, 0.05, o.belt)}${slider('chop-top', 'Roof edge (red)', lo, hi, 0.05, o.top)}
     <div class="hint">Look from the side and set the blue level just under the side windows and the red one just over them. Below blue nothing moves; above red the roof moves down whole; the pillars in between get shorter.</div>`, { open: true })}
     ${S('lower', 'Lower the roof', `${fmtLen(o.front, u, 1)} front · ${fmtLen(o.rear, u, 1)} rear`, `${slider('chop-front', 'At the front', 0, round(room, 2), 0.05, Math.min(o.front, room))}${slider('chop-rear', 'At the rear', 0, round(room, 2), 0.05, Math.min(o.rear, room))}
@@ -6770,21 +6950,42 @@ function panelChop(editing?: Step<ChopParams>) {
     ${S('rake', 'Rake', o.rake ? `nose ${o.rake > 0 ? 'down' : 'up'} ${fmtLen(Math.abs(o.rake), u, 1)}` : 'none', `${slider('chop-rake', 'Nose down (minus: up)', -10, 10, 0.05, o.rake)}
     <div class="hint">The whole body turns about the rear axle${arches ? '' : ' (no wheel arches found, so a point three quarters of the way back)'}, so the nose comes down by this much. The chassis stays where it is: check the front wheels with Clearance afterwards.</div>`)}
     <div class="row"><button class="btn primary sm" data-act="chop-apply"${o.front || o.rear || o.rake ? '' : ' disabled'}>${icon('chop')}${editing ? 'Update chop' : 'Chop'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    ${about(`<div class="hint">What you see is what you get: the body in the view moves exactly as the step will.${firstHollow() >= 0 ? ' While this is open the body is shown without Hollow; the wall is built again on the chopped body.' : ''} The step goes before Hollow and the fitted details. Windows, lights and posts placed before do not follow the roof: check them afterwards. A rear wing or anything else above the roof edge comes down with the roof: put <b>Masking tape</b> on it first and it stays where it is.</div>`)}`;
+    ${chopMore(editing)}
+    ${about(`<div class="hint">What you see is what you get: the body in the view moves exactly as the step will.${firstHollow() >= 0 ? ' While this is open the body is shown without Hollow; the wall is built again on the chopped body.' : ''} The step goes before Hollow and the fitted details. Windows and lamps go along. Posts stay in their place and get as long as the new roof asks; Final check names one that has no roof over it any more. A rear wing or anything else above the roof edge comes down with the roof: put <b>Masking tape</b> on it first and it stays where it is.</div>`)}`;
 }
 
-function chopApply() {
-  const o = ui.chop!;
-  const lean = o.keepRake !== false && (o.front || o.rear) ? round(windscreenLean(o.belt, o.top), 4) : 0;
-  const params: ChopParams = { belt: round(o.belt, 3), top: round(o.top, 3), front: round(o.front, 3), rear: round(o.rear, 3), rake: round(o.rake, 3), pivot: round(o.pivot, 3), ...(lean ? { lean } : {}) };
+/** Under the button: one more Chop on top of the one that is there, or back to that one. */
+function chopMore(editing?: Step<ChopParams>) {
+  if (editing) return '<div class="hint"><a href="#" data-act="chop-again">Chop again</a> lowers the roof once more, as a second step.</div>';
+  return chopStep() ? '<div class="hint">This is a second Chop, on the roof as it is now. <a href="#" data-act="tool" data-v="chop">Change the one that is there</a></div>' : '';
+}
+
+let chopWaits = false;
+async function chopApply() {
+  // (One press is enough: the settings are read when the body is there.)
+  if (chopWaits) return;
+  // (Measured on the body without this Chop, as the preview.)
+  const from = project;
+  chopWaits = true;
+  try {
+    for (let i = 0; i < 5 && (building || builtKey !== quickKey()); i++) await (building ?? rebuild());
+  } finally {
+    chopWaits = false;
+  }
+  if (project !== from || !result || !chopOpen() || !ui.chop) return;
+  const o = ui.chop, lean = chopLean(o);
+  const params: ChopParams & { keepRake?: false } = { belt: round(o.belt, 3), top: round(o.top, 3), front: round(o.front, 3), rear: round(o.rear, 3), rake: round(o.rake, 3), pivot: round(o.pivot, 3), ...(lean ? { lean } : {}), ...(o.keepRake === false ? { keepRake: false } : {}) };
   try {
     checkChop(params);
   } catch (e) {
     return toast((e as Error).message);
   }
   const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'chop');
+  // (Nothing changed: nothing to build, and nothing for Undo.)
+  if (editing && JSON.stringify(editing.params) === JSON.stringify(params)) return;
   viewport.previewWarp(null);
   commit(() => {
+    o.was = JSON.stringify(params);
     if (editing) return void (editing.params = params as unknown as StepParams);
     const step = { id: newId(), type: 'chop', enabled: true, params: params as unknown as StepParams };
     const at = project!.steps.findIndex((s) => CHOP_BEFORE.has(s.type));
@@ -6792,11 +6993,12 @@ function chopApply() {
     else project!.steps.splice(at, 0, step);
     ui.editStep = step.id;
     ui.chop!.editingId = step.id;
+    ui.chopAgain = false;
   });
 }
 // A new chop goes before these: the wall and everything fitted to the body.
 // After the hammer and Raise, whose strokes are kept as places on the body.
-const CHOP_BEFORE = new Set(['floor', 'hollow', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
+const CHOP_BEFORE = new Set(['floor', 'hollow', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
 
 // ------------------------------------------------------------ cut along a line
 
@@ -6979,8 +7181,8 @@ function panelShape(editing?: Step<ShapeParams>) {
       ${o.kind === 'rbox' ? `<div class="g2"><span class="fx">Corner radius${numField('shape-radius', round(toUnits(o.radius ?? Math.min(o.size[0]!, o.size[1]!) * 0.15, u), 2), u)}</span></div>` : ''}
       ${o.mode === 'add' ? `<div class="f">It sits<span class="seg"><button data-act="shape-seat" data-v="surface" class="${(o.seat ?? 'surface') === 'surface' ? 'on' : ''}">On the surface</button><button data-act="shape-seat" data-v="half" class="${o.seat === 'half' ? 'on' : ''}">Half in, half out</button></span></div>
       <div class="g2"><span class="fx">Fillet${numField('shape-fillet', round(toUnits(o.fillet ?? 0, u), 2), u)}</span></div>
-      <div class="hint">On the surface: its base where you click, the gap under it (on a curved panel) filled down to the body, so it sits flush. A fillet (0 for none) rounds where it meets the body, like a moulded part. With the engine, on a closed body.</div>` : `<div class="f">The cut<span class="seg"><button data-act="shape-cut" data-v="through" class="${(o.cut ?? 'through') === 'through' ? 'on' : ''}">Right through</button><button data-act="shape-cut" data-v="pocket" class="${o.cut === 'pocket' ? 'on' : ''}">A pocket</button></span></div>
-      ${o.cut === 'pocket' ? `<div class="g2"><span class="fx">Depth${numField('shape-depth', round(toUnits(o.depth ?? 0.5, u), 2), u)}</span></div><div class="hint">A pocket: only this deep under the surface, with a layer of wall kept behind it (the thinnest your printer makes). With the engine, on a closed body.</div>` : ''}`}
+      <div class="hint">On the surface: its base where you click, the gap under it (on a curved panel) filled down to the body, so it sits flush. A fillet (0 for none) rounds where it meets the body, like a moulded part.</div>` : `<div class="f">The cut<span class="seg"><button data-act="shape-cut" data-v="through" class="${(o.cut ?? 'through') === 'through' ? 'on' : ''}">Right through</button><button data-act="shape-cut" data-v="pocket" class="${o.cut === 'pocket' ? 'on' : ''}">A pocket</button></span></div>
+      ${o.cut === 'pocket' ? `<div class="g2"><span class="fx">Depth${numField('shape-depth', round(toUnits(o.depth ?? 0.5, u), 2), u)}</span></div><div class="hint">A pocket: only this deep under the surface, with a layer of wall kept behind it (the thinnest your printer makes).</div>` : ''}`}
       ${place}`, { open: true })}
     ${o.placed ? `${S('size', 'Size', `${fmtLen(o.size[0]!, u, 1)} × ${fmtLen(o.size[1]!, u, 1)} × ${fmtLen(o.size[2]!, u, 1)}`, `${slider('shape-size-0', o.kind === 'round' ? 'Across, one way' : 'Length', 0.5, big, 0.1, o.size[0]!)}${slider('shape-size-1', o.kind === 'round' ? 'Across, the other way' : 'Width', 0.5, big, 0.1, o.size[1]!)}${slider('shape-size-2', o.kind === 'round' ? 'Deep' : 'Height', 0.5, big, 0.1, o.size[2]!)}`)}
     ${sizeNotes('addshape', shapeParams())}
@@ -7259,7 +7461,7 @@ function panelTube(editing?: Step<TubeParams>) {
       <label class="chk"><input type="checkbox" data-field="tube-round" ${o.round ? 'checked' : ''}>Round ends</label>
       <label class="chk"><input type="checkbox" data-field="tube-reach" ${o.reach !== false ? 'checked' : ''}>Ends reach the body</label>
       ${o.mode === 'add' ? `<div class="g2"><span class="fx">Fillet${numField('tube-fillet', round(toUnits(o.fillet ?? 0, project!.units), 2), project!.units)}</span></div>` : ''}
-      <div class="hint">Ends reach the body: each end goes on along the tube until it meets the body (up to 40 mm) and joins it, so a roll bar's feet need not be drawn inside. A fillet (0 for none) rounds where it meets the body. With the engine, on a closed body.</div>
+      <div class="hint">Ends reach the body: each end goes on along the tube until it meets the body (up to 40 mm) and joins it, so a roll bar's feet need not be drawn inside. A fillet (0 for none) rounds where it meets the body.</div>
       <label class="chk"><input type="checkbox" data-field="tube-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`, { open: tubeReady() })}
     ${sizeNotes('tube', tubeParams())}
     <div class="row"><button class="btn primary sm" data-act="tube-apply"${tubeReady() ? '' : ' disabled'}>${icon('tube')}${editing ? 'Update tube' : o.mode === 'add' ? 'Add tube' : 'Cut tube'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -7340,7 +7542,7 @@ function snapToLines(e: PointerEvent, ia: number, ib: number): [number, number] 
 
 
 // A new line cut goes after Hollow and the arches, before what is fitted to the cut body.
-const LINECUT_BEFORE = new Set(['windows', 'posts', 'mounts', 'lights', 'panellines', 'text', 'interior', 'addpart']);
+const LINECUT_BEFORE = new Set(['windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
 function lineCutClick(e: PointerEvent) {
   const o = ui.linecut;
   if (!o?.drawing) return;
@@ -7372,7 +7574,7 @@ function raiseSelected() {
   // sit before Hollow like the hammer and still find its area.
   const P = result!.positions, T = result!.indices;
   const area = faces.flatMap((f) => [0, 1, 2].flatMap((k) => [0, 1, 2].map((c) => round(P[T[f * 3 + k]! * 3 + c]!, 4))));
-  const params: RaiseParams = { area, by: round(o.out ? o.by : -o.by, 3), soft: o.soft };
+  const params: RaiseParams = { area, by: round(o.out ? o.by : -o.by, 3), soft: o.soft, minWall: PRINT_WALLS[printOf().process].min };
   commit(() => {
     const step = { id: newId(), type: 'raise', enabled: true, params: params as unknown as StepParams };
     const at = firstHollow();
@@ -7466,7 +7668,7 @@ function panelAddPart(editing?: Step<PartParams>) {
         <div class="g3">${field(s, 'scale', 'Size ×', '×', p.scale ?? 1)}</div>
         <label class="chk"><input type="checkbox" data-field="ap-${s.id}-pair" ${p.pair ? 'checked' : ''}>A pair, mirrored on the other side (mirrors, scoops)</label>
         ${s.params.join ? `<div class="g2"><span class="fx">Fill the gap up to<span class="num"><input data-field="ap-${s.id}-fill" type="number" step="any" min="0" value="${round(toUnits(s.params.fill ?? 0, u), 3)}"><small>${u}</small></span></span><span class="fx">Fillet<span class="num"><input data-field="ap-${s.id}-fillet" type="number" step="any" min="0" value="${round(toUnits(s.params.fillet ?? 0, u), 3)}"><small>${u}</small></span></span></div>
-        <div class="hint">With the engine, on a closed body, the part is joined into one solid with the body. Fill the gap: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. A fillet (0 for none) rounds where it meets the body.</div>
+        <div class="hint">The part is joined into one solid with the body. Fill the gap: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. A fillet (0 for none) rounds where it meets the body.</div>
         <div class="row"><button class="btn sm ghost" data-act="ap-seat" data-v="${s.id}">Seat it on the body</button></div>` : ''}
         ${info?.state === 'error' ? `<div class="note bad">${esc(info.error)}</div>` : ''}
         <div class="row">${s.params.join ? '' : `<button class="btn sm" data-act="ap-export" data-v="${s.id}">${icon('export')}Export this part</button>`}
@@ -7477,6 +7679,7 @@ function panelAddPart(editing?: Step<PartParams>) {
     })
     .join('');
   return `${head('Add a part', 'Load a wing, scoop, mirror or driver from an STL and put it on the body.')}
+    ${madeWarnings('addpart', editing)}
     ${cards}
     ${
       lib.length || ui.libEdit
@@ -7515,6 +7718,7 @@ function centreOfMass() {
 
 // The checks before printing, in their groups. Final check shows them; the top
 // bar's Final check button shows the verdict (what is left to fix, to look at).
+// (title and text are plain text: names from a project file go in them.)
 type FinalRow = { grp: string; state: string; title: string; text: string; tool?: string; label: string };
 function finalRows(): FinalRow[] {
   const u = project!.units,
@@ -7591,17 +7795,17 @@ function finalRows(): FinalRow[] {
     else {
       const r = fitReport(c, a);
       if (r.problems.length) row('bad', 'Chassis fit', `${r.problems.map((p) => ({ wheelbase: 'wheelbase', 'front-wide': 'front tyres stick out', 'rear-wide': 'rear tyres stick out', 'front-tall': 'front tyres too tall', 'rear-tall': 'rear tyres too tall' })[p] ?? p).join(', ')}.`, 'chassis');
-      else row('ok', 'Chassis fit', `${esc(c.name)}: arches and tyres line up.`);
+      else row('ok', 'Chassis fit', `${c.name}: arches and tyres line up.`);
     }
-    row(c.clearance >= 0.5 ? 'ok' : 'warn', 'Ground clearance', `The body is ${fmtLen(c.clearance, u)} above the track.`, 'chassis', 'Change');
+    row(c.clearance >= 0.5 ? 'ok' : 'warn', 'Ground clearance', c.clearance < 0 ? `The body hangs ${fmtLen(-c.clearance, u)} below the track.` : `The body is ${fmtLen(c.clearance, u)} above the track.`, 'chassis', 'Change');
     const cl = clearanceNow();
     if (cl.parts.length) row('bad', 'Clearance', `The body hits the ${cl.parts.map((p) => p.label.toLowerCase()).join(', ')}.`, 'clearance', 'Show me');
     else row('ok', 'Clearance', `Tyres, guide and chassis clear the body by ${fmtLen(clearGap(), u)} or more.`);
   }
   const ps = postsStep();
   if (!ps) row(c ? 'warn' : 'info', 'Posts', 'No body posts yet.', 'posts', 'Add posts');
-  else if (postInfo?.warnings?.length) row('warn', 'Posts', postInfo.warnings.join('; '), 'posts', 'Look');
-  else row('ok', 'Posts', `${ps.params.posts!.length} × ${esc(ps.params.type?.name ?? 'post')}.`);
+  else if (postsWrong(ps).length) row('warn', 'Posts', postsWrong(ps).join(' '), 'posts', 'Look');
+  else row('ok', 'Posts', `${ps.params.posts!.length} × ${ps.params.type?.name ?? 'post'}.`);
   // Details that would not print well: cut in too deep, not on the body, or smaller than the printer shows.
   const detailed = project!.steps.filter((s) => s.enabled && ['text', 'stamp', 'addshape', 'tube', 'round'].includes(s.type));
   const warnsOf = (s: Step) => [...((result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []) as string[]), ...sizeWarnings(s.type, s.params, printOf())];
@@ -7610,31 +7814,36 @@ function finalRows(): FinalRow[] {
     const first = detailed.find((s) => warnsOf(s).length)!;
     row('warn', 'Details', detailWarns.join('; '), STEP_PANEL[first.type], 'Look');
   } else if (detailed.length) row('ok', 'Details', `${detailed.length} detail${detailed.length === 1 ? '' : 's'}, all on the body and big enough to print, with wall left behind what is cut in.`);
-  grp = 'Glazing';
+  grp = 'Windows, glass and lamps';
   const win = windowsStep();
   const winInfo = win && result!.results.find((r) => r.id === win.id)?.info;
   const masterStep = project!.steps.find((s) => s.enabled && s.type === 'hollow' && methodOf(s) === 'master');
   const masterWindows = ((masterStep && (result!.results.find((r) => r.id === masterStep.id)?.info as unknown as MasterInfo | undefined))?.windows ?? []).filter((x) => x.opened).length;
-  if (win) {
+  // (On a body that just changed the windows are still being put in.)
+  const moved = !!win && windowsOut;
+  const holes = win ? 0 : holesNow().reduce((n, w) => n + (w.sides === 'both' ? 2 : 1), 0);
+  if (moved) row(windowsFollow() ? 'wait' : 'warn', 'Windows', windowsFollow() ? 'The body changed: Anvil is putting the windows in again.' : 'The body changed, and Anvil could not look where the windows are now. They are left out until it can.', 'windows', 'Look');
+  else if (win) {
     const byMaster = Number((winInfo as { byMaster?: number } | undefined)?.byMaster ?? 0);
-    const warns = winInfo?.warnings ?? [];
-    row(warns.length ? 'warn' : 'ok', 'Windows', warns.length ? warns.join('; ') : `${allWindows().length} window${allWindows().length === 1 ? '' : 's'}, ${winInfo?.cut ?? 0} opening${winInfo?.cut === 1 ? '' : 's'} cut cleanly${byMaster ? `, ${byMaster} opened by Master Hollow` : ''}${winInfo?.alreadyOpen ? `, ${winInfo.alreadyOpen} open in the model already` : ''}.`, 'windows', 'Look');
-    const glass = glassPanel.finalRow();
-    if (glass) row(glass.state, 'Glass', glass.text, 'buck', glass.label);
-    if (lensLights().length) {
-      const lr = lensJob.result;
-      if (!lr) row('warn', 'Lamp glass', 'Not made yet.', 'lenses', 'Make it');
-      else if (lensJob.key !== lensKey()) row('warn', 'Lamp glass', 'Made before the last change: make it again.', 'lenses', 'Make it');
-      else if (lr.info.warnings.length) row('warn', 'Lamp glass', lr.info.warnings.join('; '), 'lenses', 'Look');
-      else row('ok', 'Lamp glass', `Ready for ${lr.info.lights.length} lamp${lr.info.lights.length === 1 ? '' : 's'}.`);
-    }
+    const warns = [...(winInfo?.warnings ?? []), ...bandWords((winInfo as { bands?: BandMade[] } | undefined)?.bands)];
+    row(warns.length ? 'warn' : 'ok', 'Windows', warns.length ? warns.join('; ') : `${[`${allWindows().length} window${allWindows().length === 1 ? '' : 's'}`, winInfo?.cut && `${winInfo.cut} opening${winInfo.cut === 1 ? '' : 's'} cut cleanly`, byMaster && `${byMaster} opened by Master Hollow`, winInfo?.alreadyOpen && `${winInfo.alreadyOpen} open in the model already`].filter(Boolean).join(', ')}.`, 'windows', 'Look');
   } else if (masterWindows) row('ok', 'Windows', `${masterWindows} opened by the Master Hollow.`);
   else if (winPanel.list()?.kind === 'opencar') row('ok', 'Windows', 'An open car: it needs none.');
+  else if (holes) row('ok', 'Windows', `${holes} open in the model already.`);
+  else if (!winPanel.list() && (winPanel.lookFailed || (ui.panel === 'final' && bodyUnseen()))) row('warn', 'Windows', 'Anvil could not look for the windows, so it does not know if they are open and need glass.', 'windows', 'Look');
+  else if (!winPanel.list()) row('info', 'Windows', ui.panel === 'final' ? 'Anvil is looking for the windows…' : 'Not looked for yet.', 'windows', 'Look');
   else {
     const ideas = openGuesses(winPanel.list()).length;
     row('info', 'Windows', ideas ? `No windows open yet. Anvil suggests ${ideas}: use them, or paint the body closed.` : 'No windows open: a closed body to paint.', 'windows', 'Look');
   }
+  // Whoever cut them: open windows want glass.
+  if (!moved && (win || masterWindows || holes)) {
+    const glass = glassPanel.finalRow() ?? (win ? null : { state: 'warn', text: 'Not made yet.', label: 'Make it' });
+    if (glass) row(glass.state, 'Glass', glass.text, 'buck', glass.label);
+  }
   const doubt = inDoubt(project!.windows, (windowsStep()?.params.windows ?? []) as StepWindow[]);
+  const lamps = lampsPanel.finalRow();
+  row(lamps.state, 'Lamps', lamps.text, lamps.label && 'lamps', lamps.label);
   if (doubt.length) row('warn', 'Do the windows still fit?', `The body changed under the ${doubt.map((n) => n.toLowerCase()).join(', the ')}. ${doubt.length === 1 ? 'It stays' : 'They stay'} as made until you say so in Windows.`, 'windows', 'Look');
   grp = 'Weight';
   if (s.volume) {
@@ -7679,9 +7888,11 @@ function printerSection() {
     <div class="hint">Roof down suits resin (the open side up, so it drains); open side down suits FDM. Either way it sits on the bed, in the middle.</div>`, { open: false });
 }
 function panelFinal() {
+  // Without a Windows step nobody may have looked yet which windows are open.
+  if (!windowsStep() && !winPanel.list() && !winPanel.lookFailed && !ui.busy) void winPanel.known().then(() => project && ui.panel === 'final' && renderAll());
   const rows = finalRows();
   const bad = rows.filter((r) => r.state === 'bad').length, warn = rows.filter((r) => r.state === 'warn').length;
-  const rowHtml = (r: (typeof rows)[number]) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${r.title}</b><small>${r.text}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
+  const rowHtml = (r: (typeof rows)[number]) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
   // The checks in their groups: a group with something to look at starts open, one where all is well folded.
   const groups = [...new Set(rows.map((r) => r.grp))]
     .map((g) => {
@@ -7697,7 +7908,7 @@ function panelFinal() {
     <div class="row"><button class="btn primary sm" data-act="export">${icon('export')}Export ${(printOf().format ?? 'stl').toUpperCase()}</button>${glassPanel.made ? `<button class="btn sm" data-act="gl" data-v="export">${icon('export')}Export glass</button>` : ''}<button class="btn sm ghost" data-act="tool" data-v="variants">${icon('export')}Variants…</button><button class="btn sm ghost" data-editor-act="build-sheet" title="A page with the recipe, sizes, material and weight, to keep with the print">${icon('export')}Build sheet</button></div>`;
 }
 
-const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lights: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', unpost: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck', lenses: 'buck' };
+const TOOL_MENU: Record<string, string> = { tape: 'shape', bodyshape: 'shape', featurelayout: 'shape', panellines: 'shape', text: 'shape', interior: 'shell', lamps: 'windows', fix: 'repair', openings: 'repair', parts: 'repair', solid: 'repair', rebuild: 'repair', symmetry: 'repair', clearance: 'chassis', tabs: 'posts', unpost: 'posts', hollow: 'shell', paint: 'shell', chassis: 'chassis', posts: 'posts', windows: 'windows', buck: 'buck' };
 
 // A step's line in the list, and when it kept what is under masking tape, that too.
 function stepDetail(step: Step, info: StepInfo | undefined) {
@@ -7798,7 +8009,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'thicken') return `to ${fmtLen(p.wall, u)}, on the hidden side`;
   if (step.type === 'unaxle') return `${info?.removed ?? 0} axle end${info?.removed === 1 ? '' : 's'} gone`;
   if (step.type === 'unpost') return `${info?.removed ?? 0} post${info?.removed === 1 ? '' : 's'} gone${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
-  if (step.type === 'lights') return `${p.lights.length} LED${p.lights.length === 1 ? '' : 's'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
+  if (step.type === 'lamps') return `${info ? madeCount(info as unknown as LampsInfo) : p.lamps.length} made${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'interior') return `tray at ${fmtLen(p.z, u, 1)}${p.driver ? ' · driver' : ''} · ${p.mount === 'joined' ? 'joined' : 'clip-in'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
   if (step.type === 'text') return p.texts.map((t) => `${esc(t.label)}${t.mode === 'cut' ? ' cut in' : ' raised'}`).join(', ');
@@ -7923,7 +8134,7 @@ function applyGuide() {
     lineCurvesShown = true;
   } else if (lineCurvesShown) {
     lineCurvesShown = false;
-    if (!windowsShown && !masterShown) viewport.curves(null);
+    if (!masterShown) viewport.curves(null);
   }
   if (!pv && result && lineCutOpen()) pv = lineCutPreview();
   // Round an edge: the sharp edges under the brush show while brushing (see roundEdgesAt).
@@ -8513,7 +8724,6 @@ canvas.addEventListener('pointerup', (e) => {
   else if (ui.pointer === 'post' && hit) placePost(hit);
   else if (ui.pointer === 'tab' && hit) placeTab(hit);
   else if (ui.pointer === 'textplace' && hit) placeText(hit);
-  else if (ui.pointer === 'lightplace' && hit) placeLight(hit);
   else if (ui.pointer === 'cutplace' && hit) placeCut(hit);
   else if (ui.pointer === 'cutneck' && hit) void findNeckAt(hit);
   else if (ui.pointer === 'unpost' && hit) unpostClick(hit);
@@ -8662,7 +8872,7 @@ function squareAt(e: PointerEvent) {
 
 function brushAt(e: PointerEvent, hit = viewport.pick(e)) {
   if (!hit) return;
-  const faces = viewport.facesInSphere(hit.point, ui.brush, ui.frontOnly.brush!);
+  const faces = viewport.facesInSphere(hit.point, ui.brush, ui.frontOnly.brush! || ui.panel === 'raise');
   applyFaces(faces, drag!.mode);
 }
 
@@ -8690,10 +8900,16 @@ async function exportBody() {
     toast(`Exported without joining: ${e.message}`, 'bad');
     return result!;
   });
+  const car = project!.id, mark = carMark();
   // Placed for printing as asked: as modelled, roof down (resin), or open side down on the bed (FDM).
   const mesh = placeForPrint({ positions: joinedMesh.positions, indices: joinedMesh.indices }, pr.place ?? 'model');
-  if (pr.format === '3mf') download(name.replace(/\.stl$/i, '.3mf'), await encode3MFPacked(mesh, `SlotForge Anvil · ${project!.name}`), 'model/3mf');
-  else download(name, encodeSTL(mesh, `SlotForge Anvil · ${project!.name}`), 'model/stl');
+  const file = pr.format === '3mf' ? download(name.replace(/\.stl$/i, '.3mf'), await encode3MFPacked(mesh, `SlotForge Anvil · ${project!.name}`), 'model/3mf') : download(name, encodeSTL(mesh, `SlotForge Anvil · ${project!.name}`), 'model/stl');
+  // (Not waited for: with the save window open the rest goes on.)
+  void file.then((f) => {
+    if (!isSaved(f) || project?.id !== car) return;
+    carSavedAs = mark;
+    if (lampsPanel.open) renderPanel();
+  });
 }
 const actions: Record<string, Action> = {
   'stop-work': () => stopWork(),
@@ -8713,7 +8929,10 @@ const actions: Record<string, Action> = {
   // Back to Home. The body is kept on this device, with its picture.
   async home() {
     if (ui.busy) return toast('Wait until Anvil has finished working.', 'bad');
-    if (project) await saveNow(true);
+    const from = project;
+    if (from) await saveNow(true);
+    // (A file was dropped meanwhile: that car opens.)
+    if (project !== from || ui.busy) return;
     project = result = selection = null;
     selectedCount = 0;
     history.clear();
@@ -8734,23 +8953,23 @@ const actions: Record<string, Action> = {
       setBusy(true);
       const info = await call('load', { bytes: project.source.bytes });
       loaded = true;
+      aroundSent = null;
       sourceTriangles = info.triangles;
       partsSent.clear();
       const fresh = newProject(project.source.fileName, project.source.bytes, info.guess);
       editor.reset();
       resetTools('check');
       viewport.clear();
-      commit(() => Object.assign(project!, { mirror: fresh.mirror, protect: fresh.protect, chassis: null, glass: null, lenses: null, windows: null, variants: [], steps: fresh.steps }));
+      commit(() => Object.assign(project!, { mirror: fresh.mirror, protect: fresh.protect, chassis: null, glass: null, windows: null, lamps: null, variants: [], steps: fresh.steps }));
       toast('Started over with the original model. Undo (Ctrl+Z) brings your steps back.');
     } catch (e) {
       setBusy(false);
       toast((e as Error).message, 'bad');
     }
   },
-  save() {
+  async save() {
     if (!project) return;
-    download(fileName('anvil'), encodeProjectFile(project), 'application/json');
-    toast('Project saved as a file. It holds the original model and all your steps.');
+    if (isSaved(await download(fileName('anvil'), encodeProjectFile(project), 'application/json'))) toast('Project saved as a file. It holds the original model and all your steps.');
   },
   // The STL is the body joined into one solid: posts, parts and the like
   // merged in by the native engine (engine-native/join.ts) where it runs.
@@ -8758,22 +8977,14 @@ const actions: Record<string, Action> = {
     return result ? whenReady(`The ${printOf().format === '3mf' ? '3MF' : 'STL'}`, exportBody) : undefined;
   },
   undo() {
-    if (winPanel.undo()) return;
+    if (winPanel.undo() || lampsPanel.undo()) return;
     const snap = history.undo(snapshot(project!));
-    if (!snap) return;
-    project = restore(project!, snap);
-    ui.editStep = null;
-    scheduleSave();
-    rebuild('redo');
+    if (snap) goTo(snap, 'redo');
   },
   redo() {
-    if (winPanel.redo()) return;
+    if (winPanel.redo() || lampsPanel.redo()) return;
     const snap = history.redo(snapshot(project!));
-    if (!snap) return;
-    project = restore(project!, snap);
-    ui.editStep = null;
-    scheduleSave();
-    rebuild('undo');
+    if (snap) goTo(snap, 'undo');
   },
   // The guided setup: its steps, and Guided or Free.
   gstep(v: string) {
@@ -8822,8 +9033,12 @@ const actions: Record<string, Action> = {
 
   tool(v: string) {
     editor.stopPreview();
+    masterFrom = false;
     ui.panel = v;
-    ui.editStep = null;
+    // (Chop opens the Chop that is there: a second one is asked for in its panel.)
+    ui.editStep = (v === 'chop' && result && chopStep()?.id) || null;
+    ui.chopAgain = false;
+    if (ui.editStep) ui.chop = undefined;
     if (v === 'parts') ui.partsDrop = null;
     if (v === 'openings') ui.closeLoops = new Set();
     if (v === 'fix') ui.fixOpts = null;
@@ -9223,24 +9438,6 @@ const actions: Record<string, Action> = {
     commit(() => (project!.variants = (project!.variants ?? []).filter((_, i) => i !== Number(v))), false);
   },
   'var-export': () => exportVariants(),
-  'lt-size'(v: string) {
-    const o = lightOptions();
-    o.size = v;
-    if (LED_SIZES[v]) Object.assign(o, { d: LED_SIZES[v].d, length: LED_SIZES[v].length });
-    renderPanel();
-  },
-  'lt-set'(v: string) {
-    const [k, val] = v.split('|');
-    (lightOptions() as unknown as Record<string, string>)[k!] = val!;
-    renderPanel();
-  },
-  'lt-mode'(v: string) {
-    lightOptions().mode = v as LightUi['mode'];
-    renderPanel();
-  },
-  'lt-remove'(v: string) {
-    setLights(currentLights().filter((_, i) => i !== Number(v)));
-  },
   'in-mount'(v: string) {
     interiorOptions().mount = v as InteriorUi['mount'];
     ui.interiorTouched = true;
@@ -9583,7 +9780,9 @@ const actions: Record<string, Action> = {
       if (!said || !list) return;
       project!.windows = said;
       // (Windows not opened here wait for the Windows panel.)
-      setWindowsStep(stepWithMaster(list, params.openWindows));
+      // (Those cut in Windows after this Hollow stay cut.)
+      const cutThere = !params.openWindows && ((windowsStep()?.params.windows ?? []) as StepWindow[]).some((w) => w.state === 'open' && !w.openedBy);
+      setWindowsStep(cutThere ? stepWindows({ ...list, body: { ...list.body, hollow: true } }) : stepWithMaster(list, params.openWindows));
     });
     o.for = ui.editStep;
     masterTold = windowsSay();
@@ -9862,14 +10061,13 @@ const actions: Record<string, Action> = {
   'cpart-remove'(id: string) {
     commit(() => (project!.chassis = { ...project!.chassis!, parts: project!.chassis!.parts!.filter((p) => p.id !== id) }), false);
   },
-  'chassis-export'() {
+  async 'chassis-export'() {
     const c = project!.chassis;
     if (!c?.stl || !project!.chassisMesh) return;
     try {
       const parts = (c.parts ?? []).filter((p) => p.on !== false).map((p) => chassisPartMesh(p)?.raw).filter(Boolean) as Mesh[];
       const mesh = joinMeshes(printLayout(readSTLMesh(project!.chassisMesh.bytes), parts));
-      download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}${parts.length ? ' with parts' : ''}.stl`, encodeSTL(mesh), 'model/stl');
-      toast(parts.length ? `Chassis exported with ${parts.length} part${parts.length === 1 ? '' : 's'} beside it, ready to print.` : 'Chassis exported.');
+      if (isSaved(await download(`${c.name.replace(/[\\/:*?"<>|]+/g, '-')}${parts.length ? ' with parts' : ''}.stl`, encodeSTL(mesh), 'model/stl'))) toast(parts.length ? `Chassis exported with ${parts.length} part${parts.length === 1 ? '' : 's'} beside it, ready to print.` : 'Chassis exported.');
     } catch (e) {
       toast(`The chassis could not be exported: ${(e as Error).message}`, 'bad');
     }
@@ -10135,23 +10333,16 @@ const actions: Record<string, Action> = {
   },
   // Everything in the Windows panel (windowspanel.ts).
   wn: (v: string) => winPanel.act(v),
+  // Everything in the Lamps panel (lampspanel.ts).
+  lm(v: string) {
+    lampsPanel.act(v);
+    if (v !== 'look' || !lampsPanel.lookAgain()) return;
+    winPanelApi.again();
+    renderPanel();
+    void followWindows();
+  },
   // Everything in the Glass panel (glasspanel.ts); a file waits for the car.
   gl: (v: string) => (v === 'export' ? whenReady('The glass', () => glassPanel.exportAll()) : glassPanel.act(v)),
-  'lens-make': () => makeLensesNow(),
-  'lens-show'(v: string) {
-    lensJob.show = v;
-    renderPanel();
-  },
-  'lens-export': (kind: string) => whenReady('The file', async () => {
-    if (!lensJob.result) return;
-    if (lensJob.key !== lensKey()) toast('The car changed since these were made, so they are made again first.'), await makeLensesNow();
-    const r = lensJob.result;
-    if (!r) return toast(lensJob.error ?? 'The lamp glass could not be made.', 'bad');
-    const m = kind === 'buck' ? r.print.plugs : r.print.lenses;
-    const what = kind === 'buck' ? 'lamp glass bucks' : 'lamp glass';
-    download(fileName('stl').replace(/\.stl$/, ` ${what}.stl`), encodeSTL(m, `SlotForge Anvil · ${what} · ${project!.name}`), 'model/stl');
-    toast(kind === 'buck' ? 'Lamp glass bucks exported. Print them solid and smooth them before forming.' : 'Lamp glass exported, outside up. Print it in clear resin or clear filament.');
-  }),
   'post-fixed'(v: string) {
     postOptions().fixed = v === '1';
     refreshPosts();
@@ -10290,12 +10481,11 @@ const actions: Record<string, Action> = {
       toast((e as Error).message, 'bad');
     }
   },
-  'pe-range'() {
+  async 'pe-range'() {
     const d = postDraft();
     try {
       const m = fitRangePiece(d, ui.postTest!.wall, ui.postTest!.length);
-      download(`${d.name.replace(/[\\/:*?"<>|]+/g, '-')} fit range.stl`, encodeSTL(m, `SlotForge Anvil · fit range · ${d.name}`), 'model/stl');
-      toast(`Five posts, holes ${FIT_STEPS.map((s) => fmtLen(Math.max(0.3, d.hole + s), project!.units, 2)).join(', ')}: one notch for the smallest.`);
+      if (isSaved(await download(`${d.name.replace(/[\\/:*?"<>|]+/g, '-')} fit range.stl`, encodeSTL(m, `SlotForge Anvil · fit range · ${d.name}`), 'model/stl'))) toast(`Five posts, holes ${FIT_STEPS.map((s) => fmtLen(Math.max(0.3, d.hole + s), project!.units, 2)).join(', ')}: one notch for the smallest.`);
     } catch (e) {
       toast((e as Error).message, 'bad');
     }
@@ -10547,8 +10737,12 @@ const actions: Record<string, Action> = {
   'lc-apply'() {
     lineCutApply();
   },
-  'chop-apply'() {
-    chopApply();
+  'chop-apply': () => chopApply(),
+  'chop-again'() {
+    ui.editStep = null;
+    ui.chopAgain = true;
+    ui.chop = undefined;
+    renderAll();
   },
   'chop-find'() {
     const f = chopFindLines();
@@ -10589,6 +10783,9 @@ const actions: Record<string, Action> = {
     editor.stopPreview();
     const step = project!.steps.find((s) => s.id === v);
     if (!step) return;
+    // (The Chop that is open, pressed again: Chop closes.)
+    if (ui.editStep === v && step.type === 'chop') return actions['stop-edit']!('');
+    ui.chopAgain = false;
     ui.editStep = ui.editStep === v ? null : v;
     if (ui.editStep) ui.side = 'tool';
     if (ui.editStep && step.type === 'slice') ui.slice.editingId = null;
@@ -10615,6 +10812,7 @@ const actions: Record<string, Action> = {
     commit(() => {
       project!.steps = project!.steps.filter((x) => x.id !== v);
       if (ui.editStep === v) ui.editStep = null;
+      chopStays();
     });
   },
 };
@@ -10741,7 +10939,7 @@ document.addEventListener('input', (e) => {
     arr[+i] = v;
     $(`#${f}-val`).textContent = k === 'turn' ? `${v}°` : fmtLen(v, project!.units, 1);
     shapePreview();
-  } else if (f.startsWith('chop-') && ui.chop) {
+  } else if (f.startsWith('chop-') && f !== 'chop-keeprake' && ui.chop) {
     const k = f.slice(5) as 'belt' | 'top' | 'front' | 'rear' | 'rake';
     ui.chop[k] = v;
     $(`#${f}-val`).textContent = fmtLen(v, project!.units, 2);
@@ -10761,6 +10959,7 @@ document.addEventListener('change', (e) => {
   if (f === 'lib-folder-name') return finishFolderEdit((e.target as HTMLInputElement).value);
   // Chop top: when a slider is let go, the panel's limits and summaries follow.
   if (f.startsWith('chop-') && ui.chop) {
+    if (f === 'chop-keeprake') ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     const o = ui.chop,
       room = Math.max(0, o.top - o.belt - 0.5);
     if (o.top < o.belt + 1) o.top = o.belt + 1;
@@ -10812,19 +11011,7 @@ document.addEventListener('change', (e) => {
     masterFind.now = '';
     return renderPanel();
   }
-  if (f === 'cp-include') {
-    const skip = new Set(lensSettings().skip ?? []);
-    if ((e.target as HTMLInputElement).checked) skip.delete((e.target as HTMLInputElement).dataset.win!);
-    else skip.add((e.target as HTMLInputElement).dataset.win!);
-    return setLensSetting('skip', [...skip]);
-  }
-  if (f.startsWith('ln-')) {
-    const key = f.slice(3);
-    const raw = Number((e.target as HTMLInputElement).value);
-    const v = key === 'draft' ? raw : fromUnits(raw, project!.units);
-    if (!Number.isFinite(v) || v < 0 || (key === 'wall' && v === 0)) return renderPanel();
-    return setLensSetting(key, round(v, 3));
-  }
+  if (f.startsWith('lm-')) return lampsPanel.field(f, (e.target as HTMLInputElement).value, (e.target as HTMLInputElement).checked);
   if (f.startsWith('gl-')) return glassPanel.field(f, (e.target as HTMLInputElement).value, (e.target as HTMLInputElement).checked);
   if (f === 'post-type') {
     postOptions().type = (e.target as HTMLInputElement).value;
@@ -11058,18 +11245,6 @@ document.addEventListener('change', (e) => {
     }
     commit(() => (project!.variants = vs), false);
     return;
-  } else if (f === 'lt-tilt') {
-    const v = parseFloat((e.target as HTMLInputElement).value);
-    if (Number.isFinite(v) && Math.abs(v) <= 45) lightOptions().tilt = v;
-    return renderPanel();
-  } else if (f.startsWith('lt-')) {
-    const o = lightOptions();
-    const key = f.slice(3);
-    const v = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
-    if (!Number.isFinite(v) || v < 0 || (v === 0 && key !== 'clearance')) return;
-    (o as object as Record<string, unknown>)[key] = v;
-    if (key === 'd' || key === 'length') o.size = 'own';
-    return renderPanel();
   } else if (f.startsWith('in-')) {
     const o = interiorOptions();
     ui.interiorTouched = true;
@@ -11217,9 +11392,6 @@ document.addEventListener('change', (e) => {
   } else if (f === 'warp-reach') {
     const v2 = fromUnits(parseFloat((e.target as HTMLInputElement).value), project!.units);
     if (v2 > 0) warpOptions().reach = round(v2, 2);
-    return;
-  } else if (f === 'chop-keeprake' && ui.chop) {
-    ui.chop.keepRake = (e.target as HTMLInputElement).checked;
     return;
   } else if (f === 'bed-preset') {
     const v2 = (e.target as HTMLSelectElement).value;
@@ -11457,7 +11629,7 @@ document.addEventListener('keydown', (e) => {
   if (ctrl && key === 's') return e.preventDefault(), actions.save();
   if (ctrl && key === 'o') return e.preventDefault(), actions.open();
   if (typing || !result) return;
-  if (winPanel.key(e)) return e.preventDefault();
+  if (winPanel.key(e) || lampsPanel.key(e)) return e.preventDefault();
   if (ui.tube?.drawing && tubeOpen()) {
     if (e.key === 'Backspace' || e.key === 'Delete') return e.preventDefault(), actions['tube-undo']();
     if (e.key === 'Enter') return actions['tube-finish']();

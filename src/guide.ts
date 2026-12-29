@@ -36,7 +36,7 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'chassis', name: 'Chassis', tools: ['chassis', 'tyres', 'clearance', 'stretch'],
     todo: ['Choose <b>New chassis that fits</b> and type over the numbers to match yours, or <b>Load chassis from Frame</b>.', 'Set your <b>Tyres</b>, under this step at the left.', 'Look at <b>Clearance</b>: red is where the body is in the way.'],
-    tip: 'This comes before Hollow: the wheel wells are opened round your chassis’s tyres.',
+    tip: 'Do this before Hollow. The body then fits your chassis before the wall is made.',
   },
   {
     id: 'arches', name: 'Arches and floor', opt: true, tools: ['arches', 'archflare', 'floor'],
@@ -45,17 +45,17 @@ export const GUIDE_STEPS: GuideStep[] = [
   },
   {
     id: 'hollow', name: 'Hollow', tools: ['hollow', 'paint'],
-    todo: ['Pick a kind: <b>Wrap</b> suits most models, <b>Scan</b> a paper-thin scan or game rip.', 'Choose <b>Resin</b> or <b>FDM</b> if it asks, and set the wall.', 'Choose <b>Hollow</b>, and wait for it to finish.'],
-    tip: 'Switch on <b>Thickness</b> above the car to see the wall. Try another kind if you don’t like the result: Undo brings the last one back.',
+    todo: ['Choose <b>Master</b> at the top. It makes the body hollow and opens the windows and the wheel arches in one go.', 'Under <b>Printing</b>, choose resin or FDM. Under <b>Wall</b>, set how thick it is.', 'Look at the lines on the car. What is ticked under <b>Openings</b> is cut open.', 'Choose <b>Hollow</b>, and wait for it to finish.'],
+    tip: 'Does Anvil say the model has open edges? Use <b>Rebuild</b> in step 1 first. Switch on <b>Thickness</b> above the car to see the wall.',
   },
   {
-    id: 'windows', name: 'Windows and glass', opt: true, tools: ['windows', 'lights', 'buck', 'lenses'],
-    todo: ['Anvil looks for the windows and shows them as blue glass. Answer the amber ones.', 'Not right? Click the glass on the car and drag its edge. One missing? Choose <b>Add a window</b>.', 'Then follow the red button at the foot. <b>Glass</b> makes the clear windows, under this step at the left.'],
+    id: 'windows', name: 'Windows and glass', opt: true, tools: ['windows', 'lamps', 'buck'],
+    todo: ['Anvil looks for the windows and shows them as blue glass. Answer the amber ones.', 'Not right? Click the glass on the car and drag its dots and bars. One missing? Choose <b>Add a window</b>.', 'Then follow the red button at the foot.', 'Want clear lamps or LEDs? Go to <b>Lamps</b>, under this step at the left.', 'Want clear windows? Go to <b>Glass</b>, also at the left.'],
     tip: 'A body you will paint all over needs no windows.',
   },
   {
     id: 'posts', name: 'Posts', tools: ['posts', 'tabs', 'posteditor', 'unpost'],
-    todo: ['Pick the post type for your screws.', 'Does the model have posts you do not want? <b>Remove posts</b>, under this step at the left.', 'Choose <b>Generate posts from the chassis</b>, or <b>Place posts</b> and click where each one goes.'],
+    todo: ['Pick the post type for your screws.', 'Does the model have posts you do not want? <b>Remove posts</b>, under this step at the left.', 'Click on the car where each post goes. <b>Under</b> shows it best. When you have stopped, <b>Place posts</b> starts again.', 'Does your chassis have mounts for posts? Then <b>Generate posts from the chassis</b> puts one over each.'],
     tip: 'The posts reach from the inside of the body down to the chassis on their own.',
   },
   {
@@ -65,7 +65,7 @@ export const GUIDE_STEPS: GuideStep[] = [
   },
   {
     id: 'final', name: 'Check and export', tools: ['final'],
-    todo: ['Look through what Final check found.', 'Fix what needs it: the button beside it takes you to its step.', 'Choose <b>Export</b>, and open the file in your slicer.'],
+    todo: ['Look through what Final check found.', 'Fix what needs it: the button beside it takes you to its step.', 'Choose <b>Export STL</b>, and <b>Export glass</b> if you made glass. Open the files in your slicer.'],
   },
 ];
 export const IX = Object.fromEntries(GUIDE_STEPS.map((s, i) => [s.id, i])) as Record<string, number>;

@@ -13,6 +13,7 @@
 //   the corners are where the sides meet, and their rounding is what fits.
 // A windscreen or a rear window takes its cleaner half for both sides.
 #include "outline.h"
+#include "stopjob.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +21,6 @@
 #include <functional>
 #include <limits>
 
-#include <tbb/parallel_for.h>
 
 #undef near
 #undef far
@@ -665,7 +665,7 @@ Shape shapeOf(const std::vector<P>& edge) {
   std::vector<int> cut(m);
   for (int k = 0; k < m; ++k) cut[k] = int((long long)k * n / m);
   std::vector<double> cost(size_t(m) * m, kInf);
-  tbb::parallel_for(0, m, [&](int a) {
+  parallelFor(0, m, [&](int a) {
     for (int s = 1; s <= m * 6 / 10; ++s) {
       const int b = (a + s) % m;
       cost[size_t(a) * m + b] = sideOf(e, cut[a], cut[b], false).cost;
@@ -931,7 +931,7 @@ CleanOutline cleanOutline(const std::vector<V3>& loop, const V3& normal, bool ce
     const double agree = seen.empty() ? 0 : double(both) / seen.size();
     const bool alike = agree > 0.45;
     std::array<Shape, 3> tried;
-    tbb::parallel_for(0, alike ? 3 : 1, [&](int k) {
+    parallelFor(0, alike ? 3 : 1, [&](int k) {
       if (k == 0) {
         tried[0] = shapeOf(l);
         return;

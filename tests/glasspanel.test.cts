@@ -21,7 +21,7 @@ before(async () => {
   SQL = await initSqlJs();
 });
 
-// A made-up car: a windscreen, a rear window, two side windows on both sides, and a lamp.
+// A made-up car: a windscreen, a rear window, two side windows on both sides, and a closed one.
 const flat = (x0: number, x1: number, y: number): Vec3[] => [[x0, y, 20], [x1, y, 20], [x1, y, 30], [x0, y, 30]];
 const over = (x: number): Vec3[] => [[x, -15, 20], [x, 15, 20], [x + 8, 15, 30], [x + 8, -15, 30]];
 const win = (id: string, role: string, name: string, points: Vec3[], normal: Vec3, extra: object = {}) => ({ id, role, name, points, normal, corners: [true, true, true, true], mirror: false, state: 'open', ...extra });
@@ -32,14 +32,13 @@ const step = (extra: Record<string, object> = {}) => ({
     win('s2', 'side', 'Rear side window', flat(62, 75, -18), [0, -1, 0], { mirror: true }),
     win('s1', 'side', 'Front side window', flat(42, 60, -18), [0, -1, 0], { mirror: true }),
     win('shut', 'side', 'Shut one', flat(76, 79, -18), [0, -1, 0], { state: 'closed' }),
-    win('lamp', 'other', 'Headlight', flat(1, 4, -15), [-1, 0, 0], { mirror: true, lens: true }),
   ],
 }) as unknown as import('../src/geometry/windows.ts').WindowsParams;
-const { openings, lamps } = G.glassOpenings(step());
+const { openings } = G.glassOpenings(step());
 const facts = (curved: string[] = [], own = 0.3) => ({ windows: openings.map((o) => ({ key: o.key, why: curved.includes(o.key) ? { flat: 'curved' } : {}, depth: { buck: own }, can: {} })) }) as unknown as GlassFacts;
 const about = { size: (mm: number, d = 1) => `${mm.toFixed(d)} mm`, name: (k: string) => openings.find((o) => o.key === k)!.name.toLowerCase(), place: () => '40 mm from the front', known: (id: string) => (id === 'p' ? 'Post 1' : 'The interior') };
 
-test('the openings: each side by itself with its pair and label; lamps and closed windows apart', () => {
+test('the openings: each side by itself with its pair and label; closed windows apart', () => {
   assert.deepEqual(openings.map((o) => [o.key, o.pair, o.label]).sort(), [
     ['rear:C', null, 'REAR'],
     ['s1:L', 's1:R', 'L1'],
@@ -48,9 +47,8 @@ test('the openings: each side by itself with its pair and label; lamps and close
     ['s2:R', 's2:L', 'R2'],
     ['screen:C', null, 'FRONT'],
   ]);
-  assert.equal(lamps.length, 2);
   assert.deepEqual(G.glassRows(openings).map((r) => [r.name, r.keys.length]), [['Windscreen', 1], ['Rear window', 1], ['Rear side windows', 2], ['Front side windows', 2]]);
-  assert.deepEqual(G.glassOpenings(null), { openings: [], lamps: [] });
+  assert.deepEqual(G.glassOpenings(null), { openings: [] });
   assert.deepEqual(G.readPiece('flat:s1-:L'), { way: 'flat', key: 's1-:L' });
 });
 
@@ -221,4 +219,26 @@ test('a project whose windows have a level edge is not for an older Anvil, which
   const windows = (params: object) => fileVersion({ steps: [{ id: 'a', type: 'windows', enabled: true, params: { windows: [], ...params } }] });
   assert.equal(windows({ seat: { width: 2, wall: 0.8 } }), 13);
   assert.ok(windows({}) < 13);
+});
+
+test('how to print it: a note for each way that is made; a buck stays marked as not proven', () => {
+  const none = { cabin: 0, buck: 0, flat: 0, print: 0 };
+  assert.deepEqual(T.printNotes(none, 'both', 'resin'), []);
+  const [buck] = T.printNotes({ ...none, cabin: 1 }, 'both', 'resin');
+  assert.match(buck!.steps.join(' '), /fine layers.*grit 1000.*soapy water.*cool.*FRONT, L and R/);
+  assert.match(buck!.warn!, /Not proven yet/);
+  assert.match(T.printNotes({ ...none, buck: 4 }, 'both', 'resin')[0]!.steps.at(-1)!, /The name on each buck tells its window/);
+  assert.match(T.printNotes({ ...none, cabin: 1, buck: 2 }, 'both', 'resin')[0]!.steps.at(-1)!, /cabin buck.*each other buck/);
+  // Only what comes out of Export is told.
+  assert.doesNotMatch(T.printNotes({ ...none, flat: 4 }, 'print', 'resin')[0]!.steps.join(' '), /paper/i);
+  assert.match(T.printNotes({ ...none, flat: 4 }, 'paper', 'resin')[0]!.steps[0]!, /100 %/);
+  const all = T.printNotes({ cabin: 1, buck: 0, flat: 1, print: 2 }, 'both', 'fdm');
+  assert.deepEqual(all.map((n) => n.way), ['buck', 'flat', 'print']);
+  assert.ok(all.slice(1).every((n) => !n.warn));
+  // Where the pieces' names are to be seen: on the build sheet only when its picture is there.
+  const seen = (...which: ['sheet' | 'view'] | []) => T.printNotes({ ...none, print: 2 }, 'both', 'resin', ...which)[0]!.steps.join(' ');
+  assert.match(seen(), /The build sheet, and The pieces/);
+  assert.match(seen('sheet'), /picture on this sheet/);
+  assert.doesNotMatch(seen('view'), /picture|build sheet/);
+  assert.doesNotMatch(all.flatMap((n) => [n.title, ...n.steps]).join(' '), /undefined|false|\u2014/);
 });

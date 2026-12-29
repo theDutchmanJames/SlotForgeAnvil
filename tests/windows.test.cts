@@ -4,7 +4,7 @@ const assert: typeof import('node:assert/strict') = require('node:assert/strict'
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { applyFloor, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { applyWindows, windowOutlines, windowsForEngine }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { applyWindows, offsetOutline, windowOutlines, windowsForEngine }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
@@ -15,6 +15,12 @@ afterAll(() => stopEngine());
 type Vec3 = import('../src/geometry/types.ts').Vec3;
 type Mesh = import('../src/geometry/types.ts').Mesh;
 type CarWindow = import('../src/geometry/windows.ts').CarWindow;
+
+test('an outline moved out and in keeps its corners in step', () => {
+  const sq: import('../src/geometry/types.ts').Vec2[] = [[0, 0], [10, 0], [10, 10], [0, 10]], round = (l: readonly (readonly number[])[]) => l.map((p) => p.map((x) => Math.round(x * 1000) / 1000));
+  assert.deepEqual(round(offsetOutline(sq, 1)), [[-1, -1], [11, -1], [11, 11], [-1, 11]]);
+  assert.deepEqual(round(offsetOutline([...sq].reverse(), -1)), [[1, 9], [9, 9], [9, 1], [1, 1]]);
+});
 
 // A side window on the -Y side (it faces -Y).
 const side = (x0 = 30, x1 = 60, extra: Partial<CarWindow> = {}): CarWindow => ({
@@ -161,11 +167,30 @@ test('test car Datsun: an open window on the headlight in its bowl closes', { sk
   assert.equal(hollowed.openEdges, 0);
   assert.equal(hollowed.faultyEdges, 0);
   const points: Vec3[] = [[-38.921, -17.966, 13.776], [-39.175, -17.37, 12.359], [-39.242, -15.953, 11.763], [-39.125, -14.537, 12.359], [-38.921, -13.941, 13.776], [-39.001, -14.537, 15.193], [-39.182, -15.953, 15.789], [-38.984, -17.37, 15.193]];
-  const win: CarWindow = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: false, state: 'open', lens: true };
+  const win: CarWindow = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: false, state: 'open' };
   const out = applyWindows(body, { windows: [win], depth: 3, fine: true });
   assert.deepEqual(out.info.warnings, []);
   assert.equal(out.info.cut, 1);
   const s = meshStats(out);
   assert.equal(s.openEdges, 0);
   assert.equal(s.faultyEdges, 0);
+});
+
+test('the raised edge goes to the engine by its own name, and off sends what was always sent', () => {
+  const windows = [side(30, 60), side(70, 90, { id: 'w2', state: 'recess' })], said = (extra: object) => windowsForEngine({ windows, ...extra }).params as { band?: object; outlines: { id: string; band?: unknown }[] };
+  const plain = JSON.stringify(said({}));
+  assert.equal(plain.includes('band'), false);
+  for (const band of [null, undefined, { width: 0.8, height: 0.3, off: true }]) assert.equal(JSON.stringify(said({ band })), plain);
+  const all = said({ band: { width: 0.8, height: 0.3 } });
+  assert.deepEqual(all.band, { width: 0.8, height: 0.3 });
+  assert.ok(all.outlines.every((o) => !('band' in o)));
+  // A window that is left as it is goes along only then, to keep the edge of the next one off it.
+  const left = [windows[0]!, side(70, 90, { id: 'w3', state: 'solid' })];
+  assert.deepEqual([said({ windows: left }).outlines.length, said({ windows: left, band: { width: 0.8, height: 0.3 } }).outlines.slice(2).map((o) => [o.id, o.band])], [2, [['w3', false], ['w3', false]]]);
+  // One without, both its sides; and one with, while the others have none.
+  const but = said({ band: { width: 0.8, height: 0.3 }, windows: [{ ...windows[0], band: false }, windows[1]] });
+  assert.deepEqual(but.outlines.filter((o) => o.id === 'w1').map((o) => o.band), [false, false]);
+  const one = said({ band: { width: 0.8, height: 0.3, off: true }, windows: [{ ...windows[0], band: true }, windows[1]] });
+  assert.equal(one.band, undefined);
+  assert.deepEqual(one.outlines.map((o) => [o.id, o.band]).filter(([, b]) => b), [['w1', { width: 0.8, height: 0.3 }], ['w1', { width: 0.8, height: 0.3 }]]);
 });

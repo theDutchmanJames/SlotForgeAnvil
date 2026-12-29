@@ -19,7 +19,7 @@ export default [
   <li><b>Open the floor, keep a lip</b> for a body with a floor pan: everything inside the body's outline, less the lip, is opened up to <b>Open up to</b>, so the floor goes and the sides keep their full depth. The lip follows the outline at every height, as seen from outside: a face set back above a splitter, or a sill tucked in at the bottom, keeps its lip behind it. Bits the cut sets loose are left out.</li>
   <li><b>Cut</b> or <b>Squish</b> (the button) makes it a <b>Floor line</b> step. Click it in the Steps list to change it.</li>
 </ul>
-<p>On a body that is already one closed hollow shell (after Shell, Wrap or Scan), the cut is exact, in the engine: the wall ends square along the cut. Rake and the lip need that; on an open model the line is cut level, the old way.</p>
+<p>On a body that is hollow and closed already, the wall ends square along the cut. Rake and the lip need a closed body.</p>
 <p class="help-tip"><b>Tip:</b> keep the squish gentle. When the zone is pressed more than 40% shorter Anvil warns you: details there will look squashed. Let the zone reach further up instead.</p>`,
   },
   {
@@ -40,7 +40,7 @@ export default [
   <li><b>Move</b> take hold of the body and drag: the panel under the head follows the mouse, and the panel around it bends along smoothly (a soft move). It moves across the view, so turn the view to pull another way: from the side to pull a nose longer or a roof lower, from above to widen a fender. Head size sets how much of the panel comes along. <b>Direction</b>: <b>Free</b>, or only <b>Up and down</b> the screen or only <b>Across</b> it: a roof that only comes down, a nose that only gets longer. In Free, holding <b>Shift</b> does the same, whichever way the drag goes more.</li>
   <li><b>Head size</b> how big an area each blow covers.</li>
   <li><b>Force (per blow)</b> how far each blow moves the panel. For Planish and Flatten it reads <b>Strength</b>: how much of the way each stroke goes.</li>
-  <li><b>Pick up the hammer</b> starts working on the car.</li>
+  <li>The hammer is in your hand when the tool opens. <b>Pick up the hammer</b> takes it up again after you have put it down.</li>
 </ul>
 <p>While you drag, the panel moves on screen as a quick likeness; the exact result follows when you let go. On a body that is already hollowed, the body is shown without Hollow while the hammer is in your hand, so each stroke takes a moment; Hollow is built again when you put it down.</p>
 <p>The blows go into a <b>Hammer</b> step, placed before Hollow. The hammer works on the outside, and the wall is rebuilt evenly behind it. With <b>Mirror</b> on, each blow lands on both sides. Undo takes blows back.</p>
@@ -50,65 +50,62 @@ export default [
     id: 'hollow',
     tool: 'hollow',
     title: 'Hollow',
-    note: 'Turns the car into a clean, light shell for a slot car, in four steps. The outside of the car does not move.',
-    words: 'master shell wall thickness lighten weight resin fdm filament nozzle clean out empty inside openings wheel arch window underside steps',
-    related: ['paint', 'floor', 'check', 'first-body'],
-    body: `<p>Hollow the car once it is the right size and shape: after Scale, and after anything that changes the outside. Steps that change the outside, such as Stretch, Wheel arches and Hammer, go before Hollow by themselves, so the wall is built on the finished shape.</p>
-<p>The stepped Hollow works in four steps. Click a step's name at the top of the panel to go back to it.</p>
-<p>With the Anvil engine (the desktop app), the wall itself is built as the <b>Wrap</b> Hollow builds it: the car is wrapped to find its outside, the wall grows inwards from it, and its outside is laid back on the original surface. The openings you check in step 2 are then cut exactly, each as a square block as deep as you chose. That is about four times faster on most cars, with no memory limit, and the body comes out as one piece. Pieces the cuts set free (an inside wall in the front compartment) are left out and counted. The openings are found in the engine too, and steps 1 and 2 show what it will do: what Wrap does not take as the outer skin, and each opening's block as it will be cut.</p>
-<h4>1 Outside</h4>
-<p><b>Find the outside</b> wraps the car, as a ball rolling round it would. All it reaches from outside is the outside: it stays exactly as it is. The rest goes: seats, a dashboard, an old inner skin, a floor. <b>Show what goes</b> draws it in orange, seen through the body.</p>
-<h4>2 Openings</h4>
-<p>Each opening Anvil found, with its size. Each is cut straight through, at 90° to it, and nothing may stay in the way:</p>
-<ul class="help-list">
-  <li><b>Wheel arches</b> and <b>side windows</b> from the true side of the car, looking straight at the wheel.</li>
-  <li><b>The windscreen, the rear window</b> and openings at the front, the rear or on top square to their own facing (snapped straight when they are within 10°).</li>
-  <li><b>The underside</b> is cut open straight up, inside the wall, so the wall stays full down to the floor line. A model with a closed floor gets its floor cut out too. With the Anvil engine the underside is opened as the Wrap Hollow opens it, and the car's own lower edges (a valance's lip) stay as modelled.</li>
-</ul>
-<p>For each opening choose how far the cut goes in: <b>To the centre line</b> (the other side's cut does the other half), <b>Right across</b> the car, or <b>Through the wall</b>. Untick one that is not an opening: it is not cut (a hole the model has there stays as it is). Each block shows in the view in its own colour.</p>
-<p>A cut never goes through the outside of the car beside an opening: where the bonnet dips down beside a front arch, the arch's cut stops a wall short of it, and the bonnet stays whole. Mirrors, an exhaust or a roll bar out in the air stay as they are.</p>
-<p class="help-tip"><b>Tip:</b> to be sure a part stays exactly as it is, tape over it first with <b>Shape › Masking tape</b>: Hollow does not cut, hollow or fill anything taped.</p>
-<h4>3 Wall</h4>
-<ul class="help-list">
-  <li><b>Resin</b> or <b>FDM (filament)</b> how you will print. It sets the starting wall and the thinnest wall Anvil is happy with; <b>Printing in</b> picks the material for the weight, <b>Nozzle</b> with FDM sets the wall to whole lines.</li>
-  <li><b>Wall</b> how thick the shell is: 1 mm for resin, 1.2 mm for FDM to start with. Anvil warns below 0.6 mm for resin or 0.8 mm for FDM.</li>
-  <li><b>Hollow</b> builds it and switches on <b>Thickness</b>, so you see the wall in colour. On a dense model this takes a minute.</li>
-  <li>A model that is already a thin shell gets its new wall too: Hollow tells its old inner skin from the outside, even where the air reaches it through a vent or a cut-out, and builds the wall inwards from the outside.</li>
-</ul>
-<p>The inside follows the outside, so the wall comes out as thick as you set it, to within about a tenth of a millimetre. Parts thinner than two walls, such as a spoiler or a mirror, stay solid. Where a cut runs close under the outside (the roof just above the side windows) the wall there can be no thicker than the room the cut leaves.</p>
-<h4>4 Check</h4>
-<p>Anvil tests that every opening is empty and shows how much of the outer skin is exactly as it was: what changed is at the edges of the openings, where the straight cut replaces the old faces.</p>
-<p class="help-tip"><b>Tip:</b> scale before you hollow. A Scale step added after Hollow makes the wall thicker or thinner along with the body.</p>
+    note: 'Makes the car a light shell for a slot car. Master does it in one go, with the windows and wheel arches open. The outside does not move.',
+    words: 'master shell wall thickness lighten weight resin fdm filament nozzle clean out empty inside openings wheel arch window underside steps stepped clay wrap scan classic',
+    related: ['windows', 'paint', 'floor', 'check', 'first-body'],
+    body: `<p>Hollow the car once it has the right size and shape. Steps that change the outside, such as Stretch, Wheel arches and Hammer, go before Hollow by themselves, so the wall is made on the finished shape.</p>
+<p>There are seven kinds, side by side at the top of the panel. Start with <b>Master</b>. A Hollow step keeps the kind it was made with.</p>
 <h4>Master Hollow</h4>
-<p><b>Master</b>, the first in the row at the top of the panel, makes a slot car body in one go: hollow, light, smooth and round inside, with the windows and wheel arches open. The outside you see does not change: slim pillars and tucked-in sills stay as the car has them. It needs the Anvil engine.</p>
+<p>It makes a slot car body in one go: hollow, light, smooth and round inside, with the windows and wheel arches open. The outside you see does not change: slim pillars and tucked-in sills stay as the car has them. The model must be closed. If it has open edges, use <b>Repair › Rebuild</b> first.</p>
 <ul class="help-list">
-  <li><b>Wall</b> how thick the shell is. It starts at the usual wall for the way you print.</li>
-  <li><b>Openings</b> the windows and wheel arches Anvil found, with their outlines on the car. What is ticked is cut open. When Anvil is not sure about one, it leaves it unticked and says why: tick it if it is a real opening. Untick <b>Open the windows</b> or <b>Open the wheel arches</b> to leave them all closed. A wheel arch left unticked keeps the wheel well the model has, with a wall round it.</li>
-  <li><b>Lower edge</b> <b>Cut flat</b> cuts it level all round, at the height Anvil finds; <b>As the model</b> leaves it as the car has it.</li>
-  <li><b>More</b> the measurements for each place: <b>Roof</b>, <b>Sills</b>, <b>Pillars</b> (how deep they are, inwards), <b>Thinnest spot</b> (the inside is never cut closer to the outside than this) and <b>Roundness inside</b> (the radius of a ball that fits everywhere inside: larger is smoother). They follow the wall until you set your own. <b>Level edge for the glass</b>: the wall inside is made even round the windows, so flat clear sheet lies on it all round; off to start with, and the posts between the windows get weaker. <b>Slimmest strip between windows</b>: two panes of glass with a slimmer strip between them become one window, and the strip goes with the glass; windows that are holes in the model already stay apart, and empty lets Anvil choose. <b>Own height for the lower edge</b> sets where the flat cut goes. <b>Give deep pockets a floor</b> is for small deep holes in the outside, such as one for a lamp or behind a door handle: they stand as bumps inside, unless they get a floor. It is off to start with, because it changes the outside there; when the car has such pockets, the panel says so after building and offers the floor with one button. <b>Back to the usual settings</b> undoes them.</li>
-  <li><b>Saved settings</b> keeps the wall, the measurements and the choice for the lower edge under a name of your own, to use on another car. The ticks and your own height for the edge belong to one car and are not kept.</li>
+  <li><b>Printing</b>: <b>Resin</b> or <b>FDM (filament)</b>, and the material, for the weight. With FDM the nozzle sets the wall to whole lines.</li>
+  <li><b>Wall</b>: how thick the shell is. It starts at 1 mm for resin and 1.2 mm for FDM. Anvil warns below 0.6 mm for resin and 0.8 mm for FDM.</li>
+  <li><b>Openings</b>: the windows and wheel arches Anvil found, with their lines on the car. What is ticked is cut open. When Anvil is not sure about one, it leaves it unticked and says why. Untick <b>Open the windows</b> or <b>Open the wheel arches</b> to leave them all closed. A wheel arch left unticked keeps the wheel well of the model.</li>
+  <li><b>Lower edge</b>: <b>Cut flat</b> cuts it level all round, at the height Anvil finds. <b>As the model</b> leaves it as the car has it.</li>
 </ul>
-<p>A small hole that goes right through the skin into the car, as some models have under a door handle, is always closed, with a level floor just under the outside. A model that is a thin shell already (a scan, a game model) is not hollowed: its walls are thickened from inside, and of the measurements only the wall and the lower edge count.</p>
-<p>When it is built, the panel shows what was opened, the weight in your material, the usual wall and the thinnest place, and tells you what could not be done. The windows are the same list as in <b>Windows</b>: ticks go along both ways, and a window you changed or added there is cut right after Master Hollow. The glass uses them too.</p>
-<h4>Which Hollow</h4>
-<p>Seven Hollows sit side by side: <b>Master</b>, <b>Stepped</b>, <b>Clay</b>, <b>Shell</b>, <b>Wrap</b>, <b>Scan</b> and <b>Classic</b> at the top of the panel switch between them. A Hollow step keeps the one it was made with.</p>
-<ul>
-<li><b>Master</b> makes a finished slot car body in one go, as told under Master Hollow.</li>
-<li><b>Stepped</b> is the first one on this page: it finds every opening and cuts it straight through, in four steps you can check. In the Anvil engine its wall is the Wrap Hollow's.</li>
-<li><b>Clay</b> finds no openings. The car stands on a table, and clay is pressed on it from above and every side: a big slab, too big for a window, says which side of the skin is the outside, and a small lump presses into panel lines and grilles. All the clay touches is the outer skin, and it stays exactly as it is; the wall is carved behind it, and everything else goes. Where the clay gets in (a window, an arch, under the car) it is open; a gap narrower than the clay stays closed. The wheel arches are found as the stepped Hollow finds them and cleared right across to the middle of the car, so no wheel tub is left over a wheel; the outside round an arch stays. To keep the tubs, turn off <b>Fine-tune › Clear the wheel arches</b>. <b>Fine-tune › Clay size</b> sets how big the lump is (usually 6 mm): smaller follows the outside into grilles and vents, larger keeps out of them. A window with its glass modelled stays closed: open it with the Windows tools. In the Anvil engine Clay runs the same steps natively: on a finer grid, several times faster, with no memory limit, and small bubbles shut in the wall are filled so they cannot trap resin. A model that is already a thin open shell (a scan, a game rip) is built the Scan Hollow's way instead: the clay would find both faces of every sheet outside and barely hollow it.</li>
-<li><b>Shell</b> keeps the outer skin exactly as it is, whatever the model is: a closed solid, a thin shell or an open game-style skin. The outside is found by looking at the car from above and every side; a thin layer is built under each of its triangles, and behind it the wall, as thick as set. On a dense model (100,000 triangles or more) that layer would take minutes, so the wall is grown right up to the outside and laid onto it instead, within 0.03 mm; trims and badges finer than that keep their own triangles. The panel says when this was done. Parts thinner than about two walls, such as pillars and sills, stay solid; everything further in goes. The wheel arches come from your <b>chassis</b>: where its tyres are, each arch is cut out as a square block right across to the middle of the car, and the outside round it stays. A tyre standing beside the body (an open wheel) needs no arch. Set a chassis first: without one, Shell cuts no arch. No chassis yet? Make one that matches the body in <b>SlotForge Frame</b> and load it with <b>Chassis › Load chassis from Frame</b>. When the chassis changes, update the step. In the end the body is one piece: whatever is not joined to it is left out, and the panel lists each piece and where it was.</li>
-<li><b>Scan</b> runs in the Anvil engine, for scans and game rips that are already a shell, often open underneath and at the cockpit and paper-thin. Each face looks at the sky from both its sides (the ground under the car does not count); of a thin sheet only the face that sees more sky is its outside, so the sheet thickens towards the inside, to the wall. The model's own sheet is kept wherever it shows, the openings stay as the model has them, a closed underside (it faces only the ground) is opened for the chassis, and loose crumbs are left out. The body keeps its height: nothing goes below the model's lowest point. Detail: Normal (a grid a sixth of the wall) or Fine (a tenth). With a chassis set, the wheel wells are emptied round its tyres as in Wrap (the model's own wheels, tubs and liners go), the wall does not grow into the tyres' room, and the bodywork is never cut: where a tyre would touch it, the step only says so. Anything not joined to the body is left out and listed. <b>Close thin seams from the inside</b> (off to start with, about three times slower) fills notches in the wall along seams between panels, and thin lips, from the inside to at least 60% of the wall; the outside does not change. A scan's glass stays closed over; to open the windows, trace them afterwards with Windows › Find windows, which cuts them exactly into the hollow body.</li>
-<li><b>Wrap</b> runs in the Anvil engine, for any body: a solid, a shell or an open skin. The car is wrapped as a ball rolling round it would: air the ball reaches from outside is outside, and air it cannot reach (the cabin behind the windows, the space under the floor line) is the car's inside. The model's faces between the two are the outer skin, and the wall goes inwards from it, as thick as set. Each opening stays as the body has it (windows, the underside, the wheel arches), its edge cut square, and is listed. With a chassis set, the model's own wheel wells (tubs, liners, a well roof lower than the tyre) are emptied round its tyres; the arch and the bodywork are never cut, and if a tyre touches them the panel says so. Parts hanging low under the car, such as a diffuser, are kept. <b>Thin parts</b>: <b>As modelled</b> keeps a part thinner than the wall as thick as the model has it; <b>Thicken</b> grows it to the wall on the side nobody sees (underneath, or inside a wheel well), the side you see staying where it is. <b>Detail</b>: <b>Fine</b> (the usual) keeps panel lines and creases crisp; <b>Normal</b> is about four times faster, its panel lines a little softer. Pieces not joined to the body are left out and listed. <b>A thin open shell</b>: a model that is already a thin shell (a game rip, many downloads) would barely hollow when wrapped, as both faces of each sheet count as the outside; <b>Automatic</b> builds it the Scan Hollow's way instead when 40% or more of the model is sheet thinner than the wall, and the panel says so. <b>Wrap</b> always wraps, <b>As a shell</b> always builds it the Scan way. A separate part of the model that sits within half a millimetre of the body (a bumper or a headlamp set a hair off it) is joined: the gap where it comes closest is filled, so it prints as part of the body rather than being left out. Stepped, built on the same wall, does the same.</li>
-<li><b>Classic</b> is one step: an even wall inwards from the model's own skin, with <b>Clean out the inside</b> and <b>Lighten the top</b>. It runs in the Anvil engine. A model that is solid inside keeps its own triangles as its outside, untouched: the hollow is an exact offset a wall inside it, and the underside is opened straight up from the floor into the hollow, only where the car's own bottom is at the floor, so a splitter or a valance is never cut. A hollow shut in a thick part (a wing modelled solid) would trap resin, so that part stays solid. A model that is already a hollow shell is walled again from its outer skin, as the Wrap Hollow builds a wall; a thin open shell is built the Scan way. Parts set a hair off the body (a bumper, a headlamp) are joined to it; specks and bits nobody sees are left out and counted. <b>Clean out the inside</b> finds the outside by wrapping the car, as the Wrap Hollow does.</li>
+<p>The windows are the same list as in <b>Windows</b>: the ticks go along both ways. A window you changed or added there is cut right after Master Hollow.</p>
+<h4>More, in Master</h4>
+<ul class="help-list">
+  <li><b>Roof</b>, <b>Sills</b> and <b>Pillars</b> (how deep they are, inwards) can each have their own size. They follow the wall until you set them.</li>
+  <li><b>Thinnest spot</b>: the inside is never cut closer to the outside than this.</li>
+  <li><b>Roundness inside</b>: larger makes the inside smoother and rounder.</li>
+  <li><b>Slimmest strip between windows</b>: a slimmer strip between two windows goes with the glass, and the two become one. Leave it empty to let Anvil choose.</li>
+  <li><b>Level edge for the glass</b>: makes the wall inside even round the windows, so flat clear sheet lies on it all round. Off to start with. The posts between the windows get weaker.</li>
+  <li><b>Own height for the lower edge</b>: where the flat cut goes.</li>
+  <li><b>Give deep pockets a floor</b>: small deep holes in the outside, for a lamp or behind a door handle, stand as bumps inside. With a floor the inside is smooth there, and from outside they are less deep. Off to start with. Anvil tells you when the car has such pockets.</li>
+  <li><b>Back to the usual settings</b> undoes them all.</li>
+</ul>
+<p><b>Saved settings</b> keeps the wall, these sizes and the choice for the lower edge under a name of your own, for the next car. The ticks belong to one car and are not kept.</p>
+<p>When it is built, the panel shows what was opened, the weight, the usual wall and the thinnest place, and says what could not be done. A small hole right through the skin, as some models have under a door handle, is closed. A model that is a thin shell already gets a thicker wall from inside. Of the sizes only the wall and the lower edge count then.</p>
+<h4>The other kinds</h4>
+<p>Try one of these when Master does not suit your model.</p>
+<ul class="help-list">
+  <li><b>Stepped</b> finds every opening and cuts it straight through, in four steps you can check. See below.</li>
+  <li><b>Clay</b> presses clay on the car from above and every side. What it touches is the outside, and the wall is made behind it. Where the clay gets in, it is open. A slot narrower than the clay stays closed, and so does a window that has glass in the model: open it in <b>Windows</b> afterwards. The wheel arches are cleared to the middle of the car.</li>
+  <li><b>Shell</b> keeps the outer skin exactly, whatever the model is. It cuts the wheel arches out for the tyres of your chassis, so set a <b>chassis</b> first: without one it cuts no arch. Parts thinner than about two walls stay solid.</li>
+  <li><b>Wrap</b> finds the outside as a ball rolling round the car would. The openings stay as the body has them. With a chassis set, the wheel wells are emptied round its tyres. <b>Thin parts</b> stay <b>As modelled</b>, or <b>Thicken</b> makes them as thick as the wall on the side nobody sees. <b>Fine</b> keeps panel lines crisp, <b>Normal</b> is faster. <b>A thin open shell</b>: <b>Automatic</b> makes a paper-thin model the way Scan does.</li>
+  <li><b>Scan</b> is for scans and game models that are a shell already, often open underneath and paper-thin. They get thicker inwards, up to the wall. With a chassis set, the wheel wells are emptied round its tyres. <b>Close thin seams from the inside</b> fills thin places along seams; it takes about three times as long. Glass in a scan stays closed: open the windows in <b>Windows</b> afterwards.</li>
+  <li><b>Classic</b> makes an even wall, with <b>Clean out the inside</b> (seats, a dashboard and a floor go) and <b>Lighten the top</b> (the wall gets thinner from the sills up to the roof).</li>
+</ul>
+<p>Shell, Wrap and Scan leave out loose pieces that are not joined to the body, and list them.</p>
+<h4>Stepped, step by step</h4>
+<p>Click a step's name at the top of the panel to go back to it.</p>
+<ul class="help-list">
+  <li><b>1 Outside</b>: <b>Find the outside</b> finds what is outside. That stays. The rest goes, such as seats, a dashboard and a floor. <b>Show what goes</b> draws it in orange.</li>
+  <li><b>2 Openings</b>: each opening with its size. Choose how far the cut goes in: <b>To the centre line</b>, <b>Right across</b> the car or <b>Through the wall</b>. Untick what is not an opening. The bonnet beside a front arch stays whole.</li>
+  <li><b>3 Wall</b>: how you print and how thick the wall is. <b>Hollow</b> builds it and shows the wall in colour. Parts thinner than two walls, such as a spoiler or a mirror, stay solid.</li>
+  <li><b>4 Check</b>: whether every opening is empty, and how much of the outside is exactly as it was.</li>
 </ul>
 <h4>Fine-tune</h4>
-<p>The Stepped, Clay and Classic Hollows have a folded <b>Fine-tune</b> section (the Master Hollow has <b>More</b>), for bodies that need it. Left as they are, the settings build what Hollow always has. <b>Back to the usual settings</b> undoes them all.</p>
-<ul>
-<li><b>Detail:</b> <b>Fast</b> works on a coarser grid, for a quick first try. <b>Fine</b> works on a finer one, so thin parts (pillars, mirrors, a spoiler) come out truer, but it takes longer (on a big model the finer grid is limited by memory).</li>
-<li><b>Narrowest gap</b> (stepped): a slot narrower than this (a door line, a grille, the gap under a wing) is filled by the wall. A wider one stays open, as part of the outside. Usually 1.2 mm: make it smaller for a finely detailed model, larger for a rough scan. Too small, and on a model that is only a thin skin the air can get into the car through a seam in it: the wall then stays thin, and the Check step warns you.</li>
-<li><b>Inside:</b> <b>Follows the outside</b> keeps the wall as thick as set everywhere. <b>Rounded</b> (stepped and clay) rounds off the inside corners, and <b>Smoothed</b> (classic) lets the fine detail of the outside, such as panel lines and badges, fade from the inside. Either way the inside is easier to clean and print, and the wall only gets thicker there, never thinner.</li>
-<li><b>Cut out a closed floor</b> (stepped): on by default. Turned off, a model's closed floor stays, and the inside is closed: for resin, drill a hole so it can drain.</li>
-</ul>`,
+<p>Stepped, Clay and Classic have a folded <b>Fine-tune</b> part. Most bodies do not need it. <b>Back to the usual settings</b> undoes it all.</p>
+<ul class="help-list">
+  <li><b>Detail</b>: <b>Fast</b> for a quick first try. <b>Fine</b> makes thin parts, such as pillars and mirrors, truer, but takes longer.</li>
+  <li><b>Inside</b>: <b>Follows the outside</b> keeps the wall as thick as set everywhere. <b>Rounded</b> (in Classic <b>Smoothed</b>) makes the inside smoother and easier to clean. The wall gets thicker there, never thinner.</li>
+  <li><b>Cut out a closed floor</b> (Stepped): on to start with. Turned off, the floor stays and the inside is closed: for resin, drill a hole so it can drain.</li>
+  <li><b>Clay size</b> (Clay): how big the lump of clay is, usually 6 mm. Smaller goes into grilles and vents, larger keeps out of them. <b>Clear the wheel arches</b> off keeps the wheel tubs.</li>
+</ul>
+<p class="help-tip"><b>Tip:</b> scale before you hollow. To keep a part exactly as it is, tape over it first with <b>Shape › Masking tape</b>.</p>
+<details class="help-more"><summary>Which chassis do Shell, Wrap and Scan use?</summary><p>The one you set under <b>Chassis › Chassis</b>. No chassis yet? Make one that fits the body in <b>SlotForge Frame</b> and load it with <b>Chassis › Load chassis from Frame</b>. When the chassis changes, open the Hollow step and choose <b>Update step</b>.</p></details>`,
   },
   {
     id: 'paint',
@@ -123,10 +120,9 @@ export default [
   <li><b>Thinner</b> or <b>Thicker</b> which way you are painting. Thinner starts at the thinnest wall for your printer; thicker at half as much again as your wall.</li>
   <li><b>Paint the wall to</b> the wall you want under the brush.</li>
   <li><b>Brush size</b> how big each spot is.</li>
-  <li><b>Start painting</b> then paint on the car with the left mouse button.</li>
+  <li>Paint on the car with the left mouse button as soon as the tool opens. <b>Start painting</b> takes the brush up again.</li>
   <li><b>Clear painting</b> takes every painted spot away.</li>
 </ul>
-<p>Painting works with the Master, Classic, Clay, Wrap and Scan Hollows. With Wrap and Scan the painted wall is built in the engine as part of the wall itself: a spot painted to 2 mm is 2 mm all through, blending into the rest at its edge.</p>
 <p>The painted spots are kept in the <b>Hollow</b> step, and each stroke rebuilds the wall. With <b>Mirror</b> on, the other side gets the same. Switch on <b>Thickness</b> to see the result.</p>
 <p class="help-tip"><b>Tip:</b> where the chassis touches the body, <b>Chassis › Clearance</b> can thin the wall for you, by just the right amount.</p>`,
   },
@@ -142,12 +138,11 @@ export default [
 <ul class="help-list">
   <li><b>Starts behind the nose</b> and <b>Ends behind the nose</b> where the tray begins and ends. It starts between the wheel arches.</li>
   <li><b>Height of the tray</b> and <b>Thickness</b> where it sits and how thick it is.</li>
-  <li><b>Cockpit tub</b> sides that rise round the tray, as high as set, inside the body's walls (0: a flat tray).</li>
+  <li><b>Cockpit tub</b>, a part of its own in the panel: <b>Sides, how high</b> makes sides that rise round the tray, inside the walls of the body. 0 is a flat tray. High sides stay in line with the car where it has windows, and Anvil tells you how far they stand into them.</li>
 </ul>
-<p>On a body that is one closed hollow shell, the tray, tub, ledges and driver are made as exact solids in the engine: joined, they become part of the body; clip-in, the ledges are joined to the walls and the tray is its own piece beside the car.</p>
 <h4>Fitting</h4>
 <ul class="help-list">
-  <li><b>Clip-in, its own print</b> small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own.</li>
+  <li><b>Clip-in, its own print</b> small ledges grow on the side walls and the tray rests on them. The tray is set down beside the car to print on its own. It is nowhere wider than below, so it goes in from underneath.</li>
   <li><b>Gap to the walls</b> with clip-in, the room round the tray so it drops in.</li>
   <li><b>Joined to the body</b> the tray reaches into the side walls and prints with the body.</li>
 </ul>
@@ -156,7 +151,7 @@ export default [
   <li><b>A driver</b> a helmet, shoulders and torso on the tray.</li>
   <li><b>Sits</b> <b>Left</b>, <b>Middle</b> or <b>Right</b>.</li>
   <li><b>Along the tray</b> how far along the tray the driver sits.</li>
-  <li><b>Helmet size</b> and <b>Steering wheel</b> if you want one.</li>
+  <li><b>Helmet size</b> and <b>Steering wheel</b> if you want one. The driver moves in when the shoulders would touch the wall.</li>
 </ul>
 <p><b>Add the interior</b> makes it an <b>Interior</b> step. Click it in the Steps list to change it.</p>
 <p class="help-tip"><b>Tip:</b> watch the warnings above the button. If the helmet touches the roof, make it smaller or lower the tray.</p>`,
