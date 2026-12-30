@@ -6,6 +6,8 @@
 // panel line depth and the height of text.
 
 import type { Chassis, Step, StepParams, Wheels } from './project.ts';
+import { scaledMarks } from './geometry/raise.ts';
+import type { RaiseMark } from './geometry/raise.ts';
 
 /** Another version of the project: steps it leaves out, and its scale (1:from → 1:to). */
 export interface Variant {
@@ -49,6 +51,10 @@ export type ScalableParams = {
   dollies?: { at?: Point; radius?: number }[];
   posts?: { x?: number; y?: number; base?: number; length?: number }[];
   tabs?: { x?: number }[];
+  handles?: { from: Point; to: Point }[];
+  reach?: number;
+  zone?: number[];
+  arches?: { x?: number; width?: number; top?: number }[];
   windows?: { points?: Point[]; round?: number; rounds?: number[] }[];
   place?: { x?: number; y?: number; z?: number; scale?: number };
   lamps?: { at?: Point; points?: Point[] }[];
@@ -65,7 +71,10 @@ const points = (p: ScalableParams, f: number) => ((p as unknown as { points?: Po
 // Each step type: what in its params is a place or a size of the car.
 const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = {
   // The region and the base move with the scale; the percentages stay.
-  bodyshape: (p, f) => ({ ...p, from: L(p.from, f), to: L(p.to, f), blend: L(p.blend, f), base: L(p.base, f) }),
+  bodyshape: (p, f) => ({
+    ...p, from: L(p.from, f), to: L(p.to, f), blend: L(p.blend, f), base: L(p.base, f),
+    ...(p.handles ? { handles: p.handles.map((h) => ({ from: P(h.from, f), to: P(h.to, f) })), reach: L(p.reach, f) } : {}),
+  }),
   slice: (p, f) => ({ ...p, at: L(p.at, f), pivot: L(p.pivot, f) }),
   cutoff: (p, f) => ({ ...p, cuts: p.cuts!.map((c) => ({ ...c, at: P(c.at, f), w: L(c.w, f), h: L(c.h, f) })) }),
   unaxle: (p, f) => ({ ...p, arches: ((p as unknown as { arches?: { x: number; width: number; top: number }[] }).arches ?? []).map((a) => ({ x: a.x * f, width: a.width * f, top: a.top * f })) }) as unknown as ScalableParams,
@@ -80,7 +89,10 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   // (How far it stands out or goes in stays, as with panel lines and text.)
   stamp: (p, f) => ({ ...p, at: P(p.at, f), ...more(p, ['size', 'height', 'gap'], f) }) as ScalableParams,
   round: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })), ...more(p, ['size'], f) }),
-  raise: (p, f) => ({ ...p, ...more(p, ['area', 'by', 'soft'], f) }),
+  raise: ({ marks, ...p }, f) => {
+    const drawn = marks && scaledMarks(marks as RaiseMark[], f);
+    return { ...p, ...more(p, ['area', 'by', 'soft'], f), ...(drawn ? { marks: drawn } : {}) };
+  },
   tape: (p, f) => ({ ...p, spots: ((p as unknown as { spots?: { at: number[]; r: number }[] }).spots ?? []).map((s) => ({ ...s, at: P(s.at, f), r: L(s.r, f) })) }) as unknown as ScalableParams,
   // (The Master Hollow's own height for the lower edge is a place on the car; its measurements are real sizes.)
   hollow: (p, f) => ({ ...p, ...(p.edgeAt != null ? { edgeAt: L(p.edgeAt, f) } : {}), strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
@@ -89,7 +101,11 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
     blows: (p.blows ?? []).map((b) => ({ ...b, at: P(b.at, f), radius: L(b.radius, f), depth: L(b.depth, f) })),
     dollies: (p.dollies ?? []).map((d) => ({ ...d, at: P(d.at, f), radius: L(d.radius, f) })),
   }),
-  stretch: (p, f) => ({ ...p, amount: L(p.amount, f), from: L(p.from, f), to: L(p.to, f) }),
+  stretch: (p, f) => ({
+    ...p, amount: L(p.amount, f), from: L(p.from, f), to: L(p.to, f),
+    ...(p.zone ? { zone: P(p.zone, f) } : {}),
+    ...(p.arches ? { arches: p.arches.map((a) => ({ ...a, x: L(a.x, f), width: L(a.width, f), top: L(a.top, f) })) } : {}),
+  }),
   arches: (p, f) => ({ ...p, cuts: (p.cuts ?? []).map((c) => ({ ...c, x: L(c.x, f), z: L(c.z, f), r: L(c.r, f) })) }),
   archflare: (p, f) => {
     const q = p as unknown as Record<string, number> & { arches?: Record<string, number>[] };

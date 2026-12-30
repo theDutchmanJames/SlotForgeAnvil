@@ -1,9 +1,10 @@
 'use strict';
-const { test }: typeof import('node:test') = require('node:test');
+const { test, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { readFileSync, existsSync }: typeof import('node:fs') = require('node:fs');
 const { fitPart, placePart, printLayout, roundHoles }: typeof import('../src/geometry/chassisparts.ts') = require('../src/geometry/chassisparts.ts');
-const { applyOrient, applyOrientAt, guessOrient, orientShift }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { built, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { guess, orient }: import('./stand.cts').StandModule = require('./stand.cts');
 const { bounds }: typeof import('../src/geometry/bounds.ts') = require('../src/geometry/bounds.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { joinMeshes }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
@@ -11,6 +12,7 @@ const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 import type { Mesh } from '../src/geometry/types.ts';
 import type { Chassis } from '../src/geometry/chassis.ts';
+after(stopEngine);
 
 // A slab sx × sy, h high, standing at z0, made of 1 mm cells, with 2 × 2 mm
 // holes centred on the given spots. Moved by at; turned a quarter turn if turn.
@@ -88,12 +90,11 @@ test('the chassis and its parts are laid out on one plate, not overlapping', () 
   assert.deepEqual(Array.from(pieces[0].positions), Array.from(chassis.positions));
 });
 
-test('a part turns with the chassis exactly as the chassis turns', () => {
+test('a part turns with the chassis exactly as the chassis turns', { skip: !built && 'engine not built' }, async () => {
   const o = { front: '+y', up: '+z', turn: 0, tilt: 0, lean: 0 };
-  const both = applyOrient(joinMeshes([chassis, slab(5, 5, 1, [], { at: [3, 4, 2] })]), o);
-  const shift = orientShift(chassis, o);
-  const alone = applyOrientAt(slab(5, 5, 1, [], { at: [3, 4, 2] }), o, shift);
-  const ch = applyOrient(chassis, o);
+  const both = await orient(joinMeshes([chassis, slab(5, 5, 1, [], { at: [3, 4, 2] })]), o);
+  const ch = await orient(chassis, o);
+  const alone = await orient(slab(5, 5, 1, [], { at: [3, 4, 2] }), { ...o, at: ch.shift });
   // The chassis turned alone and the part turned with its shift: as if
   // they were turned together (the part lies within the chassis's bounds).
   const n = ch.positions.length;
@@ -106,12 +107,11 @@ const read = (f: string) => {
   const b = readFileSync(f);
   return readSTLMesh(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 };
-test("Peter's posts and motor bracket fit his chassis", { skip: !existsSync(peter) || !existsSync(model('Bracket.stl')) }, () => {
+test("Peter's posts and motor bracket fit his chassis", { skip: !built || !existsSync(peter) || !existsSync(model('Bracket.stl')) }, async () => {
   const raw = read(peter);
-  const o = guessOrient(raw);
-  const ch = applyOrient(raw, o), shift = orientShift(raw, o);
-  const fit = (name: string) => fitPart(ch, applyOrientAt(read(model(name)), o, shift)).fits[0];
-  const p1 = fit('pillar_1.stl'), p2 = fit('pillar_2.stl'), br = fit('Bracket.stl');
+  const o = await guess(raw, 'rough'), ch = await orient(raw, o);
+  const fit = async (name: string) => fitPart(ch, await orient(read(model(name)), { ...o, at: ch.shift })).fits[0];
+  const p1 = await fit('pillar_1.stl'), p2 = await fit('pillar_2.stl'), br = await fit('Bracket.stl');
   assert.equal(p1.matched, 4);
   assert.equal(p2.matched, 4);
   assert.equal(br.matched, 2);

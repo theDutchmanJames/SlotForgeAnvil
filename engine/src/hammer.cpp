@@ -21,8 +21,11 @@
 #include <unordered_set>
 #include <vector>
 
+#include <tbb/parallel_for.h>
+
 #include "mesh.h"
 #include "steps.h"
+#include "tapetouch.h"
 
 namespace anvil {
 namespace {
@@ -129,8 +132,10 @@ size_t refine(std::vector<double>& pos, std::vector<uint32_t>& tri, const std::v
 }
 
 // Where blows land, flip the shared edge of two nearly flat neighbours when that
-// gives better-shaped triangles: slivers fold over at the slightest push.
-size_t tidy(std::vector<double>& pos, std::vector<uint32_t>& tri, const std::vector<Blow>& blows) {
+// gives better-shaped triangles: slivers fold over at the slightest push. (Not between corners that are
+// held: turning an edge moves the surface a little, and under tape it stays exactly. Nor along `rim`, the
+// line beside the tape where the blows are whole again.)
+size_t tidy(std::vector<double>& pos, std::vector<uint32_t>& tri, const std::vector<Blow>& blows, const std::vector<uint8_t>& held, const std::vector<uint8_t>& rim) {
   auto P = [&](uint32_t v) { return D3{pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]}; };
   auto angle = [&](uint32_t o, uint32_t a, uint32_t b) {
     const D3 u = sub(P(a), P(o)), w = sub(P(b), P(o));
@@ -173,8 +178,10 @@ size_t tidy(std::vector<double>& pos, std::vector<uint32_t>& tri, const std::vec
       const auto [f, kf] = list[0];
       const auto [g, kg] = list[1];
       if (used[f] || used[g]) continue;
+      const auto stays = [&](uint32_t x) { return held[tri[x * 3]] && held[tri[x * 3 + 1]] && held[tri[x * 3 + 2]]; };
+      if (stays(f) || stays(g)) continue;
       const uint32_t a = tri[f * 3 + kf], b = tri[f * 3 + (kf + 1) % 3], c = tri[f * 3 + (kf + 2) % 3];
-      if (tri[g * 3 + kg] != b || tri[g * 3 + (kg + 1) % 3] != a) continue;
+      if (tri[g * 3 + kg] != b || tri[g * 3 + (kg + 1) % 3] != a || (rim[a] && rim[b])) continue;
       const uint32_t d = tri[g * 3 + (kg + 2) % 3];
       if (c == d || exists.count(ekey(c, d))) continue;
       const D3 n1 = cross3(sub(P(b), P(a)), sub(P(c), P(a))), n2 = cross3(sub(P(a), P(b)), sub(P(d), P(b)));
@@ -240,16 +247,45 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
   std::vector<double> pos(mesh.pos.begin(), mesh.pos.end());
   std::vector<uint32_t> tri = mesh.idx;
   const size_t added = refine(pos, tri, blows);
-  const size_t flipped = tidy(pos, tri, blows);
-  const size_t V = pos.size() / 3;
-  // Masking tape: a corner under it never moves (the blows' split edges included, which
-  // the page's own hold cannot put back, the triangles having changed)
-  const std::vector<double> beforeBlows = tape.empty() ? std::vector<double>{} : pos;
-  const auto taped = [&](const D3& p) {
-    for (const auto& t : tape)
-      if ((p[0] - t.at[0]) * (p[0] - t.at[0]) + (p[1] - t.at[1]) * (p[1] - t.at[1]) + (p[2] - t.at[2]) * (p[2] - t.at[2]) < t.r * t.r) return true;
+  const auto struck = [&](const double* p) {
+    for (const auto& b : blows)
+      if (within(p, b.at, b.radius * 1.3) || (b.mirror && within(p, {b.at[0], -b.at[1], b.at[2]}, b.radius * 1.3))) return true;
     return false;
   };
+  // Beside masking tape the panel goes down in one even slope: a line of corners along the tape, where nothing
+  // moves yet, and one a little further, where the blows are whole. (From the tape to whatever corner came
+  // next, it was a row of teeth.) Half as wide as the step gets high, so a light blow is whole right beside it.
+  double high = 0;
+  if (!tape.empty())
+    for (const auto& b : blows) {
+      double sum = 0;  // of the blows that land on the same place
+      for (const auto& o : blows) {
+        const double g = std::min(1.0, norm(sub(o.at, b.at)) / o.radius), by = o.kind == Kind::Move ? norm(o.move) : o.kind == Kind::Planish || o.kind == Kind::Flatten ? 0 : std::fabs(o.depth);
+        sum += by * (1 - g * g) * (1 - g * g);
+      }
+      high = std::max(high, sum);
+    }
+  const double slope = std::clamp(0.5 * high, 0.15, 1.5);
+  Tape wide = tape;
+  for (TapeSpot& s : wide) s.r += slope;
+  tapeSplit(pos, tri, tape, struck);
+  tapeSplit(pos, tri, wide, struck);
+  const size_t V = pos.size() / 3;
+  // Masking tape: nothing under it moves (the edges split for the blows included).
+  const std::vector<uint8_t> held = tapeTouched(pos, tri, tape);
+  std::vector<double> loose(V, 1.0);  // how much of a blow the tape lets through at each corner
+  std::vector<uint8_t> rim(V, 0);
+  if (!tape.empty())
+    tbb::parallel_for(size_t(0), V, [&](size_t v) {
+      double in = INFINITY, out = INFINITY;  // how far past the one line and the other
+      for (const TapeSpot& s : tape) {
+        const double d = std::hypot(pos[v * 3] - s.at[0], pos[v * 3 + 1] - s.at[1], pos[v * 3 + 2] - s.at[2]);
+        in = std::min(in, d - tapeEdge(s.r)), out = std::min(out, d - tapeEdge(s.r + slope));
+      }
+      loose[v] = held[v] || in <= 0 ? 0.0 : out >= 0 ? 1.0 : in / (in - out);
+      rim[v] = std::fabs(out) < 0.03;
+    });
+  const size_t flipped = tidy(pos, tri, blows, held, rim);
 
   // neighbours, each list in the order the page's Set has it
   std::vector<std::vector<uint32_t>> nb(V);
@@ -287,9 +323,10 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
         }
     return out;
   };
-  auto freeOf = [&](const D3& p) {
-    if (!tape.empty() && taped(p)) return 0.0;
-    double f = 1;
+  auto freeOf = [&](uint32_t v) {
+    if (held[v]) return 0.0;
+    const D3 p = P(v);
+    double f = loose[v];
     for (const auto& d : dollies) {
       const double dist = norm(sub(p, d.at));
       if (dist >= d.radius) continue;
@@ -360,7 +397,7 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
           const double w = (1 - g * g) * (1 - g * g);
           if (w > best) best = w, by = m;
         }
-        const double w = best * freeOf(p);
+        const double w = best * freeOf(v);
         for (int k = 0; k < 3; ++k) pos[v * 3 + k] += by[k] * w;
       }
       continue;
@@ -379,7 +416,7 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
     for (const auto& [v, d] : dist) verts.push_back(v), dOf[v] = d;
     auto weight = [&](uint32_t v) {
       const double g = dOf[v] / r;
-      return (1 - g * g) * (1 - g * g) * freeOf(P(v));
+      return (1 - g * g) * (1 - g * g) * freeOf(v);
     };
     if (blow.kind == Kind::Planish) {
       for (int it = 0; it < 3; ++it) {
@@ -495,10 +532,6 @@ StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const 
     }
   }
 
-  if (!tape.empty())
-    for (size_t v = 0; v < V; ++v)
-      if (taped({beforeBlows[v * 3], beforeBlows[v * 3 + 1], beforeBlows[v * 3 + 2]}))
-        for (int c = 0; c < 3; ++c) pos[v * 3 + c] = beforeBlows[v * 3 + c];
   StepOut out;
   out.mesh.pos.assign(pos.begin(), pos.end());
   out.mesh.idx = std::move(tri);

@@ -175,15 +175,20 @@ QueryOut steppedOpeningsQuery(const Mesh& mesh, const nlohmann::json& params) {
 
 }  // namespace
 
+QueryOut orientGuess(const Mesh& mesh, const nlohmann::json& params);  // place.cpp
+QueryOut solidPreview(const Mesh& mesh, const nlohmann::json& params);  // solid.cpp
+
 const std::map<std::string, QueryFn>& engineQueries() {
   static const std::map<std::string, QueryFn> q = {
       {"check", checkModel},
       {"steppedopenings", steppedOpeningsQuery},  // Anvil 2.0 (openings.cpp)
       {"steppedpreview", steppedPreview},  // Anvil 2.0 (steppedwrap.cpp)
       {"openings", listOpenings},
-      {"square", squareCar},  // Anvil 2.0 (square.cpp)
+      {"orientguess", orientGuess},  // which way a file is turned (place.cpp)
+      {"solidpreview", solidPreview},  // what Make solid takes away (solid.cpp)
       {"arches", findArchesNew},  // Anvil 2.0 (arches.cpp)
       {"slicebest", sliceBest},  // Anvil 2.0 (cuts.cpp)
+      {"cutview", cutView},  // what a Slice or Cut off will do, and its glue tabs (cuts.cpp)
       {"neck", findPart},  // Anvil 2.0 (windowcut.cpp)
       {"windowat", windowAt},  // Anvil 2.0 (windowfind.cpp)
       {"windowset", windowSet},  // the car's windows, for the Windows panel (masteropen.cpp)

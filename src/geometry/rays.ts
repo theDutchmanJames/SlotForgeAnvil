@@ -13,8 +13,6 @@ export interface FacingHit {
   f: number;
 }
 export type RayCastFacing = (origin: ArrayLike<number>, dir: ArrayLike<number>) => FacingHit | null;
-/** How many surfaces a ray passes through. */
-export type RayCount = (origin: ArrayLike<number>, dir: ArrayLike<number>) => number;
 /** A triangle's centre, unit normal (null when it has no area) and area. */
 export interface FaceFrame {
   centre: Vec3;
@@ -52,20 +50,6 @@ export function rayCasterFacing(positions: Float32Array, indices: ArrayLike<numb
     ray.set(o.set(origin[0], origin[1], origin[2]), d.set(dir[0], dir[1], dir[2]));
     const hit = bvh.raycastFirst(ray, DoubleSide);
     return hit ? { t: hit.distance, n: [hit.face!.normal.x, hit.face!.normal.y, hit.face!.normal.z], f: hit.faceIndex! } : null;
-  };
-}
-
-// How many surfaces a ray passes through: odd means the start is inside a closed body.
-export function rayCounter(positions: Float32Array, indices: ArrayLike<number>): RayCount {
-  const geo = new BufferGeometry();
-  geo.setAttribute('position', new BufferAttribute(positions, 3));
-  geo.setIndex(new BufferAttribute(Uint32Array.from(indices), 1));
-  const bvh = new MeshBVH(geo);
-  const ray = new Ray();
-  const o = new Vector3(), d = new Vector3();
-  return (origin, dir) => {
-    ray.set(o.set(origin[0], origin[1], origin[2]), d.set(dir[0], dir[1], dir[2]));
-    return bvh.raycast(ray, DoubleSide).length;
   };
 }
 

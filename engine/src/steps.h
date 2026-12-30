@@ -43,7 +43,7 @@ StepOut applyArchCutExact(const Mesh& mesh, const nlohmann::json& params, const 
 StepOut applyGuideCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyChopExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
-StepOut applySolidNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyMakeSolid(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyInteriorExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
@@ -53,7 +53,9 @@ StepOut applyUnpost(const Mesh& mesh, const nlohmann::json& params, const Tape& 
 StepOut applyUnaxle(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyAttach(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
-StepOut applyWarp(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyBodyShape(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyOrient(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyScale(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyStretchNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 
 /** The steps the engine runs, by their type in a project. */

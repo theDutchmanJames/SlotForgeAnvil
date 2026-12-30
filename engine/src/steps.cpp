@@ -198,6 +198,8 @@ StepOut applyThicken(const Mesh& mesh, const nlohmann::json& params, const Tape&
 
 const std::map<std::string, StepFn>& engineSteps() {
   static const std::map<std::string, StepFn> steps = {
+      {"orient", applyOrient},  // place.cpp
+      {"scale", applyScale},
       {"delete", applyDelete},
       {"fill", applyFill},
       {"repair", applyLightFix},
@@ -220,7 +222,7 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"guidecut", applyGuideCutExact},  // Anvil 2.0 (cuts.cpp)
       {"chop", applyChopExact},  // Anvil 2.0 (cuts.cpp)
       {"hammer", applyHammerNative},  // Anvil 2.0 (hammer.cpp)
-      {"solid", applySolidNative},  // Anvil 2.0 (steppedwrap.cpp)
+      {"solid", applyMakeSolid},  // solid.cpp
       {"interior", applyInteriorExact},  // Anvil 2.0 (adds.cpp)
       {"printable", applyRebuild},
       {"smooth", applyBrushSmooth},  // Anvil 2.0: the brush Smooth, with Smooth scan's smoother  // Anvil 2.0: Make printable (Rebuild, on a fine grid, the outside put back)
@@ -234,8 +236,8 @@ const std::map<std::string, StepFn>& engineSteps() {
       {"tube", applyAttach},
       {"addpart", applyAttach},
       {"raise", applyRaiseExact},  // Anvil 2.0 (adds.cpp, raisearea.cpp)
-      {"stretch", applyStretchNew},
-      {"bodyshape", applyWarp},  // Anvil 2.0 (stretch.cpp): the outline warp; the % shaping stays the page's  // Anvil 2.0 (stretch.cpp); steps from Anvil 1 fall back
+      {"stretch", applyStretchNew},  // stretch.cpp
+      {"bodyshape", applyBodyShape},  // bodyshape.cpp
   };
   return steps;
 }

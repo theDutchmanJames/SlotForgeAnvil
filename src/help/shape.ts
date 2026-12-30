@@ -23,7 +23,7 @@ export default [
 </ul>
 <p>Each change is between −75% and +100%. The shaping becomes a step in the Steps list, so you can change it later or switch it off.</p>
 <h4>Shape by the outline</h4>
-<p>Look from the side, the top or the front, click <b>Drag a point</b>, click a point of the body and then where it should go; add as many as you like. <b>Bend the body</b> bends it there smoothly: each point lands where you put it, and the details go along unchanged. <b>Reach</b> is how far round each point the body bends with it. <b>Keep the arches round</b> pins points round the wheel arches, so they move whole but never go oval.</p>
+<p>Look from the side, the top or the front, click <b>Drag a point</b>, click a point of the body and then where it should go; add as many as you like. <b>Bend the body</b> bends it there smoothly: each point lands where you put it, and the details go along unchanged. <b>Reach</b> is how far round each point the body bends with it. <b>Keep the arches round</b> leaves the wheel arches exactly as they are: the bend fades out towards them, and nothing beside an arch moves further than you drag. A point on the arch itself cannot be dragged then.</p>
 <p class="help-tip"><b>Tip:</b> shape first. Windows and lamps you made already go along, and Anvil asks when it is not sure that one still fits. Posts and parts stay where they are: check them afterwards.</p>
 <details class="help-more"><summary>Why are the blends a bit rough on my model?</summary><p>A model with few triangles has fewer points to bend, so its blends are coarser too.</p></details>`,
   },
@@ -67,7 +67,7 @@ export default [
 <li><b>Keep</b> one side (such as <b>Front</b> or <b>Back</b>, <b>Below</b> or <b>Above</b>), or <b>Both</b>.</li>
 <li><b>Move the two apart by</b> with Both, the gap left between the pieces.</li>
 <li><b>Close the cut</b> closes the cut face, along the wall on a hollow shell, so the wall prints solid between its skins.</li>
-<li><b>Joint</b> with Both: <b>Plain</b> (the faces meet, to glue flat), <b>Glue tabs</b> (strips inside the wall that stick out past the cut, so the other piece slides over them and lines up; they show in amber), <b>Lap</b> (a lip on one piece, the inner half of the wall, slides into a step in the other, with a <b>Fit clearance</b>) or <b>Pins</b> (pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall). Where the wall is too thin for a lap or a pin it is made lower or left out, and Anvil tells you.</li>
+<li><b>Joint</b> with Both: <b>Plain</b> (the faces meet, to glue flat), <b>Glue tabs</b> (strips inside the wall, one with their piece, that stick out past the cut, so the other piece slides over them and lines up; they show in amber just as they will be made), <b>Lap</b> (a lip on one piece, the inner half of the wall, slides into a step in the other, with a <b>Fit clearance</b>) or <b>Pins</b> (pins on one piece into holes in the other, each with a small boss behind it inside the body, so they fit on a thin wall). Glue tabs follow the wall and go only where there is wall behind them on both pieces: not in a window or a wheel arch, and not under masking tape. Where the wall is too thin for a lap or a pin it is made lower or left out, and Anvil tells you.</li>
 <li><b>Cut</b> adds the slice as a step in the Steps list, which you can change or switch off.</li>
 </ul>
 <h4>Best place to slice</h4>
@@ -102,7 +102,7 @@ export default [
 <li><b>Locating pins</b> <b>None</b>, <b>One</b> or <b>Two</b>, so the part glues back in the same place, with <b>Pin diameter</b>, <b>Pin length</b> and <b>Room round the pin</b>.</li>
 <li><b>Pins on</b> <b>The body</b> or <b>The part</b>; the hole goes in the other side. <b>Auto</b> puts the hole where there is most room behind it.</li>
 <li><b>Move the part away by</b> how far the part is moved clear of the body.</li>
-<li><b>Glue tabs</b> strips inside the wall that stick out past the cut, to line the pieces up and give more to glue to.</li>
+<li><b>Glue tabs</b> strips inside the wall that stick out past the cut, to line the pieces up and give more to glue to. They need a hollow part: on a solid one use pins.</li>
 </ul>
 <p>The cut becomes a step in the Steps list you can change or switch off.</p>
 <p>Each pin gets a small boss behind it inside the body, so it fits on a thin wall.</p>`,
@@ -158,15 +158,15 @@ export default [
     note: 'Pushes a selected area out or in, with a soft edge that blends it into the panel round it: a bonnet bulge, side skirts, a lip, or a recess for a number plate.',
     words: 'raise sink push pull extrude offset bulge bump skirt lip recess number plate emboss proud',
     related: ['select', 'smooth', 'hammer', 'tape'],
-    body: `<p>Pick the area in the panel itself, with <b>Brush</b>, <b>Lasso</b> or <b>One panel</b> (a bonnet or door up to its shut lines); <b>Grow</b> and <b>Shrink</b> fine-tune it. Then:</p>
+    body: `<p>Pick the area in the panel itself, with <b>Brush</b>, <b>Lasso</b> or <b>One panel</b> (a bonnet or door up to its shut lines; on a car with shallow lines it can take more: use Brush or Lasso then); <b>Grow</b> and <b>Shrink</b> fine-tune it. Then:</p>
 <ul class="help-list">
   <li><b>Out</b> or <b>In</b> which way the area goes, along the facing of the surface.</li>
   <li><b>Distance</b> how far the area moves.</li>
   <li><b>Soft edge</b> how wide the blend into the panel round it is. It bends smoothly on a coarse model too. At <b>0</b> it is a real step with straight sides: a panel set proud, or a recess for a number plate.</li>
   <li><b>Raise the area</b> (or <b>Sink</b>) adds the step to the Steps list.</li>
 </ul>
-<p>The red triangles only say where: their teeth are not in the result. The area gets a smooth outline close to them; straight sides and their corners stay. Gaps no wider than a triangle are closed, larger ones stay open. An area that ends at a crease or a shut line keeps that line exactly. When you pick One panel, small things on it, like a handle, go along with it. A mirror stays where it is.</p>
-<p>Sink an area deeper than the wall allows, and a layer of wall is kept behind it, the thinnest your printer makes. Anvil tells you when the wall is thin or open somewhere. Only the outside of a wall moves, also when the area holds both its sides.</p>
+<p>The red triangles only say where: their teeth are not in the result. The area gets a smooth outline close to them; straight sides and their corners stay. Gaps no wider than a triangle are closed, larger ones stay open. An area that ends at a crease or a shut line keeps that line exactly. On a car with large triangles the outline is the very line you drew with Brush or Lasso, the same on both sides with <b>Mirror</b> on. When you pick One panel, small things on it, like a handle, go along with it. A mirror stays where it is.</p>
+<p>Sink an area deeper than the wall allows, and the inside goes in with it: the wall stays as thick as the thinnest your printer makes, along a soft edge too. At a wheel arch or an opening the edge of the wall goes along in one piece. Anvil tells you when the wall is thin or open somewhere. Only the outside of a wall moves, also when the area holds both its sides.</p>
 <p>The step goes before Hollow, so the wall is built evenly behind the new shape. On a body that is already hollowed, the body is shown without Hollow while this panel is open, so you pick and raise its outside; Hollow is built again when you leave. Round the edge of a thin panel its other face is left alone, and anything under <b>Masking tape</b> stays. Undo, or switch the step off, to take it back.</p>
 <p class="help-tip"><b>Tip:</b> for a rounder bulge, use a wider soft edge, or smooth it after with <b>Smooth</b>.</p>`,
   },

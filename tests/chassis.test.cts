@@ -2,7 +2,7 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyOrient }: import('./stand.cts').StandModule = require('./stand.cts');
 const { findArches, fitReport, suggestChassis }: typeof import('../src/geometry/chassis.ts') = require('../src/geometry/chassis.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
@@ -14,7 +14,7 @@ const CARS = [
 ];
 for (const car of CARS) {
   test(`test car ${car.name}: arches found and a fitting chassis suggested`, { skip: !existsSync(car.file) }, () => {
-    const { mesh } = replay(readSTLMesh(readFileSync(car.file)), [{ id: 'o', type: 'orient', enabled: true, params: car.orient }]);
+    const mesh = applyOrient(readSTLMesh(readFileSync(car.file)), car.orient);
     const found = findArches(mesh);
     assert.equal(found.arches.length, 2);
     assert.ok(Math.abs(found.arches[1].x - found.arches[0].x - car.wheelbase) < 1.5, `arches ${found.arches.map((a) => a.x.toFixed(1))}`);

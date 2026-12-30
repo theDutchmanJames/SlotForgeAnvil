@@ -115,6 +115,7 @@ export function createEditorTools(api: EditorToolsApi) {
     const pct = (k: keyof BodyShapeParams, label: string) => field(`shape-${k}`, label, shape![k], '%');
     // The fields change without drawing the panel again, so the folded lines carry no values.
     return `${api.head(editing ? 'Change body shaping' : 'Body shaping', 'Taper or widen a stretch of the body, and raise or lower it above a chosen height.')}
+    ${(((editing && r.results.find((x) => x.id === editing.id)?.info?.warnings) || []) as string[]).map((w) => `<div class="note warn">${esc(w)}</div>`).join('')}
     ${api.S('region', 'Region', '', `<div class="g2">${len('from', 'Starts behind the nose')}${len('to', 'Ends behind the nose')}${len('blend', 'Blend at each end')}</div><div class="hint">Measured from the nose back. Both ends fade smoothly to no change.</div>`)}
     ${api.S('width', 'Width', '', `<div class="g2">${pct('front', 'Change at the front')}${pct('rear', 'Change at the rear')}</div><div class="hint">Plus makes it bigger, minus smaller. Width changes the same on both sides.</div>`, { open: true })}
     ${api.S('height', 'Height', '', `<div class="g2">${len('base', 'Base height (Z)')}${pct('height', 'Change above the base')}</div><div class="hint">Below the base nothing moves, so the sills and the floor stay put.</div>`, { open: true })}

@@ -17,6 +17,8 @@ import { stampItems } from './stamps.ts';
 import type { StampParams } from './stamps.ts';
 import type { AddPartParams } from './finish.ts';
 import type { HammerOptions } from './hammer.ts';
+import { turnedMarks } from './raise.ts';
+import type { RaiseMark } from './raise.ts';
 import type { LineCutParams, LineView } from './linecut.ts';
 import type { MountsParams } from './mounts.ts';
 import type { PostsParams } from './posts.ts';
@@ -24,7 +26,7 @@ import type { ShapeParams } from './addshape.ts';
 import type { TubeParams } from './tube.ts';
 import type { CutoffParams } from './cutoff.ts';
 import type { ArchCut, GuideCutParams, StretchParams } from './arches.ts';
-import type { BodyShapeParams } from './bodyshape.ts';
+import type { BendParams, BodyShapeParams } from './bodyshape.ts';
 import type { ChopParams } from './chop.ts';
 import type { InteriorParams } from './interior.ts';
 import type { FloorParams } from './shell.ts';
@@ -193,6 +195,11 @@ function drawn(view: LineView, points: readonly number[][], depth: number, turn:
   const deep = fine(all.reduce((s, q) => s + q[d2]!, 0) / all.length);
   return { view: now, points: points.map((_, i) => [all[i]![a2]!, all[i]![b2]!]), depth: deep, off: Math.max(...all.map((q) => Math.abs(q[d2]! - deep))) };
 }
+/** Glue tabs keep their places as they were given, on the car as it lay then, with how it was turned since (engine/src/cuts.cpp, Lay). */
+function gluedOn<T extends { tabs?: unknown; turned?: Matrix3 }>(glue: T, turn: Turn): T {
+  const { turned: was, ...rest } = glue, m = mul(turn.m, was ?? SAME).map((r) => r.map((v) => Math.round(v * 1e6) / 1e6 || 0)) as Matrix3;
+  return { ...rest, ...(turnedOver({ m, t: turn.t }) ? { turned: m } : {}) } as T;
+}
 /** Of things that are kept as x, width and top: an arch of the car. */
 const arch = <T extends { x: number; top: number }>(a: T, turn: Place): T => ({ ...a, x: along(turn, 0)(a.x), top: along(turn, 2)(a.top) });
 
@@ -206,11 +213,12 @@ const TURNERS: Record<string, Turner> = {
   smooth: (p: { strokes?: { at: Vec3 }[] }, turn) => ({ params: p.strokes ? { ...p, strokes: spots(p.strokes, turn) } : p }),
   round: (p: { strokes?: { at: Vec3 }[] }, turn) => ({ params: { ...p, strokes: spots(p.strokes, turn) } }),
   hammer: (p: HammerOptions, turn) => ({ params: { ...p, blows: spots(p.blows, turn).map((b) => (b.move ? { ...b, move: fine3(apply(turn.m, b.move)) } : b)), dollies: spots(p.dollies, turn) }, doubt: !paired(turn) && p.blows?.some((b) => b.mirror) }),
-  raise: (p: { area?: number[] }, turn) => {
+  raise: (p: { area?: number[]; marks?: RaiseMark[] }, turn) => {
     if (!p.area) return { params: p };
     const area: number[] = [], order = det(turn.m) < 0 ? [0, 6, 3] : [0, 3, 6];
     for (let i = 0; i + 9 <= p.area.length; i += 9) for (const k of order) area.push(...at(turn)(p.area.slice(i + k, i + k + 3)));
-    return { params: { ...p, area } };
+    const { marks, ...rest } = p, drawn = marks && turnedMarks(marks, at(turn), turn.m, paired(turn));
+    return { params: { ...rest, area, ...(drawn ? { marks: drawn } : {}) } };
   },
   // The painted spots of the wall. (The height of Master Hollow's lower edge is one on a car that stands. Which openings it may take is
   // kept by their names, and those go by front and back, left and right.)
@@ -219,7 +227,7 @@ const TURNERS: Record<string, Turner> = {
     doubt: (typeof p.edgeAt === 'number' && !upright(turn)) || (turnedOver(turn) && (Object.keys(p.openings ?? {}).length > 0 || !!p.archesOff?.length || !!p.archesOn?.length)),
   }),
   unpost: (p: { spots?: { at: Vec3; normal: Vec3 }[] }, turn) => ({ params: { ...p, spots: facing(p.spots, turn) } }),
-  cutoff: (p: CutoffParams, turn) => ({ params: { ...p, cuts: facing(p.cuts, turn).map((c) => (c.up ? { ...c, up: fine3(apply(turn.m, c.up)) } : c)) }, doubt: (p.mirror && !paired(turn)) || (!!p.split?.glue?.tabs?.length && turnedOver(turn) && GLUE) }),
+  cutoff: (p: CutoffParams, turn) => ({ params: { ...p, cuts: facing(p.cuts, turn).map((c) => (c.up ? { ...c, up: fine3(apply(turn.m, c.up)) } : c)), ...(p.split?.glue ? { split: { ...p.split, glue: gluedOn(p.split.glue, turn) } } : {}) }, doubt: p.mirror && !paired(turn) }),
   // (Letters stay readable on a mirrored car: only their place and their slope are mirrored.)
   text: (p: { texts?: TextPlacement[] }, turn) => ({ params: { ...p, texts: facing(p.texts, turn).map((t) => ({ ...t, up: fine3(apply(turn.m, t.up ?? [0, 0, 1])), angle: det(turn.m) < 0 ? -(t.angle ?? 0) || 0 : (t.angle ?? 0) })) } }),
   stamp: (p: StampParams, turn) => {
@@ -267,8 +275,8 @@ const TURNERS: Record<string, Turner> = {
       Object.assign(params, { lean: 'xyz'[i2]!, ...(p.pivot == null ? {} : { pivot: to[i2]! }), ...(p.tilt ? { pivot: to[i2]!, tilt: deg(Math.atan2(-s * m[i2]!, s * m[k2]!)) } : {}) });
       if (Math.abs(params.tilt ?? 0) > 80) return null;
     }
-    if (p.glue) params.glue = { ...p.glue, ...(p.glue.on ? { on: swap(p.glue.on) } : back ? { on: 'above' } : {}) };
-    return { params, doubt: !!p.glue?.tabs?.length && turnedOver(turn) && GLUE };
+    if (p.glue) params.glue = { ...gluedOn(p.glue, turn), ...(p.glue.on ? { on: swap(p.glue.on) } : back ? { on: 'above' } : {}) };
+    return { params };
   },
   // The underside opened: a height above the ground, or one at each end.
   floor: (p: FloorParams, turn) => {
@@ -296,7 +304,7 @@ const TURNERS: Record<string, Turner> = {
     if (p.widen !== 'wings') return { params: p };
     return upright(turn) ? { params: { ...p, arches: (p.arches ?? []).map((a) => arch(a, turn)) } } : null;
   },
-  bodyshape: (p: BodyShapeParams & { handles?: { from: Vec3; to: Vec3 }[]; pins?: Vec3[] }, turn) => {
+  bodyshape: (p: BodyShapeParams & BendParams, turn) => {
     const go = at(turn), bent = { ...p, ...(p.handles ? { handles: p.handles.map((h) => ({ ...h, from: go(h.from), to: go(h.to) })) } : {}), ...(p.pins ? { pins: p.pins.map(go) } : {}) };
     const sized = !!(p.front || p.rear || p.height);
     if (!lengthwise(turn)) return sized ? null : { params: bent };
@@ -358,7 +366,6 @@ const TURNERS: Record<string, Turner> = {
     return { params: { ...p, lamps: (p.lamps ?? []).map((l) => ({ ...l, normal: fine3(apply(turn.m, l.normal)), ...(l.at ? { at: at(turn)(l.at) } : {}), ...(l.points ? { points: (swap ? [l.points[0]!, ...l.points.slice(1).reverse()] : l.points).map(at(turn)) } : {}) })) } };
   },
 };
-const GLUE = 'the glue tabs';
 const otherEnd = (n: string) => ({ front: 'rear', rear: 'front' })[n] ?? n;
 /** Steps with no place of their own: the whole body, sizes, or triangles and openings by number, which turn with the car. (By number the engine says itself when they are not the same ones any more.) */
 const NO_PLACE = new Set(['orient', 'scale', 'delete', 'fill', 'repair', 'rebuild', 'printable', 'reduce', 'scansmooth', 'thicken', 'panellines']);

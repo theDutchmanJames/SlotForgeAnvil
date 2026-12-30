@@ -10,6 +10,10 @@
 //              with the panel, in one piece.
 //   softMove   the body with a soft area ready to move: fine triangles where it bends, and how far
 //              every corner goes. Nothing else of the body is touched.
+//   behindMove what lies behind the outside goes along with it: the face at the edge of the wall in one
+//              piece, and the inside as far as it must to leave the wall as thick as asked, measured
+//              square to the new outside. No solids are joined for it, so nothing can tear.
+//   settle     no two corners of a triangle in one place: the next cut would lose such a triangle.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -32,6 +36,7 @@
 #include <tbb/parallel_sort.h>
 
 #include "bvh.h"
+#include "intersect.h"
 #include "mesh.h"
 #include "rays.h"
 #include "stopjob.h"
@@ -46,6 +51,9 @@ using V3 = std::array<double, 3>;
 using Soup = std::vector<V3>;
 /** How far a place goes for each mm asked, as a direction with a length. */
 using Way = std::function<V3(const V3&)>;
+/** How thick the wall is, from a place just before it, this way. */
+using Thick = std::function<double(const V3&, const V3&)>;
+Way wayOut(const Soup& area, double by);
 
 namespace {
 
@@ -277,9 +285,10 @@ double reachFor(double by) { return 1 + 3 * std::fabs(by); }
  * underside of what stands over the panel (a handle, a lip over a groove), which looks at the panel
  * from near by. The other side of the wall looks into the car.
  */
+constexpr uint8_t kBeside = 2, kOther = 4, kRim = 5;  // cut along with it; on the other side of the wall; the face at the edge of the wall
 struct Zone {
   std::vector<uint32_t> faces;
-  std::vector<uint8_t> in;  // per triangle of the body
+  std::vector<uint8_t> in;  // per triangle of the body: 1 in it, or one of these
   Soup other;               // the triangles on the other side of the wall
 };
 Zone zoneOf(const Mesh& m, bool turned, const Soup& area, const Near& near, const Way& way, double reach, bool carry = false) {
@@ -395,7 +404,7 @@ Zone zoneOf(const Mesh& m, bool turned, const Soup& area, const Near& near, cons
       if (!on[i]) left.push_back(list[i]);
       else {
         const auto t = triangleOf(m, list[i]);
-        z.other.insert(z.other.end(), t.begin(), t.end()), may[list[i]] = 0;
+        z.other.insert(z.other.end(), t.begin(), t.end()), may[list[i]] = 0, z.in[list[i]] = kOther;
       }
     edges.erase(std::remove_if(edges.begin(), edges.end(), [&](const auto& e) { return !may[e.second]; }), edges.end());
     list = std::move(left), place.clear();
@@ -426,14 +435,15 @@ Zone zoneOf(const Mesh& m, bool turned, const Soup& area, const Near& near, cons
  * that come near enough. A triangle beside the zone goes along with the edge it shares. New corners lie on the old edges. lines: edges that are
  * followed (their halves take their place).
  */
-void refine(Mesh& m, Zone& z, std::unordered_set<uint64_t>& lines, const std::function<bool(const std::array<V3, 3>&)>& nears, const std::function<bool(uint32_t, uint32_t)>& split, size_t most, const std::function<void()>& ready = nullptr) {
-  std::unordered_set<uint64_t> kept;  // looked at, and long enough as it is
+void refine(Mesh& m, Zone& z, std::unordered_set<uint64_t>& lines, const std::function<bool(const std::array<V3, 3>&, uint32_t)>& nears, const std::function<bool(uint32_t, uint32_t)>& split, size_t most, const std::function<void()>& ready = nullptr, std::unordered_set<uint64_t>* before = nullptr, const std::function<bool(uint32_t, uint32_t)>& longer = nullptr, const std::function<bool(uint32_t)>& single = nullptr) {
+  std::unordered_set<uint64_t> own;
+  std::unordered_set<uint64_t>& kept = before ? *before : own;  // looked at, and long enough as it is
   for (int round = 0; round < 24; ++round) {
     stopPoint();
     if (ready) ready();
     std::vector<uint64_t> want;
     std::vector<uint8_t> close(z.faces.size(), 0);
-    tbb::parallel_for(size_t(0), close.size(), [&](size_t i) { close[i] = nears(triangleOf(m, z.faces[i])) ? 1 : 0; });
+    tbb::parallel_for(size_t(0), close.size(), [&](size_t i) { close[i] = nears(triangleOf(m, z.faces[i]), z.faces[i]) ? 1 : 0; });
     for (size_t i = 0; i < z.faces.size(); ++i)
       for (size_t k = 0; k < 3 && close[i]; ++k) {
         const uint32_t f = z.faces[i];
@@ -445,7 +455,48 @@ void refine(Mesh& m, Zone& z, std::unordered_set<uint64_t>& lines, const std::fu
     std::vector<uint8_t> cut(want.size(), 0);
     tbb::parallel_for(size_t(0), want.size(), [&](size_t e) { cut[e] = split(uint32_t(want[e] >> 32), uint32_t(want[e])) ? 1 : 0; });
     std::unordered_map<uint64_t, uint32_t> half;
+    std::vector<uint8_t> wait(want.size(), 0);
+    if (longer) {
+      // The longest edge of a triangle first, so that no needles come of it.
+      std::unordered_map<uint64_t, uint8_t> asked;
+      for (size_t e = 0; e < want.size(); ++e)
+        if (cut[e]) asked[want[e]] = 1;
+      const auto far = [&](uint64_t e) { return length(plus(cornerOf(m, uint32_t(e >> 32)), cornerOf(m, uint32_t(e)), -1)); };
+      std::unordered_set<uint64_t> first, later, kept1;
+      for (size_t i = 0; i < z.faces.size() && !asked.empty(); ++i) {
+        uint64_t e[3];
+        double l[3];
+        size_t k = 3;
+        bool any = false;
+        for (size_t c = 0; c < 3; ++c) {
+          const uint32_t f = z.faces[i];
+          e[c] = edgeKey(m.idx[size_t(f) * 3 + c], m.idx[size_t(f) * 3 + (c + 1) % 3]), any = any || asked.count(e[c]);
+        }
+        if (!any) continue;
+        if (single && single(z.faces[i])) {  // (each edge for itself, as on the other side of a hairline step)
+          for (size_t c = 0; c < 3; ++c)
+            if (asked.count(e[c])) first.insert(e[c]), kept1.insert(e[c]);
+          continue;
+        }
+        for (size_t c = 0; c < 3; ++c) l[c] = far(e[c]);
+        for (size_t c = 0; c < 3; ++c)
+          if ((k == 3 || l[c] > l[k]) && (asked.count(e[c]) || longer(uint32_t(e[c] >> 32), uint32_t(e[c])))) k = c;
+        first.insert(e[k]);
+        for (size_t c = 0; c < 3; ++c)
+          if (c != k && l[c] < 0.7 * l[k]) later.insert(e[c]);
+      }
+      for (size_t e = 0; e < want.size(); ++e) {
+        if (first.count(want[e])) cut[e] = 1, first.erase(want[e]);
+        else if (cut[e] && later.count(want[e]) && !kept1.count(want[e])) cut[e] = 0, wait[e] = 1;
+      }
+      const size_t had = want.size();
+      std::vector<uint64_t> more(first.begin(), first.end());  // (the longest one of a triangle that was looked at before)
+      std::sort(more.begin(), more.end());
+      want.insert(want.end(), more.begin(), more.end()), cut.resize(want.size(), 1), wait.resize(want.size(), 0);
+      for (size_t e = had; e < want.size(); ++e) kept.erase(want[e]);
+    }
     for (size_t e = 0; e < want.size(); ++e) {
+      if (wait[e]) continue;
       if (!cut[e]) {
         kept.insert(want[e]);
         continue;
@@ -465,7 +516,7 @@ void refine(Mesh& m, Zone& z, std::unordered_set<uint64_t>& lines, const std::fu
       });
       for (size_t f = 0; f < has.size(); ++f) {
         if (!has[f]) continue;
-        if (!z.in[f]) z.in[f] = 2;  // (beside the zone)
+        if (!z.in[f]) z.in[f] = kBeside;
         hits.push_back(uint32_t(f));
       }
     }
@@ -505,6 +556,71 @@ void refine(Mesh& m, Zone& z, std::unordered_set<uint64_t>& lines, const std::fu
     }
   }
 }
+
+/**
+ * Triangles cut from one another lie in one plane: they share it out better between them (each round of refine), as needles
+ * halved again and again would never end. The body's own triangles that nobody cut stay as they are.
+ */
+struct Even {
+  Mesh& m;
+  Zone& z;
+  const size_t F0;
+  const std::vector<uint32_t> first;
+  Even(Mesh& mesh, Zone& zone, const Mesh& body) : m(mesh), z(zone), F0(body.faceCount()), first(body.idx) {}
+  template <class Changed, class Skip>
+  void share(const Changed& changed, const Skip& skip, const std::vector<uint32_t>* these = nullptr) {
+    if (m.faceCount() == F0) return;
+    const auto mine = [&](uint32_t f) { return f >= F0 || m.idx[size_t(f) * 3] != first[size_t(f) * 3] || m.idx[size_t(f) * 3 + 1] != first[size_t(f) * 3 + 1] || m.idx[size_t(f) * 3 + 2] != first[size_t(f) * 3 + 2]; };
+    std::unordered_map<uint64_t, std::array<uint32_t, 2>> at;
+    std::vector<uint32_t> list1;
+    for (const uint32_t f : these ? *these : z.faces)
+      if (mine(f) && !skip(f)) list1.push_back(f);
+    const auto put = [&](uint32_t f) {
+      for (size_t k = 0; k < 3; ++k) {
+        auto& e = at.try_emplace(edgeKey(m.idx[size_t(f) * 3 + k], m.idx[size_t(f) * 3 + (k + 1) % 3]), std::array<uint32_t, 2>{kNone, kNone}).first->second;
+        (e[0] == kNone ? e[0] : e[1]) = f;
+      }
+    };
+    const auto take = [&](uint32_t f) {
+      for (size_t k = 0; k < 3; ++k) {
+        const auto e = at.find(edgeKey(m.idx[size_t(f) * 3 + k], m.idx[size_t(f) * 3 + (k + 1) % 3]));
+        if (e == at.end()) continue;
+        if (e->second[0] == f) e->second[0] = e->second[1];
+        e->second[1] = kNone;
+        if (e->second[0] == kNone) at.erase(e);
+      }
+    };
+    for (const uint32_t f : list1) put(f);
+    std::vector<uint64_t> now;
+    for (const auto& e : at)
+      if (e.second[1] != kNone) now.push_back(e.first);
+    std::sort(now.begin(), now.end());
+    for (size_t i = 0, most1 = now.size() * 6; i < now.size() && i < most1; ++i) {
+      const auto it = at.find(now[i]);
+      if (it == at.end() || it->second[1] == kNone) continue;
+      const uint32_t f = it->second[0], g = it->second[1];
+      size_t k = 0, j = 0;
+      while (k < 3 && edgeKey(m.idx[size_t(f) * 3 + k], m.idx[size_t(f) * 3 + (k + 1) % 3]) != now[i]) ++k;
+      while (j < 3 && edgeKey(m.idx[size_t(g) * 3 + j], m.idx[size_t(g) * 3 + (j + 1) % 3]) != now[i]) ++j;
+      if (k == 3 || j == 3) continue;
+      const uint32_t p = m.idx[size_t(f) * 3 + k], q = m.idx[size_t(f) * 3 + (k + 1) % 3], c = m.idx[size_t(f) * 3 + (k + 2) % 3], d = m.idx[size_t(g) * 3 + (j + 2) % 3];
+      if (m.idx[size_t(g) * 3 + j] != q || c == d || at.count(edgeKey(c, d))) continue;
+      const V3 P = cornerOf(m, p), Q = cornerOf(m, q), C = cornerOf(m, c), D = cornerOf(m, d);
+      const V3 whole = plus(facingOf({P, Q, C}), facingOf({Q, P, D})), n = unit(whole), n1 = facingOf({C, P, D}), n2 = facingOf({D, Q, C});
+      const double wide = length(plus(P, Q, -1));
+      // (in one plane, and with four corners that turn the same way)
+      if (std::fabs(dot(plus(D, C, -1), n)) > 1e-4 || std::fabs(dot(plus(P, C, -1), n)) > 1e-4 || std::fabs(dot(plus(Q, C, -1), n)) > 1e-4) continue;
+      if (!(dot(n1, n) > 1e-4 * wide) || !(dot(n2, n) > 1e-4 * wide)) continue;
+      const auto angle = [](const V3& at1, const V3& u, const V3& v) { const V3 x = unit(plus(u, at1, -1)), y = unit(plus(v, at1, -1)); return std::acos(std::clamp(dot(x, y), -1.0, 1.0)); };
+      if (angle(C, P, Q) + angle(D, P, Q) < kPi + 1e-3) continue;
+      take(f), take(g);
+      m.idx[size_t(f) * 3] = c, m.idx[size_t(f) * 3 + 1] = p, m.idx[size_t(f) * 3 + 2] = d;
+      m.idx[size_t(g) * 3] = d, m.idx[size_t(g) * 3 + 1] = q, m.idx[size_t(g) * 3 + 2] = c;
+      put(f), put(g), changed(f), changed(g);
+      for (const auto& e : {std::array<uint32_t, 2>{p, c}, std::array<uint32_t, 2>{c, q}, std::array<uint32_t, 2>{q, d}, std::array<uint32_t, 2>{d, p}}) now.push_back(edgeKey(e[0], e[1]));
+    }
+  }
+};
 
 // ------------------------------------------------------------ the area's outline
 
@@ -1557,6 +1673,684 @@ Soup withoutCrumbs(const Soup& s, const Way& way, bool own = false) {
   return out;
 }
 
+// ------------------------------------------------------------ no two corners in one place
+
+/**
+ * Edges without length cleared: where a car has hairline steps the halves of two long edges can lie in one place, once they are
+ * rounded to the numbers a mesh is kept in. The body is closed then, but the next cut loses the triangle between them, and
+ * the surface opens there. may: the corners that may go (new ones, and those that moved).
+ */
+void settle(Mesh& m, const std::vector<uint8_t>& may) {
+  constexpr double kOne = 3e-5;  // mm: a few times what the numbers can tell apart
+  const auto brief = [&](uint32_t a, uint32_t b) { return a != b && (may[a] || may[b]) && length(plus(cornerOf(m, a), cornerOf(m, b), -1)) < kOne; };
+  const size_t F = m.faceCount();
+  std::vector<uint8_t> has(F, 0), gone(F, 0);
+  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    for (size_t k = 0; k < 3; ++k)
+      if (brief(m.idx[f * 3 + k], m.idx[f * 3 + (k + 1) % 3])) has[f] = 1;
+  });
+  std::unordered_map<uint32_t, std::vector<uint32_t>> round;  // the triangles at a corner
+  std::vector<uint32_t> list;
+  for (uint32_t f = 0; f < F; ++f)
+    if (has[f]) {
+      list.push_back(f);
+      for (size_t k = 0; k < 3; ++k) round[m.idx[size_t(f) * 3 + k]];
+    }
+  if (list.empty()) return;
+  for (uint32_t f = 0; f < F; ++f)
+    for (size_t k = 0; k < 3; ++k)
+      if (const auto it = round.find(m.idx[size_t(f) * 3 + k]); it != round.end()) it->second.push_back(f);
+  const auto corner = [&](uint32_t f, size_t k) -> uint32_t& { return m.idx[size_t(f) * 3 + k % 3]; };
+  const auto at = [&](uint32_t v) -> std::vector<uint32_t>& {
+    std::vector<uint32_t>& r = round[v];
+    r.erase(std::remove_if(r.begin(), r.end(), [&](uint32_t f) { return gone[f] || (corner(f, 0) != v && corner(f, 1) != v && corner(f, 2) != v); }), r.end());
+    return r;
+  };
+  const auto beside = [&](uint32_t v) {  // (each once for every triangle it shares with it)
+    std::vector<uint32_t> n;
+    for (const uint32_t f : at(v))
+      for (size_t k = 0; k < 3; ++k)
+        if (corner(f, k) != v) n.push_back(corner(f, k));
+    std::sort(n.begin(), n.end());
+    return n;
+  };
+  const auto open = [](const std::vector<uint32_t>& n) {
+    for (size_t i = 0, j = 0; i < n.size(); i = j) {
+      for (j = i; j < n.size() && n[j] == n[i];) ++j;
+      if (j - i != 2) return true;
+    }
+    return false;
+  };
+  std::vector<std::pair<uint32_t, uint32_t>> stuck;
+  for (int pass = 0; pass < 6; ++pass) {
+    bool any = false;
+    stuck.clear();
+    for (size_t i = 0; i < list.size(); ++i) {
+      const uint32_t f = list[i];
+      for (size_t k = 0; k < 3 && !gone[f]; ++k) {
+        uint32_t u = corner(f, k), v = corner(f, k + 1);
+        if (!brief(u, v)) continue;
+        if (!may[u] || (may[v] && u < v)) std::swap(u, v);  // (u goes)
+        std::vector<uint32_t> nu = beside(u), nv = beside(v);
+        const auto both = std::count(nu.begin(), nu.end(), v);
+        const bool rimU = open(nu);
+        nu.erase(std::unique(nu.begin(), nu.end()), nu.end()), nv.erase(std::unique(nv.begin(), nv.end()), nv.end());
+        std::vector<uint32_t> shared;
+        std::set_intersection(nu.begin(), nu.end(), nv.begin(), nv.end(), std::back_inserter(shared));
+        // (joined, the surface may not touch itself there, and an open rim stays the rim it was)
+        if (both > 2 || std::ptrdiff_t(shared.size()) != both || (both == 2 && rimU)) {
+          stuck.push_back({u, v});
+          continue;
+        }
+        const std::vector<uint32_t> mine = at(u);
+        for (const uint32_t g : mine) {
+          if (corner(g, 0) == v || corner(g, 1) == v || corner(g, 2) == v) gone[g] = 1;
+          else {
+            for (size_t c = 0; c < 3; ++c)
+              if (corner(g, c) == u) corner(g, c) = v;
+            round[v].push_back(g), list.push_back(g);
+            for (size_t c = 0; c < 3; ++c)
+              if (!round.count(corner(g, c))) round[corner(g, c)];
+          }
+        }
+        any = true;
+      }
+    }
+    if (!any) break;
+    // (corners that came near a joined one only now)
+    std::unordered_set<uint32_t> bare;
+    for (auto& r : round)
+      if (r.second.empty()) bare.insert(r.first);
+    if (!bare.empty())
+      for (uint32_t f = 0; f < F; ++f)
+        for (size_t k = 0; k < 3 && !gone[f]; ++k)
+          if (bare.count(corner(f, k))) round[corner(f, k)].push_back(f);
+  }
+  // What cannot be joined is pulled apart, by less than anyone can measure.
+  for (const auto& s : stuck) {
+    const uint32_t u = s.first;
+    if (!may[u] || !brief(u, s.second)) continue;
+    V3 sum{0, 0, 0};
+    const std::vector<uint32_t> n = beside(u);
+    for (const uint32_t v : n) sum = plus(sum, cornerOf(m, v), 1.0 / double(n.size()));
+    const V3 to = plus(cornerOf(m, u), unit(plus(sum, cornerOf(m, u), -1)), 3 * kOne);
+    for (size_t k = 0; k < 3; ++k) m.pos[size_t(u) * 3 + k] = float(to[k]);
+  }
+  std::vector<uint32_t> to(m.vertexCount(), 0);
+  for (uint32_t f = 0; f < F; ++f)
+    for (size_t k = 0; k < 3 && gone[f]; ++k) to[corner(f, k)] = 1;  // (perhaps nobody's now)
+  size_t left = 0;
+  for (uint32_t f = 0; f < F; ++f)
+    if (!gone[f]) {
+      for (size_t k = 0; k < 3; ++k) to[corner(f, k)] = 0;
+      for (size_t k = 0; k < 3; ++k) m.idx[left * 3 + k] = corner(f, k);
+      ++left;
+    }
+  m.idx.resize(left * 3);
+  uint32_t count = 0;
+  for (uint32_t v = 0; v < to.size(); ++v) {
+    if (to[v]) continue;
+    for (size_t k = 0; k < 3; ++k) m.pos[size_t(count) * 3 + k] = m.pos[size_t(v) * 3 + k];
+    to[v] = count++;
+  }
+  m.pos.resize(size_t(count) * 3);
+  for (uint32_t& v : m.idx) v = to[v];
+}
+
+// ------------------------------------------------------------ what lies behind it
+
+/**
+ * The faces at the edge of the wall (a wheel arch, the rim of an opening) taken out of the zone: they
+ * run from the outside to the other side of the wall. The sides of a groove run back to the outside: those stay in it.
+ */
+void rimsApart(const Mesh& m, bool turned, Zone& z, const Near& near, const Way& way, const Thick& thick) {
+  if (z.other.empty()) return;
+  const size_t N = z.faces.size();
+  std::vector<uint8_t> side(N, 0);
+  tbb::parallel_for(size_t(0), N, [&](size_t i) {
+    const auto t = triangleOf(m, z.faces[i]);
+    const V3 n = times(unit(facingOf(t)), turned ? -1 : 1);
+    const auto hit = near.at(times(plus(plus(t[0], t[1]), t[2]), 1.0 / 3));
+    side[i] = hit && dot(n, n) > 0 && dot(n, unit(way(hit->point))) < 0.5 ? 1 : 0;
+  });
+  {
+    // (the side of a hairline step runs from the outside to the outside)
+    std::unordered_map<uint64_t, int> outside;
+    for (uint32_t i = 0; i < N; ++i)
+      for (size_t k = 0; k < 3 && !side[i]; ++k) ++outside[edgeKey(m.idx[size_t(z.faces[i]) * 3 + k], m.idx[size_t(z.faces[i]) * 3 + (k + 1) % 3])];
+    // Strips of such: with the outside on both long sides of the whole strip.
+    std::unordered_map<uint64_t, uint32_t> at;
+    Union strip(N);
+    std::vector<uint8_t> hair(N, 0);
+    std::vector<double> about(N, 0), touch(N, 0);
+    for (uint32_t i = 0; i < N; ++i) hair[i] = side[i] && thin(triangleOf(m, z.faces[i]));
+    for (uint32_t i = 0; i < N; ++i)
+      for (size_t k = 0; k < 3 && hair[i]; ++k) {
+        const auto put = at.emplace(edgeKey(m.idx[size_t(z.faces[i]) * 3 + k], m.idx[size_t(z.faces[i]) * 3 + (k + 1) % 3]), i);
+        if (!put.second) strip.join(i, put.first->second);
+      }
+    std::unordered_map<uint64_t, int> use;
+    for (uint32_t i = 0; i < N; ++i)
+      for (size_t k = 0; k < 3 && hair[i]; ++k) ++use[edgeKey(m.idx[size_t(z.faces[i]) * 3 + k], m.idx[size_t(z.faces[i]) * 3 + (k + 1) % 3])];
+    for (uint32_t i = 0; i < N; ++i)
+      for (size_t k = 0; k < 3 && hair[i]; ++k) {
+        const uint32_t a = m.idx[size_t(z.faces[i]) * 3 + k], c = m.idx[size_t(z.faces[i]) * 3 + (k + 1) % 3];
+        if (use[edgeKey(a, c)] != 1) continue;
+        const double l = length(plus(cornerOf(m, a), cornerOf(m, c), -1));
+        about[strip.root(i)] += l, touch[strip.root(i)] += outside.count(edgeKey(a, c)) ? l : 0;
+      }
+    for (uint32_t i = 0; i < N; ++i)
+      if (hair[i] && touch[strip.root(i)] > 0.7 * about[strip.root(i)]) side[i] = 0;
+  }
+  std::unordered_map<uint64_t, uint32_t> first;
+  Union with(N);
+  for (uint32_t i = 0; i < N; ++i)
+    for (size_t k = 0; k < 3 && side[i]; ++k) {
+      const auto put = first.emplace(edgeKey(m.idx[size_t(z.faces[i]) * 3 + k], m.idx[size_t(z.faces[i]) * 3 + (k + 1) % 3]), i);
+      if (!put.second) with.join(i, put.first->second);
+    }
+  // (The underside of a handle or of a lip is no other side of the wall: that is large, or goes on past the zone.)
+  std::vector<uint32_t> back;
+  for (uint32_t f = 0; f < m.faceCount(); ++f)
+    if (z.in[f] == kOther) back.push_back(f);
+  Union bit(back.size());
+  std::vector<double> size(back.size(), 0);
+  {
+    std::unordered_map<uint64_t, uint32_t> edge;
+    std::vector<uint8_t> beside(back.size(), 0);  // edges that another triangle of these or of the zone shares
+    for (uint32_t i = 0; i < back.size(); ++i)
+      for (size_t k = 0; k < 3; ++k) {
+        const auto put = edge.emplace(edgeKey(m.idx[size_t(back[i]) * 3 + k], m.idx[size_t(back[i]) * 3 + (k + 1) % 3]), i);
+        if (!put.second) bit.join(i, put.first->second), ++beside[i], ++beside[put.first->second];
+      }
+    for (const uint32_t f : z.faces)
+      for (size_t k = 0; k < 3; ++k)
+        if (const auto it = edge.find(edgeKey(m.idx[size_t(f) * 3 + k], m.idx[size_t(f) * 3 + (k + 1) % 3])); it != edge.end()) ++beside[it->second];
+    for (uint32_t i = 0; i < back.size(); ++i) size[bit.root(i)] += beside[i] < 3 ? 1e3 : length(facingOf(triangleOf(m, back[i]))) / 2;
+  }
+  std::vector<uint8_t> rim(N, 0);
+  for (uint32_t i = 0; i < back.size(); ++i)
+    for (size_t k = 0; k < 3 && size[bit.root(i)] > 25; ++k)
+      if (const auto it = first.find(edgeKey(m.idx[size_t(back[i]) * 3 + k], m.idx[size_t(back[i]) * 3 + (k + 1) % 3])); it != first.end()) rim[with.root(it->second)] = 1;
+  // And it is the edge of a plate: thin the way the outside looks, and long the other way.
+  if (thick) {
+    std::vector<double> yes(N, 0), all(N, 0), size1(N, 0);
+    std::vector<uint8_t> plate(N, 0);
+    tbb::parallel_for(size_t(0), N, [&](size_t i) {
+      if (!side[i] || !rim[with.root(uint32_t(i))]) return;
+      const auto t = triangleOf(m, z.faces[i]);
+      const V3 g = facingOf(t), n = times(unit(g), turned ? -1 : 1), c = times(plus(plus(t[0], t[1]), t[2]), 1.0 / 3), o = plus(c, n, -0.06);
+      size1[i] = length(g);
+      const auto hit = near.at(c);
+      if (!hit) return;
+      const V3 w = unit(way(hit->point)), up = unit(plus(w, n, -dot(w, n)));
+      const double wide = thick(o, up) + thick(o, times(up, -1));
+      plate[i] = wide < 3.5 && thick(o, times(n, -1)) > 1.3 * wide ? 1 : 0;
+    });
+    for (uint32_t i = 0; i < N; ++i) all[with.root(i)] += size1[i], yes[with.root(i)] += plate[i] ? size1[i] : 0;
+    for (uint32_t i = 0; i < N; ++i)
+      if (rim[i] && yes[i] < 0.5 * all[i]) rim[i] = 0;
+  }
+  std::vector<uint32_t> left;
+  for (uint32_t i = 0; i < N; ++i)
+    if (side[i] && rim[with.root(i)]) z.in[z.faces[i]] = kRim;
+    else left.push_back(z.faces[i]);
+  z.faces = std::move(left);
+}
+
+/**
+ * Everything behind the outside goes along with it, as if the car were of rubber there: a place as deep under
+ * the outside as the wall is thick goes to where the wall must end, what lies between goes evenly, and what lies
+ * behind that gives way a little less. Deeper places always stay deeper, so nothing runs into something else.
+ * The face at the edge of the wall is drawn evenly between its two edges. kind: per triangle, 1 of the outside, kRim at the edge of the wall. goes: how far a place of the outside goes (moved: it does; else it is cut away to there later). way:
+ * of each corner of m; those of the outside are filled in already. body: as it was before anything was cut.
+ */
+void behindMove(const Mesh& body, Mesh& m, bool turned, const std::vector<uint8_t>& kind, const Near& area, double by, double soft, const Way& axis, const std::function<V3(const V3&)>& goes, bool moved, const Thick& thick, double keep, const std::function<double(const V3&)>& held, const Tape& tape, std::vector<V3>& way, double& pushed) {
+  const double a = std::fabs(by), sign = by < 0 ? 1 : -1;  // (depths: more is further in)
+  if (by > 0 && !moved) return;
+  const double reach = soft + 3 * (1.6 * a + keep) + 2;
+  // The outside near by, and the edges where it ends.
+  Soup sheet;
+  std::vector<uint32_t> list;
+  for (uint32_t f = 0; f < kind.size(); ++f)
+    if (kind[f] == 1) {
+      list.push_back(f);
+      for (const V3& p : triangleOf(m, f)) sheet.push_back(p);
+    }
+  if (sheet.empty()) return;
+  const Near outside(sheet);
+  Cloud ends;
+  {
+    std::unordered_map<uint64_t, int> use;
+    for (const uint32_t f : list)
+      for (size_t k = 0; k < 3; ++k) ++use[edgeKey(m.idx[size_t(f) * 3 + k], m.idx[size_t(f) * 3 + (k + 1) % 3])];
+    std::vector<uint64_t> one;
+    for (const auto& u : use)
+      if (u.second == 1 && std::min(area.away(cornerOf(m, uint32_t(u.first >> 32)), reach), area.away(cornerOf(m, uint32_t(u.first)), reach)) < reach) one.push_back(u.first);
+    std::sort(one.begin(), one.end());
+    for (const uint64_t e : one) {
+      const V3 p = cornerOf(m, uint32_t(e >> 32)), q = cornerOf(m, uint32_t(e));
+      const int n = std::max(1, int(std::ceil(length(plus(p, q, -1)) / 0.3)));
+      for (int i = 0; i <= n; ++i) ends.dots.push_back({plus(p, plus(q, p, -1), double(i) / n), V3{0, 0, 0}, 1});
+    }
+    ends.sort(0.8);
+  }
+  // Places all over it: where the new outside comes, and how thick the wall is.
+  Cloud floor, walls;               // size: which of these
+  std::vector<double> deep, layer;  // of floor: how far it goes in, and how thick the wall must be there
+  std::vector<double> wall;
+  double most = 0;
+  {
+    double all = 0;
+    for (const uint32_t f : list) all += length(facingOf(triangleOf(m, f))) / 2;
+    const double gap = std::clamp(std::sqrt(all / 40000), std::clamp(keep / 7, 0.05, 0.1), 0.3);
+    std::vector<V3> p;
+    if (by < 0) for (const uint32_t f : list) spread(triangleOf(m, f), gap, [&](const V3& q, double) { p.push_back(q); });
+    std::vector<V3> n(p.size());
+    std::vector<double> d(p.size(), 0), t(p.size(), 0);
+    parallelFor(size_t(0), p.size(), [&](size_t i) {
+      if (area.away(p[i], soft + 0.5) >= soft + 0.5) return;
+      d[i] = length(goes(p[i]));
+      if (d[i] < 5e-3) return;
+      n[i] = unit(axis(p[i]));
+      t[i] = std::min(keep, thick(plus(p[i], n[i], 0.1), times(n[i], -1)) + d[i]);
+    });
+    for (size_t i = 0; i < p.size(); ++i)
+      if (d[i] >= 5e-3) floor.dots.push_back({p[i], n[i], double(deep.size())}), deep.push_back(d[i]), layer.push_back(t[i]), most = std::max(most, d[i]);
+    floor.sort(keep + most / 4 + 0.15);
+    p.clear();
+    for (const uint32_t f : list) spread(triangleOf(m, f), std::max(0.3, gap), [&](const V3& q, double) { p.push_back(q); });
+    n.assign(p.size(), V3{0, 0, 0}), t.assign(p.size(), -1);
+    parallelFor(size_t(0), p.size(), [&](size_t i) {
+      if (area.away(p[i], reach) >= reach) return;
+      bool sound = true;
+      ends.round(p[i], [&](const Cloud::Dot&, double) { sound = false; });
+      if (!sound) return;
+      n[i] = unit(axis(p[i]));
+      t[i] = thick(plus(p[i], n[i], 0.1), times(n[i], -1));
+    });
+    for (size_t i = 0; i < p.size(); ++i)
+      if (t[i] >= 0) walls.dots.push_back({p[i], n[i], double(wall.size())}), wall.push_back(t[i]);
+    walls.sort(2);
+  }
+  stopPoint();
+  const double cap = by < 0 ? 3 * (1.6 * a + keep) + 1 : 2 * 1.6 * a + 1;
+  // How far a place behind it goes. inner: it is of a face that looks into the car.
+  // p: the place of the outside that it lies behind.
+  const auto behind = [&](const V3& p, const V3& q, const V3& facing) -> V3 {
+    const V3 w = unit(axis(p)), v = plus(q, p, -1);
+    double h = -dot(v, w);
+    if (h < 0 && h > -0.3) h = 0;
+    if (h < 0 || h >= cap) return {0, 0, 0};
+    const double aside = length(plus(v, w, -dot(v, w))), fade = 1 - ease((aside - 0.7 * h - 0.4) / (0.7 * h + 0.6));
+    if (!(fade > 0)) return {0, 0, 0};
+    const double d = moved ? sign * length(goes(p)) : 0;
+    double T = kFar, near1 = 4;
+    walls.round(p, [&](const Cloud::Dot& e, double l) {
+      const double t = wall[size_t(e.size)];
+      if (l < 0.36) T = near1 < 0.36 ? std::min(T, t) : t, near1 = 0;
+      else if (l < near1) near1 = l, T = t;
+    });
+    if (near1 == 4) T = thick(plus(p, w, 0.1), times(w, -1));
+    if (dot(facing, w) < (by > 0 ? 0.3 : -0.05) && (by > 0 || T < cap / 1.5)) {  // the inside of this very wall, when nothing lies between
+      const V3 o = plus(p, w, 0.1), to1 = plus(q, o, -1), u = unit(std::fabs(w[0]) < 0.6 ? cross(w, {1, 0, 0}) : cross(w, {0, 1, 0})), s = cross(w, u);
+      // (at the very edge of the wall a look runs along the face there: a little beside it then)
+      const auto same = [&](const V3& by1) { return thick(plus(o, by1), unit(to1)) > length(to1) - 0.25; };
+      if (same({0, 0, 0}) || same(times(u, 0.06)) || same(times(u, -0.06)) || same(times(s, 0.06)) || same(times(s, -0.06))) T = h;
+    }
+    T = std::max(T, 1e-3);
+    double need = -kFar;
+    // Where the wall must end: as far behind the new outside as it is to be thick, square to it.
+    if (T < 1.1 * most + keep + 0.3) floor.round(p, [&](const Cloud::Dot& e, double) {
+      const size_t i = size_t(e.size);
+      const V3 u = plus(plus(e.p, e.n, -deep[i]), p, -1);
+      const double along = -dot(u, w), r2 = std::max(0.0, dot(u, u) - along * along), k = layer[i] + 0.005;
+      const double r = std::sqrt(r2);
+      need = std::max(need, along + (r < 0.97 * k ? std::sqrt(k * k - r2) : 0.243 * k - 4 * (r - 0.97 * k)));  // (then steep, but no step)
+    });
+    double from = T, to = std::max(T, need);
+    if (T > cap / 1.5) from = to = cap;
+    if (to < d + 1e-3) to = d + 1e-3;
+    double now = h;
+    if (h <= from) now = d + h * (to - d) / from;
+    else if (const double end = from + 3 * (to - from); h < end) now = to + (h - from) * (end - to) / (end - from);
+    return std::fabs(now - h) < 1e-6 ? V3{0, 0, 0} : times(w, -(now - h) * fade * held(q));
+  };
+  const auto at = [&](const V3& q, const V3& facing) -> V3 {
+    const auto hit = outside.at(q, cap + 2);
+    if (!hit) return {0, 0, 0};
+    const V3 one = behind(hit->point, q, facing);
+    if (by > 0) return one;
+    // The inside of a side wall lies nearer to its own outside, and still under an area on top of it: it goes in with that then.
+    const auto other = area.at(q, cap);
+    if (!other || length(plus(other->point, hit->point, -1)) < 0.05) return one;
+    const V3 w = unit(axis(other->point)), v = plus(q, other->point, -1);
+    if (dot(w, unit(plus(hit->point, q, -1))) > 0.8) return one;
+    const double k = 1 - ease((length(plus(v, w, -dot(v, w))) - 0.1) / 0.3);
+    if (!(k > 0) || !(dot(v, w) < 0)) return one;
+    const V3 two = times(behind(other->point, q, facing), k);
+    return length(two) > length(one) ? two : one;
+  };
+  Zone b;
+  b.in.assign(m.faceCount(), 0);
+  std::vector<uint8_t> may(m.faceCount(), 0);
+  tbb::parallel_for(size_t(0), may.size(), [&](size_t f) {
+    if (kind[f] == 1) return;
+    const auto t = triangleOf(m, f);
+    const V3 c = times(plus(plus(t[0], t[1]), t[2]), 1.0 / 3);
+    const double r = std::max({length(plus(t[0], c, -1)), length(plus(t[1], c, -1)), length(plus(t[2], c, -1))});
+    may[f] = area.away(c, reach + r) < reach + r ? 1 : 0;
+  });
+  // (b.in: 1 and in b.faces what may go along; the outside and the faces at the edge of the wall keep their own names)
+  for (uint32_t f = 0; f < may.size(); ++f) {
+    b.in[f] = kind[f] == 1 ? 3 : kind[f] == kRim ? kRim : may[f] ? 1 : 0;
+    if (b.in[f] == 1) b.faces.push_back(f);
+  }
+  enum : uint8_t { Off = 0, Rim = 1, In = 2, Top = 3 };
+  std::vector<uint8_t> what;  // of each corner; one of two kinds of face is of the higher one
+  std::vector<uint8_t> edge1;  // corners of the face at the edge of the wall
+  std::vector<V3> faces;      // which way the surface looks at a corner
+  std::vector<int8_t> still(m.faceCount(), 0);  // triangles that were looked at and do not move
+  size_t known = 0;
+  Even even2(m, b, body);
+  std::vector<uint8_t> flat;  // triangles with nothing left to do inside them
+  const auto ready = [&] {
+    still.resize(m.faceCount(), 0);
+    even2.share([&](uint32_t f) {
+      still[f] = 0;
+      if (f < flat.size()) flat[f] = 0;
+    }, [](uint32_t) { return false; });
+    std::vector<uint32_t> rims;
+    for (uint32_t f = 0; f < b.in.size(); ++f)
+      if (b.in[f] == kRim) rims.push_back(f);
+    if (!rims.empty()) even2.share([](uint32_t) {}, [](uint32_t) { return false; }, &rims);
+    const size_t V = m.vertexCount(), had = way.size();
+    way.resize(V, V3{0, 0, 0}), what.assign(V, Off), edge1.assign(V, 0), faces.assign(V, V3{0, 0, 0}), still.resize(m.faceCount(), 0);
+    for (size_t f = 0; f < b.in.size(); ++f) {
+      const uint8_t w = b.in[f] == 3 ? Top : b.in[f] == kRim ? Rim : b.in[f] ? In : Off;
+      if (w == Off) continue;
+      const V3 n = w == In ? times(facingOf(triangleOf(m, f)), turned ? -1 : 1) : V3{0, 0, 0};
+      for (size_t k = 0; k < 3; ++k) {
+        const uint32_t v = m.idx[f * 3 + k];
+        what[v] = std::max(what[v], uint8_t(w)), faces[v] = plus(faces[v], n), edge1[v] |= w == Rim;
+      }
+    }
+    parallelFor(known, V, [&](size_t v) {
+      if (what[v] == Top) {
+        if (v >= had && moved) way[v] = goes(cornerOf(m, uint32_t(v)));
+      } else if (what[v] == In) way[v] = at(cornerOf(m, uint32_t(v)), unit(faces[v]));
+    });
+    known = V;
+    // The face at the edge of the wall: between its edge on the outside and its edge on the inside.
+    Soup edge[2];
+    std::vector<std::array<uint32_t, 2>> of[2];
+    std::vector<uint32_t> between;
+    std::vector<uint8_t> seen(V, 0);
+    for (size_t f = 0; f < b.in.size(); ++f)
+      for (size_t k = 0; k < 3 && b.in[f] == kRim; ++k) {
+        const uint32_t v = m.idx[f * 3 + k], w = m.idx[f * 3 + (k + 1) % 3];
+        if (what[v] == Rim && !seen[v]) seen[v] = 1, between.push_back(v);
+        if (what[v] != what[w] || what[v] == Rim) continue;
+        const int side = what[v] == Top ? 0 : 1;
+        edge[side].insert(edge[side].end(), {cornerOf(m, v), cornerOf(m, w), cornerOf(m, w)}), of[side].push_back({v, w});
+      }
+    if (between.empty()) return;
+    const std::unique_ptr<const Near> one = edge[0].empty() ? nullptr : std::make_unique<const Near>(edge[0]), two = edge[1].empty() ? nullptr : std::make_unique<const Near>(edge[1]);
+    tbb::parallel_for(size_t(0), between.size(), [&](size_t i) {
+      const V3 p = cornerOf(m, between[i]);
+      double off[2] = {cap, cap};
+      V3 go[2] = {{0, 0, 0}, {0, 0, 0}};
+      for (int side = 0; side < 2; ++side) {
+        const Near* const n = (side ? two : one).get();
+        const auto hit = n ? n->at(p, cap) : std::nullopt;
+        if (!hit) continue;
+        const auto& e = of[side][n->which(*hit)];
+        const V3 a1 = cornerOf(m, e[0]), l = plus(cornerOf(m, e[1]), a1, -1);
+        const double k = std::clamp(dot(plus(hit->point, a1, -1), l) / std::max(dot(l, l), 1e-18), 0.0, 1.0);
+        off[side] = hit->distance, go[side] = plus(times(way[e[0]], 1 - k), way[e[1]], k);
+      }
+      const double k = off[0] / std::max(off[0] + off[1], 1e-12);
+      const V3 g = plus(times(go[0], 1 - k), go[1], k);
+      way[between[i]] = length(g) < 1e-6 ? V3{0, 0, 0} : g;
+    });
+  };
+  std::unordered_set<uint64_t> none, even1;
+  const double fine = std::clamp(keep / 5, 0.1, 0.2), round1 = soft + keep;
+  // Whether an edge comes near the area somewhere.
+  const auto comes = [&](const V3& p, const V3& q, double l, double how) {
+    for (double t = 0;;) {
+      const double d = area.away(plus(p, plus(q, p, -1), t / l), l + how);
+      if (d < how) return true;
+      if (t >= l) return false;
+      t = std::min(l, t + std::max(d - how, 0.2));
+    }
+  };
+  const auto cut = [&] { refine(m, b, none, [&](const std::array<V3, 3>& t, uint32_t f) {
+    for (size_t k = 0; k < 3; ++k)
+      if (length(way[m.idx[size_t(f) * 3 + k]]) > 1e-3) return true;
+    // (its inner edge gets as many corners as its outer one, or it would fold)
+    for (size_t k = 0; k < 3; ++k)
+      if (edge1[m.idx[size_t(f) * 3 + k]] && edge1[m.idx[size_t(f) * 3 + (k + 1) % 3]])
+        if (const double l = length(plus(t[(k + 1) % 3], t[k], -1)); l > 0.8 && comes(t[k], t[(k + 1) % 3], l, round1 + 1)) return true;
+    if (still[f]) return false;
+    const double l = std::max({length(plus(t[1], t[0], -1)), length(plus(t[2], t[1], -1)), length(plus(t[0], t[2], -1))});
+    const V3 n = times(unit(facingOf(t)), turned ? -1 : 1);
+    bool any = false;
+    if (l > 0.5) spread(t, std::max(0.5, l / 40), [&](const V3& p, double) { any = any || length(at(p, n)) > 1e-3; });
+    still[f] = any ? 0 : 1;
+    return any;
+  }, [&](uint32_t i, uint32_t j) {
+    const V3 p = cornerOf(m, i), q = cornerOf(m, j);
+    const double l = length(plus(p, q, -1));
+    if (l <= fine || what[i] != In || what[j] != In) return false;
+    if (l > 0.8 && comes(p, q, l, edge1[i] && edge1[j] ? round1 + 1 : round1)) return true;
+    const V3 n = unit(plus(faces[i], faces[j]));
+    const auto off = [&](double k) { return length(plus(at(plus(p, plus(q, p, -1), k), n), plus(way[i], plus(way[j], way[i], -1), k), -1)); };
+    const double most1 = std::clamp(0.02 * l, 0.015, 0.03);
+    return off(0.5) > most1 || (l > 0.6 && (off(0.25) > most1 || off(0.75) > most1)) || (l > 2 && (off(0.1) > most1 || off(0.9) > most1));
+  }, 400000, ready, &even1, [&](uint32_t i, uint32_t j) {
+    const V3 p = cornerOf(m, i), q = cornerOf(m, j);
+    const double l = length(plus(p, q, -1));
+    return l < 8 || comes(p, q, l, round1 + 1);
+  }); };
+  cut();
+  // A large triangle can move in its middle only, with its edges far off: it gets a corner there.
+  for (int round = 0; round < 8 && b.faces.size() < 400000; ++round) {
+    stopPoint();
+    ready();
+    flat.resize(m.faceCount(), 0);
+    std::vector<std::pair<uint32_t, V3>> more(b.faces.size(), {kNone, V3{0, 0, 0}});
+    parallelFor(size_t(0), b.faces.size(), [&](size_t i) {
+      const uint32_t f = b.faces[i];
+      if (flat[f]) return;
+      const auto t = triangleOf(m, f);
+      const double l = std::max({length(plus(t[1], t[0], -1)), length(plus(t[2], t[1], -1)), length(plus(t[0], t[2], -1))});
+      const V3 g = facingOf(t), n = times(unit(g), turned ? -1 : 1);
+      double worst = 0.03;
+      if (l > 0.5) spread(t, std::max(0.25, l / 60), [&](const V3& p, double) {
+        V3 even{0, 0, 0};
+        double least = 1;
+        for (size_t k = 0; k < 3; ++k) {
+          const double share = dot(cross(plus(t[(k + 1) % 3], p, -1), plus(t[(k + 2) % 3], p, -1)), g) / std::max(dot(g, g), 1e-18);
+          even = plus(even, way[m.idx[size_t(f) * 3 + k]], share), least = std::min(least, share);
+        }
+        if (least < 0.05) return;  // (too near an edge: no slivers)
+        if (const double off = length(plus(at(p, n), even, -1)); off > worst) worst = off, more[i] = {f, p};
+      });
+      if (more[i].first == kNone) flat[f] = 1;
+    });
+    bool any = false;
+    for (const auto& q : more) {
+      if (q.first == kNone) continue;
+      any = true;
+      const uint32_t f = q.first, v = uint32_t(m.vertexCount()), t[3] = {m.idx[size_t(f) * 3], m.idx[size_t(f) * 3 + 1], m.idx[size_t(f) * 3 + 2]};
+      for (size_t k = 0; k < 3; ++k) m.pos.push_back(float(q.second[k]));
+      m.idx[size_t(f) * 3 + 2] = v;
+      for (const auto& e : {std::array<uint32_t, 2>{t[1], t[2]}, std::array<uint32_t, 2>{t[2], t[0]}}) {
+        b.faces.push_back(uint32_t(m.faceCount())), b.in.push_back(1);
+        m.idx.insert(m.idx.end(), {e[0], e[1], v});
+      }
+    }
+    if (!any) break;
+    cut();
+  }
+  ready();
+  // In a corner of the wall the inside gets smaller as it goes in, and could fold: there it goes as its surroundings do.
+  {
+    std::vector<std::vector<uint32_t>> next(m.vertexCount());
+    for (const uint32_t f : b.faces)
+      for (size_t k = 0; k < 3; ++k)
+        if (const uint32_t v = m.idx[size_t(f) * 3 + k]; what[v] == In)
+          for (const size_t j : {1, 2}) next[v].push_back(m.idx[size_t(f) * 3 + (k + j) % 3]);
+    int late = 0;
+    for (int round = 0; round < 40; ++round) {
+      std::vector<uint32_t> bad;
+      std::vector<uint8_t> marked(m.vertexCount(), 0);
+      std::vector<uint8_t> folds(b.faces.size(), 0);
+      tbb::parallel_for(size_t(0), folds.size(), [&](size_t i) {
+        const auto t = triangleOf(m, b.faces[i]);
+        std::array<V3, 3> q;
+        double most1 = 0;
+        for (size_t k = 0; k < 3; ++k) q[k] = plus(t[k], way[m.idx[size_t(b.faces[i]) * 3 + k]]), most1 = std::max(most1, length(way[m.idx[size_t(b.faces[i]) * 3 + k]]));
+        if (most1 < 1e-3) return;
+        const V3 n = facingOf(t), g = facingOf(q);
+        folds[i] = dot(n, g) < 0 ? 1 : 0;
+      });
+      for (size_t i = 0; i < folds.size(); ++i)
+        for (size_t k = 0; k < 3 && folds[i]; ++k) {
+          const uint32_t v = m.idx[size_t(b.faces[i]) * 3 + k];
+          if (what[v] == In && !marked[v]) marked[v] = 1, bad.push_back(v);
+        }
+      if (bad.empty() || round > 25) {
+        // None is turned over any more; two can still go through each other.
+        std::unordered_map<uint32_t, uint32_t> to;
+        Mesh inside;
+        std::vector<uint8_t> goes1;
+        for (const uint32_t f : b.faces) {
+          bool any = false;
+          for (size_t k = 0; k < 3; ++k) {
+            const uint32_t v = m.idx[size_t(f) * 3 + k];
+            const auto put = to.emplace(v, uint32_t(to.size()));
+            if (put.second)
+              for (size_t c = 0; c < 3; ++c) inside.pos.push_back(float(double(m.pos[size_t(v) * 3 + c]) + way[v][c]));
+            inside.idx.push_back(put.first->second), any = any || length(way[v]) > 1e-3;
+          }
+          goes1.push_back(any);
+        }
+        if (round && std::count(goes1.begin(), goes1.end(), uint8_t(1)) == 0) break;
+        const std::vector<uint8_t> cross1 = crossingTriangles(inside.pos, inside.idx, &goes1);
+        for (size_t i = 0; i < cross1.size(); ++i)
+          for (size_t k = 0; k < 3 && cross1[i]; ++k)
+            if (const uint32_t v = m.idx[size_t(b.faces[i]) * 3 + k]; what[v] == In && !marked[v]) marked[v] = 1, bad.push_back(v);
+        // (what crossed before anything moved does so still: a few rounds, and no more)
+        if (bad.empty() || ++late > 10) break;
+      }
+      for (int ring = 0; ring < 2; ++ring)
+        for (size_t i = 0, n = bad.size(); i < n; ++i)
+          for (const uint32_t w : next[bad[i]])
+            if (what[w] == In && !marked[w] && length(plus(cornerOf(m, w), cornerOf(m, bad[i]), -1)) < 0.4) marked[w] = 1, bad.push_back(w);
+      std::vector<V3> now(bad.size());
+      tbb::parallel_for(size_t(0), bad.size(), [&](size_t i) {
+        V3 sum{0, 0, 0};
+        double all = 0;
+        for (const uint32_t w : next[bad[i]]) {
+          const double k = 1 / (0.05 + length(plus(cornerOf(m, w), cornerOf(m, bad[i]), -1)));
+          sum = plus(sum, way[w], k), all += k;
+        }
+        now[i] = plus(times(way[bad[i]], 0.3), sum, all > 0 ? 0.7 / all : 0);
+      });
+      for (size_t i = 0; i < bad.size(); ++i) way[bad[i]] = now[i];
+    }
+  }
+  // What is under the tape stays to the last bit: no triangle that comes there moves with a corner.
+  if (!tape.empty()) {
+    const auto off = [](const std::array<V3, 3>& t, const V3& p) {
+      const V3 n = facingOf(t);
+      double least = kFar;
+      bool in = dot(n, n) > 0;
+      for (size_t k = 0; k < 3; ++k) {
+        const V3 e = plus(t[(k + 1) % 3], t[k], -1), d = plus(p, t[k], -1);
+        least = std::min(least, length(plus(d, e, -std::clamp(dot(d, e) / std::max(dot(e, e), 1e-18), 0.0, 1.0)))), in = in && dot(cross(e, d), n) >= 0;
+      }
+      return in ? std::min(least, std::fabs(dot(plus(p, t[0], -1), unit(n)))) : least;
+    };
+    for (size_t f = 0; f < b.in.size(); ++f) {
+      if (b.in[f] != 1 && b.in[f] != kRim) continue;
+      const auto t = triangleOf(m, f);
+      if (std::none_of(tape.begin(), tape.end(), [&](const TapeSpot& s) { return off(t, s.at) < s.r; })) continue;
+      for (size_t k = 0; k < 3; ++k)
+        if (what[m.idx[f * 3 + k]] != Top) way[m.idx[f * 3 + k]] = {0, 0, 0};
+    }
+  }
+  // How much wall that is.
+  for (const uint32_t f : b.faces) {
+    const auto t = triangleOf(m, f);
+    const V3 n = times(facingOf(t), turned ? -0.5 : 0.5);
+    double sum = 0;
+    for (size_t k = 0; k < 3; ++k) sum += dot(way[m.idx[size_t(f) * 3 + k]], n) / 3;
+    if (by < 0 && sum > 0) pushed += sum;
+  }
+}
+
+// ------------------------------------------------------------ what was drawn
+
+/**
+ * The part of a zone that a drawn line can take: what looks at the user, and small things inside the line that do not (the sides of
+ * a groove, a handle). Where that ends the outline follows the edge there (lines).
+ */
+void drawnPart(const Mesh& m, bool turned, Zone& z, std::unordered_set<uint64_t>& lines, const std::function<double(const V3&)>& drawn, const std::function<bool(const V3&, const V3&)>& seen) {
+  const size_t N = z.faces.size();
+  std::vector<uint8_t> away(N, 0);
+  std::vector<double> size(N, 0);
+  tbb::parallel_for(size_t(0), N, [&](size_t i) {
+    const auto t = triangleOf(m, z.faces[i]);
+    const V3 n = facingOf(t);
+    size[i] = length(n) / 2;
+    away[i] = thin(t) || seen(times(plus(plus(t[0], t[1]), t[2]), 1.0 / 3), times(unit(n), turned ? -1 : 1)) ? 0 : 1;
+  });
+  std::unordered_map<uint64_t, uint32_t> first;
+  Union with(N);
+  std::vector<std::array<uint64_t, 3>> edges(N);
+  for (uint32_t i = 0; i < N; ++i)
+    for (size_t k = 0; k < 3; ++k) {
+      edges[i][k] = edgeKey(m.idx[size_t(z.faces[i]) * 3 + k], m.idx[size_t(z.faces[i]) * 3 + (k + 1) % 3]);
+      if (!away[i]) continue;
+      const auto put = first.emplace(edges[i][k], i);
+      if (!put.second) with.join(i, put.first->second);
+    }
+  std::vector<double> whole(N, 0);
+  std::vector<uint8_t> out(N, 0);
+  double inside = 0;
+  for (uint32_t i = 0; i < N; ++i) {
+    const auto t = triangleOf(m, z.faces[i]);
+    const bool in = drawn(t[0]) > 0 && drawn(t[1]) > 0 && drawn(t[2]) > 0;
+    if (!away[i]) {
+      if (in) inside += size[i];
+      continue;
+    }
+    whole[with.root(i)] += size[i], out[with.root(i)] |= !in;
+  }
+  std::vector<uint32_t> left;
+  std::vector<uint64_t> cut;
+  for (uint32_t i = 0; i < N; ++i)
+    if (away[i] && (out[with.root(i)] || whole[with.root(i)] > std::max(3.0, 0.3 * inside))) z.in[z.faces[i]] = kOther, cut.insert(cut.end(), edges[i].begin(), edges[i].end());
+    else left.push_back(z.faces[i]);
+  z.faces = std::move(left), lines.insert(cut.begin(), cut.end());
+}
+/** The pieces of an area that come near the triangles that were picked. */
+Soup touching(const Soup& s, const Near& picked) {
+  const Welded w = weld(s);
+  Union with(w.P.size());
+  for (size_t i = 0; i < w.T.size(); i += 3) with.join(w.T[i], w.T[i + 1]), with.join(w.T[i], w.T[i + 2]);
+  std::vector<uint8_t> on(w.P.size(), 0);
+  for (uint32_t v = 0; v < w.P.size(); ++v)
+    if (!on[with.root(v)] && picked.away(w.P[v], 0.05) < 0.03) on[with.root(v)] = 1;
+  Soup out;
+  for (size_t i = 0; i < w.T.size(); i += 3)
+    if (on[with.root(w.T[i])]) out.insert(out.end(), {w.P[w.T[i]], w.P[w.T[i + 1]], w.P[w.T[i + 2]]});
+  return out.empty() ? s : out;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------ what adds.cpp asks for
@@ -1672,24 +2466,13 @@ Soup layOn(const Mesh& body, const Soup& area, double& lost) {
   return left;
 }
 
-/** The outside of the body in and round an area, up to `reach` beside it, facing out: not the other side of the wall. */
-Soup sheetRound(const Mesh& body, bool turned, const Soup& area, double by, double reach) {
-  const Near near(area);
-  const Zone z = zoneOf(body, turned, area, near, wayOut(area, by), reach);
-  Soup out;
-  for (const uint32_t f : z.faces) {
-    auto t = triangleOf(body, f);
-    if (turned) std::swap(t[1], t[2]);
-    out.insert(out.end(), t.begin(), t.end());
-  }
-  return out;
-}
-
 /**
  * The area to move, on the body's own surface: its outline clean, its triangles fine near it.
  * area: triangles that lie on the body, facing out. turned: the body is inside out. by: how far it will go.
+ * drawn: how far a place lies inside of what the user drew himself with the brush or the lasso (below 0: outside of it), and seen: whether
+ * a triangle there looks at him. Given on large triangles only: the outline is that very line then, as their teeth would hide it.
  */
-Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double& along) {
+Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double& along, const std::function<double(const V3&)>& drawn, const std::function<bool(const V3&, const V3&)>& seen) {
   std::map<Line, double> sharp;
   bool partly = false;
   Soup own = ownTriangles(body, turned, area, sharp, along, partly);
@@ -1700,36 +2483,13 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
   const Way way = wayOut(own, by);
   Mesh m = body;
   std::unordered_set<uint64_t> lines;
-  if (rim.turns <= 1.6 && !partly) {
-    // Clean already. Only its bending places get more triangles.
-    Mesh a;
-    const Welded w = weld(own);
-    for (const V3& p : w.P)
-      for (const double x : p) a.pos.push_back(float(x));
-    a.idx = w.T;
-    Zone z;
-    z.in.assign(a.faceCount(), 1), z.faces.resize(a.faceCount());
-    std::iota(z.faces.begin(), z.faces.end(), 0u);
-    const double least = std::max(0.3, reachFor(by) / 12);
-    refine(a, z, lines, [](const std::array<V3, 3>&) { return true; }, [&](uint32_t i, uint32_t j) { const V3 p = cornerOf(a, i), q = cornerOf(a, j); return length(plus(p, q, -1)) > least && length(plus(way(mid(p, q)), mid(way(p), way(q)), -1)) * std::fabs(by) > 0.02; }, 200000);
-    Soup out;
-    for (size_t f = 0; f < a.faceCount(); ++f) {
-      const auto t = triangleOf(a, f);
-      out.insert(out.end(), t.begin(), t.end());
-    }
-    return withoutCrumbs(out, way, true);
-  }
-  // Fine triangles along the outline.
-  double round = 0;
-  for (const auto& e : rim.soft) round += length(plus(e[0], e[1], -1));
-  for (const auto& e : rim.hard) round += length(plus(e[0], e[1], -1));
-  const double half = 2 * sizeOf(own) / std::max(round, 1e-9);  // (about half as wide as the area is)
-  const double fine = std::clamp(half / 8, 0.18, 0.35);
   // How large the teeth are: as the triangles along the outline, for half its length.
   double tooth = 0.5;
+  bool line = false;  // the outline is the line that was drawn
   {
     std::set<Line> soft;
     for (const auto& e : rim.soft) soft.insert(lineOf(e[0], e[1]));
+
     std::vector<std::pair<double, double>> some;  // how large, and mm of outline
     double all = 0;
     for (size_t i = 0; i + 2 < own.size(); i += 3) {
@@ -1746,8 +2506,38 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
         break;
       }
   }
+  if (drawn) line = true, tooth = 0.3;  // (a hand is not steady to a tenth of a millimetre)
+  if (!line && rim.turns <= 1.6 && !partly) {
+    // Clean already. Only its bending places get more triangles.
+    Mesh a;
+    const Welded w = weld(own);
+    for (const V3& p : w.P)
+      for (const double x : p) a.pos.push_back(float(x));
+    a.idx = w.T;
+    Zone z;
+    z.in.assign(a.faceCount(), 1), z.faces.resize(a.faceCount());
+    std::iota(z.faces.begin(), z.faces.end(), 0u);
+    const double least = std::max(0.3, reachFor(by) / 12);
+    refine(a, z, lines, [](const std::array<V3, 3>&, uint32_t) { return true; }, [&](uint32_t i, uint32_t j) { const V3 p = cornerOf(a, i), q = cornerOf(a, j); return length(plus(p, q, -1)) > least && length(plus(way(mid(p, q)), mid(way(p), way(q)), -1)) * std::fabs(by) > 0.02; }, 200000);
+    Soup out;
+    for (size_t f = 0; f < a.faceCount(); ++f) {
+      const auto t = triangleOf(a, f);
+      out.insert(out.end(), t.begin(), t.end());
+    }
+    return withoutCrumbs(out, way, true);
+  }
+  // Fine triangles along the outline.
+  double round = 0;
+  for (const auto& e : rim.soft) round += length(plus(e[0], e[1], -1));
+  for (const auto& e : rim.hard) round += length(plus(e[0], e[1], -1));
+  const double half = 2 * sizeOf(own) / std::max(round, 1e-9);  // (about half as wide as the area is)
+  const double fine = line ? 0.2 : std::clamp(half / 8, 0.18, 0.35);
   const double kRound = std::clamp(1.5 * tooth, 3.0, 5.0);  // mm: how far beside the line its own distance counts
-  Zone z = zoneOf(m, turned, own, *near, way, kRound + 1);
+  double wide = kRound + 1;
+  if (line)  // (triangles whose middle was outside of it are in it too, partly)
+    for (size_t i = 0; i + 2 < own.size(); i += 3) wide = std::max(wide, std::min(15.0, std::max({length(plus(own[i], own[i + 1], -1)), length(plus(own[i + 1], own[i + 2], -1)), length(plus(own[i + 2], own[i], -1))})));
+  Zone z = zoneOf(m, turned, own, *near, way, wide, line);
+  if (line) rimsApart(m, turned, z, *near, way, nullptr), drawnPart(m, turned, z, lines, drawn, seen);
   std::unique_ptr<const Near> ground;
   {
     Soup s;
@@ -1756,7 +2546,7 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
     if (s.empty()) return own;
     ground = std::make_unique<const Near>(s);
   }
-  {
+  if (!line) {
     std::unordered_map<uint64_t, uint8_t> use;
     std::map<Line, bool> hard;
     for (const auto& e : rim.hard) hard[lineOf(e[0], e[1])] = true;
@@ -1773,7 +2563,16 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
     for (int i = 0; i <= n; ++i) edge.dots.push_back({plus(e[0], plus(e[1], e[0], -1), double(i) / n), V3{0, 0, 0}, 1});
   }
   edge.sort(6);
-  refine(m, z, lines, [](const std::array<V3, 3>&) { return true; }, [&](uint32_t i, uint32_t j) {
+  Even even2(m, z, body);
+  if (line) refine(m, z, lines, [](const std::array<V3, 3>&, uint32_t) { return true; }, [&](uint32_t i, uint32_t j) {
+    const V3 p = cornerOf(m, i), q = cornerOf(m, j);
+    const double l = length(plus(p, q, -1));
+    if (l <= fine) return false;
+    double far2 = std::fabs(drawn(mid(p, q)));
+    if (l > 2) for (double t = 1; t < l; t += 1) far2 = std::min(far2, std::fabs(drawn(plus(p, plus(q, p, -1), t / l))) + l / 2);
+    return l > fine + 0.3 * std::max(0.0, far2 - l / 2 - 2.2);
+  }, 600000, [&] { even2.share([](uint32_t) {}, [](uint32_t) { return false; }); }, nullptr, [&](uint32_t i, uint32_t j) { return length(plus(cornerOf(m, i), cornerOf(m, j), -1)) < 60; });
+  else refine(m, z, lines, [](const std::array<V3, 3>&, uint32_t) { return true; }, [&](uint32_t i, uint32_t j) {
     const V3 p = cornerOf(m, i), q = cornerOf(m, j);
     const double l = length(plus(p, q, -1));
     if (l <= fine) return false;
@@ -1782,7 +2581,7 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
     return l > fine + 0.3 * std::max(0.0, std::sqrt(far2) - l / 2 - 2.2);
   }, 600000);
   std::vector<uint8_t> in(z.faces.size(), 0);
-  tbb::parallel_for(size_t(0), in.size(), [&](size_t i) {
+  if (!line) tbb::parallel_for(size_t(0), in.size(), [&](size_t i) {
     const auto t = triangleOf(m, z.faces[i]);
     const V3 n = times(unit(facingOf(t)), turned ? -1 : 1);
     const V3 c = times(plus(plus(t[0], t[1]), t[2]), 1.0 / 3);
@@ -1799,13 +2598,19 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
   for (size_t v = 0; v < w.n; ++v) picked += w.start[v] * w.size[v];
   // Spread a little first: the points and notches of single triangles go. The outline lies where the
   // area keeps its size.
-  const std::vector<double> u = spreadWarmth(w, w.start, std::clamp(0.6 * tooth, 0.25, std::clamp(0.35 * half, 0.25, 0.7)));
+  std::vector<double> u;
+  if (line) {
+    u.assign(w.n, -1);
+    std::vector<uint32_t> spot(w.n, 0);
+    for (size_t i = 0; i < w.of.size(); ++i) spot[w.of[i]] = m.idx[size_t(z.faces[i / 3]) * 3 + i % 3];
+    tbb::parallel_for(size_t(0), w.n, [&](size_t v) { u[v] = drawn(cornerOf(m, spot[v])); });
+  } else u = spreadWarmth(w, w.start, std::clamp(0.6 * tooth, 0.25, std::clamp(0.35 * half, 0.25, 0.7)));
   double lo = 0.2, hi = 0.8;
   for (int again = 0; again < 10; ++again) {
     const double l = (lo + hi) / 2;
     (sizeWarmer(size, w, u, l) > picked ? lo : hi) = l;
   }
-  const double level = (lo + hi) / 2;
+  const double level = line ? 0 : (lo + hi) / 2;
   const Part rough = moreThan(m, z.faces, w, u, level);
   stopPoint();
   // Then the outline itself, made a clean line, and the surface cut along that.
@@ -1881,6 +2686,7 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
   const Part best = moreThan(m, z.faces, w, far, 0);
   if (best.tris.empty()) return own;
   Soup out = withoutCrumbs(best.tris, way);
+  if (line) out = touching(out, *near);
   if (turned)
     for (size_t i = 0; i + 2 < out.size(); i += 3) std::swap(out[i + 1], out[i + 2]);
   return out;
@@ -1888,17 +2694,19 @@ Soup tidyArea(const Mesh& body, bool turned, const Soup& area, double by, double
 
 /**
  * The body made ready for a soft move. back: the same body, with more triangles where it will bend.
- * way: per corner of it, how far it goes. deep: the same at any place near the area (made here, or
- * used again when it is given). moving: the triangles that move.
+ * way: per corner of it, how far it goes. deep: the same at any place near the area. moving: the
+ * triangles of the outside that move. thick: how thick the wall is, from just before a place of the outside
+ * this way in (none: a body without a wall); keep: how thick it stays. pushed: mm3 the inside went in for that.
  */
-Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double soft, const Tape& tape, std::vector<V3>& way, std::function<V3(const V3&)>& deep, std::vector<uint32_t>& moving) {
-  const double fine = std::clamp(soft / 9, 0.1, 0.5), reach = soft * 1.5 + 0.5, ring = soft / 2;
+Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double soft, const Tape& tape, std::vector<V3>& way, std::function<V3(const V3&)>& deep, std::vector<uint32_t>& moving, const Thick& thick, double keep, double& pushed) {
+  const double fine = std::clamp(soft / 9, soft < 0.5 ? 0.05 : 0.1, 0.5), reach = soft * 1.5 + 0.5, ring = soft / 2;
   const auto near = std::make_shared<const Near>(area);
   const Way own = wayOut(area, by);
-  constexpr double kBeside = 0.35;  // mm round the tape where nothing moves either: as long as an edge there
+  constexpr double kFree = 0.35;  // mm round the tape where nothing moves either: as long as an edge there
   const double off = std::clamp(soft, 0.5, 2.0);
   Mesh m = body;
-  Zone z = zoneOf(m, turned, area, *near, own, reach, true);
+  Zone z = zoneOf(m, turned, area, *near, own, thick ? std::max(reach, soft + keep + 1) : reach, true);
+  if (thick) rimsApart(m, turned, z, *near, own, thick);
   const auto facing = [turned](const std::array<V3, 3>& t) {
     std::array<V3, 3> q = t;
     if (turned) std::swap(q[1], q[2]);
@@ -1906,7 +2714,6 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
   };
   // Which way: the area and the panel round it, but not what stands square to it.
   const double wide = reachFor(by), gap = std::clamp(soft / 16, 0.03, 0.4);
-  if (!deep) {
   Way all;
   auto round = std::make_shared<Cloud>(), blend = std::make_shared<Cloud>();
   {
@@ -1943,7 +2750,7 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
   auto hold = std::make_shared<std::unique_ptr<TapeHold>>();
   if (!tape.empty()) {
     Tape more = tape;
-    for (TapeSpot& s : more) s.r += kBeside;
+    for (TapeSpot& s : more) s.r += kFree;
     *hold = std::make_unique<TapeHold>(more, off);
   }
   const auto share = [=](const V3& p) {
@@ -1966,11 +2773,11 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
     return *hold ? k * (*hold)->at(p[0], p[1], p[2]) : k;
   };
   deep = [=](const V3& p) { return times(all(p), by * share(p)); };
-  }
   // How far the corners go, and how far they lie from the area, once for each.
   std::vector<V3> goes;
   std::vector<double> beside;
   std::vector<uint8_t> step;  // on a hairline step: the two sides of it must bend alike, or they go through each other
+  Even even2(m, z, body);
   const auto ready = [&] {
     const size_t was = goes.size();
     goes.resize(m.vertexCount()), beside.resize(m.vertexCount(), kFar);
@@ -1979,6 +2786,7 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
     for (const uint32_t f : z.faces)
       if (thin(triangleOf(m, f)))
         for (size_t k = 0; k < 3; ++k) step[m.idx[size_t(f) * 3 + k]] = 1;
+    even2.share([](uint32_t) {}, [](uint32_t) { return false; });
     for (const uint32_t f : z.faces)
       for (size_t k = 0; k < 3; ++k) asked[m.idx[size_t(f) * 3 + k]] = 1;
     tbb::parallel_for(was, goes.size(), [&](size_t v) {
@@ -1989,7 +2797,7 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
     });
   };
   std::unordered_set<uint64_t> lines;
-  refine(m, z, lines, [&](const std::array<V3, 3>& t) {
+  refine(m, z, lines, [&](const std::array<V3, 3>& t, uint32_t) {
     // (a large one may come near with its middle only, or not at all)
     const double l = std::max({length(plus(t[1], t[0], -1)), length(plus(t[2], t[1], -1)), length(plus(t[0], t[2], -1))});
     if (l < 1) return true;
@@ -2005,19 +2813,29 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
     const double away = near->away(c, reach + l) - l / 2;
     if (away > soft) return false;
     double here = kFar;
-    for (const TapeSpot& s : tape) here = std::min(here, kBeside + 0.5 * std::max(0.0, std::fabs(length(plus(c, s.at, -1)) - s.r) - l / 2 - off));
+    for (const TapeSpot& s : tape) here = std::min(here, kFree + 0.5 * std::max(0.0, std::fabs(length(plus(c, s.at, -1)) - s.r) - l / 2 - off));
     if (l > here) return true;
     if (l <= fine) return false;
     const double bent = length(plus(deep(c), mid(goes[i], goes[j]), -1));
     // (in the soft edge: fine where it bends, longer along it. A bend of 5 degrees shows.)
-    if (beside[i] > 1e-3 || beside[j] > 1e-3 || near->away(c, reach) > 1e-3) return l > 2 * fine || bent > (step[i] && step[j] ? 0.001 : 0.01 * l);
+    constexpr double kOn = 0.013;  // (the area has the car's hairline steps closed: it can lie as far off as those)
+    if (beside[i] > kOn || beside[j] > kOn || near->away(c, reach) > kOn) return l > 2 * fine || bent > (step[i] && step[j] ? (soft < 0.5 ? 0.01 : 0.001) : 0.01 * l);
     return l > std::max(fine, wide / 10) && bent > 0.01;
-  }, 900000, ready);
+  }, 900000, ready, nullptr, [&](uint32_t i, uint32_t j) {
+    const V3 p = cornerOf(m, i), q = cornerOf(m, j);
+    const double l = length(plus(p, q, -1));
+    for (double t = 0;;) {
+      const double d = near->away(plus(p, plus(q, p, -1), t / l), l + soft + 1);
+      if (d < soft + 1 || l < 8) return true;
+      if (t >= l) return false;
+      t = std::min(l, t + std::max(d - soft - 1, 0.2));
+    }
+  });
   // How far every corner goes.
   std::vector<uint8_t> used(m.vertexCount(), 0);
   for (const uint32_t f : z.faces)
     for (size_t k = 0; k < 3; ++k) used[m.idx[size_t(f) * 3 + k]] = 1;
-  if (!z.other.empty()) {
+  if (!thick && !z.other.empty()) {
     // (a corner the other side of the wall shares does not move)
     const Near far(z.other);
     tbb::parallel_for(size_t(0), used.size(), [&](size_t v) {
@@ -2032,7 +2850,51 @@ Mesh softMove(const Mesh& body, bool turned, const Soup& area, double by, double
   for (const uint32_t f : z.faces)
     if (std::max({length(way[m.idx[size_t(f) * 3]]), length(way[m.idx[size_t(f) * 3 + 1]]), length(way[m.idx[size_t(f) * 3 + 2]])}) > 1e-6) moving.push_back(f);
   std::sort(moving.begin(), moving.end());
+  pushed = 0;
+  if (thick) {
+    std::vector<uint8_t> kind(m.faceCount(), 0);
+    for (size_t f = 0; f < kind.size(); ++f) kind[f] = z.in[f] == kRim ? kRim : 0;
+    for (const uint32_t f : z.faces) kind[f] = 1;
+    const auto held = [hold](const V3& p) { return *hold ? (*hold)->at(p[0], p[1], p[2]) : 1.0; };
+    behindMove(body, m, turned, kind, *near, by, soft, all, deep, true, thick, keep, held, tape, way, pushed);
+  }
   return m;
+}
+
+/**
+ * The same body with its inside pushed in where a sunk area with a hard edge will leave less than `keep` of the wall. The outside stays:
+ * it is cut away later. pushed: mm3.
+ */
+Mesh wallBehind(const Mesh& body, bool turned, const Soup& area, double by, const Tape& tape, const Thick& thick, double keep, double& pushed) {
+  const Near near(area);
+  const Way way = wayOut(area, by);
+  Mesh m = body;
+  Zone z = zoneOf(m, turned, area, near, way, 2 * std::fabs(by) + keep + 2, true);
+  rimsApart(m, turned, z, near, way, thick);
+  std::vector<uint8_t> kind = z.in;
+  std::vector<V3> goes(m.vertexCount(), V3{0, 0, 0});
+  std::unique_ptr<TapeHold> hold;
+  if (!tape.empty()) hold = std::make_unique<TapeHold>(tape, 0.5);
+  behindMove(body, m, turned, kind, near, by, 0, way, [&](const V3& p) { return near.away(p, 0.01) < 2e-3 ? times(way(p), by) : V3{0, 0, 0}; }, false, thick, keep, [&](const V3& p) { return hold ? hold->at(p[0], p[1], p[2]) : 1.0; }, tape, goes, pushed);
+  std::vector<uint8_t> may(m.vertexCount(), 0);
+  for (size_t v = 0; v < goes.size(); ++v) {
+    may[v] = v >= body.vertexCount() || length(goes[v]) > 0;
+    for (size_t k = 0; k < 3; ++k)
+      if (goes[v][k] != 0) m.pos[v * 3 + k] = float(double(m.pos[v * 3 + k]) + goes[v][k]);
+  }
+  settle(m, may);
+  return m;
+}
+
+/** Moved: every corner of a body from softMove as far as it goes. first: how many corners the body had before. */
+void moveAll(Mesh& m, const std::vector<V3>& way, size_t first) {
+  std::vector<uint8_t> may(m.vertexCount(), 0);
+  for (size_t v = 0; v < may.size(); ++v) {
+    may[v] = v >= first || length(way[v]) > 0;
+    for (size_t k = 0; k < 3; ++k)
+      if (way[v][k] != 0) m.pos[v * 3 + k] = float(double(m.pos[v * 3 + k]) + way[v][k]);
+  }
+  settle(m, may);
 }
 
 }  // namespace raising

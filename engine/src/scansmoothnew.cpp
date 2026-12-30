@@ -23,6 +23,7 @@
 #include "rays.h"
 #include "skins.h"
 #include "steps.h"
+#include "tapetouch.h"
 
 namespace anvil {
 
@@ -155,11 +156,10 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
       if (N0[f][0] * N0[g][0] + N0[f][1] * N0[g][1] + N0[f][2] * N0[g][2] < c35) allow[T[e]] = 0, allow[T[e % 3 == 2 ? e - 2 : e + 1]] = 0;
     }
   }
-  // Masking tape: a corner under it does not move (so the turned-over guard sees the real result).
-  std::vector<uint8_t> tapedV(V, 0);
-  for (const auto& sp : tape)
-    for (size_t v = 0; v < V; ++v)
-      if ((P0[v][0] - sp.at[0]) * (P0[v][0] - sp.at[0]) + (P0[v][1] - sp.at[1]) * (P0[v][1] - sp.at[1]) + (P0[v][2] - sp.at[2]) * (P0[v][2] - sp.at[2]) < sp.r * sp.r) tapedV[v] = 1, allow[v] = 0;
+  // Masking tape: nothing under it moves (so the turned-over guard sees the real result).
+  const std::vector<uint8_t> tapedV = tapeTouched(std::vector<double>(P0f.begin(), P0f.end()), T, tape);
+  for (size_t v = 0; v < V; ++v)
+    if (tapedV[v]) allow[v] = 0;
   const auto clamp = [&](size_t v, V3 x) {
     V3 d = {x[0] - P0[v][0], x[1] - P0[v][1], x[2] - P0[v][2]};
     const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);

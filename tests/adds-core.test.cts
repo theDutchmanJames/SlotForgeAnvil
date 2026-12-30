@@ -533,6 +533,116 @@ test('nothing moves under the tape with a soft edge, on any body, and a small sp
   assert.ok(lifted(closed, (await run('raise', { area: patch(-16, -8, 3), by: -1, soft: 0 }, closed, small)).mesh, small) < 1e-4);
 });
 
+// ------------------------------------------------------------ Raise or sink: what a checker found on real cars
+/** How many corners lie in the very same place as another one. */
+const doubled = (m: Mesh) => m.positions.length / 3 - new Set(Array.from({ length: m.positions.length / 3 }, (_, v) => point(m, v).join())).size;
+test('after a soft edge the next steps lose no triangle, also where a car has needles', { skip }, async () => {
+  // Needles, as many files have them: a corner that is there twice, less than a hundred thousandth of a millimetre apart, with triangles from end to end between the two.
+  const m = plate(4), P = [...m.positions], I = [...m.indices], w = 16;
+  for (const [i, j] of [[6, 4], [7, 5], [8, 4], [9, 5], [7, 3]] as const) {
+    const v = j * w + i, n = P.length / 3, ring: number[] = [];
+    P.push(P[v * 3]!, P[v * 3 + 1]! + 4e-6, P[v * 3 + 2]!);
+    const after = new Map<number, number>();
+    for (let t = 0; t < I.length; t += 3) for (let k = 0; k < 3; k++) if (I[t + k] === v) after.set(I[t + ((k + 1) % 3)]!, I[t + ((k + 2) % 3)]!);
+    for (let a = [...after.keys()][0]!; ring.length < after.size; a = after.get(a)!) ring.push(a);
+    // The upper half of the ring goes to the new corner.
+    const up = ring.filter((a, k) => P[a * 3 + 1]! + P[ring[(k + 1) % ring.length]! * 3 + 1]! > 2 * P[v * 3 + 1]!);
+    const first = up.find((a) => !up.includes(ring[(ring.indexOf(a) + ring.length - 1) % ring.length]!))!, last = after.get(up.find((a) => !up.includes(after.get(a)!))!)!;
+    for (let t = 0; t < I.length; t += 3) for (let k = 0; k < 3; k++) if (I[t + k] === v && up.includes(I[t + ((k + 1) % 3)]!)) I[t + k] = n;
+    I.push(v, first, n, v, n, last);
+  }
+  const body = { positions: Float32Array.from(P), indices: Uint32Array.from(I) };
+  sound(plate(4), body, 'the plate itself');
+  const area = picked(body, (x, y) => Math.abs(x) < 8 && Math.abs(y + 2) < 7);
+  for (const [by, soft] of [[0.6, 1], [-0.5, 2]] as const) {
+    const a = await run('raise', { area, by, soft }, body);
+    sound(body, a.mesh, `soft ${by}`), assert.equal(doubled(a.mesh), 0, 'every corner has a place of its own');
+    const b = await run('raise', { area: picked(a.mesh, (x, y) => Math.hypot(x, y + 2) < 3), by: -0.4, soft: 0 }, a.mesh);
+    sound(body, b.mesh, `soft ${by}, then a second one`);
+    sound(body, (await run('slice', { planeN: [1, 0, 0], planeC: 0.3, keep: 'both', cap: true, joint: 'plain' }, b.mesh)).mesh, `soft ${by}, a second one, then a slice`, 1);
+  }
+});
+test('the wall under a soft edge is as thick as promised by the shortest way through it', { skip }, async () => {
+  for (const [by, soft] of [[-1, 2], [-2, 2], [-1.5, 1]] as const) {
+    const r = await run('raise', { area: patch(-16, -8, 3), by, soft, minWall: 0.5 }, closed), l = look(r.mesh);
+    const at = Array.from({ length: 900 }, (_, i) => -4.5 + i * 0.01), under = at.map((y) => l.low(-12.03, y));
+    let least = 9;
+    for (const y of at) if (Math.abs(y) < 4.2) least = Math.min(least, ...at.map((q, i) => Math.hypot(q - y, under[i]! - l.top(-12.03, y))));
+    assert.ok(least > 0.47, `${by} soft ${soft}: ${least}`), assert.match(r.says, /was kept behind the area/), assert.doesNotMatch(r.says, /thick in places|hardly/);
+    sound(closed, r.mesh, `${by} soft ${soft}`);
+  }
+});
+test('an area that ends at the edge of the wall takes that edge along in one piece', { skip }, async () => {
+  const [out, room] = await hulls(block([-20, -10, 0], [20, 10, 12]), block([-18.8, -8.8, -1], [18.8, 8.8, 10.8])), m = await meshOf(await client.subtract(out!, [room!]));
+  // The brush went along the lower edge: it took the face under the wall as well.
+  const area = [...quad([-6, 10, 0], [-6, 10, 3], [6, 10, 3], [6, 10, 0]), ...quad([-6, 8.8, 0], [-6, 10, 0], [6, 10, 0], [6, 8.8, 0])];
+  for (const by of [0.6, -0.4, -1]) for (const soft of [0, 1.5]) {
+    const r = await run('raise', { area, by, soft, minWall: 0.6 }, m), what = `${by} soft ${soft}`, ray = look(r.mesh).ray;
+    sound(m, r.mesh, what), assert.ok(Math.abs((r.info as { crossed?: number }).crossed ?? 0) < 0.01, `${what}: nothing crosses ${(r.info as { crossed?: number }).crossed}`);
+    for (const x of [-4.1, -0.3, 2.2, 4.4]) {
+      const low = (y: number) => ray([x, y, -20], [0, 0, 1]) - 20;
+      near(60 - ray([x, 60, 1], [0, -1, 0]), 10 + by, 0.02, `${what}, the outside`);
+      near(low(10 + by - 0.1), 0, 1e-3, `${what}, the edge is where it was`), near(low(10 + by - 0.5), 0, 1e-3, `${what}, all over`);
+      assert.ok(!(low(10 + by + 0.05) < 1), `${what}: nothing is left standing beside it`);
+      assert.ok(60 - ray([x, 60, 1], [0, -1, 0]) - ray([x, 0, 1], [0, 1, 0]) > 0.58, `${what}, the wall`);
+    }
+  }
+});
+test('on a solid body no layer is spoken of', { skip }, async () => {
+  for (const [by, soft] of [[-0.6, 0], [-0.6, 2], [-0.6, 5]] as const) assert.equal((await run('raise', { area: patch(-16, -8, 3), by, soft, minWall: 0.6 }, full)).says, '', `${by} soft ${soft}`);
+  // Nor where the side of a panel line looks along the surface, with little behind it that way.
+  const [block1, line] = await hulls(block([-15, -10, -10], [15, 10, 10]), block([-15, -0.15, 9.6], [15, 0.15, 11])), m = await meshOf(await client.subtract(block1!, [line!])), area: number[] = [];
+  for (let t = 0; t < m.indices.length; t += 3) {
+    const c = [0, 1, 2].map((k) => point(m, m.indices[t + k]!));
+    if (c.every((q) => q[2] > 9)) area.push(...c.flat());
+  }
+  for (const soft of [0, 1, 2]) assert.doesNotMatch((await run('raise', { area, by: -0.6, soft, minWall: 0.6 }, m)).says, /was kept behind|thick/, `a line, soft ${soft}`);
+});
+test('a panel line round a corner of the car goes along with it, and is not torn', { skip }, async () => {
+  const [car1, a, b] = await hulls(block([-15, -10, -10], [15, 10, 10]), block([-0.2, 4, 9.6], [0.2, 11, 11]), block([-0.2, 9.6, 2], [0.2, 11, 11])), m = await meshOf(await client.subtract(car1!, [a!, b!]));
+  // The top and the side with the line in them, as One panel or a wide brush takes them.
+  const area: number[] = [];
+  for (let t = 0; t < m.indices.length; t += 3) {
+    const c = [0, 1, 2].map((k) => point(m, m.indices[t + k]!)), flat = (k: number, v: number) => c.every((q) => q[k] === v);
+    if (!flat(0, 15) && !flat(0, -15) && !flat(1, -10) && !flat(2, -10)) area.push(...c.flat());
+  }
+  for (const by of [0.6, -0.6]) {
+    const r = await run('raise', { area, by, soft: 0 }, m), l = look(r.mesh);
+    sound(m, r.mesh, `${by}`), assert.ok(((r.info as { crossed?: number }).crossed ?? 0) < (by < 0 ? 0.3 : 2), `${by}: ${(r.info as { crossed?: number }).crossed} mm2 cross`);
+    near(l.top(2, 8), 10 + by, 0.01, 'the top'), near(l.side(2, 8), 10 + by, 0.01, 'the side'), near(l.top(0, 7), 9.6 + by, 0.05, 'the line on the top is as deep as before');
+  }
+});
+test('on large triangles the outline is what was drawn, the same on both sides', { skip }, async () => {
+  const m = plate(7), rect = { line: [-9, 3, 20, 7, 3, 20, 7, 11, 20, -9, 11, 20], view: [0, 0, -1], both: true };
+  const eye = [2, 1, 50], far = (x: number, y: number) => [eye[0]! + (x - eye[0]!) * 0.6, eye[1]! + (y - eye[1]!) * 0.6, 20];
+  const stroke = { at: [-10, 6, 0, -7, 6.5, 0, -4, 7, 0, -1, 7, 0, 2, 7, 0, 5, 6.5, 0, 8, 6, 0], r: 3, view: [0, 0, -1], both: true };
+  const boxed = (x: number, y: number) => x > -9 && x < 7 && y > 3 && y < 11;
+  const brushed = (x: number, y: number) => [[-10, 6, -4, 7], [-4, 7, 2, 7], [2, 7, 8, 6]].some(([a, b, c, d]) => { const k = Math.min(1, Math.max(0, ((x - a!) * (c! - a!) + (y - b!) * (d! - b!)) / ((c! - a!) ** 2 + (d! - b!) ** 2))); return Math.hypot(x - a! - k * (c! - a!), y - b! - k * (d! - b!)) < 3; });
+  const cases: [string, object[], (x: number, y: number) => boolean][] = [
+    ['a lasso', [rect], (x, y) => boxed(x, Math.abs(y))],
+    ['a lasso with the car seen in perspective', [{ line: [far(-9, 3), far(7, 3), far(7, 11), far(-9, 11)].flat(), eye, view: [0, 0, -1] }], boxed],
+    ['a brush stroke', [stroke], (x, y) => brushed(x, Math.abs(y))],
+    ['a lasso with some taken away', [rect, { at: [-1, 7, 0], r: 2.5, view: [0, 0, -1], off: true, both: true }], (x, y) => boxed(x, Math.abs(y)) && Math.hypot(x + 1, Math.abs(y) - 7) > 2.5],
+  ];
+  for (const [name, marks, drawn] of cases) for (const soft of [0, 1]) {
+    // (red are the triangles with their middle in it)
+    const r = await run('raise', { area: picked(m, drawn), marks, by: 0.6, soft }, m), l = look(r.mesh), what = `${name}, soft ${soft}`;
+    sound(m, r.mesh, what);
+    let wrong = 0, odd = 0;
+    for (let x = -16.05; x < 16; x += 0.2) for (let y = 0.05; y < 14; y += 0.2) {
+      const up = [l.top(x, y), l.top(x, -y)].map((z) => z > (soft ? 0.55 : 0.3));
+      if (up[0] !== drawn(x, y)) wrong += 0.04;
+      if (up[0] !== up[1]) odd += 0.04;
+    }
+    // (the corners are a little round)
+    assert.ok(wrong < (soft ? 15 : 5), `${what}: ${wrong} mm2 not as drawn`);
+    if (name !== cases[1]![0]) assert.ok(odd < 2, `${what}: ${odd} mm2 not alike`);
+  }
+  // Marks that are damaged: the triangles count, and nothing breaks.
+  const area = picked(m, (x, y) => boxed(x, y)), plain = (await run('raise', { area, by: 0.6, soft: 0 }, m)).info.volume as number;
+  for (const marks of [[{}], [null], [{ line: [1, 2], view: [0, 0, -1] }], [{ at: ['a', 0, 0], r: 2, view: [0, 0, -1] }], 'x', [{ at: [0, 0, 0], r: 2, view: [0, 0, 0] }]]) near((await run('raise', { area, marks, by: 0.6, soft: 0 }, m)).info.volume as number, plain, 1e-6, 'damaged marks');
+});
+
 // ------------------------------------------------------------ Interior
 const INSIDE = { x0: -12, x1: 14, z: 4, thick: 1, gap: 0.3, driver: false };
 /** The inside of the side walls at a height: they lean in above 2 mm. */

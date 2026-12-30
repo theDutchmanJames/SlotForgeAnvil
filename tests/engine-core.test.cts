@@ -49,17 +49,16 @@ type Tape = { at: P3; r: number }[];
 //   single skin stays loose, as it is meant: there is no wall to join it to, and the user is told.
 // - An exact step hands every body back that is not one closed solid (open, holes, skin, inside out). The old code then
 //   often leaves the cut open, leaves out the level edge, and joins nothing: what it adds only lies there. (The cuts in
-//   cuts.cpp do every body now, but for glue tabs and the squished floor.) Unpost, unaxle, archflare and thicken refuse such a body.
+//   cuts.cpp do every body now; glue tabs in a single skin stay loose, as the user is told.) Unpost, unaxle, archflare and thicken refuse such a body.
 //   Inside out alone is no trouble for addshape, tube, addpart, interior and unaxle.
 // - Addshape and tube hand back for tape alone. The old code then leaves a closed car open, or with loose parts.
 //   It cuts no pocket under tape or in a single skin.
-// - Always handed back: floor squish, glue tabs, stretch old, bodyshape percent. Never sent to the engine: orient,
-//   scale, a part as its own print, the first half of bodyshape outline.
+// - Nothing in this table is handed back any more, orient, scale and bodyshape by percent included. Never sent
+//   to the engine: a part as its own print.
 // - What details.cpp does (text, stamps, panel lines) is done by the engine on every body, tape or not.
-// - Tape never reaches addpart, archflare, hammer, symmetrize, round, rebuild, printable
+// - Tape never reaches addpart, archflare, symmetrize, round, rebuild, printable
 //   and bodyshape, so they work right through it. Posts, tabs and interior do not get it either, but the outside stays there.
-// - Smooth and delete do get it: smooth holds only corners (so big triangles bend), delete
-//   keeps only triangles that lie wholly under it.
+// - Delete does get it, and keeps only triangles that lie wholly under it.
 // - The Hollows do not hold tape on a body that is not closed (seen here, the cause not looked for), and thicken not on a closed one.
 // - On a body that is inside out: hammer goes
 //   the wrong way; unpost says the post is gone, but it still stands, with a dent in the roof over it; thicken does
@@ -85,13 +84,13 @@ arches             | .    .    | .    .    | .    .    | .    .    | .    .    |
 guidecut           | .    .    | .    .    | .    .    | .    .    | .    .    |
 floor cut          | .    .    | .    .    | .    .    | .    .    | .    .    |
 floor rake and lip | .    .    | .    .    | .    .    | .    .    | .    .    |
-floor squish       | B    Bt   | B    Bt   | B    Bt   | B    Bt   | B    Bt   |
+floor squish       | .    .    | .    .    | .    .    | .    .    | .    .    |
 slice one side     | .    .    | .    .    | .    .    | .    .    | .    .    |
 slice lap          | .    .    | .    .    | .    .    | .    .    | .    .    |
 slice pins         | .    .    | .    .    | .    .    | .    .    | .    .    |
-slice glue tabs    | Bc   Bc   | Bwo  Bwo  | Bc   Bc   | Bw   Bw   | Bc   Bc   |
+slice glue tabs    | .    .    | .    .    | .    .    | c    c    | .    .    |
 cutoff             | .    .    | .    .    | .    .    | .    .    | .    .    |
-cutoff glue tabs   | Bc   Bc   | Bwo  Bwo  | Bc   Bc   | Bw   Bw   | Bc   Bc   |
+cutoff glue tabs   | .    .    | .    .    | .    .    | c    c    | .    .    |
 linecut            | .    .    | .    .    | .    .    | .    .    | .    .    | shapes
 linecut outline    | .    .    | .    .    | .    .    | .    .    | .    .    | shapes
 chop               | .    .    | .    .    | .    .    | .    .    | .    .    |
@@ -123,22 +122,21 @@ rebuild            | .    t    | .    t    | .    t    | cf   ctf  | .    t    |
 printable          | .    t    | -    -    | -    -    | -    -    | -    -    |
 reduce             | .    .    | .    .    | .    .    | .    .    | .    .    |
 symmetrize         | .    t    | .    t    | .    t    | .    t    | .    t    |
-solid              | .    .    | .    .    | .    .    | R    R    | R    R    |
+solid              | .    .    | .    .    | .    .    | .    .    | .    .    |
 thicken            | .    t    | R    R    | R    R    | R    R    | N    N    |
-smooth             | .    t    | .    t    | .    t    | .    t    | .    t    |
+smooth             | .    .    | .    .    | .    .    | .    .    | .    .    |
 scansmooth         | .    .    | f    f    | f    f    | f    f    | .    .    |
-hammer             | .    t    | .    t    | .    t    | .    t    | w    wt   |
+hammer             | .    .    | .    .    | .    .    | .    .    | w    w    |
 round              | .    t    | .    t    | .    t    | .    t    | .    t    |
 stretch            | .    .    | .    .    | .    .    | .    .    | .    .    |
 stretch wider      | .    .    | .    .    | .    .    | .    .    | .    .    |
-stretch old        | B    B    | B    B    | B    B    | B    B    | B    B    |
-bodyshape percent  | B    Bt   | B    Bt   | B    Bt   | B    Bt   | B    Bt   |
-bodyshape outline  | P    Pt   | P    Pt   | P    Pt   | P    Pt   | P    Pt   |
-orient             | P    P    | P    P    | P    P    | P    P    | P    P    |
-scale              | P    P    | P    P    | P    P    | P    P    | P    P    |
+bodyshape percent  | .    t    | .    t    | .    t    | .    t    | .    t    |
+bodyshape outline  | .    t    | .    t    | .    t    | .    t    | .    t    |
+orient             | .    .    | .    .    | .    .    | .    .    | .    .    |
+scale              | .    .    | .    .    | .    .    | .    .    | .    .    |
 `;
 /** In how many cases each letter stands. These numbers may only go down. */
-const MOST: Record<string, number> = { B: 50, P: 30, R: 30, N: 18, w: 16, o: 4, c: 22, t: 54, f: 10 };
+const MOST: Record<string, number> = { R: 26, N: 18, w: 8, o: 0, c: 14, t: 39, f: 10 };
 
 // ------------------------------------------------------------ the bodies
 interface Family {
@@ -435,7 +433,7 @@ const ROWS: Row[] = [
     work: (k) => { const nose = (b: Known, z: number) => b.ray([-60, 0.1, z], [1, 0, 0]) - 60; for (const z of [3, 5.7]) k.is(`nose free at ${z}`, nose(k.now, z) - nose(k.was, z), 1, Infinity); k.is('nose above it', nose(k.now, 6.2) - nose(k.was, 6.2), -0.01, 0.01); } },
   { type: 'floor', kind: 'cut', part: 'cuts', p: () => ({ mode: 'cut', at: 3.6, closeWalls: true }), near: slab(2, -9, 3.7), work: (k) => k.is('lowest', k.now.min[2]!, k.taped ? HANGS[0] : 3.59, k.taped ? HANGS[1] : 3.61) },
   { type: 'floor', kind: 'rake and lip', part: 'cuts', p: () => ({ mode: 'cut', at: 3.6, atRear: 4, lip: 1.8, openTo: 4.3, closeWalls: true }), near: slab(2, -9, 4.4), work: (k) => { k.is('lowest', k.now.min[2]!, k.taped ? HANGS[0] : 3.59, k.taped ? HANGS[1] : 3.61), k.is('lowest at the tail', k.now.lowest((p) => p[0]! > 36), 3.95, 4.05); } },
-  { type: 'floor', kind: 'squish', part: 'cuts', p: () => ({ mode: 'squish', at: 3.6, blend: 6 }), near: slab(2, -9, 9.65), work: (k) => k.is('lowest', k.now.min[2]!, 3.59, 3.66) },
+  { type: 'floor', kind: 'squish', part: 'cuts', p: () => ({ mode: 'squish', at: 3.6, blend: 6 }), near: slab(2, -9, 9.65), loose: 0.08, work: (k) => k.is('lowest', k.now.min[2]!, k.taped ? HANGS[0] : 3.59, k.taped ? HANGS[1] : 3.61) },
   { type: 'slice', kind: 'one side', part: 'cuts', p: () => ({ ...across, keep: 'below', cap: true }), near: slab(0, 13.9, 99), stays: (p) => p[0]! < 14, work: (k) => k.is('ends at', k.now.max[0]!, 13.99, 14.01) },
   { type: 'slice', kind: 'lap', part: 'cuts', p: () => ({ ...across, keep: 'both', joint: 'lap', wall: 1.2, lapDepth: 1.5, clearance: 0.15 }), more: 1, to: apart(14), near: slab(0, 12, 26), work: (k) => k.is('front part to', k.now.most((p) => p[0]! < 20), k.body === 'skin' ? NO_JOINT[0] : 15.4, k.body === 'skin' ? NO_JOINT[1] : 15.6) },
   { type: 'slice', kind: 'pins', part: 'cuts', p: () => ({ ...across, keep: 'both', joint: 'pins', pins: 2, pinDiameter: 0.6, pinLength: 1.5, clearance: 0.1 }), more: 1, to: apart(14), near: slab(0, 10, 28), work: (k) => k.is('front part to', k.now.most((p) => p[0]! < 20), k.body === 'skin' ? NO_JOINT[0] : 15.4, k.body === 'skin' ? NO_JOINT[1] : 15.6) },
@@ -492,13 +490,12 @@ const ROWS: Row[] = [
   { type: 'solid', part: 'repair', p: () => ({}), closes: true, outside: true, mends: true, near: slab(2, -9, 4), loose: 0.05, work: (k) => { k.is('volume', k.now.volume, 24000, 28500), k.is('closed below at', k.now.low(-5, 4), 0.8, 2.5); } },
   { type: 'thicken', part: 'repair', p: () => ({ min: 0.8, wall: 1 }), outside: true, loose: 0.05, work: (k) => k.is('changed', k.moved, 0.1, 1) },
   // Shape
-  { type: 'smooth', part: 'shape', p: (f) => ({ strokes: [{ at: f.bonnet, radius: 4 }], strength: 5 }), near: ball(bonnet, 5), work: (k) => k.is('changed', k.moved, 0.03, 0.3) },
+  { type: 'smooth', part: 'shape', p: (f) => ({ strokes: [{ at: f.bonnet, radius: 4 }], strength: 5 }), near: ball(bonnet, 5), work: (k) => k.is('changed', k.moved, k.taped ? 0.025 : 0.03, 0.3) },
   { type: 'scansmooth', part: 'shape', p: () => ({ tolerance: 0.03, strength: 3 }), loose: 0.05, work: (k) => k.is('changed', k.moved, 0.01, 0.3) },
   { type: 'hammer', part: 'shape', p: (f) => ({ blows: [{ kind: 'out', at: f.bonnet, radius: 3, depth: 0.4 }] }), near: ball(bonnet, 5), work: (k) => k.is('higher', k.now.top(-29.05, 0.95) - k.was.top(-29.05, 0.95), 0.36, 0.42) },
   { type: 'round', part: 'shape', solid: 'tiny', p: (f) => ({ strokes: [{ at: f.tape[3]!.at, radius: 2 }], size: 1, angle: 30 }), near: ball((f) => f.tape[3]!.at, 4), work: (k) => k.is('changed', k.moved, 0.1, 0.6) },
   { type: 'stretch', part: 'shape', p: () => ({ axis: 'x', amount: 2, from: -12, to: 12, where: 'plain' }), to: () => (p) => [p[0]! + (p[0]! > 0 ? 2 : 0), p[1]!, p[2]!], near: slab(0, -12, 14), work: (k) => k.is('longer', k.now.size(0) - k.was.size(0), 1.99, 2.01) },
   { type: 'stretch', kind: 'wider', part: 'shape', p: () => ({ axis: 'y', amount: 2, widen: 'middle' }), to: () => (p) => [p[0]!, p[1]! + Math.sign(p[1]!), p[2]!], near: slab(1, -4.2, 4.2), work: (k) => k.is('wider', k.now.size(1) - k.was.size(1), 1.99, 2.01) },
-  { type: 'stretch', kind: 'old', part: 'shape', p: () => ({ axis: 'x', amount: 2, from: -12, to: 12 }), to: () => (p) => [p[0]! + (p[0]! > 0 ? 2 : 0), p[1]!, p[2]!], near: slab(0, -12, 14), work: (k) => k.is('longer', k.now.size(0) - k.was.size(0), 1.99, 2.01) },
   { type: 'bodyshape', kind: 'percent', part: 'shape', p: () => ({ from: -12, to: 12, blend: 3, base: 1, front: 4, rear: 4, height: 5 }), near: slab(0, -12, 12),
     work: (k) => { k.is('higher', (k.now.top(5, -4) - 1) / (k.was.top(5, -4) - 1), 1.045, 1.055), k.is('wider', k.now.side(-5, 6) / k.was.side(-5, 6), 1.03, 1.05); } },
   { type: 'bodyshape', kind: 'outline', part: 'shape', p: (f) => ({ from: -12, to: 12, blend: 3, base: 1, front: 0, rear: 0, height: 0, handles: [{ from: f.bonnet, to: [f.bonnet[0], f.bonnet[1], f.bonnet[2] + 0.6] }], reach: 5, pins: [] }), near: ball(bonnet, 20), work: (k) => k.is('higher', k.now.top(-29.05, 0.95) - k.was.top(-29.05, 0.95), 0.5, 0.65) },

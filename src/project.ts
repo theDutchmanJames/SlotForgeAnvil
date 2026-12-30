@@ -366,12 +366,15 @@ export function restore(project: Project, snap: string): Project {
 // ------------------------------------------------------------ project files
 
 /**
- * Lamps as an older Anvil made them (LED light steps, windows marked as a lamp) are left out: Lamps makes them now.
- * Of the Lamps step of today what is damaged is left out.
+ * What an older Anvil made and no Anvil makes any more is left out: lamps as they were (LED light steps, windows
+ * marked as a lamp: Lamps makes them now). Of the Lamps step of today what is damaged is left out.
+ * A Stretch of Anvil 1 says neither where the length goes nor what gets wider: it went evenly, and over the whole
+ * width. Now it says so: the car keeps the size it was saved with, and what comes after it still lies in its place.
  */
 export function withoutOldLamps(steps: Step[]): Step[] {
   return steps.flatMap((s) => {
     if (s?.type === 'lights') return [];
+    if (s?.type === 'stretch' && s.params?.where == null && s.params?.widen == null) return [{ ...s, params: { ...s.params, ...(s.params?.axis === 'y' ? { widen: 'whole' } : { where: 'even' }) } }];
     if (s?.type === 'lamps') {
       const params = cleanLampsStep(s.params);
       return params ? [{ ...s, params: params as unknown as StepParams }] : [];

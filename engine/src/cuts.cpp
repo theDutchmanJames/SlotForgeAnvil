@@ -11,7 +11,8 @@
 //
 // What each tool works out for you:
 //   slicebest: where along the car a slice cuts the least, and simplest, section
-// Still handed to the page (info.fallback): glue tabs, and the floor that is pressed flat.
+//   cutview: what a Slice or Cut off will do, and its glue tabs, for the view
+// The glue tabs themselves are in gluetabs.cpp, the pressing of the floor's Squish in squish.cpp.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -31,7 +32,9 @@
 #include <manifold/manifold.h>
 
 #include "intersect.h"
+#include "gluetabs.h"
 #include "queries.h"
+#include "squish.h"
 #include "steps.h"
 #include "tapesolid.h"
 #include "workbody.h"
@@ -184,6 +187,29 @@ class Lumps {
     return m.triVerts.empty() ? Manifold() : Manifold(m);
   }
   int lumpOf(size_t t) const { return of_[t]; }
+  // What of each lies in the plane z = 0: the face a cut there left on it.
+  struct Cap {
+    manifold::Rect box;
+    double area = 0;
+  };
+  std::vector<Cap> caps() const {
+    std::vector<Cap> out(all.size());
+    for (size_t t = 0; t < g_.NumTri(); ++t) {
+      const vec3 a = at(g_.triVerts[t * 3]), b = at(g_.triVerts[t * 3 + 1]), c = at(g_.triVerts[t * 3 + 2]);
+      if (std::max({std::fabs(a.z), std::fabs(b.z), std::fabs(c.z)}) > 1e-6) continue;
+      Cap& k = out[size_t(of_[t])];
+      for (const vec3& p : {a, b, c}) k.box.Union(vec2(p.x, p.y));
+      k.area += std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
+    }
+    return out;
+  }
+  // The numbers of the triangles of these that come from the solid with this name.
+  void faces(uint32_t id, const std::function<bool(size_t)>& wanted, const std::function<void(size_t)>& each) const {
+    for (size_t r = 0; r + 1 < g_.runIndex.size() && r < g_.runOriginalID.size(); ++r)
+      if (g_.runOriginalID[r] == id)
+        for (size_t t = g_.runIndex[r] / 3; t < g_.runIndex[r + 1] / 3; ++t)
+          if (wanted(size_t(of_[t]))) each(size_t(g_.faceID[t]));
+  }
   std::vector<Lump> all;
 
  private:
@@ -405,8 +431,6 @@ CrossSection outerFill(const CrossSection& sec0) {
   return CrossSection(outer);
 }
 
-StepOut handBack(const Mesh& mesh, const char* why) { return {mesh, {{"fallback", true}, {"why", why}}}; }
-
 }  // namespace
 
 // ------------------------------------------------------------ Floor line
@@ -482,6 +506,38 @@ CrossSection noSpecks(const CrossSection& s, double least) {
   }
   return some ? CrossSection::NonZero(keep) : s;
 }
+// The lower body pressed up onto the line, and what still hangs below it then (beside the
+// masking tape) cut off, as the floor line cuts it.
+StepOut squished(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const double blend = params.contains("blend") && params["blend"].is_number() ? params["blend"].get<double>() : 6;
+  if (!(blend > 0)) throw StepError("Enter how high the squish reaches.");
+  const Bounds b = boundsOf(mesh.pos);
+  const double at = params["at"].get<double>(), rear = params.contains("atRear") && params["atRear"].is_number() ? params["atRear"].get<double>() : at;
+  if (std::min(at, rear) >= b.max[2]) throw StepError("The floor line is above the whole car: lower it.");
+  const FloorAt line{b.min[0], std::max(b.max[0], b.min[0] + 1e-6), at, rear};
+  Pressed p = pressUp(mesh, line, blend, tape);
+  const bool closeWalls = params.value("closeWalls", true);
+  nlohmann::json info = {{"how", "exact"}, {"pressed", int(std::lround(100 * p.most / ((p.reach > 0 ? p.reach : blend) + p.most)))}, {"walls", 0}, {"arches", p.arches}, {"crumbs", 0}, {"loose", nlohmann::json::array()}, {"looseAt", nlohmann::json::array()}, {"warnings", nlohmann::json::array()}};
+  if (!(p.most > 0)) {
+    info["warnings"] = {"The body does not hang below the floor line anywhere, so nothing was pressed. Raise the line."};
+    return {std::move(p.mesh), info};
+  }
+  if (p.reach < 0.9 * blend) {
+    char s[160];
+    std::snprintf(s, sizeof s, "The squish reaches up %.1f mm, not %.1f mm. Any higher and the wheel arches would lose their shape.", p.reach, blend);
+    info["warnings"].push_back(s);
+  }
+  if (p.flat > 0) info["warnings"].push_back("The line lies so near the top of a wheel arch that the arch gets flatter. Use a lower line to keep it round.");
+  double under = 0;
+  for (size_t v = 0; v < p.mesh.vertexCount(); ++v) under = std::max(under, line.at(p.mesh.pos[v * 3]) - p.mesh.pos[v * 3 + 2]);
+  if (closeWalls && under < 0.01 * p.large) return {std::move(p.mesh), info};
+  // (left open: the cut goes just over the line, where the pressed edge lies flat)
+  const double over = closeWalls ? 0 : 0.02;
+  StepOut cut = applyFloorExact(p.mesh, {{"mode", "cut"}, {"at", at + over}, {"atRear", rear + over}, {"closeWalls", closeWalls}}, tape);
+  cut.info["pressed"] = info["pressed"], cut.info["arches"] = info["arches"];
+  for (const auto& w : info["warnings"]) cut.info["warnings"].push_back(w);
+  return cut;
+}
 }  // namespace
 
 // The underside opened (Anvil 2.0): everything below the floor line cut away
@@ -490,10 +546,10 @@ CrossSection noSpecks(const CrossSection& s, double least) {
 // depth of its sides: only what lies inside the bottom outline, less the lip, is
 // opened, up to openTo (the floor pan), as well as everything below the line.
 // Wall under masking tape stays where it hangs on to the rest, and the user is told how
-// far it hangs below the line. Squish is the step's own code.
+// far it hangs below the line. Squish presses the lower body up onto the line first (squish.cpp).
 StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  if (params.value("mode", std::string("cut")) != "cut") return handBack(mesh, "squish");
   if (!params.contains("at") || !params["at"].is_number()) throw StepError("Enter a height for the floor line.");
+  if (params.value("mode", std::string("cut")) == "squish") return squished(mesh, params, tape);
   const work::Body body = bodyFor(mesh);
   const manifold::Box bb = body.solid.BoundingBox();
   const double zF = params["at"].get<double>(), zR = params.contains("atRear") && params["atRear"].is_number() ? params["atRear"].get<double>() : zF;
@@ -1012,19 +1068,157 @@ int pinned(Part& from, Part& into, const CutFrame& f, const CrossSection& sec, c
 }
 }  // namespace
 
+// ------------------------------------------------------------ Glue tabs
+
+namespace {
+// The body's pieces that have a wall, or the single skins among them.
+Manifold only(const work::Body& body, work::Kind kind) {
+  if (!body.anySkin()) return kind == work::Kind::Wall ? body.solid : Manifold();
+  const Lumps lumps(body.solid);
+  const MeshGL64 g = body.solid.GetMeshGL64();
+  std::vector<bool> is(lumps.all.size(), false), asked(lumps.all.size(), false);
+  for (size_t t = 0; t < g.NumTri(); ++t) {
+    const size_t l = size_t(lumps.lumpOf(t));
+    if (asked[l]) continue;
+    const size_t v = size_t(g.triVerts[t * 3]);
+    asked[l] = true, is[l] = body.kindAt(vec3(g.vertProperties[v * g.numProp], g.vertProperties[v * g.numProp + 1], g.vertProperties[v * g.numProp + 2])) == kind;
+  }
+  return lumps.pick([&](size_t i) { return is[i]; });
+}
+// What a view of the tabs asks for: the tabs themselves, before anything is cut.
+struct GlueView {
+  std::vector<std::pair<glue::Tab, int>> tabs;  // and the plane each is on
+  std::vector<std::string> notes;
+  std::map<std::string, std::shared_ptr<const glue::Edge>>* edges = nullptr;  // those felt before on this body
+};
+glue::Shape shapeOf(const nlohmann::json& g) {
+  const glue::Shape o;
+  const auto num = [&](const char* k, double other) { return g.contains(k) && g[k].is_number() ? g[k].get<double>() : other; };
+  return {num("width", o.width), num("reach", o.reach), num("thick", o.thick), num("clearance", o.room)};
+}
+bool hasTabs(const nlohmann::json& g) { return g.is_object() && g.contains("tabs") && g["tabs"].is_array() && !g["tabs"].empty(); }
+// How the car was turned (Orient) since the tabs were given their places: glue.turned, three rows. A tab is kept
+// as how far along the edge it lies, from the bottom of the car round, and the car is open underneath: where that was
+// then, it is still, whichever way up the car is now. So those go by the car as it lay.
+class Lay {
+ public:
+  Lay() = default;
+  explicit Lay(const nlohmann::json& g) {
+    const nlohmann::json t = g.is_object() ? g.value("turned", nlohmann::json()) : nlohmann::json();
+    if (!t.is_array() || t.size() != 3) return;
+    std::array<V3, 3> m{};
+    for (size_t r = 0; r < 3; ++r) {
+      if (!t[r].is_array() || t[r].size() != 3) return;
+      for (size_t k = 0; k < 3; ++k) {
+        if (!t[r][k].is_number()) return;
+        m[r][k] = t[r][k].get<double>();
+      }
+    }
+    m_ = m, turned_ = true;
+  }
+  bool turned() const { return turned_; }
+  /** A direction on the car now, as it was then. */
+  V3 then(const V3& d) const { return {m_[0][0] * d[0] + m_[1][0] * d[1] + m_[2][0] * d[2], m_[0][1] * d[0] + m_[1][1] * d[1] + m_[2][1] * d[2], m_[0][2] * d[0] + m_[1][2] * d[1] + m_[2][2] * d[2]}; }
+  V3 now(const V3& d) const { return {dot(m_[0], d), dot(m_[1], d), dot(m_[2], d)}; }
+  /** The way up a plane across n, as frameOf takes it. */
+  V3 up(const V3& n) const { return now(std::fabs(then(n)[2]) < 0.9 ? V3{0, 0, 1} : V3{1, 0, 0}); }
+  glue::Plane plane(const CutFrame& f) const {
+    const V3 n = then(f.n);
+    size_t main = 0;
+    for (size_t k = 1; k < 3; ++k)
+      if (std::fabs(n[k]) > std::fabs(n[main]) + 1e-6) main = k;
+    return {f.u, f.v, f.n, f.o, (n[main] < 0) == (dot(cross(m_[0], m_[1]), m_[2]) < 0) ? 1.0 : -1.0};
+  }
+
+ private:
+  std::array<V3, 3> m_{V3{1, 0, 0}, V3{0, 1, 0}, V3{0, 0, 1}};
+  bool turned_ = false;
+};
+// The edge for the tabs of a cut. When there is none for the car as it lay, the tabs were asked for while it lay
+// upside down or on its side: then as it lies now.
+template <class Make>
+std::shared_ptr<const glue::Edge> edgeAsLaid(const nlohmann::json& g, const Make& make) {
+  const Lay lay(g);
+  const std::shared_ptr<const glue::Edge> e = make(lay);
+  if (!lay.turned() || glue::holds(*e)) return e;
+  const std::shared_ptr<const glue::Edge> now = make(Lay());
+  return glue::holds(*now) ? now : e;
+}
+// The edge of a cut; for a view the one it had, when only the places of the tabs changed.
+std::shared_ptr<const glue::Edge> edgeKept(const GlueView* view, const CutFrame& f, const nlohmann::json& g, const Tape& tape, const std::function<std::shared_ptr<const glue::Edge>()>& make) {
+  if (!view || !view->edges) return make();
+  const glue::Shape s = shapeOf(g);
+  nlohmann::json key = {f.o, f.n, f.v, s.width, s.reach, s.thick, s.room, g.value("turned", nlohmann::json()), g.value("on", nlohmann::json())};
+  for (const TapeSpot& t : tape) key.push_back(t.at), key.push_back(t.r);
+  std::shared_ptr<const glue::Edge>& e = (*view->edges)[key.dump()];
+  if (!e) e = make();
+  return e;
+}
+Mesh meshOf(const Manifold& m) {
+  const MeshGL64 g = m.GetMeshGL64();
+  Mesh out;
+  for (size_t v = 0; v < g.NumVert(); ++v)
+    for (int k = 0; k < 3; ++k) out.pos.push_back(float(g.vertProperties[v * g.numProp + size_t(k)]));
+  out.idx.assign(g.triVerts.begin(), g.triVerts.end());
+  return out;
+}
+// The tabs put on their piece: one with its wall, or beside it on a single skin.
+void glued(Part& own, const std::vector<glue::Tab>& tabs, std::vector<Mesh>& loose) {
+  std::vector<Manifold> all{own.solid};
+  for (const glue::Tab& t : tabs) {
+    if (t.loose) {
+      loose.push_back(meshOf(t.solid));
+      continue;
+    }
+    Manifold m = t.solid.AsOriginal();
+    own.added.push_back(uint32_t(m.OriginalID())), all.push_back(m);
+  }
+  if (all.size() > 1) own.solid = Manifold::BatchBoolean(all, manifold::OpType::Add);
+}
+}  // namespace
+
 // ------------------------------------------------------------ Slice
 
-StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  // Glue tabs are made the Anvil 1 way (with the step's own code).
+namespace {
+struct SlicePlane {
+  V3 n;
+  double c;  // what lies on it: n . p = c
+  int axis;  // the direction it is set along
+};
+// Where axis = at; with a tilt turned by so many degrees, so that it slopes along `lean`, about
+// the line where lean = pivot. (Or as a normal and an offset: planeN, planeC, axisIndex.)
+SlicePlane slicePlaneOf(const nlohmann::json& p) {
+  if (p.contains("planeN")) return {unit(v3(p["planeN"])), p.value("planeC", 0.0), std::clamp(p.value("axisIndex", 0), 0, 2)};
+  const auto axisOf = [&](const char* k) {
+    const std::string s = p.contains(k) && p[k].is_string() ? p[k].get<std::string>() : std::string();
+    return s.size() == 1 && s[0] >= 'x' && s[0] <= 'z' ? s[0] - 'x' : -1;
+  };
+  const auto num = [&](const char* k) { return p.contains(k) && p[k].is_number() ? p[k].get<double>() : NAN; };
+  if (!p.contains("axis") && !p.contains("at")) throw StepError("The slice is damaged. Remove the step and slice again.");
+  const int k = axisOf("axis"), i = axisOf("lean");
+  const double at = num("at"), tilt = p.contains("tilt") && !p["tilt"].is_null() ? num("tilt") : 0.0, pivot = std::isfinite(num("pivot")) ? num("pivot") : 0.0;
+  if (k < 0) throw StepError("Choose the direction of the cut.");
+  if (!std::isfinite(at)) throw StepError("Enter where to cut.");
+  V3 n{0, 0, 0};
+  if (tilt == 0) {
+    n[size_t(k)] = 1;
+    return {n, at, k};
+  }
+  if (i < 0 || i == k) throw StepError("Choose which way the cut slopes.");
+  if (!std::isfinite(tilt) || std::fabs(tilt) > 80) throw StepError("Enter a tilt between -80 and 80 degrees.");
+  const double a = tilt * M_PI / 180;
+  n[size_t(k)] = std::cos(a), n[size_t(i)] = -std::sin(a);
+  return {n, std::cos(a) * at - std::sin(a) * pivot, k};
+}
+StepOut sliced(const Mesh& mesh, const work::Body& body, const nlohmann::json& params, const Tape& tape, GlueView* view) {
   const std::string joint = params.contains("joint") && params["joint"].is_string() ? params["joint"].get<std::string>() : std::string();
-  if (params.contains("glue") && params["glue"].is_object() && joint.empty()) return handBack(mesh, "glue tabs");
-  if (!params.contains("planeN")) throw StepError("The slice is damaged. Remove the step and slice again.");
-  const V3 n = unit(v3(params["planeN"]));
-  const double c = params.value("planeC", 0.0);
+  const nlohmann::json glueOn = params.value("glue", nlohmann::json());
+  const SlicePlane plane = slicePlaneOf(params);
+  const V3 n = plane.n;
+  const double c = plane.c;
   const std::string keep = params.value("keep", std::string("below"));
   const bool cap = params.value("cap", false);
   if (keep != "below" && keep != "above" && keep != "both") throw StepError("Choose which side to keep.");
-  const work::Body body = bodyFor(mesh);
   const manifold::Box bb = body.solid.BoundingBox();
   const CutFrame f = frameOf(n, {n[0] * c, n[1] * c, n[2] * c});
   if (keep != "both") {
@@ -1041,29 +1235,39 @@ StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     const int crumbs = k.done.crumbs, capped = cut && cap && newFaces(k.done) ? 1 : 0;
     return {std::move(k.done.mesh), {{"how", "exact"}, {"changed", cut ? 1 : 0}, {"capped", capped}, {"crumbs", crumbs}, {"warnings", wordsOf(k.notes)}}};
   }
+  // Glue tabs: found on the whole body, the same for the cut and for the view of them.
+  std::vector<glue::Tab> tabs;
+  std::vector<std::string> notes;
+  bool tabsOnTop = false;
+  if (joint.empty() && hasTabs(glueOn)) {
+    tabsOnTop = glueOn.value("on", std::string("below")) == "above";
+    std::vector<glue::Ask> asks;
+    for (const auto& t : glueOn["tabs"]) asks.push_back({t.is_object() && t.contains("s") && t["s"].is_number() ? t["s"].get<double>() : 0.5, std::nullopt});
+    const auto edge = edgeKept(view, f, glueOn, tape, [&] {
+      const Manifold walls = only(body, work::Kind::Wall), skins = only(body, work::Kind::Skin);
+      return edgeAsLaid(glueOn, [&](const Lay& lay) {
+        const V3 up = lay.up(n);
+        const CutFrame g = frameOf(tabsOnTop ? V3{-n[0], -n[1], -n[2]} : n, f.o, &up);
+        return glue::edgeOf(walls, skins, body.lidId, seenOutline(sectionAt(body.solid, g).ToPolygons(), 0.1, std::fabs(lay.then(n)[2]) < 0.9), lay.plane(g), shapeOf(glueOn), tape);
+      });
+    });
+    glue::Made m = glue::make(*edge, asks);
+    tabs = std::move(m.tabs), notes = std::move(m.notes);
+    if (view) {
+      for (glue::Tab& t : tabs) view->tabs.push_back({std::move(t), 0});
+      view->notes = notes;
+    }
+  }
+  if (view) return {};
   // Two halves: straight through any tape, so that they come apart.
   const work::Halves h = work::divide(body, beside(f, bb, false));
   if (h.in.IsEmpty() || h.rest.IsEmpty()) throw StepError("The plane does not cut the body: move it onto the body.");
   Part lo{h.in, {}}, hi{h.rest, {}};
-  std::vector<std::string> notes;
   int pins = 0, specks = 0;
   std::string made = "plain";
   if (joint == "lap" || joint == "pins") {
     // Only where there is a wall: a single skin has nothing to hold a joint.
-    Manifold walls = body.solid;
-    if (body.anySkin()) {
-      const Lumps lumps(body.solid);
-      const MeshGL64 g = body.solid.GetMeshGL64();
-      std::vector<bool> wall(lumps.all.size(), true);
-      std::vector<bool> asked(lumps.all.size(), false);
-      for (size_t t = 0; t < g.NumTri(); ++t) {
-        const size_t l = size_t(lumps.lumpOf(t));
-        if (asked[l]) continue;
-        const size_t v = size_t(g.triVerts[t * 3]);
-        asked[l] = true, wall[l] = body.kindAt(vec3(g.vertProperties[v * g.numProp], g.vertProperties[v * g.numProp + 1], g.vertProperties[v * g.numProp + 2])) == work::Kind::Wall;
-      }
-      walls = lumps.pick([&](size_t i) { return wall[i]; });
-    }
+    const Manifold walls = only(body, work::Kind::Wall);
     const CrossSection sec = walls.IsEmpty() ? CrossSection() : sectionAt(walls, f);
     // (a cut that stands upright: the car is open underneath)
     const bool upright = std::fabs(n[2]) < 0.9;
@@ -1112,6 +1316,8 @@ StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Ta
     }
     if (made != "plain") specks = tidied(lo, h.in) + tidied(hi, h.rest);
   }
+  std::vector<Mesh> loose;
+  if (!tabs.empty()) glued(tabsOnTop ? hi : lo, tabs, loose), made = "tabs";
   // (left open unless Close the cut is on; a joint needs its faces, so it closes them)
   const bool closeIt = cap || made != "plain";
   work::FinishOptions o;
@@ -1127,11 +1333,19 @@ StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Ta
   // The two moved apart along the slice's own direction.
   const double gap = params.value("gap", 10.0);
   V3 by{0, 0, 0};
-  by[size_t(std::clamp(params.value("axisIndex", 0), 0, 2))] = gap;
+  by[size_t(plane.axis)] = gap;
+  if (!loose.empty()) {
+    Mesh& half = tabsOnTop ? b.mesh : a.mesh;
+    loose.insert(loose.begin(), std::move(half));
+    half = joinMeshes(loose);
+  }
   moveMesh(b.mesh, by);
   const int capped = closeIt ? int(newFaces(a)) + int(newFaces(b)) : 0;
-  return {joinMeshes({a.mesh, b.mesh}), {{"how", "exact"}, {"changed", 1}, {"capped", capped}, {"joint", made}, {"pins", pins}, {"crumbs", a.crumbs + b.crumbs + specks}, {"warnings", wordsOf(notes)}}};
+  nlohmann::json info = {{"how", "exact"}, {"changed", 1}, {"capped", capped}, {"joint", made}, {"pins", pins}, {"crumbs", a.crumbs + b.crumbs + specks}, {"warnings", wordsOf(notes)}};
+  if (joint.empty() && hasTabs(glueOn)) info["glue"] = tabs.size();
+  return {joinMeshes({a.mesh, b.mesh}), info};
 }
+}  // namespace
 
 // Where to slice: the section along the car (or across, or by height) at
 // `steps` places, its area and how many outlines it has (a simple section is
@@ -1194,21 +1408,53 @@ QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params) {
 
 // ------------------------------------------------------------ Cut off
 
-StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+namespace {
+// What the view of a cut asks for: which triangles go, what share of the body that is, and the tabs.
+struct CutView : GlueView {
+  std::vector<uint8_t> goes;
+  double share = 0;
+  // Each plane that frees something, felt for its tabs.
+  struct Side {
+    std::shared_ptr<const glue::Edge> edge;
+    int no;
+    bool copy;
+  };
+  std::vector<Side> sides;
+  bool several = false;
+};
+std::vector<glue::Made> tabsOn(const std::vector<CutView::Side>& sides, const nlohmann::json& glueOn, bool several, std::vector<std::string>& notes) {
+  std::vector<glue::Made> out;
+  std::map<int, std::vector<glue::Tab>> mine;  // by plane, for its copy
+  for (const CutView::Side& s : sides) {
+    std::vector<glue::Ask> asks;
+    if (s.copy)
+      for (const glue::Tab& t : mine[s.no]) asks.push_back({t.s, V3{t.at[0], -t.at[1], t.at[2]}});
+    else
+      for (const auto& t : glueOn["tabs"])
+        if (t.is_object() && int(t.value("k", 0.0)) == s.no) asks.push_back({t.value("s", 0.5), std::nullopt});
+    out.push_back(glue::make(*s.edge, asks));
+    for (const std::string& n : out.back().notes) notes.push_back(several ? "Plane " + std::to_string(s.no + 1) + (s.copy ? ", other side: " : ": ") + n : n);
+    if (!s.copy) mine[s.no] = out.back().tabs;
+  }
+  return out;
+}
+StepOut cutOff(const Mesh& mesh, const work::Body& body, const nlohmann::json& params, const Tape& tape, CutView* view) {
   const nlohmann::json split = params.value("split", nlohmann::json());
-  if (split.is_object() && split.contains("glue") && split["glue"].is_object()) return handBack(mesh, "glue tabs");
+  const nlohmann::json glueOn = split.is_object() ? split.value("glue", nlohmann::json()) : nlohmann::json();
   struct Cut {
     V3 at, n, up;
     double w, h;
+    int no;     // the plane's number
+    bool copy;  // its mirror image
   };
   std::vector<Cut> cuts;
+  int numbers = 0;
   for (const auto& j : params.value("cuts", nlohmann::json::array())) {
-    Cut c{v3(j["at"]), unit(v3(j["normal"])), j.contains("up") ? v3(j["up"]) : V3{0, 0, 1}, j.value("w", 10.0), j.value("h", 10.0)};
+    Cut c{v3(j["at"]), unit(v3(j["normal"])), j.contains("up") ? v3(j["up"]) : V3{0, 0, 1}, j.value("w", 10.0), j.value("h", 10.0), numbers++, false};
     cuts.push_back(c);
-    if (params.value("mirror", false)) cuts.push_back({{c.at[0], -c.at[1], c.at[2]}, {c.n[0], -c.n[1], c.n[2]}, {c.up[0], -c.up[1], c.up[2]}, c.w, c.h});
+    if (params.value("mirror", false)) cuts.push_back({{c.at[0], -c.at[1], c.at[2]}, {c.n[0], -c.n[1], c.n[2]}, {c.up[0], -c.up[1], c.up[2]}, c.w, c.h, c.no, true});
   }
   if (cuts.empty()) throw StepError("Place a cutting plane first.");
-  const work::Body body = bodyFor(mesh);
   const manifold::Box bb = body.solid.BoundingBox();
   const double total = body.solid.Volume();
   // What each plane frees, looked at on the body without its tape: the pieces ahead of it
@@ -1217,68 +1463,124 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
     CutFrame f;
     Manifold away;
     CrossSection neck;
+    int no;
+    bool copy;
   };
   std::vector<Freed> freed;
-  Manifold now = body.solid;
   int missed = 0;
   bool wider = false;
   double gone = 0;
   Tape held = tape;  // the tape that counts
   std::vector<std::string> notes;
-  for (const Cut& c : cuts) {
-    const CutFrame f = frameOf(c.n, c.at, &c.up);
-    const Manifold front = now.SplitByPlane({c.n[0], c.n[1], c.n[2]}, dot(c.n, c.at)).first.Transform(f.toLocal());
-    std::vector<Manifold> free, others;
-    manifold::Box reach;
-    double volume = 0;
-    CrossSection neck;
-    for (const Manifold& piece : front.Decompose()) {
-      const CrossSection s = piece.Slice(1e-4);
-      bool inside = s.Area() > 0;
-      if (inside) {
-        const manifold::Rect r = s.Bounds();
+  const bool tabbed = hasTabs(glueOn);
+  // For the view, what goes can be told without cutting it out, unless two planes free the same
+  // piece between them.
+  for (const bool light : {true, false}) {
+    if (light && !view) continue;
+    Manifold now = body.solid;
+    std::vector<manifold::Box> boxes;
+    if (view) view->goes.assign(mesh.faceCount(), 0);
+    freed.clear(), notes.clear(), missed = 0, wider = false, gone = 0, held = tape;
+    for (const Cut& c : cuts) {
+      const CutFrame f = frameOf(c.n, c.at, &c.up);
+      const Manifold front = now.SplitByPlane({c.n[0], c.n[1], c.n[2]}, dot(c.n, c.at)).first.Transform(f.toLocal());
+      const Lumps lumps(front);
+      const std::vector<Lumps::Cap> caps = lumps.caps();
+      std::vector<bool> free(lumps.all.size(), false);
+      manifold::Box reach;
+      double volume = 0;
+      for (size_t i = 0; i < free.size(); ++i) {
+        if (!(caps[i].area > 0)) continue;
+        const manifold::Rect& r = caps[i].box;
         // (As the page draws it: the width runs along `up` (local y), the height across it (local x).)
-        inside = r.min.y >= -c.w / 2 - 0.05 && r.max.y <= c.w / 2 + 0.05 && r.min.x >= -c.h / 2 - 0.05 && r.max.x <= c.h / 2 + 0.05;
-        wider = wider || (!inside && r.min.y < c.w / 2 && r.max.y > -c.w / 2 && r.min.x < c.h / 2 && r.max.x > -c.h / 2);
+        free[i] = r.min.y >= -c.w / 2 - 0.05 && r.max.y <= c.w / 2 + 0.05 && r.min.x >= -c.h / 2 - 0.05 && r.max.x <= c.h / 2 + 0.05;
+        wider = wider || (!free[i] && r.min.y < c.w / 2 && r.max.y > -c.w / 2 && r.min.x < c.h / 2 && r.max.x > -c.h / 2);
+        if (free[i]) reach.Union(lumps.all[i].box.min), reach.Union(lumps.all[i].box.max), volume += lumps.all[i].volume;
       }
-      if (inside) reach.Union(piece.BoundingBox().min), reach.Union(piece.BoundingBox().max), volume += piece.Volume(), neck = neck + s;
-      (inside ? free : others).push_back(piece);
-    }
-    if (free.empty()) {
-      ++missed;
-      continue;
-    }
-    // A block round what goes; what else reaches into it is left out of it.
-    const vec3 lo(reach.min.x - 0.5, reach.min.y - 0.5, 0), hi = reach.max + vec3(0.5, 0.5, 0.5);
-    Manifold away = Manifold::Cube(hi - lo).Translate(lo);
-    std::vector<Manifold> spare{away};
-    for (const Manifold& o : others)
-      if (o.BoundingBox().DoesOverlap(away.BoundingBox()) && (o ^ away).Volume() > 1e-9) spare.push_back(o);
-    if (spare.size() > 1) away = Manifold::BatchBoolean(spare, manifold::OpType::Subtract);
-    away = away.Transform(f.toWorld());
-    const Manifold after = now - away;
-    if (after.Status() != Manifold::Error::NoError || std::fabs(now.Volume() - after.Volume() - volume) > 1e-3 + volume * 1e-3) throw StepError("The part cannot be cut free cleanly here. Move the plane a little.");
-    now = after, gone += volume;
-    // Tape all over the cut would only leave a lump of the part: there the cut goes through it.
-    if (!split.is_object() && !tape.empty()) {
-      const Manifold cover = tapeSolid(tape, {away.BoundingBox()});
-      if (!cover.IsEmpty() && (neck - sectionAt(cover, f, 1e-4)).Area() < 0.02 * neck.Area()) {
+      if (std::find(free.begin(), free.end(), true) == free.end()) {
+        ++missed;
+        continue;
+      }
+      // (a hollow shut up inside what goes, goes with it)
+      for (size_t i = 0; i < free.size(); ++i)
+        if (!free[i] && lumps.all[i].volume < 0 && !(caps[i].area > 0) && holds(reach, lumps.all[i].box, 0)) {
+          const vec3 in = lumps.all[i].box.Center();
+          for (size_t k = 0; k < free.size() && !free[i]; ++k) free[i] = free[k] && lumps.all[k].volume > 0 && holds(lumps.all[k].box, lumps.all[i].box, 0) && !(lumps.pick([k](size_t j) { return j == k; }) ^ Manifold::Cube({0.02, 0.02, 0.02}, true).Translate(in)).IsEmpty();
+          if (free[i]) volume += lumps.all[i].volume;
+        }
+      const auto goes = [&](size_t i) { return bool(free[i]); };
+      if (view) lumps.faces(body.bodyId, goes, [&](size_t k) { view->goes[k] = 1; });
+      CrossSection neck;
+      if (!light || tabbed || !tape.empty()) neck = CrossSection(lumps.pick(goes).Slice(1e-4));
+      Manifold away;
+      if (!light) {
+        // A block round what goes; what else reaches into it is left out of it.
+        const vec3 lo(reach.min.x - 0.5, reach.min.y - 0.5, 0), hi = reach.max + vec3(0.5, 0.5, 0.5);
+        away = Manifold::Cube(hi - lo).Translate(lo);
+        const manifold::Box all = away.BoundingBox();
+        const Manifold other = lumps.pick([&](size_t i) { return !free[i] && lumps.all[i].box.DoesOverlap(all); });
+        if (!other.IsEmpty() && (other ^ away).Volume() > 1e-9) away = away - other;
+        away = away.Transform(f.toWorld());
+        const Manifold after = now - away;
+        if (after.Status() != Manifold::Error::NoError || std::fabs(now.Volume() - after.Volume() - volume) > 1e-3 + volume * 1e-3) throw StepError("The part cannot be cut free cleanly here. Move the plane a little.");
+        now = after;
+      }
+      gone += volume;
+      // Tape all over the cut would only leave a lump of the part: there the cut goes through it.
+      if (!split.is_object() && !tape.empty()) {
         const manifold::Rect r = neck.Bounds();
-        held.erase(std::remove_if(held.begin(), held.end(), [&](const TapeSpot& s) {
-          const V3 d{s.at[0] - f.o[0], s.at[1] - f.o[1], s.at[2] - f.o[2]};
-          const double x = dot(f.u, d), y = dot(f.v, d), z = dot(f.n, d);
-          return std::hypot(std::max({r.min.x - x, 0.0, x - r.max.x}), std::max({r.min.y - y, 0.0, y - r.max.y}), z) < s.r;
-        }), held.end());
-        notes.push_back("The masking tape covers the whole cut, so the part was cut off straight through the tape.");
+        manifold::Box there;
+        for (const vec2& p : {r.min, r.max, vec2(r.min.x, r.max.y), vec2(r.max.x, r.min.y)}) there.Union(f.toWorld() * manifold::vec4(p.x, p.y, 0, 1));
+        const Manifold cover = tapeSolid(tape, {there});
+        if (!cover.IsEmpty() && (neck - sectionAt(cover, f, 1e-4)).Area() < 0.02 * neck.Area()) {
+          held.erase(std::remove_if(held.begin(), held.end(), [&](const TapeSpot& s) {
+            const V3 d{s.at[0] - f.o[0], s.at[1] - f.o[1], s.at[2] - f.o[2]};
+            const double x = dot(f.u, d), y = dot(f.v, d), z = dot(f.n, d);
+            return std::hypot(std::max({r.min.x - x, 0.0, x - r.max.x}), std::max({r.min.y - y, 0.0, y - r.max.y}), z) < s.r;
+          }), held.end());
+          notes.push_back("The masking tape covers the whole cut, so the part was cut off straight through the tape.");
+        }
       }
+      freed.push_back({f, away, neck, c.no, c.copy}), boxes.push_back(reach.Transform(f.toWorld()));
     }
-    freed.push_back({f, away, neck});
+    bool shared = false;
+    for (size_t i = 0; i < boxes.size(); ++i)
+      for (size_t k = 0; k < i; ++k) shared = shared || boxes[i].DoesOverlap(boxes[k]);
+    if (!light || !shared) break;
   }
   if (freed.empty()) throw StepError(wider ? "Nothing is cut off: the plane does not go all the way through the part. Make it bigger, or turn it round with Flip side." : "Nothing is cut off. Turn the plane round with Flip side.");
   if (gone > total * 0.5) throw StepError("This would cut off most of the model: make the plane bigger, so it cuts the part free, or flip it.");
   if (missed) notes.push_back(missed == 1 ? "One of the planes cut nothing off." : std::to_string(missed) + " of the planes cut nothing off.");
   nlohmann::json info = {{"how", "exact"}, {"changed", 1}, {"capped", freed.size()}};
   if (missed) info["missed"] = missed;
+  if (view) {
+    view->share = gone / total, view->notes = notes;
+    // (what the tape holds on to does not go)
+    if (!split.is_object() && !held.empty()) {
+      const std::vector<uint8_t> under = tapedFaces(mesh.pos, mesh.idx, held);
+      for (size_t f = 0; f < under.size(); ++f)
+        if (under[f]) view->goes[f] = 0;
+    }
+    if (!tabbed) return {};
+  }
+  // The glue tabs of each plane, on the body or on the part. A mirrored copy of a plane gets those
+  // of its own plane at the same places, each fitted to the wall on its own side.
+  const bool onPart = glueOn.is_object() && glueOn.value("on", std::string("body")) == "part", several = numbers > 1 || params.value("mirror", false);
+  std::vector<CutView::Side> sides;
+  if (tabbed) {
+    const Manifold walls = only(body, work::Kind::Wall), skins = only(body, work::Kind::Skin);
+    for (const Freed& p : freed) {
+      const CutFrame& f = p.f;
+      const CutFrame g = onPart ? frameOf({-f.n[0], -f.n[1], -f.n[2]}, f.o, &f.v) : f;
+      const CrossSection neck = onPart ? p.neck.Mirror({1, 0}) : p.neck, filled = outerFill(neck);
+      sides.push_back({edgeAsLaid(glueOn, [&](const Lay& lay) { return glue::edgeOf(walls, skins, body.lidId, filled + seenOutline(neck.ToPolygons(), 0.1, lay.then(f.v)[2] > 0.9), lay.plane(g), shapeOf(glueOn), tape); }), p.no, p.copy});
+    }
+  }
+  if (view) {
+    view->sides = std::move(sides), view->several = several;
+    return {};
+  }
+  const std::vector<glue::Made> made = tabsOn(sides, glueOn, several, notes);
   std::vector<Manifold> all;
   for (const Freed& p : freed) all.push_back(p.away);
   const Manifold side = allBut(bb, Manifold::BatchBoolean(all, manifold::OpType::Add));
@@ -1328,18 +1630,28 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
         const bool onBody = on == "body" || (on == "auto" && parts[c].solid.Volume() > rest.solid.Volume());
         const Manifold part = parts[c].solid;
         const CrossSection neck = outerFill(freed[c].neck);
+        // (clear of the glue tabs, with the boss round a pin)
+        CrossSection room = freed[c].neck;
+        if (!made.empty())
+          for (const glue::Tab& t : made[c].tabs) room = room - CrossSection::NonZero(t.solid.Transform(f.toLocal()).Project()).Offset(dia / 2 + clr + 0.7, CrossSection::JoinType::Round);
         // The frame looks the way the pins stick out; the part itself fills its own side, and in
         // the body a pin stays within the neck carried on.
         const auto outline = [&, onBody](double z) { return outerFill(sectionAt(part, f, std::max(1e-4, onBody ? z : -z))); };
-        if (onBody) pins += pinned(rest, parts[c], f, freed[c].neck, Room([&](double) { return neck; }), Room(outline), count, dia, len, clr, tape);
+        if (onBody) pins += pinned(rest, parts[c], f, room, Room([&](double) { return neck; }), Room(outline), count, dia, len, clr, tape);
         else {
           const CutFrame g = frameOf({-f.n[0], -f.n[1], -f.n[2]}, f.o, &f.v);  // (its u runs the other way)
           const auto turned = [](const CrossSection& s) { return s.Mirror({1, 0}); };
           const CrossSection back = turned(neck);
-          pins += pinned(parts[c], rest, g, turned(freed[c].neck), Room([&](double z) { return turned(outline(z)); }), Room([&](double) { return back; }), count, dia, len, clr, tape);
+          pins += pinned(parts[c], rest, g, turned(room), Room([&](double z) { return turned(outline(z)); }), Room([&](double) { return back; }), count, dia, len, clr, tape);
         }
       }
     if (!body.anySkin() && pins < count * int(freed.size())) notes.push_back("There was room for " + std::to_string(pins) + " of the " + std::to_string(count * int(freed.size())) + " pins.");
+  }
+  int glues = 0;
+  std::vector<std::vector<Mesh>> loose(parts.size() + 1);  // (the body's own last)
+  for (size_t c = 0; c < made.size(); ++c) {
+    glued(onPart ? parts[c] : rest, made[c].tabs, loose[onPart ? c : parts.size()]);
+    glues += int(made[c].tabs.size());
   }
   // Each piece of the part moves away along its own cut (a mirrored pair, or two cuts
   // facing different ways, each goes its own way, not into the body).
@@ -1348,6 +1660,7 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
   o.parts = o.bound = rest.added;
   const work::Done d = work::finish(body, rest.solid, o);
   meshes.push_back(d.mesh);
+  for (Mesh& m : loose.back()) meshes.push_back(std::move(m));
   int crumbs = d.crumbs;
   for (size_t c = 0; c < parts.size(); ++c) {
     if (parts[c].solid.IsEmpty()) continue;
@@ -1356,12 +1669,90 @@ StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const T
     const V3& n = freed[c].f.n;
     moveMesh(p.mesh, {n[0] * gap, n[1] * gap, n[2] * gap});
     crumbs += p.crumbs, meshes.push_back(std::move(p.mesh));
+    for (Mesh& m : loose[c]) moveMesh(m, {n[0] * gap, n[1] * gap, n[2] * gap}), meshes.push_back(std::move(m));
   }
   for (const std::string& s : body.notes) notes.push_back(s);
   tellLoose(looseBits(body, rest.solid).size(), notes);
   if (!newFaces(d)) info["capped"] = 0;
+  if (hasTabs(glueOn)) info["glue"] = glues;
   info["split"] = true, info["pins"] = pins, info["crumbs"] = crumbs, info["warnings"] = wordsOf(notes);
   return {joinMeshes(meshes), info};
+}
+
+// The body a view was last asked about, kept as a solid: the panels ask again at every change.
+struct KeptBody {
+  Mesh of;
+  work::Body body;
+  std::map<std::string, std::shared_ptr<const glue::Edge>> edges;
+  std::string key;  // and what the last planes of a cut off freed
+  CutView cut;
+};
+KeptBody& theKept() {
+  static KeptBody k;
+  return k;
+}
+KeptBody& keptBody(const Mesh& mesh) {
+  KeptBody& k = theKept();
+  if (k.of.pos != mesh.pos || k.of.idx != mesh.idx) {
+    k = KeptBody(), k.of = mesh;
+    k.body = work::bodyOf(k.of);
+  }
+  if (k.edges.size() > 6) k.edges.clear();
+  return k;
+}
+}  // namespace
+
+StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  theKept() = KeptBody();  // (the cut is made: that view is over)
+  return cutOff(mesh, bodyFor(mesh), params, tape, nullptr);
+}
+StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  theKept() = KeptBody();
+  return sliced(mesh, bodyFor(mesh), params, tape, nullptr);
+}
+
+// For the view, before a Slice or a Cut off is made: what goes (cut off), and the glue tabs. It is
+// the step itself, up to where it would cut. params: type, params (the step's own), tape.
+// Buffers: a flag per triangle that goes; the tabs' triangles, corner by corner.
+QueryOut cutView(const Mesh& mesh, const nlohmann::json& asked) {
+  CutView view;
+  QueryOut out;
+  out.value = {{"error", nullptr}, {"share", 0}, {"tabs", nlohmann::json::array()}, {"warnings", nlohmann::json::array()}};
+  try {
+    KeptBody& kept = keptBody(mesh);
+    const work::Body& body = kept.body;
+    view.edges = &kept.edges;
+    if (!body.ok()) throw StepError(body.why);
+    const nlohmann::json params = asked.value("params", nlohmann::json::object());
+    const Tape tape = tapeOf(asked.value("tape", nlohmann::json::array()));
+    if (asked.value("type", std::string()) == "slice") sliced(mesh, body, params, tape, &view);
+    else {
+      // (only the places of the tabs changed: what the planes free is known)
+      nlohmann::json same = params;
+      const nlohmann::json glueOn = params.contains("split") && params["split"].is_object() ? params["split"].value("glue", nlohmann::json()) : nlohmann::json();
+      if (hasTabs(glueOn)) same["split"]["glue"]["tabs"] = true;
+      const std::string key = same.dump() + asked.value("tape", nlohmann::json::array()).dump();
+      if (kept.key != key) kept.key.clear(), kept.cut = CutView(), cutOff(mesh, body, params, tape, &kept.cut), kept.key = key;
+      view = kept.cut;
+      if (hasTabs(glueOn)) {
+        const std::vector<glue::Made> made = tabsOn(view.sides, glueOn, view.several, view.notes);
+        for (size_t c = 0; c < made.size(); ++c)
+          for (const glue::Tab& t : made[c].tabs) view.tabs.push_back({t, view.sides[c].no});
+      }
+    }
+  } catch (const StepError& e) {
+    view = CutView(), out.value["error"] = e.what();
+  }
+  std::vector<float> corners;
+  for (const auto& [t, k] : view.tabs) {
+    const Mesh m = meshOf(t.solid);
+    out.value["tabs"].push_back({{"at", t.at}, {"s", t.s}, {"k", k}, {"width", t.wide}, {"reach", t.reach}, {"loose", t.loose}, {"triangles", m.faceCount()}});
+    for (const uint32_t v : m.idx)
+      for (int c = 0; c < 3; ++c) corners.push_back(m.pos[size_t(v) * 3 + size_t(c)]);
+  }
+  out.value["share"] = view.share, out.value["warnings"] = wordsOf(view.notes);
+  out.buffers.push_back(bufferOf(view.goes)), out.buffers.push_back(bufferOf(corners));
+  return out;
 }
 
 // ------------------------------------------------------------ Cut along a line

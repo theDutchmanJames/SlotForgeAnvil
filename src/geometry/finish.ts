@@ -1,8 +1,6 @@
-// Shape and finish: smoothing, closing a slice, and adding a part from a file.
+// Shape and finish: smoothing, and adding a part from a file.
 // Car frame: X along (front low), Y across (centre line 0), Z up.
-import { ShapeUtils, Vector2 } from 'three';
 import { bounds } from './bounds.ts';
-import { boundaryLoops, pairEdges } from './topology.ts';
 import type { Mesh, Vec3 } from './types.ts';
 
 /** One dab of the smoothing brush: its middle and its reach. */
@@ -17,17 +15,6 @@ export interface SmoothParams {
   strength?: number;
   keepEdges?: boolean;
   protect?: boolean;
-}
-/** A turned cutting plane, as slicePlane gives it when tilted. */
-export interface TiltedPlane {
-  k: number;
-  i: number;
-  normal: number[];
-  dist: (x: number, y: number, z: number) => number;
-}
-export interface CapResult {
-  mesh: Mesh;
-  capped: number;
 }
 /** Where an added part goes (see placePart). mirror: the part itself is its mirror image, before it is turned; pair adds one on the other side. */
 export interface PartPlace {
@@ -55,35 +42,6 @@ export interface AddPartParams {
 // ------------------------------------------------------------ smooth
 
 // ------------------------------------------------------------ caps
-
-// Close the openings that lie in a plane (axis = at): outlines inside
-// outlines become holes, so a shell's cut gets a ring, a solid's a full cap.
-// tilted (from slicePlane): the plane is turned, and the outlines are laid
-// flat along it.
-// walls: close only the cut through a wall (a ring, or a thin strip where the
-// outer and inner skin meet at its ends), never the whole inside of a body.
-export function capPlane(mesh: Mesh, axis: string, at: number, tol = 1e-4, tilted: TiltedPlane | null = null, walls = false): CapResult {
-  const k = 'xyz'.indexOf(axis);
-  const P = mesh.positions;
-  const { twins } = pairEdges(mesh.indices, P.length / 3, P);
-  const off = (v: number) => (tilted ? tilted.dist(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]) : P[v * 3 + k] - at);
-  const loops = boundaryLoops(mesh.indices, twins).filter((l) => l.every((v) => Math.abs(off(v)) < tol * Math.max(1, Math.abs(at)) + 1e-4));
-  if (!loops.length) return { mesh, capped: 0 };
-  let flatten: (v: number) => Vector2;
-  if (tilted) {
-    // Along the slope (in the plane) and along the line it turns about.
-    const n = tilted.normal,
-      j = 3 - tilted.k - tilted.i;
-    const u: Vec3 = [0, 0, 0];
-    u[tilted.i] = n[tilted.k];
-    u[tilted.k] = -n[tilted.i];
-    flatten = (v) => new Vector2(u[0] * P[v * 3] + u[1] * P[v * 3 + 1] + u[2] * P[v * 3 + 2], P[v * 3 + j]);
-  } else {
-    const [i, j] = [0, 1, 2].filter((c) => c !== k);
-    flatten = (v) => new Vector2(P[v * 3 + i], P[v * 3 + j]);
-  }
-  return capLoops(mesh, loops, flatten, walls);
-}
 
 // Earcut leaves out points that lie in a straight line along an outline. The
 // triangles round them would leave a crack: put each left-out point back into
@@ -134,162 +92,6 @@ export function keepAllPoints(tris: number[][], rings: number[]): number[][] {
       split = true;
     }
     if (!split) out.push(t);
-  }
-  return out;
-}
-
-// Wider than this share of the model's diagonal, an outline is not a wall.
-export const WALL_WIDTH = 0.05;
-
-// Close the given openings (all in one plane) flat. flatten(v) lays a corner
-// out in that plane, as a Vector2. walls: see capPlane.
-export function capLoops(mesh: Mesh, loops: number[][], flatten: (v: number) => Vector2, walls = false): CapResult {
-  const flat = loops.map((l) => l.map(flatten));
-  const area = (pts: Vector2[]) => pts.reduce((s, p, n) => s + p.x * pts[(n + 1) % pts.length].y - pts[(n + 1) % pts.length].x * p.y, 0) / 2;
-  const perimeter = (pts: Vector2[]) => pts.reduce((s, p, n) => s + p.distanceTo(pts[(n + 1) % pts.length]), 0);
-  let maxWidth = Infinity;
-  if (walls) {
-    const P = mesh.positions;
-    const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < P.length; i++) {
-      lo[i % 3] = Math.min(lo[i % 3], P[i]);
-      hi[i % 3] = Math.max(hi[i % 3], P[i]);
-    }
-    maxWidth = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * WALL_WIDTH;
-  }
-  // A strip's width: twice its area over its length round.
-  const thin = (pts: Vector2[]) => (2 * Math.abs(area(pts))) / Math.max(perimeter(pts), 1e-12) < maxWidth;
-  const inside = (p: Vector2, pts: Vector2[]) => {
-    let odd = false;
-    for (let a = 0, b = pts.length - 1; a < pts.length; b = a++)
-      if (pts[a].y > p.y !== pts[b].y > p.y && p.x < ((pts[b].x - pts[a].x) * (p.y - pts[a].y)) / (pts[b].y - pts[a].y) + pts[a].x) odd = !odd;
-    return odd;
-  };
-  // How deep each outline sits inside the others: even = an outer edge, odd = a hole.
-  const depth = flat.map((pts, n) => flat.filter((o, m) => m !== n && Math.abs(area(o)) > Math.abs(area(pts)) && inside(pts[0], o)).length);
-  const faces: number[] = [];
-  const extra: number[] = []; // new corners (a fan's middle), after the mesh's own
-  const P = mesh.positions;
-  const V0 = P.length / 3;
-  let capped = 0;
-  const claimed = new Set<number>(); // outlines filled, or used as a hole in one
-  // An outline left unclaimed (where outlines cross, the hole test can leave a
-  // small one belonging to none) is filled on its own, as an outline.
-  const order = flat.map((_, n) => n);
-  const pass = (n: number, own: boolean) => {
-    const outer = flat[n];
-    const holes = own ? [] : flat.map((_h, m) => m).filter((m) => depth[m] === depth[n] + 1 && inside(flat[m][0], outer));
-    if (walls && !holes.length && !thin(outer)) return;
-    claimed.add(n);
-    for (const m of holes) claimed.add(m);
-    capped++;
-    fillOne(n, holes);
-  };
-  const fillOne = (n: number, holes: number[]): number | void => {
-    const outer = flat[n];
-    const contour = outer, holePts = holes.map((m) => flat[m]);
-    const ids = [...loops[n], ...holes.flatMap((m) => loops[m])];
-    const tris = keepAllPoints(ShapeUtils.triangulateShape(contour, holePts), [contour.length, ...holePts.map((h) => h.length)]);
-    // The cap runs the way its outline asks (boundaryLoops gives that order).
-    const want = Math.sign(area(contour));
-    const all = [...contour, ...holePts.flat()];
-    const mine: number[] = [];
-    for (const [a, b, c] of tris) {
-      const s = (all[b].x - all[a].x) * (all[c].y - all[a].y) - (all[b].y - all[a].y) * (all[c].x - all[a].x);
-      if (Math.sign(s) === want || s === 0) mine.push(ids[a], ids[b], ids[c]);
-      else mine.push(ids[a], ids[c], ids[b]);
-    }
-    // A hole added by the caller (a pin hole) may run either way round: for
-    // the fallback, turn it to run against the outline, as a hole does.
-    const rings = [loops[n], ...holes.map((m) => (Math.sign(area(flat[m])) === want ? [...loops[m]].reverse() : loops[m]))];
-    if (closes(mine, rings)) return faces.push(...mine);
-    // Where a hollowed body's skins pass through each other, the cut can leave
-    // small outlines inside the outline that run its own way round: not holes
-    // but patches of their own. Close them apart, and the rest without them.
-    const own = holes.filter((m) => Math.sign(area(flat[m])) === want);
-    if (own.length) {
-      fillOne(n, holes.filter((m) => !own.includes(m)));
-      for (const m of own) fillOne(m, []);
-      return;
-    }
-    // An outline that crosses itself (where a hollowed body's skins pass
-    // through each other) is not filled whole by the triangulation. Close it
-    // in a way that always closes, whatever its shape: wound by the outline's
-    // own order, so it fits the surface round it.
-    if (rings.length === 1) {
-      const ring = rings[0];
-      const mid = V0 + extra.length / 3;
-      for (let k = 0; k < 3; k++) extra.push(ring.reduce((s, v) => s + P[v * 3 + k], 0) / ring.length);
-      for (let i = 0; i < ring.length; i++) faces.push(mid, ring[i], ring[(i + 1) % ring.length]);
-    } else if (rings.length === 2) faces.push(...zipRings(P, rings[0], rings[1]));
-    else faces.push(...mine);
-  };
-  for (const n of order) if (depth[n] % 2 === 0) pass(n, false);
-  for (const n of order) if (!claimed.has(n)) pass(n, true);
-  const idx = new Uint32Array(mesh.indices.length + faces.length);
-  idx.set(mesh.indices);
-  idx.set(faces, mesh.indices.length);
-  let positions = mesh.positions;
-  if (extra.length) {
-    positions = new Float32Array(P.length + extra.length);
-    positions.set(P);
-    positions.set(extra, P.length);
-  }
-  return { mesh: { positions, indices: idx }, capped };
-}
-
-// Does this patch close the outlines exactly: every outline edge used once,
-// all of an outline the same way round, every other edge shared by two of
-// its triangles?
-function closes(tris: number[], rings: number[][]): boolean {
-  const count = new Map<string, number>();
-  const key = (a: number | string, b: number | string) => `${a}>${b}`;
-  for (let f = 0; f < tris.length; f += 3)
-    for (let k = 0; k < 3; k++) {
-      const kk = key(tris[f + k], tris[f + ((k + 1) % 3)]);
-      count.set(kk, (count.get(kk) ?? 0) + 1);
-    }
-  const rim = new Set<string>();
-  for (const r of rings) {
-    // The way round the patch uses this outline: from its first edge.
-    const fwd = count.get(key(r[0], r[1 % r.length])) === 1;
-    for (let i = 0; i < r.length; i++) {
-      const [a, b] = fwd ? [r[i], r[(i + 1) % r.length]] : [r[(i + 1) % r.length], r[i]];
-      const kk = key(a, b);
-      if (count.get(kk) !== 1) return false;
-      rim.add(kk);
-    }
-  }
-  for (const [kk, n] of count) {
-    if (n !== 1) return false;
-    if (rim.has(kk)) continue;
-    const [a, b] = kk.split('>');
-    if (count.get(key(b, a)) !== 1) return false;
-  }
-  return true;
-}
-
-// A strip between an outer outline and the one hole in it, both in the order
-// a patch runs (the region on their left). They run opposite ways round, so
-// the hole is walked backwards; each step takes the shorter new edge.
-function zipRings(P: Float32Array, outer: number[], hole: number[]): number[] {
-  const d2 = (a: number, b: number) => (P[a * 3] - P[b * 3]) ** 2 + (P[a * 3 + 1] - P[b * 3 + 1]) ** 2 + (P[a * 3 + 2] - P[b * 3 + 2]) ** 2;
-  let j0 = 0;
-  for (let j = 1; j < hole.length; j++) if (d2(outer[0], hole[j]) < d2(outer[0], hole[j0])) j0 = j;
-  const out: number[] = [];
-  const no = outer.length, nh = hole.length;
-  let i = 0, j = 0; // steps taken on each
-  while (i < no || j < nh) {
-    const o = outer[i % no], o1 = outer[(i + 1) % no];
-    const h = hole[(((j0 - j) % nh) + nh) % nh], h1 = hole[(((j0 - j - 1) % nh) + nh) % nh];
-    const stepOuter = j >= nh || (i < no && d2(o1, h) <= d2(o, h1));
-    if (stepOuter) {
-      out.push(o, o1, h);
-      i++;
-    } else {
-      out.push(h1, h, o);
-      j++;
-    }
   }
   return out;
 }

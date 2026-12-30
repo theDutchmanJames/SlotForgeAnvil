@@ -3,7 +3,7 @@
 // taped spot; a tool that moves the surface holds the taped corners still.
 // The spots are kept in space, not as triangles, so they stay where they
 // were put however earlier steps change the mesh.
-import type { Mesh, Vec3 } from './types.ts';
+import type { Vec3 } from './types.ts';
 
 /** One taped spot: a point on the body and a radius in mm. */
 export interface TapeSpot {
@@ -57,26 +57,6 @@ export function tapedCorners(positions: ArrayLike<number>, tape: Tape): Uint8Arr
     if (t(p) <= 0) out[v] = 1;
   }
   return out;
-}
-
-// A step that only moved corners (the same mesh, moved): the taped ones go
-// back where they were. Returns the mesh and how many corners were held.
-export function holdTaped<M extends Mesh>(before: Mesh, after: M, tape: Tape): { mesh: M; held: number } {
-  if (!tape?.length || after.positions.length !== before.positions.length || after.indices.length !== before.indices.length) return { mesh: after, held: 0 };
-  const under = tapedCorners(before.positions, tape);
-  let held = 0;
-  let pos: Float32Array | null = null;
-  for (let v = 0; v < under.length; v++) {
-    if (!under[v]) continue;
-    const o = v * 3;
-    if (after.positions[o] === before.positions[o] && after.positions[o + 1] === before.positions[o + 1] && after.positions[o + 2] === before.positions[o + 2]) continue;
-    pos ??= Float32Array.from(after.positions);
-    pos[o] = before.positions[o];
-    pos[o + 1] = before.positions[o + 1];
-    pos[o + 2] = before.positions[o + 2];
-    held++;
-  }
-  return { mesh: pos ? { ...after, positions: pos } : after, held };
 }
 
 // The squared distance from p to the triangle a b c (Ericson, Real-Time Collision Detection 5.1.5).

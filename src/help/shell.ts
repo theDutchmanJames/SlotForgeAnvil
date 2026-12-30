@@ -11,7 +11,7 @@ export default [
     body: `<p>Below the line is opened up, so the body can sit over a chassis. A blue plane on the car shows where the line is.</p>
 <ul class="help-list">
   <li><b>Cut</b> removes everything below the line.</li>
-  <li><b>Squish</b> presses the lower body up onto the line, so sills and valances keep their shape. Only heights change; length and width stay exact.</li>
+  <li><b>Squish</b> presses what hangs below the line up onto it. A part of the car that hangs lower goes up further, and what is above the line already stays as it is. Sills and lips keep their shape, and the wheel arches stay round: beside low arches it reaches up less far than you asked, and Anvil says so. A wall that would get thinner is filled up again on the inside. What is under <b>Masking tape</b> stays where it is.</li>
   <li><b>Floor line at</b> drag the slider or type the height. The panel shows how far that is above the lowest point of the car.</li>
   <li><b>Squish reaches up</b> with Squish, how tall a zone above the line is pressed together. The panel says how much shorter that zone gets.</li>
   <li><b>From the chassis</b> (with a chassis set) puts the line at the chassis's deck plus the gap it keeps, so the underside is opened just above the chassis.</li>

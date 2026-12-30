@@ -9,7 +9,7 @@ const { engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule =
 const { roundedClosedCurve, sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
-const { guessOrient, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { guess, orient }: import('./stand.cts').StandModule = require('./stand.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 type Vec2 = import('../src/geometry/types.ts').Vec2;
 type Vec3 = import('../src/geometry/types.ts').Vec3;
@@ -201,7 +201,7 @@ test("a windscreen takes its cleaner half for both sides", { skip }, async () =>
 const DATSUN = model('datsun.stl');
 test('test car Datsun: its windscreen, both pairs of side windows and its rear window', { skip: skip || !existsSync(DATSUN) }, async () => {
   const src = readSTLMesh(readFileSync(DATSUN));
-  const car = replay(src, [{ id: 'o', type: 'orient', enabled: true, params: guessOrient(src) as unknown as import('../src/project.ts').StepParams }]).mesh;
+  const car = await orient(src, await guess(src, 'rough'));
   const sure = (await findAll(car)).filter((w) => w.sure);
   assert.deepEqual(sure.map((w) => w.name).sort(), ['Front side window', 'Rear side window', 'Rear window', 'Windscreen']);
   assert.equal(sure.filter((w) => w.mirror).length, 2);

@@ -1,61 +1,14 @@
 'use strict';
-import type { Mesh, Vec3 } from '../src/geometry/types.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyFloor, thicknessAt, volume, wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { thicknessAt, volume, wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
 afterAll(() => stopEngine());
-
-// A closed box, subdivided so the wall has corners to work with.
-function box(sx: number, sy: number, sz: number, n = 8): Mesh {
-  const pos: number[] = [], idx: number[] = [], key = new Map<string, number>();
-  const vert = (x: number, y: number, z: number) => {
-    const k = `${x},${y},${z}`;
-    if (!key.has(k)) {
-      key.set(k, pos.length / 3);
-      pos.push(x, y, z);
-    }
-    return key.get(k)!;
-  };
-  // Each face as an n×n grid, wound outwards.
-  const face = (o: Vec3, u: Vec3, v: Vec3) => {
-    for (let j = 0; j < n; j++)
-      for (let i = 0; i < n; i++) {
-        const p = (a: number, b: number) => vert(...(o.map((x, k) => x + u[k] * a / n + v[k] * b / n) as Vec3));
-        const a = p(i, j), b = p(i + 1, j), c = p(i + 1, j + 1), d = p(i, j + 1);
-        idx.push(a, b, c, a, c, d);
-      }
-  };
-  face([0, 0, 0], [0, sy, 0], [sx, 0, 0]); // bottom, facing down
-  face([0, 0, sz], [sx, 0, 0], [0, sy, 0]); // top
-  face([0, 0, 0], [sx, 0, 0], [0, 0, sz]); // front y=0
-  face([0, sy, 0], [0, 0, sz], [sx, 0, 0]); // back
-  face([0, 0, 0], [0, 0, sz], [0, sy, 0]); // x=0
-  face([sx, 0, 0], [0, sy, 0], [0, 0, sz]); // x=sx
-  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
-}
-
-test('floor line cut opens the underside', () => {
-  const m = applyFloor(box(100, 40, 30), { mode: 'cut', at: 2 });
-  assert.equal(bounds(m.positions).min[2], 2);
-  assert.ok(meshStats(m).openEdges > 0);
-  assert.throws(() => applyFloor(box(10, 10, 10), { mode: 'cut', at: -1 }), /below the car/);
-});
-
-test('floor line squish keeps the top and presses the bottom up', () => {
-  const m = applyFloor(box(100, 40, 30), { mode: 'squish', at: 3, blend: 6 });
-  const b = bounds(m.positions);
-  assert.ok(b.min[2] >= 3 && b.min[2] < 3.1, `bottom at ${b.min[2]}`);
-  assert.equal(b.max[2], 30);
-  assert.equal(b.size[0], 100);
-});
-
-
 
 test('lighten the top: thinner at the roof than at the sills', () => {
   const o = { wall: 1.2, top: 0.7, strokes: [] };
@@ -130,4 +83,3 @@ test('test car Porsche 911: the wall follows the doors down to the sills', { ski
         assert.ok(inner && Math.abs(inner.t - 1.5) < 0.15, `door wall at x ${x} z ${z}: ${inner?.t}`);
       }
 });
-

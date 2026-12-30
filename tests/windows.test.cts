@@ -10,6 +10,7 @@ const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('.
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 const { built, engineStep, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { guess }: import('./stand.cts').StandModule = require('./stand.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
 afterAll(() => stopEngine());
 const skip = !built && 'engine not built';
@@ -112,9 +113,8 @@ function sideAt(mesh: Mesh, x: number, z: number) {
 // A headlight drawn on the Datsun's lamp, which sits in a bowl: the hollowed
 // skins fold there, and along the cut the wall is thicker than it reaches.
 test('test car Datsun: an open window on the headlight in its bowl closes', { skip: (!existsSync(model('datsun.stl'))) || (!built && 'engine not built') }, async () => {
-  const { guessOrient } = await import('../src/geometry/engine.ts');
   const src = readSTLMesh(readFileSync(model('datsun.stl')));
-  const g = guessOrient(src);
+  const g = await guess(src, 'rough');
   // Each lens of this scan is a solid slab with a hairline slit round it.
   // Hollow keeps a slit open only if it is at least a wall wide: on the right
   // it is (1.23 mm), so that lens is hollow behind and its window cuts

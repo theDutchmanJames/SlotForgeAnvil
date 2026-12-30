@@ -58,8 +58,11 @@ export interface TyreFit {
 
 export interface WorkerArgs {
   previewSteps: { steps: Step[] };
-  load: { bytes: ArrayBuffer };
+  /** known: a project that says itself how the car stands: nothing is looked for. */
+  load: { bytes: ArrayBuffer; known?: boolean };
   straighten: { params: Pick<OrientParams, 'front' | 'up'>; level?: 'resting' | 'keep' };
+  /** A chassis file (or, with like, a part of it) turned like the car and stood on the ground. */
+  stand: { mesh: Mesh; like?: { orient: OrientParams; shift: readonly number[] } };
   build: { steps: Step[] };
   check: undefined;
   thickness: undefined;

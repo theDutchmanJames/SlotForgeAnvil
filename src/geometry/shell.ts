@@ -1,9 +1,9 @@
-// The shell: the floor line, and a new wall built inwards from the outer
+// The shell: what the floor line is set with (the engine makes it, engine/src/cuts.cpp and
+// squish.cpp), and a new wall built inwards from the outer
 // skin. The outer skin never moves. For a model that is already hollow, its
 // old inner skin is taken away first; for a solid or a single skin, the
 // outer surface is used as it is.
 import { bounds } from './bounds.ts';
-import { applySlice } from './engine.ts';
 import { faceFrame, rayCasterFacing, sampleFaces } from './rays.ts';
 import { pairEdges} from './topology.ts';
 import type { RayCast } from './rays.ts';
@@ -19,9 +19,6 @@ export interface FloorParams {
   openTo?: number;
   blend?: number;
   closeWalls?: boolean;
-}
-export interface FloorResult extends Mesh {
-  info: { pressed?: number; walls: number };
 }
 /** A painted stroke of wall thickness: soft-edged, within radius of at. */
 export interface WallStroke {
@@ -57,43 +54,6 @@ export interface HollowInfo {
 }
 export interface HollowResult extends Mesh {
   info: HollowInfo;
-}
-
-// ------------------------------------------------------------ floor line
-
-// at: height of the floor line. cut: remove what is below. squish: press the
-// lower body up onto the line over a blend zone above it, then open it there.
-export function applyFloor(mesh: Mesh, { mode = 'cut', at, blend = 6, closeWalls = true }: FloorParams): FloorResult {
-  if (!Number.isFinite(at)) throw Error('Set the height of the floor line.');
-  const b = bounds(mesh.positions);
-  if (at <= b.min[2] + 1e-6 && mode === 'cut') throw Error('The floor line is below the car: raise it to open the underside.');
-  let m = mesh;
-  let info: { pressed?: number } = {};
-  if (mode === 'squish') {
-    if (!(blend > 0)) throw Error('Enter how high the squish reaches.');
-    const zb = at + blend,
-      z0 = b.min[2];
-    if (at > z0) {
-      const ratio = (zb - z0) / (zb - at); // how much the zone is pressed together
-      const p = Float32Array.from(mesh.positions);
-      for (let i = 2; i < p.length; i += 3) {
-        if (p[i] >= zb) continue;
-        const s = (p[i] - z0) / (zb - z0);
-        // Smooth at the top of the zone where possible, straight if pressed hard.
-        const f = ratio <= 2 ? (ratio - 1) * s * s + (2 - ratio) * s : s;
-        p[i] = at + (zb - at) * f;
-      }
-      m = { positions: p, indices: mesh.indices };
-      info.pressed = Math.round((1 - 1 / ratio) * 100);
-    }
-    // Open the underside just above the pressed-flat bottom.
-    const cut = applySlice(m, { axis: 'z', at: at + Math.min(0.05, blend * 0.01), keep: 'above', cap: closeWalls, walls: true });
-    return { positions: cut.positions, indices: cut.indices, info: { ...info, walls: cut.info.capped ?? 0 } };
-  }
-  // A shell's wall is closed along the cut, so it stays solid between its
-  // skins; the inside of the body stays open underneath.
-  const cut = applySlice(m, { axis: 'z', at, keep: 'above', cap: closeWalls, walls: true });
-  return { positions: cut.positions, indices: cut.indices, info: { ...info, walls: cut.info.capped ?? 0 } };
 }
 
 // ------------------------------------------------------------ which skin is which

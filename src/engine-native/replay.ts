@@ -1,15 +1,14 @@
 // A build with the native engine (Anvil 2.0): replay goes through the steps and keeps
-// what each gave; the engine does the work of each. Only Orient, Scale, and what the
-// engine hands back (info.fallback: glue tabs, a floor pressed flat, a stretch of an
-// old project) are done by the step's own code here.
+// what each gave; the engine does the work of each. One it hands back (info.fallback) would
+// go to the step's own code in geometry/engine.ts, but there it hands back only a Hollow it
+// does not know (shellstep.cpp), and the page has no code for that: the user is told why.
 import { replaySteps, runStep } from '../geometry/engine.ts';
 import { windowsForEngine } from '../geometry/windows.ts';
 import { partToPlace } from '../geometry/finish.ts';
 import type { AddPartParams } from '../geometry/finish.ts';
-import { slicePlane } from '../geometry/engine.ts';
 import { VIEW_AXES, checkLineCut, cutRegions } from '../geometry/linecut.ts';
 import type { LineCutParams } from '../geometry/linecut.ts';
-import type { SliceParams, StepCall } from '../geometry/engine.ts';
+import type { StepCall } from '../geometry/engine.ts';
 import { DETAIL_SCALE } from '../geometry/shell.ts';
 import type { ClayHollowParams } from '../geometry/clay.ts';
 import type { WindowsParams } from '../geometry/windows.ts';
@@ -56,18 +55,9 @@ export async function replayNative(
           // the interior need nothing but their settings: the engine makes them.)
           const p = c.params as AddPartParams, file = c.ctx.parts?.get(p.part), src = file && partToPlace(file, p.place);
           out = await engine.step(c.type, { ...p, missing: !src, ...(src && p.join !== false ? { mesh: { positions: Array.from(src.positions), indices: Array.from(src.indices) } } : {}) }, c.ctx.tape, c.mesh);
-        } else if (c.type === 'bodyshape' && (c.params as { handles?: unknown[] }).handles?.length) {
-          // The % shaping by the step's own code, then the outline's bend in the engine.
-          const first = runStep(c);
-          out = await engine.step(c.type, c.params, c.ctx.tape, first);
-          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = first;
-        } else if (c.type === 'slice') {
-          // The plane as a normal and an offset (n·p = c); the engine splits exactly.
-          const p = c.params as SliceParams & { joint?: string };
-          const pl = slicePlane(p);
-          out = await engine.step(c.type, { ...p, planeN: pl.normal, planeC: -pl.dist(0, 0, 0), axisIndex: 'xyz'.indexOf(p.axis) }, c.ctx.tape, c.mesh);
-          // (glue tabs are still made by the step's own code)
-          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = handBack(c, out);
+        } else if (c.type === 'slice' || c.type === 'cutoff' || c.type === 'floor') {
+          // All of it is the engine's, glue tabs and Squish too, on every body.
+          out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
         } else if (c.type === 'linecut') {
           // The line's region (as the step's own code makes it), swept through the body along the view.
           const p = c.params as LineCutParams;

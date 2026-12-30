@@ -6,7 +6,7 @@
 //              bottom that snaps under the chassis edge.
 //   AFX mount: for 1:64 (HO) AFX-style chassis: a block on the inside of the
 //              side wall with a slot the chassis's own tab snaps into.
-// And prism: a closed solid from an outline, for the glue tabs and the interior.
+// And prism: a closed solid from an outline, for the interior.
 import { ShapeUtils, Vector2 } from 'three';
 import { keepAllPoints } from './finish.ts';
 import type { Vec2 } from './types.ts';

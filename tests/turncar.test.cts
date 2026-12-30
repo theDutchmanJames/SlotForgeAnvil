@@ -3,11 +3,11 @@
 const { after, test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { boxOf, howItTurns, turnBetween, turnCar, turnedOver, turnedPlaces, turnedStep, turnWords }: typeof import('../src/geometry/turncar.ts') = require('../src/geometry/turncar.ts');
-const { STEP_TYPES, applyOrient, applyScale }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { STEP_TYPES }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyOrient, applyScale }: import('./stand.cts').StandModule = require('./stand.cts');
 const { fileBox, encodeSTL }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { STEP_NAMES }: typeof import('../src/project.ts') = require('../src/project.ts');
 const { scaleStepsAfter }: typeof import('../src/variants.ts') = require('../src/variants.ts');
-const { applyStretch }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
 const { textFrame }: typeof import('../src/geometry/detail.ts') = require('../src/geometry/detail.ts');
 const { stampItems, stampOutlines }: typeof import('../src/geometry/stamps.ts') = require('../src/geometry/stamps.ts');
 const { shapeMeshes }: typeof import('../src/geometry/addshape.ts') = require('../src/geometry/addshape.ts');
@@ -225,8 +225,11 @@ test('what goes by a place that cannot turn is named, what has none is not, and 
   assert.equal(turnWords(r), 'The car turned. Check Floor line and Interior in Steps: they may not fit any more.');
   close((r.steps[5]!.params.spots as { at: Vec3 }[])[0]!.at, go(turn, AT), 'tape that is off');
   assert.ok([0, 1, 2, 3, 4].every((i) => i === 0 || r.steps[i] === list[i]));
-  // Glue tabs are kept along the cut, and it may start elsewhere now.
-  assert.equal(turnWords(one(step('slice', { axis: 'x', at: 5, keep: 'both', glue: { on: 'below', tabs: [{ s: 0.2 }] } }), { front: '+x' })), 'The car turned. Check the glue tabs in Steps: they may not fit any more.');
+  // Glue tabs are kept along the cut, as it was: how the car was turned since goes with them, till it lies that way again.
+  const glued = step('slice', { axis: 'x', at: 5, keep: 'both', glue: { on: 'below', tabs: [{ s: 0.2 }] } }), over = one(glued, { up: '-z' });
+  assert.equal(turnWords(over), '');
+  assert.deepEqual(over.steps[0]!.params.glue, { on: 'below', tabs: [{ s: 0.2 }], turned: [[1, 0, 0], [0, -1, 0], [0, 0, -1]] });
+  assert.deepEqual(turnCar(boxOf(file.positions), [orient({ up: '-z' }), over.steps[0]!], [from, over.steps[0]!], false).steps[1]!.params.glue, glued.params.glue);
   // The wheel arches of Hollow are the chassis's; the painted spots are the car's.
   const h = one(step('hollow', { method: 'clay', wall: 1, chassis: { frontX: -30 }, strokes: [{ at: AT, radius: 2, wall: 2 }] }), { front: '+x' }, true);
   assert.equal(turnWords(h), "The car turned. Hollow's wheel arches stayed with the chassis: check that they still fit.");
@@ -245,9 +248,10 @@ test('a turn goes by the file, so it is right whatever is built: from the bytes,
   assert.equal(p.steps.length, 1), assert.ok(off.turn);
   close(go(off.turn!, was.positions.subarray(i, i + 3)), file.positions.subarray(i, i + 3), 'as in the file');
   // A stretch moves the tail; on the turned car that is the other end, so what comes after it moves with the body.
-  const stretch = step('stretch', { axis: 'x', amount: 7, from: -20, to: 30 }), r = all([stretch, tape], { front: '+x' });
-  const long = applyStretch(turned({}).was, stretch.params as never), now = applyStretch(turned({ front: '+x' }).now, r.steps[0]!.params as never);
-  for (let k = 0; k < long.positions.length; k += 30) close(go(r.turn!, long.positions.subarray(k, k + 3)), now.positions.subarray(k, k + 3), 'stretched');
+  const stretch = step('stretch', { axis: 'x', amount: 7, from: -20, to: 30, where: 'even' }), r = all([stretch, tape], { front: '+x' });
+  const longer = (m: Mesh, { from, to, amount }: { from: number; to: number; amount: number }) => m.positions.map((v, i) => (i % 3 ? v : v + amount * Math.max(0, Math.min(1, (v - from) / (to - from)))));
+  const long = longer(turned({}).was, stretch.params as never), now = longer(turned({ front: '+x' }).now, r.steps[0]!.params as never);
+  for (let k = 0; k < long.length; k += 30) close(go(r.turn!, long.subarray(k, k + 3)), now.subarray(k, k + 3), 'stretched');
   close((r.steps[1]!.params.spots as { at: Vec3 }[])[0]!.at, go(r.turn!, AT), 'tape after a stretch');
   // Made longer one way, and then its length lies another way: nothing can go along, and all of it is named.
   const none = turnCar(boxOf(file.positions), [from, step('scale', { factor: 1.2, along: 'x' }), tape], [orient({ front: '+y' }), step('scale', { factor: 1.2, along: 'x' }), tape], false);

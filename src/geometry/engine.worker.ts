@@ -1,7 +1,8 @@
 // Geometry runs here so the window stays responsive on dense car models.
 import { readSTLMesh } from './stl-mesh.ts';
-import { angleMatrix, applyOrient, guessOrient, matrixAngles, meshStats, mul, squareAngles } from './engine.ts';
-import type { Matrix3, OrientAngles, OrientParams } from './engine.ts';
+import { meshStats } from './engine.ts';
+import type { Orientation, OrientParams } from './engine.ts';
+import type { EngineClient } from '../engine-native/client.ts';
 import { checkModel, listOpenings } from './repair.ts';
 import { classifySkins, volume, wallThickness } from './shell.ts';
 import { rayCaster } from './rays.ts';
@@ -13,7 +14,6 @@ import { CUTTING_STEPS } from './windows.ts';
 import { lampsPlace, notMade } from './lamplist.ts';
 const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
 import type { GlassMeshPart } from './glass.ts';
-import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
 import type { OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
@@ -45,20 +45,12 @@ let lastSteps: Step[] | null = null;
 let cache: ReplayCache = new Map();
 const ctx: StepContext & { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id, and the chassis
 let variantCache: ReplayCache = new Map();
-// Square a car up (Scale › Orient): the outline-based angles first, then the
-// engine's fine ones (Anvil 2.0: the car's own mirror plane made upright, and
-// the line it rests on front and rear made level).
-async function squareUp(mesh: Mesh, o: Pick<OrientParams, 'front' | 'up'>, level: string): Promise<OrientAngles> {
-  const coarse = squareAngles(applyOrient(mesh, { front: o.front, up: o.up }));
-  const engine = nativeEngine();
-  if (!engine) return coarse;
-  try {
-    const A = angleMatrix(coarse.turn, coarse.tilt, coarse.lean);
-    const r = await engine.query('square', applyOrient(mesh, { front: o.front, up: o.up, ...coarse }), { level });
-    return matrixAngles(mul((r.value as { matrix: Matrix3 }).matrix, A));
-  } catch {
-    return coarse;
-  }
+// Which way a car lies in its file, and the angles that square it up (Scale › Orient). `level`: 'resting' makes the line it
+// rests on level, 'keep' keeps the file's pitch; with the front and the top given only the angles are looked for.
+async function standOf(engine: Promise<EngineClient | null>, mesh: Mesh, params: { level: string; front?: string; up?: string }): Promise<Orientation> {
+  const e = await engine;
+  if (!e) throw Error(`Standing a car right needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+  return (await e.query('orientguess', mesh, params)).value as Orientation;
 }
 let buildSeq = 0;
 // One solid (engine-native/join.ts), for the final check and the export: the
@@ -166,8 +158,9 @@ const methods = {
       transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
     };
   },
-  // bytes: the STL file. Returns the guessed orientation, squared up finely by the engine.
-  async load({ bytes }) {
+  // bytes: the STL file. Returns how the car stands in it, squared up finely (known: a project that has its Orient step already, nothing to look for).
+  async load({ bytes, known }) {
+    const engine = engineFor('orientguess');
     // A build still running on the old model must not set its body.
     ++buildSeq;
     source = readSTLMesh(bytes);
@@ -179,14 +172,20 @@ const methods = {
     // (The chassis was of the car before this one.)
     ctx.around = null;
     const mesh = source;
-    const guess = guessOrient(mesh);
-    return { guess: { ...guess, ...(await squareUp(mesh, guess, 'resting')) }, triangles: mesh.indices.length / 3 };
+    return { guess: known ? null : await standOf(engine, mesh, { level: 'resting' }), triangles: mesh.indices.length / 3 };
   },
   // The turn, tilt and lean that square the car up, from the file as imported.
   // level: 'resting' levels the line it rests on, 'keep' keeps the file's pitch.
   async straighten({ params, level }) {
     if (!source) throw Error('No model is loaded.');
-    return squareUp(source, params, level ?? 'resting');
+    const { turn, tilt, lean } = await standOf(engineFor('orientguess'), source, { front: params.front, up: params.up, level: level ?? 'resting' });
+    return { turn, tilt, lean };
+  },
+  // Another file (a chassis, a part of it) turned like the car and stood on the ground: as it lies in its own file, or exactly along with `like`.
+  async stand({ mesh, like }) {
+    const engine = engineFor('orientguess'), orient: OrientParams = like?.orient ?? (await standOf(engine, mesh, { level: 'rough' }));
+    const r = await (await engine)!.step('orient', like ? { ...orient, at: like.shift } : orient, [], mesh);
+    return { value: { mesh: { positions: r.positions, indices: r.indices }, orient, shift: (r.info as { shift: number[] }).shift }, transfer: (v: { mesh: Mesh }) => [v.mesh.positions.buffer, v.mesh.indices.buffer] };
   },
   async build({ steps }) {
     if (!source) throw Error('No model is loaded.');
@@ -482,10 +481,17 @@ const methods = {
     return v;
   },
   // Make solid: which triangles would go (the inner skin), or why none.
-  solid() {
+  async solid() {
     if (!current) throw Error('No model is built yet.');
-    solidView ??= solidPreview(current);
-    const v = solidView;
+    const mesh = current;
+    let v = solidView;
+    if (!v) {
+      const engine = await engineFor('solidpreview');
+      if (!engine) throw Error(`Make solid needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+      const r = await engine.query('solidpreview', mesh);
+      v = { ...(r.value as object), ...(r.buffers[0] ? { faces: new Uint8Array(r.buffers[0]) } : {}) } as SolidPreview;
+      if (current === mesh) solidView = v;
+    }
     return v.faces ? { value: { ...v, faces: copy(v.faces) }, transfer: (x: { faces: Uint8Array }) => [x.faces.buffer] } : v;
   },
   // The stepped Hollow's preview: its openings and what of the body goes, for

@@ -6,7 +6,8 @@ const { bounds }: typeof import('../src/geometry/engine.ts') = require('../src/g
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
-const { applyBodyShape }: typeof import('../src/geometry/bodyshape.ts') = require('../src/geometry/bodyshape.ts');
+const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+test.after(stopEngine);
 const { arrangeFeatures, shapeSteps, matchesStep, stepMetadata }: typeof import('../src/editor-operations.ts') = require('../src/editor-operations.ts');
 const { replay, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { variantSteps }: typeof import('../src/variants.ts') = require('../src/variants.ts');
@@ -22,21 +23,6 @@ const opts = {from:10,to:90,blend:10,base:10,front:20,rear:20,height:-25};
 const shape = () => { const m = box(100,40,30,20); for(let i=1;i<m.positions.length;i+=3)m.positions[i]-=20; return m; };
 const step = (id: string,type: string,params: StepParams): Step => ({id,type,enabled:true,params});
 
-test('body shaping keeps boundary points, topology, symmetry and lower height while changing the interior', () => {
-  const source=shape(), before=source.positions.slice(), result=applyBodyShape(source,opts);
-  assert.deepEqual(source.positions,before); assert.equal(result.indices,source.indices);
-  let changed=0;
-  for(let i=0;i<before.length;i+=3){const [x,y,z]=before.slice(i,i+3); assert.equal(result.positions[i],x);
-    if(x<=10||x>=90)assert.deepEqual(result.positions.slice(i,i+3),before.slice(i,i+3));
-    if(z<=10)assert.equal(result.positions[i+2],z);
-    if(x===50&&z===30){assert.equal(result.positions[i+2],25);assert.ok(Math.abs(result.positions[i+1]-y*1.2)<1e-5);changed++;}
-  }
-  assert.ok(changed); const stats=meshStats(result);assert.equal(stats.openEdges,0);assert.equal(stats.faultyEdges,0);
-});
-test('invalid shaping is rejected and replay records the error without damaging the mesh',()=>{
-  for(const p of [{blend:0},{from:100},{height:-100},{rear:Infinity}])assert.throws(()=>applyBodyShape(shape(),{...opts,...p}));
-  const m=shape(),r=replay(m,[step('bad','bodyshape',{...opts,blend:0})]);assert.equal(r.results[0].state,'error');assert.deepEqual(r.mesh.positions,m.positions);
-});
 test('shaping insertion precedes hollow/fittings, edits preserve identity, disabled steps bypass it',()=>{
   const input=[step('o','orient',{}),step('h','hollow',{wall:1}),step('p','posts',{})],original=structuredClone(input);
   const next=shapeSteps(input,opts);assert.deepEqual(input,original);assert.equal(next[1].type,'bodyshape');
@@ -122,12 +108,12 @@ test('a layout typed in inches is stored in millimetres', async () => {
 });
 
 // A private test car (never shipped): shaping keeps the mesh as it was, and Hollow then works on the shaped body.
-test('test car McLaren: a narrower, lower tail, then hollowed', { skip: !existsSync(model('McLaren_MP4_12C.stl')) }, () => {
+test('test car McLaren: a narrower, lower tail, then hollowed', { skip: !built || !existsSync(model('McLaren_MP4_12C.stl')) }, async () => {
   const src = readSTLMesh(readFileSync(model('McLaren_MP4_12C.stl')));
   const orient = step('o', 'orient', { front: '+x', up: '+z' });
-  const plain = replay(src, [orient]).mesh, b = bounds(plain.positions);
+  const plain = (await replayEngine(src, [orient])).mesh, b = bounds(plain.positions);
   const p = { from: b.min[0] + b.size[0] * 0.5, to: b.max[0], blend: b.size[0] * 0.2, base: b.min[2] + b.size[2] * 0.3, front: 0, rear: -8, height: -5 };
-  const shaped = replay(src, [orient, step('b', 'bodyshape', p)]);
+  const shaped = await replayEngine(src, [orient, step('b', 'bodyshape', p)]);
   assert.equal(shaped.results[1].state, 'ok');
   const s0 = meshStats(plain), s1 = meshStats(shaped.mesh), b1 = bounds(shaped.mesh.positions);
   assert.equal(s1.triangles, s0.triangles);
@@ -135,7 +121,7 @@ test('test car McLaren: a narrower, lower tail, then hollowed', { skip: !existsS
   assert.equal(s1.faultyEdges, s0.faultyEdges);
   assert.ok(Math.abs(b1.size[0] - b.size[0]) < 1e-6, 'length unchanged');
   assert.ok(b1.max[2] <= b.max[2] + 1e-6 && b1.size[1] <= b.size[1] + 1e-6);
-  const hollow = replay(src, [orient, step('b', 'bodyshape', p), step('h', 'hollow', { wall: 1 })]);
+  const hollow = await replayEngine(src, [orient, step('b', 'bodyshape', p), step('h', 'hollow', { wall: 1 })]);
   assert.deepEqual(hollow.results.map((r) => r.state), ['ok', 'ok', 'ok'], JSON.stringify(hollow.results.map((r) => r.error)));
   const sh = meshStats(hollow.mesh);
   assert.equal(sh.openEdges, 0);

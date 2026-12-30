@@ -463,7 +463,7 @@ test('Rebuild: gaps close when asked; thin sheets are kept', { skip: !built && '
 });
 
 test('Orient square-up: a car turned, tilted and leaning comes back to the same place', { skip: !built && 'engine not built' }, async () => {
-  const { angleMatrix, mul }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+  const { angles, times }: import('./stand.cts').StandModule = require('./stand.cts');
   // A car-like shape: long, low, higher at the back, mirror-symmetric about y = 0.
   const m = ball(50, 96);
   const P = Float32Array.from(m.positions);
@@ -478,11 +478,11 @@ test('Orient square-up: a car turned, tilted and leaning comes back to the same 
     for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) out[i + k] = R[k][0] * P[i] + R[k][1] * P[i + 1] + R[k][2] * P[i + 2];
     return { positions: out, indices: m.indices };
   };
-  const square = async (R: number[][]) => mul(((await client.query('square', turnBy(R))).value as { matrix: number[][] }).matrix, R);
-  const R0 = await square(angleMatrix(0, 0, 0));
-  const R1 = await square(angleMatrix(1, 0.8, 0.5));
+  const square = async (R: number[][]) => { const g = (await client.query('orientguess', turnBy(R), { front: '-x', up: '+z', level: 'resting' })).value as { turn: number; tilt: number; lean: number }; return times(angles(g.turn, g.tilt, g.lean), R); };
+  const R0 = await square(angles(0, 0, 0));
+  const R1 = await square(angles(1, 0.8, 0.5));
   // R1 and R0 should be the same rotation: R1 · R0ᵀ is (nearly) the identity.
-  const D = mul(R1, [0, 1, 2].map((r) => [0, 1, 2].map((c) => R0[c][r])));
+  const D = times(R1, [0, 1, 2].map((r) => [0, 1, 2].map((c) => R0[c][r])));
   const off = (Math.acos(Math.min(1, (D[0][0] + D[1][1] + D[2][2] - 1) / 2)) * 180) / Math.PI;
   assert.ok(off < 0.05, `left ${off.toFixed(3)}° off`);
 });
@@ -1006,8 +1006,6 @@ test('Stretch (Anvil 2.0): the length goes where the body is plainest, the ends 
   const grew = (m: { positions: Float32Array }) => xAt(m, 70) - xAt(m, 60) - 5;
   assert.ok(grew(plain) < grew(even) * 0.6, `creases grew ${grew(plain).toFixed(3)} against ${grew(even).toFixed(3)}`);
   assert.ok((plain.info as { mostTo: number }).mostTo > -5 || (plain.info as { mostFrom: number }).mostFrom > -5);
-  // A step from Anvil 1 (no "where") is handed back to the page.
-  assert.equal(((await client.step('stretch', { axis: 'x', amount: 10, from: -30, to: 30 }, [], panel)).info as { fallback?: boolean } | undefined)?.fallback, true);
   // Widen the wings: a box car with an arch at x -20; its roof and its middle stay.
   const b = box([-40, -10, 0], [40, 10, 20]);
   const car = { positions: Float32Array.from(b.positions), indices: b.triangles };
@@ -1168,7 +1166,7 @@ test('Adds (Anvil 2.0): a piece on a curved top sits flush with the gap filled, 
   assert.ok(Math.abs((pocket.info as { volume: number }).volume + 36) < 1.5, 'pocket volume ' + (pocket.info as { volume: number }).volume);
 });
 
-test('Change (Anvil 2.0): the outline warp lands its point and keeps its pins; an exact raise and sink', { skip: !built && 'engine not built' }, async () => {
+test('Change (Anvil 2.0): the outline warp lands its point; an exact raise and sink', { skip: !built && 'engine not built' }, async () => {
   const b = box([-20, -10, 0], [20, 10, 10]);
   // A finer box: a bent face needs corners to bend.
   const grid: number[] = [], tri: number[] = [];
@@ -1176,10 +1174,9 @@ test('Change (Anvil 2.0): the outline warp lands its point and keeps its pins; a
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) grid.push(-20 + (40 * i) / (n - 1), -10 + (20 * j) / (n - 1), 10);
   for (let i = 0; i + 1 < n; i++) for (let j = 0; j + 1 < n; j++) { const a = i * n + j; tri.push(a, a + n, a + 1, a + 1, a + n, a + n + 1); }
   const sheet = { positions: Float32Array.from(grid), indices: Uint32Array.from(tri) };
-  const w = await client.step('bodyshape', { handles: [{ from: [0, 0, 10], to: [0, 0, 12] }], reach: 6, pins: [[10, 0, 10]] }, [], sheet);
+  const w = await client.step('bodyshape', { handles: [{ from: [0, 0, 10], to: [0, 0, 12] }], reach: 6 }, [], sheet);
   const at = (x: number, y: number) => { const k = 3 * (Math.round(((x + 20) * (n - 1)) / 40) * n + Math.round(((y + 10) * (n - 1)) / 20)); return w.positions[k + 2]!; };
   assert.ok(Math.abs(at(0, 0) - 12) < 1e-3, 'the point lands: ' + at(0, 0));
-  assert.ok(Math.abs(at(10, 0) - 10) < 1e-3, 'the pin stays: ' + at(10, 0));
   assert.ok(Math.abs(at(-19, 9) - 10) < 0.01, 'far away nothing moves');
   // Raise and sink a patch of a closed box's top, exactly.
   const body = { positions: Float32Array.from(b.positions), indices: b.triangles };

@@ -3,7 +3,6 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { checkClearance, guideZone }: typeof import('../src/geometry/clearance.ts') = require('../src/geometry/clearance.ts');
 const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyFloor }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
@@ -90,17 +89,9 @@ test('cuts ending inside the wall are closed, and a cut never changes the mesh i
 });
 
 test('guide cut: the room for the guide is cut and a shell wall is closed round it', { skip }, async () => {
-  // A closed 1 mm shell, its underside opened by the floor line.
-  const outer = box(100, 40, 30, 16), inner = box(98, 38, 28, 16);
-  const pos = [...outer.positions];
-  for (let i = 0; i < inner.positions.length; i += 3) pos.push(inner.positions[i] + 1, inner.positions[i + 1] + 1, inner.positions[i + 2] + 1);
-  const off = outer.positions.length / 3;
-  const idx = [...outer.indices];
-  for (let i = 0; i < inner.indices.length; i += 3) idx.push(inner.indices[i] + off, inner.indices[i + 2] + off, inner.indices[i + 1] + off);
-  for (let i = 1; i < pos.length; i += 3) pos[i] -= 20;
-  const shell = applyFloor({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, { mode: 'cut', at: 5 });
+  // A 1 mm shell, open underneath.
   // Guide at the very nose, 6.3 mm round, 12 mm high: notches the front wall.
-  const out = await applyGuideCut(shell, { x: 0.4, y: 0.2, r: 6.3, top: 12 });
+  const out = await applyGuideCut(shell(), { x: 0.4, y: 0.2, r: 6.3, top: 12 });
   assert.ok(out.info.removed > 0);
   const st = meshStats(out);
   assert.equal(st.openEdges, 0);

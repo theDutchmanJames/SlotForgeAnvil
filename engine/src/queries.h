@@ -26,6 +26,8 @@ QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis and Tyres: each tyre's gap to the real body; the largest tyres and lowest ride that keep a gap (tyrefit.cpp). */
 /** Slice: the section along an axis, and the best places to slice (cuts.cpp). */
 QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params);
+/** Slice and Cut off: what goes and where the glue tabs come, before the step is made (cuts.cpp). */
+QueryOut cutView(const Mesh& mesh, const nlohmann::json& params);
 /** Cut off: the narrowest neck joining a clicked part to the body (windowcut.cpp). */
 QueryOut findPart(const Mesh& mesh, const nlohmann::json& params);
 /** Measure: the shortest way over the body between two points (windowcut.cpp). */
