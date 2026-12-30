@@ -3,11 +3,9 @@
 // wheel standing on it. Either it is joined to the walls and prints with the
 // body, or it is its own print: then small ledges on the walls hold it, and
 // it is set down beside the car. Car frame: front at low X, +Y right, Z up.
-import { bounds } from './bounds.ts';
 import { prism } from './mounts.ts';
 import { revolve } from './posts.ts';
 import { rayCaster } from './rays.ts';
-import { joinMeshes } from './topology.ts';
 import type { ArrayMesh } from './posts.ts';
 import type { RayCast } from './rays.ts';
 import type { Mesh, Vec2, Vec3 } from './types.ts';
@@ -49,9 +47,6 @@ export interface InteriorPieces {
   warnings: string[];
   outline: Vec2[];
   joined: boolean;
-}
-export interface InteriorResult extends Mesh {
-  info: { warnings: string[]; ledges: number; joined: boolean };
 }
 
 export const INTERIOR_DEFAULTS: InteriorOptions = { thick: 1, gap: 0.3, mount: 'ledges', driver: true, side: 'left', seat: 0.55, helmet: 7, wheel: true };
@@ -185,23 +180,4 @@ export function interiorPieces(mesh: Mesh, params: InteriorParams): InteriorPiec
     if (Number.isFinite(roof) && roof < helmetTop + 0.3) warnings.push('The helmet touches the roof: make it smaller or lower the tray');
   }
   return { tray, ledges, warnings, outline: t.outline, joined };
-}
-
-const join = joinMeshes;
-
-// params: { x0, x1, z, thick, gap, mount: 'ledges' | 'joined', driver,
-// side, seat, helmet, wheel }. Clip-in: the tray (with its driver) is set
-// down beside the car, to print on its own.
-export function applyInterior(mesh: Mesh, params: InteriorParams): InteriorResult {
-  const p = interiorPieces(mesh, params);
-  const b = bounds(mesh.positions);
-  let tray = join(p.tray);
-  if (!p.joined) {
-    // Beside the car: past its right side, standing on the same ground.
-    const tb = bounds(Float32Array.from(tray.positions));
-    const dy = b.max[1] + 8 - tb.min[1], dz = b.min[2] - tb.min[2];
-    tray = { positions: tray.positions.map((v, i) => v + (i % 3 === 1 ? dy : i % 3 === 2 ? dz : 0)), indices: tray.indices };
-  }
-  const all = join([{ positions: mesh.positions, indices: mesh.indices }, ...p.ledges, tray]);
-  return { positions: Float32Array.from(all.positions), indices: Uint32Array.from(all.indices), info: { warnings: p.warnings, ledges: p.ledges.length, joined: p.joined } };
 }

@@ -6,6 +6,7 @@
 // - sharp edges kept: creases sharper than an angle are held like openings;
 // - even triangles: collapses that would leave slivers are passed over;
 // - masking tape: taped corners are never collapsed;
+// - nothing goes through itself: where it would, the corners stay as they were;
 // - a target as a share or a triangle count.
 //
 // params: target (share to keep, 0-1) or count (triangles to keep), tolerance
@@ -13,10 +14,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "bvh.h"
+#include "intersect.h"
 #include "mesh.h"
 #include "steps.h"
 
@@ -170,6 +174,7 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
       addPlane(b, p, d, 1000);
     }
   }
+  const std::vector<uint8_t> held0 = held;
   // Masking tape: those corners never move.
   std::vector<uint8_t> locked(V);
   if (!tape.empty()) {
@@ -236,24 +241,22 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
   // The original surface, to keep each merged point within the limit of it too.
   const MeshBVH original(mesh.pos, mesh.idx);
   uint32_t faces = F;
+  // The triangles that have both corners.
   std::vector<uint32_t> shared;
-  while (faces > goal && !heap.h.empty()) {
-    const auto [cost, e] = heap.pop();
-    const uint32_t a = e.a, b = e.b;
-    if (stamp[a] != e.sa || stamp[b] != e.sb) continue;
-    if (cost > tol2 * 10) break;  // nothing left that could fit the limit (each collapse is checked anyway)
+  const auto share = [&](uint32_t a, uint32_t b) {
     shared.clear();
     for (uint32_t f : vf[a])
       if (alive[f] && (tri[f][0] == b || tri[f][1] == b || tri[f][2] == b)) shared.push_back(f);
-    if (shared.empty()) continue;
+    return !shared.empty();
+  };
+  // Whether b and a may become one corner at p. (shared: as share left it)
+  const auto fits = [&](uint32_t a, uint32_t b, const V3& p) {
     const auto ra = ring(a), rb = ring(b);
     size_t common = 0;
     for (uint32_t v : ra) common += std::find(rb.begin(), rb.end(), v) != rb.end();
-    if (common != shared.size()) continue;
+    if (common != shared.size()) return false;
     // Two corners on openings or creases merge only along such an edge (else an opening pinches).
-    if (held[a] && held[b] && !heldEdge.count(ekey(a, b))) continue;
-    V3 p;
-    plan(a, b, p);
+    if (held[a] && held[b] && !heldEdge.count(ekey(a, b))) return false;
     // The fan after the collapse: no triangle may turn over, collapse or become a sliver.
     bool ok = true;
     std::vector<uint32_t> fan;
@@ -271,11 +274,11 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
       const double qa = quality(c[0], c[1], c[2]), qb = quality(P[tri[f][0]], P[tri[f][1]], P[tri[f][2]]);
       if (qa < 0.1 && qa < qb) { ok = false; break; }
     }
-    if (!ok) continue;
+    if (!ok) return false;
     // The merged point itself lies within the limit of the original surface.
     {
       const auto hit = original.closestPointToPoint(p, tolerance);
-      if (!hit || hit->distance > tolerance) continue;
+      if (!hit || hit->distance > tolerance) return false;
     }
     // The real limit: every original corner a and b stand for, and those of
     // the corners round them (whose triangles move too), stays within it.
@@ -290,7 +293,7 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
         if (!within(q, fan)) { ok = false; break; }
       if (!ok) break;
     }
-    if (!ok) continue;
+    if (!ok) return false;
     for (const auto& rr : {ra, rb}) {
       for (uint32_t w : rr) {
         if (w == a || w == b) continue;
@@ -303,8 +306,10 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
       }
       if (!ok) break;
     }
-    if (!ok) continue;
-    // Merge b into a.
+    if (!ok) return false;
+    return true;
+  };
+  const auto merge = [&](uint32_t a, uint32_t b, const V3& p) {
     P[a] = p;
     for (uint32_t f : shared) alive[f] = 0, faces--;
     for (uint32_t f : vf[b]) {
@@ -315,24 +320,117 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
     }
     vf[b].clear();
     vf[a].erase(std::remove_if(vf[a].begin(), vf[a].end(), [&](uint32_t f) { return !alive[f]; }), vf[a].end());
-    for (int i = 0; i < 10; ++i) Q[a][i] += Q[b][i];
     held[a] = held[a] | held[b];
     swallowed[a].insert(swallowed[a].end(), swallowed[b].begin(), swallowed[b].end());
     swallowed[b].clear();
     swallowed[b].shrink_to_fit();
+  };
+  struct Step {
+    uint32_t a, b;
+    V3 p;
+  };
+  std::vector<Step> steps;  // what was done, to do it again without the parts that went wrong
+  while (faces > goal && !heap.h.empty()) {
+    const auto [cost, e] = heap.pop();
+    const uint32_t a = e.a, b = e.b;
+    if (stamp[a] != e.sa || stamp[b] != e.sb) continue;
+    if (cost > tol2 * 10) break;  // nothing left that could fit the limit (each collapse is checked anyway)
+    if (!share(a, b)) continue;
+    V3 p;
+    plan(a, b, p);
+    if (!fits(a, b, p)) continue;
+    merge(a, b, p);
+    steps.push_back({a, b, p});
+    for (int i = 0; i < 10; ++i) Q[a][i] += Q[b][i];
     stamp[a]++, stamp[b]++;
     for (uint32_t v : ring(a)) pushEdge(a, v);
   }
 
-  Mesh out;
-  std::vector<int32_t> map(V, -1);
-  int32_t m = 0;
-  for (uint32_t f = 0; f < F; ++f)
-    if (alive[f])
-      for (uint32_t v : tri[f]) {
-        if (map[v] < 0) map[v] = m++, out.pos.insert(out.pos.end(), {(float)P[v][0], (float)P[v][1], (float)P[v][2]});
-        out.idx.push_back((uint32_t)map[v]);
+  std::vector<uint32_t> which;  // of the triangles that came out: the one it was
+  const auto result = [&] {
+    Mesh out;
+    std::vector<int32_t> map(V, -1);
+    int32_t m = 0;
+    which.clear();
+    for (uint32_t f = 0; f < F; ++f)
+      if (alive[f]) {
+        which.push_back(f);
+        for (uint32_t v : tri[f]) {
+          if (map[v] < 0) map[v] = m++, out.pos.insert(out.pos.end(), {(float)P[v][0], (float)P[v][1], (float)P[v][2]});
+          out.idx.push_back((uint32_t)map[v]);
+        }
       }
+    return out;
+  };
+  Mesh out = result();
+  // Two surfaces that lie closer together than the limit, as the two sides of a line, can go through each other. There the
+  // corners stay as they were: the same is done once more without those, and what is beside them is looked at again.
+  // (not for the Hollow step's own blocks: those are looked at when they are together)
+  if (!steps.empty() && !keep && !params.contains("lockOpen")) {
+    const auto middle = [](const Mesh& of, size_t t) {
+      V3 c{0, 0, 0};
+      for (size_t k = 0; k < 9; ++k) c[k % 3] += double(of.pos[size_t(of.idx[t * 3 + k / 3]) * 3 + k % 3]) / 3;
+      return c;
+    };
+    std::vector<V3> had;  // where the body itself went through itself
+    bool asked = false;
+    std::vector<uint8_t> stays(V, 0);
+    for (int round = 0; round < 6; ++round) {
+      const std::vector<uint8_t> hit = crossingTriangles(out.pos, out.idx);
+      if (!std::count(hit.begin(), hit.end(), uint8_t(1))) break;
+      if (!asked) {
+        const std::vector<uint8_t> was = crossingTriangles(mesh.pos, mesh.idx);
+        for (size_t t = 0; t < was.size(); ++t)
+          if (was[t]) had.push_back(middle(mesh, t));
+        asked = true;
+      }
+      std::vector<uint8_t> in(V, 0);
+      bool any = false;
+      for (size_t t = 0; t < hit.size(); ++t) {
+        if (!hit[t]) continue;
+        const V3 c = middle(out, t);
+        if (std::any_of(had.begin(), had.end(), [&](const V3& q) { return len(sub(q, c)) < 0.3; })) continue;
+        for (const uint32_t v : tri[which[t]]) {
+          any = true, in[v] = 1;
+          if (round > 2)  // (still: what is round them as well)
+            for (const uint32_t w : ring(v)) in[w] = 1;
+        }
+      }
+      if (!any) break;
+      // All the corners that went into those stay.
+      std::vector<uint32_t> into(V);
+      for (uint32_t v = 0; v < V; ++v) into[v] = v;
+      for (size_t i = steps.size(); i-- > 0;) into[steps[i].b] = into[steps[i].a];
+      bool more = false;
+      for (uint32_t v = 0; v < V; ++v)
+        if (in[into[v]] && !stays[v]) stays[v] = 1, more = true;
+      if (!more) break;
+      for (uint32_t v = 0; v < V; ++v) P[v] = {mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]}, vf[v].clear(), swallowed[v].assign(1, P[v]), held[v] = held0[v];
+      for (uint32_t f = 0; f < F; ++f) {
+        tri[f] = {mesh.idx[f * 3], mesh.idx[f * 3 + 1], mesh.idx[f * 3 + 2]}, alive[f] = 1;
+        for (uint32_t v : tri[f]) vf[v].push_back(f);
+      }
+      faces = F;
+      std::vector<uint8_t> other(stays);  // corners that are not as they were the time before
+      std::vector<Step> now;
+      for (const Step& s : steps) {
+        bool same = !other[s.a] && !other[s.b];
+        if (!stays[s.a] && !stays[s.b] && share(s.a, s.b)) {
+          for (const uint32_t c : {s.a, s.b})
+            if (same)
+              for (const uint32_t w : ring(c)) same = same && !other[w];
+          if (same || fits(s.a, s.b, s.p)) {
+            merge(s.a, s.b, s.p), now.push_back(s);
+            other[s.a] = other[s.a] | other[s.b];
+            continue;
+          }
+        }
+        other[s.a] = other[s.b] = 1;
+      }
+      steps = std::move(now), out = result();
+      if (std::getenv("ANVIL_DEBUG")) std::fprintf(stderr, "[reduce] again, %zu corners stay, %u triangles\n", size_t(std::count(stays.begin(), stays.end(), uint8_t(1))), faces);
+    }
+  }
   // The largest move, measured: each original corner to the new surface.
   double most = 0, sum = 0;
   {

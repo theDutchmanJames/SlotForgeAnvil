@@ -1,9 +1,9 @@
 // What the tools that cut or join solids share, and two questions about the
 // body's surface (Anvil 2.0):
-//   finishedSolid, finishedAsIs: a cut solid as a mesh, its slivers and specks
-//                                cleared (declared where they are used);
-//   alongSurface: Measure's shortest way over the body;
-//   findPart:     Cut off's part round a click, and the plane at its joint.
+//   finishedSolid: a cut solid as a mesh, its slivers and specks cleared
+//                  (declared where it is used);
+//   alongSurface:  Measure's shortest way over the body;
+//   findPart:      Cut off's part round a click, and the plane at its joint.
 // The windows are cut in windowmake.cpp, the lamps in lampmake.cpp, posts and
 // tabs in posts.cpp, text, stamps and panel lines in details.cpp.
 #include <algorithm>
@@ -61,7 +61,7 @@ V3 unit(const V3& a) {
 // rounded to the mesh's own precision (rounded, a sliver can fold through its
 // neighbours), and specks a cut left loose dropped (counted in crumbs): only
 // inside the regions a cut or join touched, never the model's own small parts.
-static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before = nullptr, double even = 1e-3) {
+Mesh finishedSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before) {
   // The model's own small pieces, by their boxes: never taken for specks a cut made.
   std::vector<std::array<double, 6>> own;
   if (before && !regions.empty()) {
@@ -75,7 +75,7 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
         }
     own = std::move(b0);
   }
-  const Manifold clean = even > 0 ? body.Simplify(even) : body;
+  const Manifold clean = body.Simplify(1e-3);
   const MeshGL64 out = clean.GetMeshGL64();
   Mesh m;
   m.pos.resize(out.NumVert() * 3);
@@ -149,10 +149,6 @@ static Mesh finishSolid(const Manifold& body, int& crumbs, const std::vector<man
   }
   return m;
 }
-/** finishSolid, for the other steps that cut solids (unpost.cpp). */
-Mesh finishedSolid(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before) { return finishSolid(body, crumbs, regions, before); }
-/** The same with every triangle the cuts did not reach left as it was, to the last bit (windowseat.cpp). */
-Mesh finishedAsIs(const Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before) { return finishSolid(body, crumbs, regions, before, 0); }
 
 // Measure along the surface (Anvil 2.0): the shortest way over the body from
 // one point to another, along the mesh's edges, each cut short by going

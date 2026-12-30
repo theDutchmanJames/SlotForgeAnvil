@@ -48,12 +48,16 @@
 #include "bvh.h"
 #include "intersect.h"
 #include "rays.h"
+#include "skins.h"
 #include "steps.h"
 #include "stopjob.h"
 #include "tapesolid.h"
 #include "workbody.h"
 
 namespace anvil {
+
+// windowseat.cpp: what folds over its neighbour by a hair where the surface changed is untangled.
+void cleanAtCut(Mesh& m, const std::vector<int32_t>& from, const Mesh& before);
 
 // The surface part of Raise or sink (raisearea.cpp).
 namespace raising {
@@ -64,6 +68,48 @@ std::vector<std::array<double, 3>> sheetRound(const Mesh& body, bool turned, con
 Mesh softMove(const Mesh& body, bool turned, const std::vector<std::array<double, 3>>& area, double by, double soft, const Tape& tape, std::vector<std::array<double, 3>>& way,
               std::function<std::array<double, 3>(const std::array<double, 3>&)>& deep, std::vector<uint32_t>& moving);
 }  // namespace raising
+
+// The solid between two copies of a sheet of triangles: ends(v) gives a corner's upper and lower
+// place. Where triangles only touch in a corner, each has a corner of its own.
+manifold::Manifold betweenSheets(const std::vector<uint32_t>& tris, const std::function<std::array<std::array<double, 3>, 2>(uint32_t)>& ends) {
+  std::vector<size_t> root(tris.size());
+  for (size_t i = 0; i < root.size(); ++i) root[i] = i;
+  const auto find = [&](size_t i) {
+    while (root[i] != i) i = root[i] = root[root[i]];
+    return i;
+  };
+  const auto after = [](size_t i) { return i / 3 * 3 + (i + 1) % 3; };
+  std::map<std::pair<uint32_t, uint32_t>, size_t> edge;
+  for (size_t i = 0; i < tris.size(); ++i) edge[{tris[i], tris[after(i)]}] = i;
+  std::vector<uint8_t> rim(tris.size(), 0);
+  for (size_t i = 0; i < tris.size(); ++i) {
+    const auto other = edge.find({tris[after(i)], tris[i]});
+    if (other == edge.end() || edge.at({tris[i], tris[after(i)]}) != i) {
+      rim[i] = 1;
+      continue;
+    }
+    const size_t k = other->second;
+    root[find(i)] = find(after(k)), root[find(after(i))] = find(k);
+  }
+  manifold::MeshGL64 g;
+  g.numProp = 3;
+  std::unordered_map<size_t, uint64_t> id;
+  const auto corner = [&](size_t i) {
+    const auto put = id.emplace(find(i), id.size() * 2);
+    if (put.second)
+      for (const auto& p : ends(tris[i])) g.vertProperties.insert(g.vertProperties.end(), {p[0], p[1], p[2]});
+    return put.first->second;
+  };
+  for (size_t t = 0; t < tris.size(); t += 3) {
+    const std::array<uint64_t, 3> q{corner(t), corner(t + 1), corner(t + 2)};
+    g.triVerts.insert(g.triVerts.end(), {q[0], q[1], q[2], q[0] + 1, q[2] + 1, q[1] + 1});
+    for (size_t e = 0; e < 3; ++e) {
+      const uint64_t a = q[e], c = q[(e + 1) % 3];
+      if (rim[t + e]) g.triVerts.insert(g.triVerts.end(), {c, a, a + 1, c, a + 1, c + 1});
+    }
+  }
+  return manifold::Manifold(g);
+}
 
 namespace {
 
@@ -194,6 +240,7 @@ class Look {
     cast_ = std::make_unique<RayCaster>(m_.pos, m_.idx);
     const Bounds b = boundsOf(m_.pos);
     for (size_t k = 0; k < 3; ++k) lo_[k] = b.min[k], hi_[k] = b.max[k];
+    open_ = openSide(*cast_, b);
   }
   Look(const Look&) = delete;
   Look& operator=(const Look&) = delete;
@@ -233,7 +280,7 @@ class Look {
     const auto hit = bvh_->closestPointToPoint(p);
     return hit ? hit->distance : 0;
   }
-  /** How much of the outside a place on the surface sees, from 0 to 1. The ground closes the body's open underside. */
+  /** How much of the outside a place on the surface sees, from 0 to 1. The body's open side (its underside, unless it stands on its roof) counts as closed. */
   double sees(const V3& c, const V3& n) const {
     const V3 o = plus(c, n, 0.05);
     double all = 0, out = 0;
@@ -245,9 +292,13 @@ class Look {
           if (w < 0.2) continue;
           all += w;
           if (cast_->anyHit(o, d)) continue;
-          const double t = d[2] < 0 ? (lo_[2] - o[2]) / d[2] : kFar;
-          const V3 g = std::isfinite(t) ? plus(o, d, t) : V3{kFar, kFar, 0};
-          if (!(g[0] > lo_[0] && g[0] < hi_[0] && g[1] > lo_[1] && g[1] < hi_[1])) out += w;
+          bool shut = dot(d, open_) > 0;
+          for (size_t k = 0; k < 3 && shut; ++k)
+            if (open_[k] != 0) {
+              const V3 g = plus(o, d, ((open_[k] < 0 ? lo_[k] : hi_[k]) - o[k]) / d[k]);
+              for (const size_t q : {(k + 1) % 3, (k + 2) % 3}) shut = shut && g[q] > lo_[q] && g[q] < hi_[q];
+            }
+          if (!shut) out += w;
         }
     return all > 0 ? out / all : 0;
   }
@@ -264,7 +315,7 @@ class Look {
   std::unique_ptr<RayCaster> cast_;
   mutable std::once_flag near_;
   mutable std::unique_ptr<MeshBVH> bvh_;
-  V3 lo_{0, 0, 0}, hi_{0, 0, 0};
+  V3 lo_{0, 0, 0}, hi_{0, 0, 0}, open_{0, 0, -1};
 };
 
 // How far a piece goes into a wall as thick as this: half of it at most, so that it never comes out behind.
@@ -295,48 +346,6 @@ Manifold block(const CrossSection& region, double cell, const Height& lo, const 
       p.z = p.z > tall / 2 ? hi(p.x, p.y) : lo(p.x, p.y);
     });
   });
-}
-
-// The solid between two copies of a sheet of triangles: ends(v) gives a corner's upper and lower
-// place. Where triangles only touch in a corner, each has a corner of its own.
-Manifold betweenSheets(const std::vector<uint32_t>& tris, const std::function<std::array<V3, 2>(uint32_t)>& ends) {
-  std::vector<size_t> root(tris.size());
-  for (size_t i = 0; i < root.size(); ++i) root[i] = i;
-  const auto find = [&](size_t i) {
-    while (root[i] != i) i = root[i] = root[root[i]];
-    return i;
-  };
-  const auto after = [](size_t i) { return i / 3 * 3 + (i + 1) % 3; };
-  std::map<std::pair<uint32_t, uint32_t>, size_t> edge;
-  for (size_t i = 0; i < tris.size(); ++i) edge[{tris[i], tris[after(i)]}] = i;
-  std::vector<uint8_t> rim(tris.size(), 0);
-  for (size_t i = 0; i < tris.size(); ++i) {
-    const auto other = edge.find({tris[after(i)], tris[i]});
-    if (other == edge.end() || edge.at({tris[i], tris[after(i)]}) != i) {
-      rim[i] = 1;
-      continue;
-    }
-    const size_t k = other->second;
-    root[find(i)] = find(after(k)), root[find(after(i))] = find(k);
-  }
-  MeshGL64 g;
-  g.numProp = 3;
-  std::unordered_map<size_t, uint64_t> id;
-  const auto corner = [&](size_t i) {
-    const auto put = id.emplace(find(i), id.size() * 2);
-    if (put.second)
-      for (const V3& p : ends(tris[i])) g.vertProperties.insert(g.vertProperties.end(), {p[0], p[1], p[2]});
-    return put.first->second;
-  };
-  for (size_t t = 0; t < tris.size(); t += 3) {
-    const std::array<uint64_t, 3> q{corner(t), corner(t + 1), corner(t + 2)};
-    g.triVerts.insert(g.triVerts.end(), {q[0], q[1], q[2], q[0] + 1, q[2] + 1, q[1] + 1});
-    for (size_t e = 0; e < 3; ++e) {
-      const uint64_t a = q[e], c = q[(e + 1) % 3];
-      if (rim[t + e]) g.triVerts.insert(g.triVerts.end(), {c, a, a + 1, c, a + 1, c + 1});
-    }
-  }
-  return Manifold(g);
 }
 
 // ------------------------------------------------------------ pieces
@@ -1966,14 +1975,10 @@ Manifold sweptOf(const Area& area, const std::vector<double>& hi, const std::vec
   }
   return some.size() == 1 ? some[0] : Manifold::BatchBoolean(some, OpType::Add);
 }
-/** mm2 of the triangles in a box that go through another one there. goes: looked for from these corners' triangles only. */
-double crossedIn(const Mesh& mesh, const Box& box, const std::vector<V3>* goes = nullptr) {
-  std::vector<uint32_t> old;
-  const Mesh m = within(mesh, box, &old);
-  std::vector<uint8_t> from(m.faceCount(), goes ? 0 : 1);
-  for (size_t t = 0; t < m.idx.size() && goes; ++t)
-    if (length((*goes)[old[m.idx[t]]]) > 1e-6) from[t / 3] = 1;
-  const std::vector<uint8_t> x = crossingTriangles(m.pos, m.idx, &from);
+/** mm2 of the triangles in a box that go through another one there. */
+double crossedIn(const Mesh& mesh, const Box& box) {
+  const Mesh m = within(mesh, box);
+  const std::vector<uint8_t> x = crossingTriangles(m.pos, m.idx);
   double size = 0;
   for (size_t t = 0; t < x.size(); ++t)
     if (x[t]) {
@@ -2133,11 +2138,18 @@ StepOut applyRaiseExact(const Mesh& mesh, const json& params, const Tape& tape) 
     }
     // Moved.
     const Box near1 = boxOf(sheet, a * 1.6 + 1);
-    const double were = crossedIn(now, near1, &way);
+    const Mesh was = now;
+    const double were = crossedIn(was, near1);
     for (size_t v = 0; v < way.size(); ++v)
       for (size_t k = 0; k < 3; ++k)
-        if (way[v][k] != 0) now.pos[v * 3 + k] = float(double(now.pos[v * 3 + k]) + way[v][k]);
-    const double are = crossedIn(now, near1, &way);
+        // (in steps that every place on the car can take exactly: two corners a hair apart go equally far, and stay apart)
+        if (way[v][k] != 0) now.pos[v * 3 + k] = float(double(now.pos[v * 3 + k]) + std::round(way[v][k] * 65536) / 65536);
+    std::vector<int32_t> from(now.faceCount());
+    for (size_t f = 0; f < from.size(); ++f) from[f] = int32_t(f);
+    work::partOrJoin(now, from);
+    stopPoint();
+    cleanAtCut(now, from, was);
+    const double are = crossedIn(now, near1);
     if (are > were + tellCross) notes.push_back("The surface folds over itself in places of the area. Move it less far, or give it a wider soft edge.");
     if (by < 0 && !look.skin) tellLeft(now, sheet, wall, depth);
     const double grown = (volumeOf(now) - volumeOf(mesh)) * (body.turned ? -1 : 1);

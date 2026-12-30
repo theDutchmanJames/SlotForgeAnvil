@@ -15,15 +15,13 @@ const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new U
 import type { GlassMeshPart } from './glass.ts';
 import { solidPreview } from './solid.ts';
 import { symmetryReport } from './symmetry.ts';
-import { setSolidLibrary, type OpeningPreview } from './shellwall.ts';
+import type { OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import { onProgress, progressSink } from './progress.ts';
 import { asJob, attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps, noEnginePort, stopJob, whenEngineCloses } from '../engine-native/link.ts';
 import { replayNative } from '../engine-native/replay.ts';
 import { asStl, joinPieces } from '../engine-native/join.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
-import Module from 'manifold-3d';
-import wasmURL from 'manifold-3d/manifold.wasm?url&inline';
 import type { MeshStats, ReplayCache, StepContext } from './engine.ts';
 import type { ModelCheck, Opening } from './repair.ts';
 import type { SolidPreview } from './solid.ts';
@@ -91,19 +89,6 @@ let checked: ModelCheck | null = null,
 
 const copy = <T extends { slice(): T }>(a: T) => a.slice();
 
-// The geometry library, for the stepped Hollow: loaded once, before any job runs.
-const ready = (async () => {
-  try {
-    const wasmBinary = await (await fetch(wasmURL)).arrayBuffer();
-    // (manifold-3d's types leave out the Emscripten options, such as wasmBinary.)
-    const wasm = await Module({ wasmBinary, locateFile: () => wasmURL } as Parameters<typeof Module>[0]);
-    wasm.setup();
-    setSolidLibrary(wasm);
-  } catch {
-    // Without it, only the stepped Hollow is missing: it says so when it is used.
-  }
-})();
-
 // The body before it was hollowed and before anything was cut or fitted, as the windows are looked for on it.
 async function wholeBody(): Promise<Mesh> {
   if (!source || !lastSteps) throw Error('No model is built yet.');
@@ -113,7 +98,7 @@ async function wholeBody(): Promise<Mesh> {
 
 // The bodies on the way to the last two whole ones, after each of their steps: what was made on the
 // one before is taken along to the next (carry). By the steps that are on, before anything is cut.
-const ways = new Map<string, { steps: Step[]; after: (Mesh | undefined)[] }>();
+const ways = new Map<string, (Mesh | undefined)[]>();
 const uncut = (steps: readonly Step[]) => {
   const on = steps.filter((s) => s.enabled), at = on.findIndex((s) => CUTTING_STEPS.has(s.type));
   return at < 0 ? on : on.slice(0, at);
@@ -124,15 +109,15 @@ function keepWay(steps: readonly Step[]) {
   let k = '';
   for (const s of steps) {
     k += JSON.stringify(s) + '|';
-    if (s.enabled && after.length < on.length) after.push(cache.get(k)?.mesh ?? was?.after[after.length]);
+    if (s.enabled && after.length < on.length) after.push(cache.get(k)?.mesh ?? was?.[after.length]);
   }
   ways.delete(key);
-  ways.set(key, { steps: on, after });
+  ways.set(key, after);
   while (ways.size > 2) ways.delete(ways.keys().next().value!);
 }
 /** The whole body after each of these steps; the file as it came first. */
 async function wayOf(steps: readonly Step[]): Promise<Mesh[]> {
-  const on = uncut(steps), known = ways.get(wayKey(on))?.after ?? [], out = [source!], engine = nativeEngine(), has = await nativeSteps();
+  const on = uncut(steps), known = ways.get(wayKey(on)) ?? [], out = [source!], engine = nativeEngine(), has = await nativeSteps();
   // (A copy of the cache: what is made again for this takes no place of the car's own steps.)
   const own: ReplayCache = new Map(cache);
   for (let i = 0; i < on.length; i++) out.push(known[i] ?? (await replayNative(source!, on.slice(0, i + 1), own, ctx, engine, has)).mesh);
@@ -588,7 +573,8 @@ onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessageP
   // Stop, for one job: it answers at once, and the engine keeps the body.
   if ('stop' in data) return stopJob(data.stop);
   const { id, method, args } = data;
-  await ready;
+  // (The line to the engine comes a moment after the worker starts: a job takes its engine at once, so it waits for that.)
+  await nativeSteps();
   // How far it is, for the page's progress bar: at most five times a second,
   // or when it starts on something new.
   let last = 0,

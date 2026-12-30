@@ -44,12 +44,6 @@ export function tapeField(tape: Tape): Field | null {
   };
 }
 
-// A cut's field (keep where f <= 0, as clip takes it) with the tape kept too.
-export function keepTaped(f: Field, tape: Tape): Field {
-  const t = tapeField(tape);
-  return t ? (p) => Math.min(f(p), t(p)) : f;
-}
-
 // Which corners of a mesh lie under the tape: a Uint8Array, one per corner.
 export function tapedCorners(positions: ArrayLike<number>, tape: Tape): Uint8Array {
   const t = tapeField(tape);
@@ -83,14 +77,6 @@ export function holdTaped<M extends Mesh>(before: Mesh, after: M, tape: Tape): {
     held++;
   }
   return { mesh: pos ? { ...after, positions: pos } : after, held };
-}
-
-// Faces wholly under the tape, as a Set of face numbers.
-export function tapedFaces({ positions, indices }: { positions: ArrayLike<number>; indices: ArrayLike<number> }, tape: Tape): Set<number> {
-  const under = tapedCorners(positions, tape);
-  const out = new Set<number>();
-  for (let f = 0; f < indices.length / 3; f++) if (under[indices[f * 3]] && under[indices[f * 3 + 1]] && under[indices[f * 3 + 2]]) out.add(f);
-  return out;
 }
 
 // The squared distance from p to the triangle a b c (Ericson, Real-Time Collision Detection 5.1.5).

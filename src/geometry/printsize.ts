@@ -26,14 +26,15 @@ export const shallowest = (p: PrintLimits) => (p.process === 'fdm' ? 0.15 : 0.05
 const mm = (v: number) => `${Math.round(v * 100) / 100} mm`;
 const by = (p: PrintLimits) => (p.process === 'fdm' ? `with a ${mm(p.nozzle)} nozzle` : 'in resin');
 
-export function sizeWarnings(type: string, params: unknown, print: PrintLimits): string[] {
+/** size: how a size is written, in the units the user works in. (A nozzle is always sold in mm.) */
+export function sizeWarnings(type: string, params: unknown, print: PrintLimits, size: (mm: number) => string = mm): string[] {
   const out: string[] = [];
   const line = finestLine(print);
   if (type === 'tube') {
     const t = params as TubeParams;
     if (t.mode === 'cut') {
-      if (t.diameter < line) out.push(`The channel is ${mm(t.diameter)} across: under ${mm(line)} it closes up when printed ${by(print)}. Make it wider.`);
-    } else if (t.diameter < thinnestTube(print)) out.push(`The tube is ${mm(t.diameter)} across: under ${mm(thinnestTube(print))} it is too thin to print ${by(print)}, or breaks off. Make it thicker.`);
+      if (t.diameter < line) out.push(`The channel is ${size(t.diameter)} across: under ${size(line)} it closes up when printed ${by(print)}. Make it wider.`);
+    } else if (t.diameter < thinnestTube(print)) out.push(`The tube is ${size(t.diameter)} across: under ${size(thinnestTube(print))} it is too thin to print ${by(print)}, or breaks off. Make it thicker.`);
   } else if (type === 'stamp') {
     const s = params as StampParams, d = STAMP_DEFAULTS[s.kind];
     if (!d) return out;
@@ -44,20 +45,20 @@ export function sizeWarnings(type: string, params: unknown, print: PrintLimits):
     const [is, it, out_, in_] = one ? ['is', 'it', 'stands out', 'goes in'] : ['are', 'they', 'stand out', 'go in'];
     // Its narrowest part, as stampOutlines draws it.
     const narrow = s.kind === 'louvres' || s.kind === 'grille' ? Math.min(h, s.size) : s.kind === 'duct' ? h : s.size;
-    if (narrow < line) out.push(`The ${what} ${is} ${mm(narrow)} ${s.kind === 'rivets' || s.kind === 'filler' ? 'across' : 'wide'}: under ${mm(line)} ${it} will not print ${by(print)}. Make ${one ? 'it' : 'them'} bigger.`);
+    if (narrow < line) out.push(`The ${what} ${is} ${size(narrow)} ${s.kind === 'rivets' || s.kind === 'filler' ? 'across' : 'wide'}: under ${size(line)} ${it} will not print ${by(print)}. Make ${one ? 'it' : 'them'} bigger.`);
     if (s.kind === 'filler') {
       const g = fillerGroove(s.size);
-      if (g < line) out.push(`The groove round the filler cap is ${mm(g)} wide: under ${mm(line)} it will not print ${by(print)}. Make the cap bigger.`);
+      if (g < line) out.push(`The groove round the filler cap is ${size(g)} wide: under ${size(line)} it will not print ${by(print)}. Make the cap bigger.`);
     }
-    if (!one && n * rows > 1 && gap < line) out.push(`The gaps between the ${what} are ${mm(gap)}: under ${mm(line)} they fill in when printed ${by(print)}. Space them out.`);
-    if (s.depth < shallowest(print)) out.push(`The ${what} ${s.mode === 'raise' ? out_ : in_} only ${mm(s.depth)}: under ${mm(shallowest(print))} (about a layer) ${it} hardly show${one ? 's' : ''}.`);
+    if (!one && n * rows > 1 && gap < line) out.push(`The gaps between the ${what} are ${size(gap)}: under ${size(line)} they fill in when printed ${by(print)}. Space them out.`);
+    if (s.depth < shallowest(print)) out.push(`The ${what} ${s.mode === 'raise' ? out_ : in_} only ${size(s.depth)}: under ${size(shallowest(print))} (about a layer) ${it} hardly show${one ? 's' : ''}.`);
   } else if (type === 'addshape') {
     const s = params as ShapeParams;
     const thin = Math.min(...s.size);
-    if (thin < line) out.push(`The shape is only ${mm(thin)} at its thinnest: under ${mm(line)} it will not print ${by(print)}. Make it bigger.`);
+    if (thin < line) out.push(`The shape is only ${size(thin)} at its thinnest: under ${size(line)} it will not print ${by(print)}. Make it bigger.`);
   } else if (type === 'round') {
     const r = params as RoundParams;
-    if (r.size < smallestRound(print)) out.push(`A ${mm(r.size)} round is smaller than the printer shows ${by(print)} (about ${mm(smallestRound(print))}): it will not show. Make it bigger, or leave the edge sharp.`);
+    if (r.size < smallestRound(print)) out.push(`A ${size(r.size)} round is smaller than the printer shows ${by(print)} (about ${size(smallestRound(print))}): it will not show. Make it bigger, or leave the edge sharp.`);
   }
   return out;
 }

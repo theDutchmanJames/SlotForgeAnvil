@@ -13,7 +13,6 @@
 // Points move but the triangles stay the same, so the mesh keeps its
 // connectivity, and the same function moves the preview in the view.
 import type { TapeSpot } from './tape.ts';
-import type { Mesh } from './types.ts';
 
 export interface ChopParams {
   /** Window line, Z in mm: below it nothing moves. */
@@ -29,9 +28,6 @@ export interface ChopParams {
   pivot: number;
   /** Anvil 2.0, Keep the windscreen's rake: how far the windscreen goes back per mm up; each point comes forward by this much per mm it comes down, so the windscreen keeps its angle. */
   lean?: number;
-}
-export interface ChopResult extends Mesh {
-  info: { moved: number };
 }
 
 // untrusted: the fields come from the form or a saved project.

@@ -65,6 +65,16 @@ export interface ModelCheck {
   crossing?: number;
   crossingFaces?: Uint8Array;
 }
+/** So near below the outside there is a second surface: the body has a wall. */
+const thinWall = (wall: number | null, height: number) => wall != null && wall < height * 0.2;
+/**
+ * What the body itself is, whatever lies loose beside it: the biggest piece counts. An open one is never a solid that can
+ * be hollowed as it is: with a second surface close behind it, it is a shell, else a skin without thickness.
+ */
+export function bodyKind(c: Pick<ModelCheck, 'kind' | 'wall'> & { parts: readonly Pick<CheckedPart, 'closed'>[] }, height: number): Exclude<ModelKind, 'many'> {
+  if (c.kind !== 'many') return c.kind;
+  return c.parts[0]?.closed ? 'solid' : thinWall(c.wall, height) ? 'shell' : 'skin';
+}
 /** Which parts of the light fix to do (all, when left out). */
 export interface RepairOptions {
   clean?: boolean;
@@ -223,7 +233,7 @@ export function checkModel(mesh: Mesh): ModelCheck {
   const big = parts.filter((p) => p.triangles > total * 0.02 && !p.speck);
   let kind: ModelKind;
   if (big.length >= 3) kind = 'many';
-  else if (wall != null && wall < height * 0.2) kind = 'shell';
+  else if (thinWall(wall, height)) kind = 'shell';
   else if (main.closed) kind = 'solid';
   else kind = 'skin';
   // Do they overlap, or lie side by side (a set of parts laid out to print)?

@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <utility>
 
 #include "look_dirs.h"
 #include "mesh.h"
@@ -124,6 +127,36 @@ std::vector<int8_t> classifySkins(const std::vector<float>& pos, const std::vect
     }
   }
   return label;
+}
+
+Vec3 openSide(const RayCaster& cast, const Bounds& box) {
+  constexpr int many = 12;
+  const auto shut = [&](size_t k, int way) {  // how much of what is beside the first surface seen from this side is closed off, from 0 to 1
+    const size_t a = (k + 1) % 3, b = (k + 2) % 3;
+    Vec3 in{0, 0, 0};
+    in[k] = -way;
+    int all = 0, hit = 0;
+    for (int i = 0; i < many * many; ++i) {
+      Vec3 o{0, 0, 0};
+      o[a] = box.min[a] + box.size[a] * (i % many + 0.5) / many, o[b] = box.min[b] + box.size[b] * (i / many + 0.5) / many;
+      o[k] = way > 0 ? box.max[k] + 1 : box.min[k] - 1;
+      const double t = cast.first(o, in);
+      if (std::isinf(t)) continue;
+      o[k] += in[k] * std::max(t - 0.05 * box.size[k], 0.0);
+      for (int d = 0; d < 8; ++d, ++all) {
+        Vec3 to{0, 0, 0};
+        to[a] = std::cos(d * 0.78539816339744831), to[b] = std::sin(d * 0.78539816339744831);
+        hit += cast.anyHit(o, to);
+      }
+    }
+    return all ? double(hit) / all : 0;
+  };
+  Vec3 out{0, 0, -1};
+  double most = shut(2, -1) + 0.25;
+  for (const auto& [k, way] : {std::pair<size_t, int>{2, 1}, {1, -1}, {1, 1}, {0, -1}, {0, 1}})
+    if (const double s = shut(k, way); s > most) most = s, out = {0, 0, 0}, out[k] = way;
+  if (std::getenv("ANVIL_DEBUG")) std::fprintf(stderr, "[open side] down %.2f, up %.2f, sides %.2f %.2f, ends %.2f %.2f\n", shut(2, -1), shut(2, 1), shut(1, -1), shut(1, 1), shut(0, -1), shut(0, 1));
+  return out;
 }
 
 }  // namespace anvil

@@ -1,13 +1,10 @@
 // Tube along a line: a round tube following a line drawn in a straight-on
 // view (Side, Top or Front), at a depth set by hand. Added, it is a roll bar,
 // a cage, an exhaust, an aerial; cut, a channel or a hole along the line.
-// Joined to or cut from the body as Add or cut a shape does.
+// The engine joins or cuts it as Add or cut a shape does; here is how it looks in the view.
 // Car frame: X along (front low), Y across (centre line 0), Z up.
-import { applyPieces } from './addshape.ts';
 import { VIEW_AXES } from './linecut.ts';
-import type { ShapeInfo } from './addshape.ts';
 import type { LineView } from './linecut.ts';
-import type { Field, Tape } from './tape.ts';
 import type { Mesh, Vec3 } from './types.ts';
 
 export interface TubeParams {
@@ -175,54 +172,4 @@ function volume(m: Mesh) {
     vol += P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
   }
   return vol / 6;
-}
-
-// Nearest point of the middle line: how far, which step, and how far along it.
-function nearest(path: Vec3[], q: ArrayLike<number>) {
-  let best = Infinity, seg = 0, at = 0;
-  for (let i = 0; i + 1 < path.length; i++) {
-    const a = path[i], e = sub(path[i + 1], a);
-    const t = Math.max(0, Math.min(1, ((q[0] - a[0]) * e[0] + (q[1] - a[1]) * e[1] + (q[2] - a[2]) * e[2]) / (dot(e, e) || 1)));
-    const d = Math.hypot(q[0] - a[0] - t * e[0], q[1] - a[1] - t * e[1], q[2] - a[2] - t * e[2]);
-    if (d < best) (best = d), (seg = i), (at = t);
-  }
-  return { d: best, seg, at };
-}
-
-/** > 0 inside the tube (or its pair), by the distance to its surface. */
-export function tubeField(p: TubeParams): Field {
-  const path = tubePath(p);
-  const r = p.diameter / 2;
-  const last = path.length - 2;
-  const one = (q: ArrayLike<number>) => {
-    const n = nearest(path, q);
-    let f = r - n.d;
-    if (!p.round) {
-      // Flat ends: nothing past the end of the line.
-      if (n.seg === 0 && n.at === 0) f = Math.min(f, dot(sub([q[0], q[1], q[2]], path[0]), unit(sub(path[1], path[0]))));
-      if (n.seg === last && n.at === 1) f = Math.min(f, dot(sub(path[last + 1], [q[0], q[1], q[2]]), unit(sub(path[last + 1], path[last]))));
-    }
-    return f;
-  };
-  return p.pair ? (q) => Math.max(one(q), one([q[0], -q[1], q[2]])) : one;
-}
-
-// Where round the tube a point lies, to tell the outer and inner edges of one opening.
-function aroundTube(p: TubeParams) {
-  const path = tubePath(p);
-  const { u, v } = frames(path);
-  return (q: ArrayLike<number>) => {
-    const my = p.pair && q[1] * (path[0][1] || 1) < 0 && Math.abs(q[1]) > 1e-6 ? -1 : 1;
-    const qq = [q[0], q[1] * my, q[2]];
-    const n = nearest(path, qq);
-    const d = sub(qq, path[n.seg]);
-    return Math.atan2(dot(d, v[n.seg]), dot(d, u[n.seg])) + (my < 0 ? 10 : 0);
-  };
-}
-
-export function applyTube(mesh: Mesh, params: TubeParams, { tape }: { tape?: Tape } = {}): Mesh & { info: ShapeInfo } {
-  checkTube(params);
-  // The tube's sides are flat facets: a point on them lies up to this far inside the round.
-  const tol = (params.diameter / 2) * (1 - Math.cos(Math.PI / SIDES)) + 1e-3;
-  return applyPieces(mesh, tubeMeshes(params), tubeField(params), aroundTube(params), params.mode, tape, 'The tube', tol);
 }

@@ -3,8 +3,12 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { applySlice, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { applyFloor }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { applyArchCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
 const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
+const skip = !built && 'engine not built';
+const applyArchCut = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'arches', params, ctx);
 
 // A closed hollow box: a 1 mm wall all round, both skins, no openings.
 function closedShell() {
@@ -44,9 +48,9 @@ test('floor line on a shell closes the wall along the cut and leaves the inside 
 });
 
 
-test('wheel arches cut through a shell close the wall round the cut', () => {
+test('wheel arches cut through a shell close the wall round the cut', { skip }, async () => {
   const s = applyFloor(closedShell(), { mode: 'cut', at: 5 });
-  const out = applyArchCut(s, { cuts: [{ x: 25.3, z: 5, r: 10 }, { x: 75.3, z: 5, r: 10 }], fine: true });
+  const out = await applyArchCut(s, { cuts: [{ x: 25.3, z: 5, r: 10 }, { x: 75.3, z: 5, r: 10 }], fine: true });
   const st = meshStats(out);
   assert.equal(st.openEdges, 0);
   assert.equal(st.faultyEdges, 0);

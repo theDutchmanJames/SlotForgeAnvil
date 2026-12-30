@@ -5,7 +5,7 @@ const { test, before, after }: typeof import('node:test') = require('node:test')
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { windowFromEdge, windowsFromSet }: typeof import('../src/geometry/trace.ts') = require('../src/geometry/trace.ts');
-const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { roundedClosedCurve, sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
@@ -50,6 +50,7 @@ before(() => {
   client = new EngineClient({ send: (bytes) => engine!.send(bytes) });
 });
 after(async () => {
+  stopEngine();
   if (engine) {
     await client.quit();
     engine.stop();
@@ -61,7 +62,7 @@ const clickOn = async (m: Mesh, from: Vec3, dir: Vec3) =>
   ((await client.query('windowat', m, { from, dir })).value as { edges: EngineEdge[] }).edges.map((e) => windowFromEdge(e)).filter((w) => !!w);
 
 test('openings the model came with are found, left and right as one mirrored window', { skip }, async () => {
-  const body = applyWindows(shell(), { windows: [side(-20), side(20)], depth: 3, fine: true });
+  const body = await engineStep(shell(), 'windows', { windows: [side(-20), side(20)], depth: 3, fine: true });
   const found = await findAll(body);
   const sides = found.filter((w) => w.kind === 'opening' && w.centre[2] > 15);
   assert.equal(sides.length, 1, JSON.stringify(found.map((w) => [w.kind, w.centre])));
@@ -78,7 +79,7 @@ test('openings the model came with are found, left and right as one mirrored win
 });
 
 test('a pane set into a frame is found, with how far it sits below the frame', { skip }, async () => {
-  const body = applyWindows(shell(), { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
+  const body = await engineStep(shell(), 'windows', { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
   const set = await windowSet(body);
   const found = [...set.windows, ...set.others];
   const pane = found.find((w) => w.kind === 'pane' && w.centre[2] > 15 && w.centre[1] < -15);
@@ -93,8 +94,8 @@ test('a plain body has no windows to find, nor where it is clicked', { skip }, a
 });
 
 test('a window clicked: its edge, through an opening and on a pane, also seen at a slant', { skip }, async () => {
-  const open = applyWindows(shell(), { windows: [side(-20)], depth: 3, fine: true });
-  const pane = applyWindows(shell(), { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
+  const open = await engineStep(shell(), 'windows', { windows: [side(-20)], depth: 3, fine: true });
+  const pane = await engineStep(shell(), 'windows', { windows: [side(-20, { state: 'recess' })], depth: 3, fine: true, recess: 0.4 });
   for (const body of [open, pane])
     for (const [at, lean] of [[[45, 21], [0, 0]], [[35, 18], [0.4, 0.3]], [[57, 24], [-0.5, 0.2]]] as [Vec2, Vec2][]) {
       const l = Math.hypot(lean[0], 1, lean[1]);

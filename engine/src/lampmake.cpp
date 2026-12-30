@@ -2331,9 +2331,10 @@ std::optional<Seat> seatOf(const Lamp& a, const json& l, const Sizes& z) {
 
 // The thin edge that a pocket leaves of a lamp that stands proud, or that has a groove round it: where less than a printed
 // line stays between the pocket and the open air beside it, it goes, as deep as that is so. area: the pocket's; floor: how
-// deep it is.
+// deep it is. A rim that only slopes away from the pocket is no thin edge, however sharp its corner: it is wide enough a hair
+// further down. (Taken for one, the facets of a round lamp are cut here and there, and stay as a row of teeth.)
 std::optional<Manifold> edgeOf(const Body& body, const Lamp& a, const CrossSection& area, const Along& floor) {
-  constexpr double kThin = 0.3, kStep = 0.05;
+  constexpr double kThin = 0.3, kStep = 0.05, kSlope = 0.4, kLow = 0.16, kGap = 1.0;
   const Polygons in = area.ToPolygons();
   if (in.empty()) return std::nullopt;
   const SimplePolygon ring = glass::spaced(in[0], 0.12);
@@ -2350,18 +2351,45 @@ std::optional<Manifold> edgeOf(const Body& body, const Lamp& a, const CrossSecti
     // Where the air begins beside it at every depth, from the front in.
     std::vector<Body::Runs> runs;
     for (double s = kStep / 2; s < kThin; s += kStep) runs.push_back(body.runs(a.fr(), ring[i].x + s * way[i].x, ring[i].y + s * way[i].y, top + 1, by));
-    double solid = -1;
+    double solid = -kInf, tip = kInf, first = 0, last = 0, wide = kInf;
     for (double d = top; d < end; d += 0.04) {
       size_t k = 0;
       while (k < runs.size() && std::any_of(runs[k].begin(), runs[k].end(), [&](const auto& r) { return r.first <= d && r.second > d; })) ++k;
-      if (k == runs.size()) break;
-      if (k > 0) broad[i] = std::max(broad[i], (k + 0.5) * kStep), solid = d;
+      if (k == runs.size()) {
+        wide = d;
+        break;
+      }
+      if (k == 0) continue;
+      if (!std::isfinite(tip)) tip = d, first = k * kStep;
+      last = k * kStep, broad[i] = std::max(broad[i], (k + 0.5) * kStep), solid = d;
     }
-    if (solid > -1e8 && broad[i] > 0) deep[i] = std::min(end, solid + 0.04);
+    // (on a slope it comes to its full width step by step; a wall beside a groove is as wide all the way, and then ends)
+    if (std::isfinite(wide) && last > kThin - 1.5 * kStep) last = kThin;
+    const double high = std::isfinite(wide) ? wide - tip : solid - tip + 0.04;
+    if (!(solid > -kInf) || high < kLow - 1e-6 || last - first > kSlope * high + 0.3 * kStep) broad[i] = 0;
+    else deep[i] = std::min(end, solid + 0.04);
   });
-  // (evened out along the edge: a gap in it between two thin spots goes too)
+  // (evened out along the edge: a short gap in it between two thin spots goes too, as deep and as wide as those)
   std::vector<uint8_t> on(n, 0);
   for (size_t i = 0; i < n; ++i) on[i] = broad[i] > 0;
+  const std::vector<uint8_t> thin = on;
+  for (size_t i = 0; i < n; ++i) {
+    if (!thin[i] || thin[(i + 1) % n]) continue;
+    size_t many = 0;
+    double along = 0;
+    for (size_t k = i; many < n && along < kGap; ++many, k = (k + 1) % n) {
+      const vec2 e = ring[(k + 1) % n] - ring[k];
+      along += std::hypot(e.x, e.y);
+      if (thin[(k + 1) % n]) break;
+    }
+    const size_t j = (i + many + 1) % n;
+    if (!(along < kGap) || !thin[j]) continue;
+    for (size_t k = 1; k <= many; ++k) {
+      const size_t at = (i + k) % n;
+      const double f = double(k) / double(many + 1);
+      on[at] = 1, broad[at] = std::max(broad[i], broad[j]), deep[at] = deep[i] * (1 - f) + deep[j] * f;
+    }
+  }
   Polygons parts;
   std::vector<std::array<double, 3>> known;  // where, and how deep
   for (size_t i = 0; i < n; ++i) {

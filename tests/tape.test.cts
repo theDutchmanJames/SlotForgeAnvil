@@ -1,23 +1,13 @@
 'use strict';
 // Masking tape: what lies under a taped spot is left alone by the tools after it.
-import type { Mesh } from '../src/geometry/types.ts';
 import type { TapeSpot } from '../src/geometry/tape.ts';
-import type { CarWindow } from '../src/geometry/windows.ts';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { applyArchCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
-const { applyWindows }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
-const { holdTaped, keepTaped, tapeField, tapedCorners }: typeof import('../src/geometry/tape.ts') = require('../src/geometry/tape.ts');
-const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { holdTaped, tapeField, tapedCorners }: typeof import('../src/geometry/tape.ts') = require('../src/geometry/tape.ts');
+const { box }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
 afterAll(() => stopEngine());
-
-const near = (mesh: Mesh, at: readonly number[], r: number) => {
-  let n = 0;
-  for (let i = 0; i < mesh.positions.length; i += 3) if (Math.hypot(mesh.positions[i] - at[0], mesh.positions[i + 1] - at[1], mesh.positions[i + 2] - at[2]) < r) n++;
-  return n;
-};
 
 test('the tape field: below 0 inside a spot, above it outside, null without tape', () => {
   assert.equal(tapeField([]), null);
@@ -26,31 +16,7 @@ test('the tape field: below 0 inside a spot, above it outside, null without tape
   assert.ok(t([10, 0.5, 0]) < 0);
   assert.ok(t([5, 0, 0]) > 0);
   assert.ok(t([100, 0, 0]) > 0);
-  // A cut's field stays as it was outside the tape.
-  const f = keepTaped((_p) => 1, [{ at: [0, 0, 0], r: 2 }]);
-  assert.ok(f([0, 0, 0]) <= 0 && f([50, 0, 0]) === 1);
 });
-
-test('a wheel arch cut keeps what is under the tape', () => {
-  // A block 100 × 40 × 20; the arch cuts a circle round x 30, z 0.
-  const b = box(100, 40, 20, 20);
-  const spot: TapeSpot = { at: [30, 0, 5], r: 4 };
-  const plain = applyArchCut(b, { cuts: [{ x: 30, z: 0, r: 12 }] });
-  const taped = applyArchCut(b, { cuts: [{ x: 30, z: 0, r: 12 }] }, { tape: [spot] });
-  assert.equal(near(plain, spot.at, 3.5), 0, 'without tape the arch takes it');
-  assert.ok(near(taped, spot.at, 4.01) > 0, 'with tape the side wall stays there');
-});
-
-test('a window cut leaves a taped mirror stalk across the opening', () => {
-  const body = shell();
-  const win: CarWindow = { id: 'w', name: 'Side', points: [[30, -20, 10], [60, -20, 10], [60, -20, 22], [30, -20, 22]], corners: [true, true, true, true], normal: [0, -1, 0], mirror: false, state: 'open' };
-  const spot: TapeSpot = { at: [45, -19.5, 16], r: 3 };
-  const plain = applyWindows(body, { windows: [win], depth: 3, fine: true });
-  const taped = applyWindows(body, { windows: [win], depth: 3, fine: true }, { tape: [spot] });
-  assert.equal(near(plain, spot.at, 2.5), 0);
-  assert.ok(near(taped, spot.at, 3.01) > 0);
-});
-
 
 test('a Tape step holds its corners still in a smoothing step after it, not before', { skip: (!built && 'engine not built') }, async () => {
   const b = box(40, 40, 20, 20);

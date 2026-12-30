@@ -289,6 +289,42 @@ test('picture 7: no lamps found, and none wanted', () => {
   assert.equal(L.makeWords(look(L.noLamps(off.choices, false))), 'Make 4 lamps');
 });
 
+test('a skin without thickness: a wall first, and only Scan Hollow can make it', () => {
+  const SKIN: Body = { ...SOLID, skin: true }, a = look(null, undefined, CAR, SKIN), l = look(L.setAll(a, 'glassled'), undefined, CAR, SKIN), n = L.nextStep(l);
+  assert.equal(line(L.headLine(l)), 'The body has no wall yet. Choose now, cut later.');
+  assert.deepEqual([n.kind, n.text, n.second], ['scan', 'Go to Scan Hollow', null]);
+  assert.equal(L.hollowPlan(l)!.steps[0], 'Scan Hollow makes the wall');
+  // "Keep it solid" was said when it still was: it changes nothing here. And lamps from before are not sent to Repair, which cannot help.
+  const keep = look(L.keepSolid(l.choices), undefined, CAR, SKIN);
+  assert.equal(L.nextStep(keep).kind, 'scan');
+  const failed = { ...SKIN, step: L.lampsStep(look(L.setAll(look(null), 'glass'))), info: { notClosed: true, lamps: [] } as unknown as Body['info'] };
+  for (const c of [L.setAll(a, 'glass'), L.setAll(a, 'paint'), null]) assert.notEqual(L.nextStep(look(c, undefined, CAR, failed)).kind, 'repair');
+});
+
+test('"It is a lamp" stays when Anvil does not find that lamp on the turned car, though nothing was chosen for it yet', () => {
+  const low = pair(3, 'frontlamp', 'Low front lamp', [-62, -12, 6], 5, 2, { sure: false, why: 'It sits low on the nose.' }), cars = set(heads(), tails(), low), names = (l: List) => l.rows.map((r) => [r.name, r.sides, r.state]);
+  const a = look(null, undefined, cars), row = () => a.rows.find((r) => r.ask)!, yes = L.answerLamp(a, row(), 'yes'), b = look(yes, undefined, cars);
+  // Not found any more: still a pair, still to be chosen, no question again.
+  const lost = look(yes, undefined, CAR), r = lost.rows.find((x) => x.saved)!;
+  assert.deepEqual([r.sides, r.state, r.ask, r.on.map((x) => x.outline?.points.length), lost.rows.length], ['both', 'choose', null, [8, 8], b.rows.length], JSON.stringify(names(lost)));
+  assert.equal(r.name, 'Low front lamps', 'by the name it had');
+  // On a car that was turned about it is at the other end, and called so.
+  const out = L.lampsToCarry(yes), back = (o: Outline) => ({ ...o, points: o.points.map((p) => [-p[0], -p[1], p[2]] as Vec3), normal: [-o.normal[0], -o.normal[1], o.normal[2]] as Vec3, off: 0, edge: 0, how: 'moved', sure: true, why: '' });
+  const about = L.movedLamps(yes, { outlines: out.outlines.map(back), spots: out.spots.map((s) => ({ at: [-s.at[0], -s.at[1], s.at[2]] as Vec3, normal: s.normal, off: 0, size: 1, sure: true })), turned: { about: true, crossed: true, aside: false } } as unknown as Parameters<typeof L.movedLamps>[1]).choices;
+  assert.ok(look(about, undefined, CAR).rows.some((x) => x.name === 'Low rear lamps' && x.end === 'rear' && x.sides === 'both'));
+  assert.deepEqual(L.cleanLampChoices(JSON.parse(JSON.stringify(yes))), yes, 'read back from a project the same');
+  // So with "Take the whole lamp", and with an answer from an older project, that does not say on which sides it is.
+  const { sides: _, ...old } = yes.lamps[0]!;
+  assert.equal(look({ lamps: [old] }, undefined, CAR).rows.find((x) => x.saved)!.sides, 'both');
+  // Something can be chosen for it as for any other, and "Not a lamp" takes it out.
+  const glass = look(L.setLamp(lost, r, 'both', { make: 'glass' }), undefined, CAR);
+  assert.equal(L.makeWords(glass), 'Make 2 lamps');
+  assert.equal(look(L.answerLamp(lost, r, 'not'), undefined, CAR).rows.length, CAR.lamps.length / 2);
+  // Found again, by another name and as a larger one round it: one row, not two.
+  const wide = pair(7, 'frontlamp', 'Front lamp', [-62, -12, 6], 5.2, 2.2);
+  assert.equal(look(yes, undefined, set(heads(), tails(), wide)).rows.length, b.rows.length);
+});
+
 test('picture 7b: a solid body', () => {
   const a = look(null, undefined, CAR, SOLID), l = look(L.setAll(a, 'glassled'), () => ({ solid: true, wall: 99, leds: [ok(99), ok(99), ok(99)] }), CAR, SOLID), n = L.nextStep(l);
   assert.equal(line(L.headLine(l)), 'The body is still solid. Choose now, cut later.');
@@ -370,6 +406,10 @@ test('a lamp the engine did not make, tape, and a body that is not closed', () =
   // No glass to print for a lamp that is still closed, until it is to be cut after all.
   assert.deepEqual([a, t, look(L.press(t, row(t, 'Headlights'), w.buttons[0]!), undefined, CAR, body)].map((x) => L.glassQuery(x)!.params.lamps.length), [4, 3, 4]);
   assert.equal(L.nextStep(look(a.choices, undefined, CAR, { ...made(a), info: { made: 0, lamps: [], warnings: [], notClosed: true } })).kind, 'repair');
+  // Nothing is said to be made then, and there is nothing to print.
+  const n = look(a.choices, undefined, CAR, { ...made(a), info: { made: 0, lamps: [], warnings: [], notClosed: true } }), h = row(n, 'Headlights');
+  assert.deepEqual([line(L.headLine(n)), L.lampCounts(n).madeLamps, L.madePage(n), L.printFiles(n), h.state], ['No lamp is cut. The body is not one closed solid. Repair it first.', 0, null, null, 'failed']);
+  assert.deepEqual(L.lampWarnings(n, h).filter((w) => w.kind === 'failed').map((w) => [line(w), w.buttons.length]), [['This lamp was not made. The body is not one closed solid. Repair it first.', 0]]);
 });
 
 test('adding a lamp: on both sides, over a found one, in the middle', () => {

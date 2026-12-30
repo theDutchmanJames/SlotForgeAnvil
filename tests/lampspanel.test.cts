@@ -259,11 +259,31 @@ test('the body changed: what was made follows, what fits no more is named, and n
   // (A changed body is built without its lamps first.)
   const change = (body: string, widest: number) => Object.assign(c, { body, widest, built: [] });
   change('b', 4);
-  const same = (await p.panel.carry([]))!;
+  const same = (await p.panel.carry(() => []))!;
   assert.deepEqual([names(same.step), same.lost], [['Headlight, left', 'Headlight, right'], []]);
   change('c', 2);
-  const small = (await p.panel.carry([]))!;
+  const small = (await p.panel.carry(() => []))!;
   assert.deepEqual([small.step, small.lost], [null, ['the headlights']]);
+  // They come back by themselves on a body where they fit again: they were made, and nothing else was chosen for them since.
+  Object.assign(c.project, { lamps: small.choices, steps: [] });
+  p.panel.carried(small, 'on c');
+  assert.equal(p.panel.keptFrom(), 'on c');
+  change('d', 4);
+  const again = (await p.panel.carry(() => []))!;
+  assert.deepEqual([names(again.step), again.lost, again.choices.lamps.map((l) => l.say?.left?.make)], [['Headlight, left', 'Headlight, right'], [], ['glassled', 'glass']]);
+  // Also when the user said something else about the other lamps meanwhile, but not when it was about these.
+  const say = (end: string) => { const list = L.lampList(CAR as never, c.project.lamps, null, l.body); c.project.lamps = L.setLamp(list, list.rows.find((x) => x.end === end)!, 'both', { make: 'paint' }); };
+  say('rear');
+  assert.equal(p.panel.keptFrom(), 'on c');
+  const more = (await p.panel.carry(() => []))!;
+  assert.deepEqual([names(more.step), more.choices.lamps.map((x) => x.say?.left?.make)], [['Headlight, left', 'Headlight, right'], ['glassled', 'paint']]);
+  say('front');
+  assert.equal(p.panel.keptFrom(), null);
+  // The user takes the step out himself: then they stay out.
+  Object.assign(c.project, { lamps: again.choices, steps: [{ id: 'l', type: 'lamps', enabled: true, params: again.step }] });
+  p.panel.carried(again, 'on d');
+  c.project.steps = [];
+  assert.equal(p.panel.keptFrom(), null);
 });
 
 // ------------------------------------------------------------ the files

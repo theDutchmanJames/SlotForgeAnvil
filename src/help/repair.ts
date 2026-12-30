@@ -13,7 +13,7 @@ export default [
 <ul class="help-list">
   <li><b>Solid</b> filled all the way through. Most car models are like this; you hollow it later under <b>Shell › Hollow</b>.</li>
   <li><b>Hollow shell</b> already hollow. The Check says how thick the walls are.</li>
-  <li><b>Single skin</b> a surface with no thickness. It cannot be printed as it is.</li>
+  <li><b>Single skin</b> a surface with no thickness. It cannot be printed as it is. <b>Shell › Hollow › Scan</b> gives it a wall, on the inside.</li>
   <li><b>Many parts</b> several pieces. Side by side they are fine as a set to print, such as glass pieces or bucks. If they overlap, keep the body under <b>Parts</b>, or merge everything into one clean piece with <b>Rebuild</b>.</li>
 </ul>
 <h4>Faults</h4>

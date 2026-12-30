@@ -9,17 +9,13 @@ import { bounds } from './bounds.ts';
 
 export { bounds };
 import { applyFloor } from './shell.ts';
-import { applyArchCut, applyGuideCut, applyStretch } from './arches.ts';
-import { applyAddPart, capPlane } from './finish.ts';
+import { applyStretch } from './arches.ts';
+import { capPlane } from './finish.ts';
 import { applyCutoff } from './cutoff.ts';
 import { applySolid } from './solid.ts';
 import { glueTabs } from './gluetabs.ts';
-import { applyInterior } from './interior.ts';
 import { applyBodyShape } from './bodyshape.ts';
 import { holdTaped} from './tape.ts';
-import { applyLineCut } from './linecut.ts';
-import { applyShape } from './addshape.ts';
-import { applyTube } from './tube.ts';
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
@@ -626,9 +622,9 @@ const OPS: Record<string, StepOp> = {
   delete: needsEngine('Delete'),
   raise: needsEngine('Raise or sink'),
   chop: needsEngine('Chop top'),
-  linecut: applyLineCut,
-  addshape: applyShape,
-  tube: applyTube,
+  linecut: needsEngine('Cut along a line'),
+  addshape: needsEngine('Add or cut a shape'),
+  tube: needsEngine('Tube along a line'),
   stamp: needsEngine('Detail stamps'),
   round: needsEngine('Round an edge'),
   repair: needsEngine('Light fix'),
@@ -640,15 +636,15 @@ const OPS: Record<string, StepOp> = {
   hollow: needsEngine('Hollow'),
   hammer: needsEngine('Hammer'),
   stretch: applyStretch,
-  arches: applyArchCut,
-  guidecut: applyGuideCut,
+  arches: needsEngine('Wheel arches'),
+  guidecut: needsEngine('Guide room'),
   mounts: needsEngine('Tabs'),
   rebuild: needsEngine('Rebuild'),
   printable: needsEngine('Make printable'),
   symmetrize: needsEngine('Symmetry'),
   panellines: needsEngine('Panel lines'),
   text: needsEngine('Text'),
-  interior: applyInterior,
+  interior: needsEngine('Interior'),
   lamps: needsEngine('Lamps'),
   posts: needsEngine('Posts'),
   unpost: needsEngine('Remove posts'),
@@ -657,10 +653,12 @@ const OPS: Record<string, StepOp> = {
   archflare: needsEngine('Arch extensions'),
   windows: needsEngine('Windows'),
   smooth: needsEngine('Smooth'),
-  addpart: applyAddPart,
+  addpart: needsEngine('Add part'),
   // Masking tape changes nothing itself: the steps after it see it (see replay).
   tape: (mesh: Mesh, { spots = [] }: { spots?: TapeSpot[] }) => ({ positions: mesh.positions, indices: mesh.indices, info: { spots: spots.length } }),
 };
+/** Every kind of step there is. */
+export const STEP_TYPES: readonly string[] = Object.keys(OPS);
 const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: these cut and are given the
 // tape (ctx.tape); these move the surface, and the taped corners are held.

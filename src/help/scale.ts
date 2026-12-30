@@ -29,6 +29,7 @@ export default [
   <li><b>Reset to 0</b> sets turn, tilt and lean back to nothing.</li>
 </ul>
 <p class="help-tip"><b>Tip:</b> use <b>Mirror</b> only if the file itself came mirrored. A mirrored body is a mirror image of the file, so a left-hand drive car becomes right-hand drive.</p>
+<details class="help-more"><summary>What if I turn the car later?</summary><p>What you put on the body goes along: windows, lamps, masking tape, painted wall, cuts, text, stamps, shapes and parts. Posts and tabs go along too, but with a chassis set up they stay with the chassis. Some things cannot go along, such as posts when the car goes on its roof. Anvil names what you should check. A window that Anvil sees only on the turned car is not cut until you say it is one.</p></details>
 <details class="help-more"><summary>Why did my angles go back to 0?</summary><p>Choosing another axis for the front or the roof starts the turn, tilt and lean afresh, as they belonged to the old direction. <b>Turn around</b> and <b>Upside down</b> keep a square car square.</p></details>`,
   },
   {

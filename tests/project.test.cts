@@ -1,7 +1,7 @@
 'use strict';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { createHistory, decodeProjectFile, encodeProjectFile, fmtLen, fromUnits, newProject, restore, snapshot, toUnits }: typeof import('../src/project.ts') = require('../src/project.ts');
+const { createHistory, decodeProjectFile, encodeProjectFile, fmtArea, fmtLen, fromUnits, shortLen, newProject, restore, snapshot, toUnits }: typeof import('../src/project.ts') = require('../src/project.ts');
 
 const bytes = new Uint8Array(Array.from({ length: 70000 }, (_, i) => (i * 37) % 256)).buffer;
 
@@ -60,7 +60,18 @@ test('lengths show in millimetres or inches', () => {
   assert.equal(fmtLen(141.6, 'mm'), '141.6 mm');
   assert.equal(fmtLen(4.5, 'mm'), '4.50 mm');
   assert.equal(fmtLen(25.4, 'in'), '1.000 in');
+  assert.deepEqual([fmtLen(0.4, 'mm', 1), fmtLen(0.4, 'in', 1), fmtLen(22, 'in', 0)], ['0.4 mm', '0.016 in', '0.87 in']);
+  assert.deepEqual([fmtArea(41.4, 'mm'), fmtArea(2.66, 'mm'), fmtArea(41.4, 'in')], ['41 mm²', '2.7 mm²', '0.064 in²']);
   assert.equal(fromUnits(toUnits(80, 'in'), 'in'), 80);
+  assert.deepEqual([0.5, 40, 0.3].map((v) => shortLen(v, 'mm')), ['0.5 mm', '40 mm', '0.3 mm']);
+  assert.deepEqual([0.5, 40, 0.3].map((v) => shortLen(v, 'in')), ['0.02 in', '1.6 in', '0.012 in']);
+});
+
+test('no panel writes a size in mm by itself: with inches chosen it is in inches', () => {
+  // (Comments aside, a number with mm after it in main.ts is a text the user sees.)
+  const code = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/main.ts'), 'utf8').split(/\r?\n/) as string[];
+  const fixed = code.flatMap((l, i) => (/\d ?mm\b/.test(l.replace(/^\s*(\/\/|\*|\/\*).*/, '').replace(/\/\*.*?\*\//g, '').replace(/\s\/\/ .*$/, '')) ? [`${i + 1}: ${l.trim().slice(0, 120)}`] : []));
+  assert.deepEqual(fixed, [], 'use aboutLen or fmtLen');
 });
 
 test('Anvil 2.2: a project with its new steps is one an older Anvil refuses, not one it opens without them', () => {

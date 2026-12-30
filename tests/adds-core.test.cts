@@ -450,6 +450,44 @@ test('a panel with a handle on it, put together of strips, goes as a whole; the 
     if (by < 0) for (let x = -20; x <= 20; x += 0.37) for (let y = -15; y <= 15; y += 0.41) assert.ok(l.top(x, y) < was.top(x, y) + 1e-3, `nothing stands out at ${x} ${y}`);
   }
 });
+/** The body as a file has it: corners in one place are one. */
+const readAgain = (m: Mesh): Mesh => {
+  const at = new Map<string, number>(), P: number[] = [];
+  const to = Array.from({ length: m.positions.length / 3 }, (_, v) => { const p = point(m, v), k = p.join(); if (!at.has(k)) (at.set(k, P.length / 3), P.push(...p)); return at.get(k)!; });
+  const I: number[] = [];
+  for (let t = 0; t < m.indices.length; t += 3) { const [a, b, c] = [0, 1, 2].map((k) => to[m.indices[t + k]!]!); if (a !== b && b !== c && c !== a) I.push(a!, b!, c!); }
+  return { positions: Float32Array.from(P), indices: Uint32Array.from(I) };
+};
+test('after a soft edge over hairlines the body is still whole: for a file, and for the tool after it', { skip }, async () => {
+  // Beside many edges of the plate a corner that lies next to nothing off them, as between the panels of a drawing.
+  const m = plate(2), P = [...m.positions], I = [...m.indices];
+  for (let t = 0, n = I.length; t < n; t += 3) {
+    const [a, b, c] = I.slice(t, t + 3) as unknown as P3, q = [a, b, c].map((v) => P.slice(v * 3, v * 3 + 3)) as P3[];
+    if (q.some((p) => p[2] < 0 || Math.abs(p[0]) > 12 || Math.abs(p[1]) > 9) || t % 9) continue;
+    const v = P.push(...[0, 1].map((k) => (q[0]![k]! + q[1]![k]!) / 2 + (q[2]![k]! - q[0]![k]!) * 1e-6), 0) / 3 - 1;
+    I[t + 2] = v, I.push(b, c, v, c, a, v);
+  }
+  const body = { positions: Float32Array.from(P), indices: Uint32Array.from(I) }, area = picked(body, (x, y) => Math.hypot(x, y) < 5);
+  assert.equal(meshStats(body).openEdges, 0);
+  for (const by of [1, -0.4]) {
+    const up = await run('raise', { area, by, soft: 2 }, body), file = readAgain(up.mesh);
+    near(look(up.mesh).top(0.1, 0.1), by, 0.01, 'the area'), sound(body, up.mesh, `raised ${by}`), sound(body, file, `as a file ${by}`);
+    assert.equal(file.indices.length, up.mesh.indices.length, 'no triangle falls together to nothing');
+    const next = await run('addshape', { kind: 'box', mode: 'add', at: [22, 0, 0], size: [4, 4, 2], turn: [0, 0, 0], seat: 'surface' }, up.mesh);
+    sound(body, next.mesh, `with a shape after it ${by}`);
+  }
+});
+test('the outside of the car is found when it lies on its roof as well', { skip }, async () => {
+  const [out, room] = await hulls(block([-20, -10, 0], [20, 10, 12]), block([-18.8, -8.8, -1], [18.8, 8.8, 10.8])), m = await meshOf(await client.subtract(out!, [room!]));
+  const area = [...quad([-5, -5, 12], [5, -5, 12], [5, 5, 12], [-5, 5, 12]), ...quad([-5, -5, 10.8], [-5, 5, 10.8], [5, 5, 10.8], [5, -5, 10.8])];
+  const over = (v: number, i: number) => (i % 3 ? -v : v);
+  for (const soft of [0, 2]) for (const by of [1, -0.5]) {
+    const up = await run('raise', { area, by, soft }, m), down = await run('raise', { area: area.map(over), by, soft }, { positions: m.positions.map(over), indices: m.indices });
+    assert.match(down.says, /only its outer side was moved/);
+    near(rayCaster(down.mesh.positions, down.mesh.indices)([0.1, 0.1, -60], [0, 0, 1]) - 60, -12 - by, 0.01, 'the outside of the roof');
+    near(volume(down.mesh), volume(up.mesh), 0.05, 'as much as upright');
+  }
+});
 test('no raised area closes over a spot of tape', { skip }, async () => {
   const m = plate(1), area = picked(m, (x, y) => Math.hypot(x, y) < 10);
   for (const r of [0.7, 1.2, 2]) {
@@ -582,4 +620,17 @@ test('what cannot be done is said plainly', { skip }, async () => {
   await no('interior', { ...INSIDE, x1: -20 }, /a start in front of its end/);
   assert.match((await run('addshape', { ...SCOOP, at: [0, 0, 60] }, closed)).says, /does not reach the body: it stays a piece of its own/);
   assert.match((await run('addshape', { ...SCOOP, seat: 'half', at: [0, 0, 5], size: [2, 2, 1] }, full)).says, /lies wholly inside the body/);
+});
+
+// ------------------------------------------------------------ Two surfaces close together
+test('fewer triangles never put one side of a fine line through the other', { skip }, async () => {
+  // A plate with a slit in it hardly wider than a hair, winding, its two sides close together.
+  const wind = (x: number) => 0.35 * Math.sin(x * 2.2), steps = Array.from({ length: 160 }, (_, i) => -10 + i / 8);
+  const cuts = await hulls(...steps.map((x) => [x, x + 0.125125].flatMap((q) => [-0.02, 0.02].flatMap((s) => [1, 5].map((z): P3 => [q, wind(q) + s, z])))));
+  const body = await meshOf(await client.subtract((await hulls(block([-15, -6, 0], [15, 6, 3])))[0]!, cuts));
+  const crossing = async (m: Mesh) => ((await client.query('check', m, {})).value as { crossing: number }).crossing;
+  assert.equal(await crossing(body), 0);
+  const less = await run('reduce', { target: 0.1, tolerance: 0.1, sharp: false }, body);
+  assert.ok(less.mesh.indices.length < body.indices.length * 0.9, 'fewer triangles'), sound(body, less.mesh, 'reduced');
+  assert.equal(await crossing(less.mesh), 0, 'reduced');
 });

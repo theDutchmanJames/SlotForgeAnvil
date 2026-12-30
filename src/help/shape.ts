@@ -395,6 +395,7 @@ export default [
 <li><b>Along (from the nose)</b>, <b>Across</b> and <b>Height</b> where it sits.</li>
 <li><b>Turn (top view)</b>, <b>Tilt (side view)</b> and <b>Roll (front view)</b> turn it, in degrees.</li>
 <li><b>Size ×</b> scales the part.</li>
+<li><b>Mirror the part</b> turns a left one into a right one, such as a door mirror. Mirroring the whole car under <b>Scale › Orient</b> does it too.</li>
 <li><b>A pair, mirrored on the other side (mirrors, scoops)</b> adds the matching part on the other side.</li>
 <li><b>Keep in library</b> saves the part with its place, to use again from <b>Your parts</b> on another body.</li>
 </ul>

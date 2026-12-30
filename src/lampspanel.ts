@@ -26,6 +26,15 @@ import type { Carried, LaidOutline, LaidSpot } from './engine-native/lay.ts';
 
 /** A saved set of lamp sizes, from the library. */
 export type LampSetRow = LampSizeSet & { id: string; name: string };
+/** The lamps on a changed body. from: as the user chose them, which of them were made (had), and the body that was on (its mark). wanted: the same of the choices now, made on this body or not. */
+export interface LampsCarried {
+  choices: LampChoices;
+  step: LampsParams | null;
+  ask: string[];
+  lost: string[];
+  from: { choices: LampChoices; had: L.LampsHad; on: string };
+  wanted: L.LampsHad;
+}
 /** What main.ts hands the panel. */
 export interface LampsPanelApi {
   project(): Project | null;
@@ -39,7 +48,7 @@ export interface LampsPanelApi {
   /** The body before its first cut, as a key. */
   bodyKey(): string;
   /** Hollow or not, and what has to be waited for. */
-  body(): { hollow: boolean; waiting?: 'build' | 'look' };
+  body(): { hollow: boolean; skin?: true; waiting?: 'build' | 'look' };
   /** Null: not known yet. */
   openCar(): boolean | null;
   /** Anvil could not look whether the body is hollow. */
@@ -87,6 +96,8 @@ export interface LampsPanelApi {
   carWas(): boolean;
   /** To Master Hollow, and back here when the wall is made. */
   goMaster(): void;
+  /** The same to Scan Hollow, for a skin without thickness. */
+  goScan(): void;
   goRepair(): void;
   goOn(): void;
   /** The view was turned from here; back: as it was before. */
@@ -247,6 +258,11 @@ export function createLampsPanel(api: LampsPanelApi) {
   };
 
   const step = () => api.built().find((s) => s.enabled && s.type === 'lamps');
+  // The lamps as the user chose them, and the body that was on. As long as only the body changes they are taken along from
+  // there. now, step: what the project holds since then (anything else is a change of the user's own); at: the mark of the
+  // body that is for. A lamp that did not fit there, and that he said nothing else about, is still wanted.
+  let chosen: (LampsCarried['from'] & { now: LampChoices; step: LampsParams | null; wanted: L.LampsHad; at: string }) | null = null;
+  const lampsMade = () => (api.project()!.steps.find((s) => s.enabled && s.type === 'lamps')?.params ?? null) as unknown as (LampsParams & { on?: string }) | null;
   // The body before the lamps, as a mark.
   let onOf: { built: readonly Step[] | null; is: string } = { built: null, is: '' };
   function on(): string {
@@ -266,7 +282,7 @@ export function createLampsPanel(api: LampsPanelApi) {
     // (An open car gets no questions: first it is known whether it is one.)
     const waiting = b.waiting ?? (open == null ? ('look' as const) : undefined);
     return {
-      hollow: b.hollow, ...(waiting ? { waiting } : {}), openCar: !!open, process: api.process(), on: on(), chassis: api.chassis(), box: bounds(),
+      hollow: b.hollow && !b.skin, ...(b.skin ? { skin: b.skin } : {}), ...(waiting ? { waiting } : {}), openCar: !!open, process: api.process(), on: on(), chassis: api.chassis(), box: bounds(),
       step: r?.state === 'ok' ? (s!.params as unknown as LampsParams) : null, info: r?.state === 'ok' ? ((r.info as LampsInfo | undefined) ?? null) : null, glassSaved, carSaved: api.carSaved(), carWas: api.carWas(),
     };
   }
@@ -280,7 +296,7 @@ export function createLampsPanel(api: LampsPanelApi) {
     return list;
   }
   /** Can the lamps be cut now, to show them? */
-  const ready = (list: LampList) => list.kind === 'lamps' && !list.body.waiting && (list.body.hollow || !!list.choices.solid);
+  const ready = (list: LampList) => list.kind === 'lamps' && !list.body.waiting && !L.early(list);
   // What a row looks like cut: with an LED that does not fit, its glass alone.
   function asCut(list: LampList, r: LampRow): { list: LampList; row: LampRow } {
     if (!r.on.some((x) => x.blocked === 'led') || r.kind === 'led') return { list, row: r };
@@ -777,6 +793,7 @@ export function createLampsPanel(api: LampsPanelApi) {
       const n = L.nextStep(l);
       if (n.disabled || api.busy()) return;
       if (n.kind === 'master') return api.goMaster();
+      if (n.kind === 'scan') return api.goScan();
       if (n.kind === 'make') return make(l);
       if (n.kind === 'glass') return saveGlass(l);
       if (n.kind === 'car') return api.saveCar();
@@ -1616,18 +1633,22 @@ export function createLampsPanel(api: LampsPanelApi) {
       lastEnd = null;
       failed = whole = standing = naming = glassSaved = fits = settled = drawn = typed = null;
       started = false;
+      chosen = null;
       aimed = itemsNow = answered = '';
       for (const m of [found, glasses, cuts, panes, unable, shapes]) m.clear();
     },
     /**
-     * The body changed under the lamps of the Lamps step: they stay, on the new body. lost: those that fit it no more. was: the steps of the body they
-     * were made on, null when it is not known. Null when Anvil cannot look.
+     * The body changed under the lamps of the Lamps step: they stay, on the new body. lost: those that fit it no more. stepsOf: the steps of the body with
+     * this mark, null when it is not known. Null when Anvil cannot look.
+     * They come from the body where the user chose them, not from the last one: a lamp that did not fit in between is made again as soon as it fits.
      */
-    async carry(was: Step[] | null): Promise<{ choices: LampChoices; step: LampsParams | null; ask: string[]; lost: string[] } | null> {
-      const project = api.project()!, had = L.stepSides(choices(), project.steps.find((s) => s.enabled && s.type === 'lamps')?.params as unknown as LampsParams | undefined), key = api.bodyKey(), same = () => api.project() === project && !api.busy() && api.bodyKey() === key;
+    async carry(stepsOf: (on: string) => Step[] | null): Promise<LampsCarried | null> {
+      const project = api.project()!, params = lampsMade(), here = choices(), same0 = chosen && L.lampsKey(chosen.now, chosen.step) === L.lampsKey(here, params) && stepsOf(chosen.on);
+      const from: LampsCarried['from'] = same0 ? chosen! : { choices: here, had: new Map([...(chosen ? L.stillWanted(here, chosen) : []), ...L.stepSides(here, params)]), on: params?.on ?? chosen?.at ?? '' };
+      const { had } = from, was = stepsOf(from.on), key = api.bodyKey(), same = () => api.project() === project && !api.busy() && api.bodyKey() === key;
       try {
         await search();
-        const set = found.get(key), old = choices(), ask = L.lampsToCarry(old);
+        const set = found.get(key), old = from.choices, ask = L.lampsToCarry(old);
         if (!set || !same()) return null;
         const now = await api.carry(was, ask.outlines, ask.spots), moved = L.movedLamps(old, now);
         if (!same()) return null;
@@ -1640,12 +1661,23 @@ export function createLampsPanel(api: LampsPanelApi) {
         }
         if (!same()) return null;
         const { step: made, lost } = L.followStep(now2(), had, got.from, now.turned);
-        return { choices: got.choices, step: made && { ...made, beside: api.chassis() }, lost, ask: got.ask };
+        return { choices: got.choices, step: made && { ...made, beside: api.chassis() }, lost, ask: got.ask, from: { choices: from.choices, had, on: from.on }, wanted: L.carriedSides(had, got.from, now.turned) };
       } catch (e) {
         // (The reason first; what follows from it is told by who asked.)
         if (same()) api.toast((e as Error).message, 'bad');
         return null;
       }
+    },
+    /** They are in the project now, for the body with this mark. */
+    carried(c: LampsCarried, mark: string) {
+      chosen = { ...c.from, now: c.choices, step: c.step, wanted: c.wanted, at: mark };
+    },
+    /** There is no step, but lamps are wanted that did not fit the body with this mark. Null: that is not so. */
+    keptFrom(): string | null {
+      if (!chosen || api.project()?.steps.some((s) => s.type === 'lamps')) return null;
+      // (Every choice is the same and yet the step is gone: the user took the lamps out himself.)
+      if (chosen.step && L.lampsKey(chosen.now, null) === L.lampsKey(choices(), null)) chosen = null;
+      return chosen && L.stillWanted(choices(), chosen).size ? chosen.at : null;
     },
     /** The row of Final check. */
     finalRow(): L.FinalLine {

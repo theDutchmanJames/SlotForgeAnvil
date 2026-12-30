@@ -45,6 +45,40 @@ export interface PostStand {
   /** Not made though it has a roof: its bottom is in solid material, tape covers its place, or it could not be joined. */
   why?: 'solid' | 'tape' | 'join';
 }
+/** How one tab came out: is it made, and how much of it has the wall behind it (0 to 1). */
+export interface TabStand {
+  made: boolean;
+  wall: number;
+  /** Not made: its place is in solid material, it would come out of the body, tape covers its place, or it could not be joined. */
+  why?: 'solid' | 'room' | 'tape' | 'join';
+}
+/** The room one tyre turns in: its middle, radius and width (mm). */
+export interface TyreRoom {
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  width: number;
+}
+/**
+ * How many posts or tabs hang loose, as their step says it ("Posts 1, 2 and 3 are loose pieces: ..."). The others are part of the body.
+ */
+export function looseMade(warnings: readonly string[]): number {
+  return warnings.reduce((n, w) => {
+    const many = /^(?:Posts?|Tabs?) ([\d, and]+?) (?:is a loose piece|are loose pieces)/.exec(w);
+    return n + (many ? many[1]!.match(/\d+/g)!.length : /so it is a loose piece/.test(w) ? 1 : 0);
+  }, 0);
+}
+/** How near a tyre a post or a tab has to be before its step is asked again (mm): more than half of the widest of them. */
+const BESIDE_TYRE = 15;
+/** Does it matter for these posts and tabs that the tyres went from was to now? Only for what stands near one, before or after. */
+export function tyresMatter(steps: readonly { posts?: readonly PostSpot[]; tabs?: readonly { x: number; side: number }[] }[], was: readonly TyreRoom[] | null, now: readonly TyreRoom[] | null): boolean {
+  if (JSON.stringify(was) === JSON.stringify(now)) return false;
+  const rooms = [...(was ?? []), ...(now ?? [])];
+  const near = (x: number, y: number | null, side = 0) => rooms.some((t) => Math.abs(x - t.x) < t.r + BESIDE_TYRE && (y == null ? t.y * side >= 0 : Math.abs(y - t.y) < t.width / 2 + BESIDE_TYRE));
+  return steps.some((s) => s.posts?.some((p) => near(p.x, p.y)) || s.tabs?.some((t) => near(t.x, null, t.side)));
+}
 /** A mesh built of plain arrays, as revolve makes it. */
 export interface ArrayMesh {
   positions: number[];

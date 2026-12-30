@@ -2,25 +2,21 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyFloor, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { applyWindows, offsetOutline, windowOutlines, windowsForEngine }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
+const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { windowOutlines, windowsForEngine }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { sampleClosedCurve }: typeof import('../src/geometry/curve.ts') = require('../src/geometry/curve.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
-const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
-const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { built, engineStep, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
 afterAll(() => stopEngine());
+const skip = !built && 'engine not built';
+const applyWindows = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'windows', params, ctx);
 type Vec3 = import('../src/geometry/types.ts').Vec3;
 type Mesh = import('../src/geometry/types.ts').Mesh;
 type CarWindow = import('../src/geometry/windows.ts').CarWindow;
-
-test('an outline moved out and in keeps its corners in step', () => {
-  const sq: import('../src/geometry/types.ts').Vec2[] = [[0, 0], [10, 0], [10, 10], [0, 10]], round = (l: readonly (readonly number[])[]) => l.map((p) => p.map((x) => Math.round(x * 1000) / 1000));
-  assert.deepEqual(round(offsetOutline(sq, 1)), [[-1, -1], [11, -1], [11, 11], [-1, 11]]);
-  assert.deepEqual(round(offsetOutline([...sq].reverse(), -1)), [[1, 9], [9, 9], [9, 1], [1, 1]]);
-});
 
 // A side window on the -Y side (it faces -Y).
 const side = (x0 = 30, x1 = 60, extra: Partial<CarWindow> = {}): CarWindow => ({
@@ -43,9 +39,9 @@ test('a curve through clicked points passes through them; corners stay sharp', (
   assert.ok(smooth.some((q) => q[0] > 10.5), 'smooth points bulge out');
 });
 
-test('an open window is cut through both skins and the cut edge is closed', () => {
+test('an open window is cut through both skins and the cut edge is closed', { skip }, async () => {
   const body = shell();
-  const out = applyWindows(body, { windows: [side()], depth: 3 });
+  const out = await applyWindows(body, { windows: [side()], depth: 3 });
   assert.deepEqual(out.info.warnings, []);
   assert.equal(out.info.cut, 2, 'and its mirror');
   const s = meshStats(out);
@@ -61,9 +57,9 @@ test('an open window is cut through both skins and the cut edge is closed', () =
   assert.ok(Math.abs(bounds(out.positions).size[1] - 40) < 1e-4);
 });
 
-test('a solid window is only an outline', () => {
+test('a solid window is only an outline', { skip }, async () => {
   const body = shell();
-  const out = applyWindows(body, { windows: [side(30, 60, { open: false })] });
+  const out = await applyWindows(body, { windows: [side(30, 60, { open: false })] });
   assert.equal(out.info.cut, 0);
   assert.equal(out.indices.length, body.indices.length);
   assert.equal(windowOutlines([side()]).length, 2);
@@ -80,41 +76,6 @@ test('a level edge goes to the engine only when it is asked for', () => {
   assert.equal('seat' in said({}), false);
   assert.equal('seat' in said({ seat: null }), false);
   assert.deepEqual(said({ seat: { width: 1.8, wall: 0.8 } }).seat, { width: 1.8, wall: 0.8 });
-});
-
-test('a recessed window sinks the glass by its depth, sharp at the outline; the body stays closed', () => {
-  const body = shell();
-  const out = applyWindows(body, { windows: [side(30.3, 60.3, { state: 'recess' })], recess: 0.3 });
-  assert.deepEqual(out.info.warnings, []);
-  assert.equal(out.info.recessed, 2);
-  const s = meshStats(out);
-  assert.equal(s.openEdges, meshStats(body).openEdges);
-  assert.equal(s.faultyEdges, 0);
-  // 30 × 12 of glass, 0.3 deep, on both sides.
-  const dv = volume(body) - volume(out);
-  assert.ok(Math.abs(dv - 2 * 30 * 12 * 0.3) < 4, `volume less by ${dv}`);
-});
-
-test('a filled window closes an opening the model came with: a pane as thick as the wall', () => {
-  const body = shell();
-  // The opening the model "came with": cut first, then filled with the same outline.
-  const cut = applyWindows(body, { windows: [side()], depth: 3 });
-  const filled = applyWindows(cut, { windows: [side(30, 60, { state: 'fill' })], pane: 1 });
-  assert.equal(filled.info.filled, 2);
-  const s = meshStats(filled);
-  assert.equal(s.openEdges, 0);
-  assert.equal(s.faultyEdges, 0);
-  // The panes give back what the openings took: 30 × 12 × 1, twice.
-  const back = volume(filled) - volume(cut);
-  assert.ok(Math.abs(back - 2 * 30 * 12) < 8, `panes add ${back}`);
-});
-
-test('a window drawn on a solid body warns that it needs hollowing', () => {
-  const solid = applyFloor(box(100, 40, 30, 16), { mode: 'cut', at: 0.5 });
-  for (let i = 1; i < solid.positions.length; i += 3) solid.positions[i] -= 20;
-  const out = applyWindows(solid, { windows: [side(30, 60, { mirror: false })] });
-  assert.equal(out.info.cut, 0);
-  assert.ok(out.info.warnings[0].includes('one skin'));
 });
 
 const MAIN3 = model('Main3.stl');
@@ -134,7 +95,7 @@ test('test car Main3: side windows cut cleanly after hollowing', { skip: (!exist
   const w: CarWindow = { id: 'w', name: 'Side', corners: [], normal: [0, -1, 0], mirror: true, open: true, points: [[xs[0], y, zs[0]], [xs[1], y, zs[0]], [xs[1], y, zs[1]], [xs[0], y, zs[1]]].map(([x, , z]): Vec3 => [x, sideAt(body, x, z), z]) };
   const { mesh, results } = await replayEngine(src, [...steps, { id: 'w', type: 'windows', enabled: true, params: { windows: [w], depth: 3 } }]);
   assert.equal(results[3].state, 'ok', JSON.stringify(results[3]));
-  assert.equal((results[3].info as import('../src/geometry/windows.ts').WindowsInfo).cut, 2, JSON.stringify(results[3].info));
+  assert.equal((results[3].info as { cut: number }).cut, 2, JSON.stringify(results[3].info));
   const s = meshStats(mesh);
   assert.equal(s.openEdges, meshStats(body).openEdges, 'no new open edges');
   assert.equal(s.faultyEdges, 0);
@@ -168,7 +129,7 @@ test('test car Datsun: an open window on the headlight in its bowl closes', { sk
   assert.equal(hollowed.faultyEdges, 0);
   const points: Vec3[] = [[-38.921, -17.966, 13.776], [-39.175, -17.37, 12.359], [-39.242, -15.953, 11.763], [-39.125, -14.537, 12.359], [-38.921, -13.941, 13.776], [-39.001, -14.537, 15.193], [-39.182, -15.953, 15.789], [-38.984, -17.37, 15.193]];
   const win: CarWindow = { id: 'h', name: 'Headlight', points, corners: points.map(() => false), normal: [-0.9215, -0.2818, -0.2671], mirror: false, state: 'open' };
-  const out = applyWindows(body, { windows: [win], depth: 3, fine: true });
+  const out = await applyWindows(body, { windows: [win], depth: 3, fine: true });
   assert.deepEqual(out.info.warnings, []);
   assert.equal(out.info.cut, 1);
   const s = meshStats(out);

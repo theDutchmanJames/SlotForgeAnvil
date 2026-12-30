@@ -23,6 +23,8 @@ import { Viewport } from './viewport.ts';
 import { encodeSTL } from './geometry/stl-mesh.ts';
 import { encode3MFPacked, placeForPrint, trappedHollows } from './geometry/threemf.ts';
 import { AXES, bounds, encodeRuns, runCount, sliceTabs } from './geometry/engine.ts';
+import { bodyKind } from './geometry/repair.ts';
+import { hasWall, wallLine } from './finalcheck.ts';
 import { partPieces } from './geometry/finish.ts';
 import { rayCaster, rayCasterFacing } from './geometry/rays.ts';
 import { PIN_DEFAULTS, cutoffPreview, splitTabPreview } from './geometry/cutoff.ts';
@@ -36,7 +38,7 @@ import { checkClearance, guideZone } from './geometry/clearance.ts';
 import { flareBlows } from './geometry/arches.ts';
 import { applyOrientAt, guessOrient, orientShift } from './geometry/engine.ts';
 import { fitPart, placePart, printLayout } from './geometry/chassisparts.ts';
-import { readSTLMesh } from './geometry/stl-mesh.ts';
+import { fileBox, readSTLMesh } from './geometry/stl-mesh.ts';
 import { changeLibrary, changeLibraryFolders, diskState, library, libraryFolders, libraryOnDisk, syncLibrary } from './library.ts';
 import {
   addFolder,
@@ -70,17 +72,18 @@ import {
   deleteWindowSet,
   savePostType,
 } from './library-db.ts';
-import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost, postTroubles } from './geometry/posts.ts';
+import { FASTENERS, FIT_STEPS, POST_TYPES, checkPostType, fitRangePiece, fitTestPiece, loosePost, looseMade, postTroubles, tyresMatter } from './geometry/posts.ts';
 import { TAB_DEFAULTS } from './geometry/mounts.ts';
-import { inDoubt, stepOutline, toCarry } from './geometry/windowcarry.ts';
+import { choicesToCarry, inDoubt, movedWindows, stepOutline, toCarry } from './geometry/windowcarry.ts';
+import { turnCar, turnWords, turnedPlaces, turnedStep } from './geometry/turncar.ts';
 import type { Carried } from './engine-native/lay.ts';
 import { CUTTING_STEPS, GLASS_DEFAULTS, readEdge, usualEdge, windowState } from './geometry/windows.ts';
 import { mirrorPoint } from './geometry/curve.ts';
 import { createWindowsPanel, type WindowsPanelApi } from './windowspanel.ts';
-import { bandWords, layoutChoices, masterWindows, newChoices, notForMaster, openGuesses, readMaster, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
+import { bandWords, layoutChoices, masterWindows, newChoices, notForMaster, onceEach, openGuesses, readMaster, cleanChoices, scaleChoices, stepWindows, stepWithMaster, windowPlan, type StepWindow } from './geometry/windowlist.ts';
 import { createGlassPanel } from './glasspanel.ts';
 import { createLampsPanel } from './lampspanel.ts';
-import { followWords, lampsPlace, madeCount, scaleLampChoices, shortMark, variantWords } from './geometry/lamplist.ts';
+import { followWords, lampsPlace, lampsToCarry, madeCount, movedLamps, scaleLampChoices, shortMark, variantWords } from './geometry/lamplist.ts';
 import { chassisAround } from './geometry/lamppage.ts';
 import { joinMeshes } from './geometry/topology.ts';
 import { touchedFaces } from './geometry/tape.ts';
@@ -93,7 +96,9 @@ import {
   createHistory,
   decodeProjectFile,
   encodeProjectFile,
+  fmtArea,
   fmtLen,
+  shortLen,
   fromUnits,
   listLocal,
   loadLocal,
@@ -139,7 +144,7 @@ import type { Cut, CutGlue, CutGlueTab, CutoffParams, CutoffPreview, SplitOption
 import type { ClearanceHit } from './geometry/clearance.ts';
 import type { InteriorParams } from './geometry/interior.ts';
 import type { MountsParams, MountTab } from './geometry/mounts.ts';
-import type { ArrayMesh, PostSpot, PostsParams, PostStand, PostType } from './geometry/posts.ts';
+import type { ArrayMesh, PostSpot, PostsParams, PostStand, PostType, TabStand, TyreRoom } from './geometry/posts.ts';
 import type { ChassisPart } from './geometry/chassisparts.ts';
 import type { HammerBlow, HammerOptions, Dolly } from './geometry/hammer.ts';
 import type { FloorParams, HollowDetail, HollowParams, WallStroke } from './geometry/shell.ts';
@@ -944,11 +949,25 @@ function syncQuick() {
   else void followWindows();
 }
 /** The room each tyre of the chassis turns in, for the engine. Null: no chassis, or not known yet how high it stands. */
-function tyreRooms() {
+function tyreRooms(): TyreRoom[] | null {
   const c = project!.chassis;
-  if (!c || !(result || c.stand)) return null;
+  // (On the first build only a height that still counts is known; without one the car is built once more for them.)
+  if (!c || !(result || standsAt(c))) return null;
   const at = (w: Chassis['front'], x: number, name: string) => [1, -1].map((s) => ({ name: `${name} ${s > 0 ? 'right' : 'left'} tyre`, x, y: s * w.inOut, z: round(groundZ() + w.diameter / 2, 3), r: w.diameter / 2, width: w.width }));
   return [...at(c.front, c.frontX, 'front'), ...at(c.rear, c.frontX + c.wheelbase, 'rear')];
+}
+/** The tyres moved, came or went since the body was built, near a post or a tab: what those say about them is out of date. */
+function tyresMoved(): boolean {
+  const at = builtSteps.filter((s) => s.enabled && (s.type === 'posts' || s.type === 'mounts'));
+  return at.length > 0 && tyresMatter(at.map((s) => s.params as Pick<PostsParams, 'posts'> & Pick<MountsParams, 'tabs'>), (at[0]!.params.tyres as TyreRoom[] | undefined) ?? null, tyreRooms());
+}
+// The chassis was changed, which builds nothing by itself: a moment after the last change the posts and tabs are looked at again.
+let tyresTimer = 0;
+function tyresLater() {
+  clearTimeout(tyresTimer);
+  tyresTimer = window.setTimeout(() => {
+    if (project && result && loaded && !ui.busy && !building && builtToken === buildToken && tyresMoved()) void rebuild();
+  }, 700);
 }
 function buildSteps() {
   const out = chopLeftOut();
@@ -960,9 +979,10 @@ function buildSteps() {
   }
   // The windows and lamps were laid on another body than this one (the top was chopped since, say): they are
   // left out, and put in again as soon as Anvil has looked where they are now (followWindows).
-  const on = (s: Step) => ((s.type === 'windows' || s.type === 'lamps') && s.enabled ? (s.params as WindowsParams).on : undefined), mark = steps.some(on) ? winPanel.markOf(steps) : '';
+  // (Lamps that did not fit the last body, none of them, have no step now: they may fit this one again.)
+  const on = (s: Step) => ((s.type === 'windows' || s.type === 'lamps') && s.enabled ? (s.params as WindowsParams).on : undefined), kept = lampsPanel.keptFrom(), mark = kept || steps.some(on) ? winPanel.markOf(steps) : '';
   windowsOut = steps.some((s) => s.type === 'windows' && on(s) && on(s) !== mark);
-  lampsOut = steps.some((s) => s.type === 'lamps' && on(s) && on(s) !== mark);
+  lampsOut = steps.some((s) => s.type === 'lamps' && on(s) && on(s) !== mark) || (!!kept && kept !== mark);
   if (mark) madeOn.set(mark, structuredClone(beforeCut(steps)));
   if (windowsOut) steps = steps.map((s) => (s.type === 'windows' && on(s) ? { ...s, params: { ...s.params, windows: [] } } : s));
   // (Where the tyres turn, so that a post or a tab in their way is told.)
@@ -988,12 +1008,12 @@ let followRun: Promise<void> | null = null;
 const followWindows = () => (followRun ??= follow().finally(() => (followRun = null)));
 async function follow() {
   for (let i = 0; i < 20; i++) {
-    const step = project && windowsOut ? windowsStep() : null, lit = project && lampsOut ? lampsStep() : null;
+    const step = project && windowsOut ? windowsStep() : null, lit = !!project && lampsOut;
     if ((!step && !lit) || !windowsFollow() || ui.busy || !result || (!wholeCar && (SHAPING.has(ui.pointer) || ui.panel === 'raise'))) return;
     const from = project!, token = buildToken, said = from.windows, lamps = from.lamps;
     const kept = step && (await winPanel.carry((step.params.windows ?? []) as StepWindow[], step.params.on, madeOn.get(step.params.on ?? '') ?? null));
     if (project !== from) return;
-    const keptLamps = lit && (kept || !step) ? await lampsPanel.carry(madeOn.get((lit.params as { on?: string }).on ?? '') ?? null) : null;
+    const keptLamps = lit && (kept || !step) ? await lampsPanel.carry((on) => madeOn.get(on) ?? null) : null;
     if (project !== from) return;
     // (Something was built or answered meanwhile: look again.)
     if (token !== buildToken || ui.busy || from.windows !== said || from.lamps !== lamps) continue;
@@ -1008,13 +1028,17 @@ async function follow() {
       if (master && plan!.again) master.params = { ...master.params, ...masterWindows(kept.list) };
       (from.windows = kept.choices), setWindowsStep(plan ? plan.step : stepWindows(kept.list));
     }
-    if (keptLamps) (from.lamps = keptLamps.choices), setLampsStep(keptLamps.step);
+    if (keptLamps) (from.lamps = keptLamps.choices), setLampsStep(keptLamps.step), lampsPanel.carried(keptLamps, winPanel.markOf(from.steps));
     scheduleSave();
     const words = keptLamps && followWords(keptLamps.ask, keptLamps.lost);
     if (words) toast(words, 'bad');
     if (kept?.ask.length) {
       const one = kept.ask.length === 1;
       toast(`The body changed under ${one ? `the ${kept.ask[0]!.toLowerCase()}` : `${kept.ask.length} windows`}. ${one ? 'It stays as it was' : 'They stay as they were'}, but may not fit any more: look in Windows.`, 'bad');
+    }
+    if (kept?.fresh.length) {
+      const one = kept.fresh.length === 1;
+      toast(`On the changed body Anvil sees ${one ? 'one more window' : `${kept.fresh.length} more windows`}: ${kept.fresh.map((n) => n.toLowerCase()).join(', ')}. ${one ? 'It is' : 'They are'} not cut. Say in Windows if ${one ? 'it is one' : 'they are windows'}.`);
     }
     return void rebuild('undo');
   }
@@ -1136,7 +1160,8 @@ async function build(takeBack: 'undo' | 'redo' | null) {
     clearMeasure();
     // (The chassis stands on the height of the body, and that is known now: the lamps are cut again for it, once.)
     const lit = sent.find((s) => s.type === 'lamps' && s.enabled)?.params as { beside?: string | null } | undefined;
-    if (lit && lit.beside !== aroundMark() && !aroundTwice) (aroundTwice = true), void building?.then(() => rebuild('undo'));
+    // (The same for the tyres, when a post or a tab is near one.)
+    if (((lit && lit.beside !== aroundMark()) || tyresMoved()) && !aroundTwice) (aroundTwice = true), void building?.then(() => rebuild('undo'));
     else aroundTwice = false;
     const broken = r.results.filter((s) => s.state === 'error');
     if (broken.length) toast(`${broken.length} step${broken.length > 1 ? 's' : ''} could not be done. See the step list.`, 'bad');
@@ -1297,6 +1322,9 @@ async function startProject(p: Project, alreadyLoaded = false, panel = 'home') {
   if (saveTimer) saveNow(); // the body open until now keeps its last change
   if (!p.id) p.id = bodyId();
   project = p;
+  // (Nothing is built of this car yet: what was built of the one before says nothing about it.)
+  result = null;
+  builtSteps = [];
   thumbAt = 0;
   leaveHome();
   touchLocal(p.id).catch(() => {});
@@ -1501,7 +1529,9 @@ const isSaved = (file: SavedFile) => file.state === 'saved';
 /** Undo and Redo: the project as it was then. The body is built again only when that is another body. */
 function goTo(snap: string, takeBack: 'undo' | 'redo') {
   const body = () => JSON.stringify([buildSteps(), project!.mirror, project!.protect, project!.print]), was = body();
+  const lay = poseOf(project!.steps);
   project = restore(project!, snap);
+  if (poseOf(project.steps) !== lay) placesTurned();
   const at = ui.editStep;
   ui.editStep = null;
   chopStays(at);
@@ -1522,6 +1552,7 @@ function commit(change: () => unknown, rebuildAfter = true) {
   else {
     renderAll();
     drawGhost();
+    tyresLater();
   }
 }
 
@@ -2327,7 +2358,7 @@ function panelCutoff(editing?: Step<CutoffParams>) {
     <label class="chk"><input type="checkbox" data-field="cut-mirror" ${s.mirror ? 'checked' : ''}>Cut the other side too (mirrors)</label>
     ${splitting ? '' : `<label class="chk"><input type="checkbox" data-field="cut-open" ${s.open ? 'checked' : ''}>Leave the cut open</label>`}`;
   const plane = `<div class="f">Size<div class="row">${numField('cut-w', round(toUnits(c.w, u), 2), u)}<span class="muted">×</span>${numField('cut-h', round(toUnits(c.h, u), 2), u)}</div></div>
-    <div class="f">Push along the arrow<div class="row"><button class="btn sm icon" data-act="cut-push" data-v="-0.2" title="Move 0.2 mm back">−</button><span class="muted">0.2 mm</span><button class="btn sm icon" data-act="cut-push" data-v="0.2" title="Move 0.2 mm on">+</button><button class="btn sm" data-act="cut-flip">Flip side</button></div><div class="hint">The arrow points to the part that goes.</div></div>`;
+    <div class="f">Push along the arrow<div class="row"><button class="btn sm icon" data-act="cut-push" data-v="-0.2" title="Move ${aboutLen(0.2)} back">−</button><span class="muted">${aboutLen(0.2)}</span><button class="btn sm icon" data-act="cut-push" data-v="0.2" title="Move ${aboutLen(0.2)} on">+</button><button class="btn sm" data-act="cut-flip">Flip side</button></div><div class="hint">The arrow points to the part that goes.</div></div>`;
   const n = s.cuts.length;
   return `${intro}
     ${S('planes', 'Planes', `${n} plane${n === 1 ? '' : 's'}${s.mirror ? ' · mirrored' : ''}${!splitting && s.open ? ' · open' : ''}`, planes)}
@@ -2352,9 +2383,11 @@ function splitOptions(o: SplitOptions) {
     ${S('glue', 'Glue tabs', glueSum('cut'), glueSection('cut', [['body', 'The body'], ['part', 'The part']], ui.cutoff.editingId ? null : glueNow('cut')), { open: !!glueOf('cut') })}`;
 }
 
+/** A round size in a hint, in the user's units. */
+const aboutLen = (mm: number) => shortLen(mm, project!.units);
 // A step's warnings, as notes.
 // Details set below what the printer shows (see printsize.ts), from the Printing setting.
-const sizeNotes = (type: string, params: unknown) => sizeWarnings(type, params, printOf()).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
+const sizeNotes = (type: string, params: unknown) => sizeWarnings(type, params, printOf(), aboutLen).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
 const stepWarnings = (step: Step<object>) => (result!.results.find((r) => r.id === step.id)?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
 
 function cutoffParams() {
@@ -2526,7 +2559,7 @@ function sliceBestSection(u: Project['units']) {
   const s = ui.slice,
     b = s.best && s.best.key === `${buildToken}|${s.axis}` ? s.best : null;
   const rows = b?.list.length
-    ? `<div class="plist">${b.list.map((p, i) => `<div class="prow"><span><b>${i + 1}. at ${fmtLen(p.at, u, 1)}</b><small>section ${round(p.area, 1)} mm² · ${p.rings === 1 ? 'one outline' : `${p.rings} outlines`} · pieces ${fmtLen(p.at - b.lo, u, 0)} and ${fmtLen(b.hi - p.at, u, 0)} long</small></span><button class="btn sm ghost" data-act="slice-use" data-v="${p.at}">Use</button></div>`).join('')}</div>`
+    ? `<div class="plist">${b.list.map((p, i) => `<div class="prow"><span><b>${i + 1}. at ${fmtLen(p.at, u, 1)}</b><small>section ${fmtArea(p.area, u)} · ${p.rings === 1 ? 'one outline' : `${p.rings} outlines`} · pieces ${fmtLen(p.at - b.lo, u, 0)} and ${fmtLen(b.hi - p.at, u, 0)} long</small></span><button class="btn sm ghost" data-act="slice-use" data-v="${p.at}">Use</button></div>`).join('')}</div>`
     : b?.error
       ? `<div class="note warn" style="font-weight:400">${esc(b.error)}</div>`
       : '';
@@ -2659,10 +2692,10 @@ function panelMeasure() {
       : `<div class="note">Click two points on the car.${m.length === 1 ? ' Now click the second point.' : ''}</div>`;
   } else if (mode === 'thinwall') {
     body = m.thin
-      ? `<div><div class="big-num">${fmtLen(m.thin, u)}</div><div class="hint">the thinnest wall within 3 mm of the click, marked in red</div></div>`
+      ? `<div><div class="big-num">${fmtLen(m.thin, u)}</div><div class="hint">the thinnest wall within ${aboutLen(3)} of the click, marked in red</div></div>`
       : m.wallMiss
-        ? '<div class="note warn">No wall measured within 3 mm there: the model is solid or open at that point.</div>'
-        : '<div class="note">Click anywhere on the body: Anvil finds the thinnest wall within 3 mm and marks it.</div>';
+        ? `<div class="note warn">No wall measured within ${aboutLen(3)} there: the model is solid or open at that point.</div>`
+        : `<div class="note">Click anywhere on the body: Anvil finds the thinnest wall within ${aboutLen(3)} and marks it.</div>`;
   } else if (mode === 'distance') {
     const d = m.length === 2 ? m[0]!.point.distanceTo(m[1]!.point) : null;
     body = d == null
@@ -2745,7 +2778,7 @@ function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
           renderStatus();
         }
         if (name === 'thickness') applyHeat();
-        if (name === 'wallSpots') renderStatus();
+        if (name === 'wallSpots' || name === 'check') renderStatus();
       });
   }
   return null;
@@ -2789,7 +2822,7 @@ function panelCheck() {
   const fixable = c.specks + broken + c.crowded + c.flipped + c.insideOutParts + c.smallHoles > 0;
   let expect: string;
   if (c.kind === 'skin')
-    expect = '<div class="note warn"><b>This surface has no thickness.</b><br>It cannot be printed as it is. Thickening it inwards comes with the Shell tools.</div>';
+    expect = '<div class="note warn"><b>This surface has no thickness.</b><br>It cannot be printed as it is. The <button class="btn sm ghost" data-act="final-go" data-v="scanhollow">Scan Hollow</button> gives it a wall, on the inside.</div>';
   else if (c.kind === 'many' && !c.overlap)
     expect = '<div class="note"><b>Separate pieces, side by side.</b><br>Fine as a set to print, such as glass pieces or bucks. To work on one of them as a body, keep it under <button class="btn sm ghost" data-act="tool" data-v="parts">Parts</button>.</div>';
   else if (c.kind === 'many')
@@ -3779,7 +3812,7 @@ function panelShell(editing?: Step) {
       : !info
         ? '<div class="hint">Building…</div>'
         : `<div class="kv"><div><span>Outer skin (seen from outside)</span><b>${Math.round((info.outer / info.triangles) * 100)}%</b></div><div><span>Wheel arches cut</span><b>${info.arches.filter((a) => !a.open).length}${info.arches.some((a) => a.open) ? ` (${info.arches.filter((a) => a.open).length} open wheels)` : ''}</b></div><div><span>Loose pieces dropped</span><b>${info.loose.length}</b></div></div>
-          ${info.outsideLaid ? `<div class="hint">A dense model (${info.triangles.toLocaleString('en')} triangles): its outside was laid on the original from the wall's own surface, within 0.03 mm of it, rather than built under every triangle, which takes minutes. Trims and badges finer than that keep their own triangles.</div>` : ''}
+          ${info.outsideLaid ? `<div class="hint">A dense model (${info.triangles.toLocaleString('en')} triangles): its outside was laid on the original from the wall's own surface, within ${aboutLen(0.03)} of it, rather than built under every triangle, which takes minutes. Trims and badges finer than that keep their own triangles.</div>` : ''}
           ${info.loose.length ? `<div class="hint">Not joined to the body, so left out: ${info.loose.map((l) => `${vol(l.volume)} ${where(l)}`).join(', ')}.</div>` : ''}`;
   return `${head(editing ? 'Change hollow step' : 'Hollow', 'The outer skin kept exactly; the wall inwards from it, as thick as set; the wheel arches cut out for your chassis.')}${hollowKind(editing, 'shell')}
     ${S('print', 'Printing', `${p.process === 'fdm' ? 'FDM' : 'Resin'} · ${MATERIALS[p.material]?.name ?? ''}`, printSettings())}
@@ -3968,7 +4001,7 @@ function thinSpotsSection() {
   if (!w.count) return S('thin', 'Thin spots', 'none', `<div class="hint">No wall under ${fmtLen(w.min, u)}, the thinnest your printer makes.</div>`, { open: true });
   const rows = w.spots
     .slice(0, 12)
-    .map((s, i) => `<div class="prow" data-act="thin-go" data-v="${i}"><span class="dot w"></span><span><b>${fmtLen(s.wall, u)}</b><small>${spotPlace(s)} · ${s.area < 10 ? round(s.area, 1) : Math.round(s.area)} mm²</small></span></div>`)
+    .map((s, i) => `<div class="prow" data-act="thin-go" data-v="${i}"><span class="dot w"></span><span><b>${fmtLen(s.wall, u)}</b><small>${spotPlace(s)} · ${fmtArea(s.area, u)}</small></span></div>`)
     .join('');
   return S('thin', 'Thin spots', `${w.count}, under ${fmtLen(w.min, u)}`, `<div class="plist flat">${rows}</div>
     ${w.count > 12 ? `<div class="hint">The 12 worst of ${w.count}.</div>` : ''}
@@ -4041,6 +4074,11 @@ function wallStats() {
   return l.token === buildToken && l.value?.median ? l.value : null;
 }
 
+const wallNow = () => {
+  const w = wallStats();
+  return w && { count: w.count, median: w.median, thinnest: Math.min(...w.spots.map((s) => s.wall)) };
+};
+
 function wallStatus() {
   const u = project!.units,
     s = result!.stats,
@@ -4051,7 +4089,7 @@ function wallStatus() {
   let dot = 'no';
   if (w) {
     parts.push(`<span class="sb"><span class="dot ${w.count ? 'w' : 'ok'}"></span><b>Wall</b>${fmtLen(w.median, u)}${w.count ? ` · ${w.count} thin spot${w.count === 1 ? '' : 's'}` : ''}</span>`);
-  } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'not measured' : 'not hollowed'}</span>`);
+  } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'not measured' : { shell: 'not measured', skin: 'none', solid: 'not hollowed' }[bodyIs() ?? 'solid']}</span>`);
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[p.material].density;
     dot = 'ok';
@@ -4200,9 +4238,11 @@ function bodyBottom() {
   const info = first && result!.results.find((r) => r.id === first.id)?.info;
   return info?.bodyBottom ?? result!.stats.bounds.min[2];
 }
+/** The height it was put at, as long as its clearance is still that of then. */
+const standsAt = (c: Chassis) => (c.stand && c.stand.clearance === c.clearance ? c.stand : null);
 const groundZ = () => {
   const c = project!.chassis!;
-  return c.stand && c.stand.clearance === c.clearance ? c.stand.z : bodyBottom() - c.clearance;
+  return standsAt(c)?.z ?? bodyBottom() - c.clearance;
 };
 // The chassis stays where it is when a step takes something off the bottom of the body, or hangs something under it
 // (Master Hollow's flat edge, Floor line, a rake): the gap under the body changes, not the place of the tyres.
@@ -5478,9 +5518,9 @@ function panelPosts(editing?: Step<PostsParams & { type: PostType & { id?: strin
               (p, i) => {
                 const on = spots.some((s) => Math.hypot(p.x - s.x, p.y - s.y) < 0.05);
                 const tip = on ? ' with its mount on the chassis' : '';
-                const mv = (dx: number, dy: number, sign: string, way: string) => `<button class="btn sm icon ghost" data-act="post-move" data-v="${i}|${dx}|${dy}" title="${way} 0.5 mm${tip}">${sign}</button>`;
+                const mv = (dx: number, dy: number, sign: string, way: string) => `<button class="btn sm icon ghost" data-act="post-move" data-v="${i}|${dx}|${dy}" title="${way} ${aboutLen(0.5)}${tip}">${sign}</button>`;
                 return `<div class="prow" style="flex-wrap:wrap"><span style="flex:1 1 100%"><b>Post ${i + 1}</b><small>${aheadBehind(p.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${p.y === 0 ? 'centre' : `${fmtLen(Math.abs(p.y), u, 1)} ${p.y > 0 ? 'right' : 'left'}`}${on ? ' · on its mount' : ''}</small></span>
-                  <span class="movepad"><span class="mv"><span>Along</span>${mv(-0.5, 0, '−', 'Forward')}${mv(0.5, 0, '+', 'Back')}</span>${p.y !== 0 ? `<span class="mv"><span>Out</span>${mv(0, -0.5, '−', 'In')}${mv(0, 0.5, '+', 'Out')}</span>` : ''}<span class="step">0.5 mm</span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="${on && c?.frame ? 'Remove this post and its mount on the chassis' : 'Remove this post'}">${icon('trash')}</button></span></div>`;
+                  <span class="movepad"><span class="mv"><span>Along</span>${mv(-0.5, 0, '−', 'Forward')}${mv(0.5, 0, '+', 'Back')}</span>${p.y !== 0 ? `<span class="mv"><span>Out</span>${mv(0, -0.5, '−', 'In')}${mv(0, 0.5, '+', 'Out')}</span>` : ''}<span class="step">${aboutLen(0.5)}</span><button class="btn sm icon ghost" data-act="post-remove" data-v="${i}" title="${on && c?.frame ? 'Remove this post and its mount on the chassis' : 'Remove this post'}">${icon('trash')}</button></span></div>`;
               },
             )
             .join('')}</div>
@@ -5562,7 +5602,7 @@ function panelPostEditor() {
     <div class="f">Name<span class="num" style="width:100%"><input data-field="pe-name" type="text" value="${esc(d.name)}" style="font-family:var(--font-ui)"></span></div>
     <span class="seg"><button data-act="pe-kind" data-v="screw" class="${d.kind === 'screw' ? 'on' : ''}">Screw hole</button><button data-act="pe-kind" data-v="socket" class="${d.kind === 'socket' ? 'on' : ''}">Socket (tube, insert)</button></span>`)}
     ${S('size', 'Size', `${fmtLen(d.outer, u, 1)} round · ${d.kind === 'socket' ? 'socket' : 'hole'} ${fmtLen(d.hole, u, 1)}`, `<div class="g2">${f('outer', 'Post diameter')}${f('hole', d.kind === 'socket' ? 'Socket diameter' : 'Hole diameter')}${d.kind === 'screw' ? f('depth', 'Hole depth') : ''}${f('fillet', 'Flare at the top')}</div>`, { open: true })}
-    ${S('test', 'Print a test first', '', `<div class="hint">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube. A <b>fit range</b> is five posts on one strip, their holes from 0.2 mm smaller to 0.2 mm larger (one notch to five beside them; three is as set): keep the size that fits best.</div>
+    ${S('test', 'Print a test first', '', `<div class="hint">A fit test piece is one post under a small square of wall: print it upside down and try your screw or tube. A <b>fit range</b> is five posts on one strip, their holes from ${aboutLen(0.2)} smaller to ${aboutLen(0.2)} larger (one notch to five beside them; three is as set): keep the size that fits best.</div>
       <div class="g2"><span class="fx">Wall${numField('pt-wall', round(toUnits(ui.postTest!.wall, u), 2), u)}</span><span class="fx">Post length${numField('pt-length', round(toUnits(ui.postTest!.length, u), 2), u)}</span></div>
       <div class="row"><button class="btn sm" data-act="pe-fit">${icon('export')}Fit test piece</button><button class="btn sm" data-act="pe-range">${icon('export')}Fit range</button><button class="btn sm ghost" data-act="pe-loose">${icon('export')}Loose post</button></div>`)}
     <div class="note${wall < 0.8 ? ' warn' : ''}">Post wall round the hole: ${fmtLen(wall, u)}${wall < 0.8 ? '. Thin: it may split when the screw goes in.' : ''}</div>
@@ -5582,19 +5622,22 @@ function lineOptions(editing?: Step<PanelLineOptions>) {
   return ui.plines!;
 }
 
+/** The engine has the body that is shown. (While it is built, and after Stop, there is nothing to ask about.) */
+const bodyThere = () => !!result && loaded && !ui.busy;
+/** Nobody works on it either: Anvil was stopped while it only looked for something. */
+const bodyGone = () => !!result && !loaded && !ui.busy;
 // The grooves found with these settings, worked out by the worker (for the red preview).
 let grooveView: { key: string | null; value: { faces: Uint8Array | null; count: number; error?: string } | null; busy: boolean } = { key: null, value: null, busy: false };
 function groovesNow() {
   const o = lineOptions();
   const key = `${buildToken}|${o.radius}|${o.min}|${o.shortest}`;
   if (grooveView.key === key) return grooveView.value;
-  if (!grooveView.busy && result) {
+  if (!grooveView.busy && bodyThere()) {
     grooveView.busy = true;
     call('grooves', { radius: o.radius, min: o.min, shortest: o.shortest })
       .then((v) => (grooveView = { key, value: v, busy: false }))
       .catch((e: Error) => {
-        grooveView = { key, value: { faces: null, count: 0, error: (e as Error).message }, busy: false };
-
+        grooveView = { key, value: { faces: null, count: 0, error: e.message }, busy: false };
       })
       .finally(() => {
         if (ui.panel === 'panellines') renderPanel();
@@ -5603,6 +5646,10 @@ function groovesNow() {
   return null;
 }
 
+function groovesNote(g: ReturnType<typeof groovesNow>): string {
+  if (g?.error || (!g && bodyGone())) return `<div class="note warn">${g?.error ? `Anvil could not look for the grooves. ${esc(g.error)}` : 'Stopped, so the grooves are not looked for yet.'}<button class="btn sm" data-act="pl-look">Look again</button></div>`;
+  return `<div class="note">${!g ? 'Looking for grooves…' : g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>`;
+}
 function panelLines(editing?: Step<PanelLineOptions>) {
   if (!editing) ui.plinesFor = null;
   const o = lineOptions(editing),
@@ -5620,8 +5667,8 @@ function panelLines(editing?: Step<PanelLineOptions>) {
     <div class="g2"><span class="fx">Shortest line${numField('pl-shortest', round(toUnits(o.shortest, u), 1), u)}</span></div>
     <div class="hint">A ball as wide as <b>Lines up to wide</b> rolls over the outside: a slot it cannot roll into is a panel line. A wide dip, a crease or a step from one panel to the next is not. A groove shorter than <b>Shortest line</b> is left alone. Found too much (a seam)? Raise "Grooves from deep", or select the lines you want with the Select tools and tick below.</div>
     <label class="chk"><input type="checkbox" data-field="pl-sel" ${o.onlySel ? 'checked' : ''}${selectedCount || editing ? '' : ' disabled'}>Only in the selection${selectedCount ? ` (${selectedCount.toLocaleString()} triangles)` : ''}</label>`, { open: true })}
-    ${editing ? '' : g ? `<div class="note">${g.count ? `${g.count.toLocaleString()} points in grooves found.` : 'No grooves found with these settings.'}</div>` : '<div class="note">Looking for grooves…</div>'}
-    <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
+    ${editing ? '' : groovesNote(g)}
+    <div class="row"><button class="btn primary sm" data-act="pl-apply"${!editing && g && !g.error && !g.count ? ' disabled' : ''}>${icon('detail')}${editing ? 'Update step' : 'Deepen'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about('<div class="hint">Shallow panel lines vanish when printed small. Anvil finds the narrow grooves on the outside and makes them deeper. The grooves it found show in red.</div>')}`;
 }
 
@@ -5700,7 +5747,7 @@ function panelText(editing?: Step<{ texts: BodyText[] }>) {
     <div class="g2"><span class="fx">Height of the letters${numField('tx-height', round(toUnits(o.height, u), 2), u)}</span>
       <span class="fx">${o.mode === 'cut' ? 'Cut in by' : 'Stands out by'}${numField('tx-depth', round(toUnits(o.depth, u), 2), u)}</span>
       <span class="fx">Turned${numField('tx-angle', o.angle, '°')}</span></div>
-    <div class="hint">Letter strokes thinner than your nozzle (or about 0.3 mm in resin) will not print: use a bold font and letters at least 4 mm high.${project!.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>
+    <div class="hint">Letter strokes thinner than your nozzle (for resin: about ${aboutLen(0.3)}) will not print: use a bold font and letters at least ${aboutLen(4)} high.${project!.mirror ? ' Mirror is on: the other side gets the same text, reading the right way round.' : ''}</div>
     ${edgeField(textEdges(), 'tx-edges', 'edge-tx', u)}`, { open: true })}
     ${texts.length ? S('list', 'On the body', `${texts.length} text${texts.length === 1 ? '' : 's'}`, `<div class="plist">${texts
       .map((t, i) => `<div class="prow"><span><b>${esc(t.label)}</b><small>${esc(t.font)} · ${fmtLen(t.height, u, 1)} · ${t.mode === 'cut' ? 'cut in' : 'raised'} ${fmtLen(t.depth, u, 2)}${t.flip ? ' · other side' : ''}</small></span><button class="btn sm icon ghost" data-act="tx-remove" data-v="${i}" title="Remove this text">${icon('trash')}</button></div>`)
@@ -5908,7 +5955,7 @@ function panelTabs(editing?: Step<MountsParams>) {
     d = tabDefaults();
   const step = editing ?? anyTabsStep();
   const tabs = step?.params.tabs ?? [];
-  const info = step && result!.results.find((r) => r.id === step.id);
+  const info = step && result!.results.find((r) => r.id === step.id), stands = (info?.info as { stands?: TabStand[] } | undefined)?.stands;
   const hollow = project!.steps.some((s) => s.type === 'hollow' && s.enabled);
   const placing = ui.pointer === 'tab';
   const k: Record<string, number> & { width: number } = o[o.kind];
@@ -5938,7 +5985,7 @@ function panelTabs(editing?: Step<MountsParams>) {
         ? S('list', 'Placed', `${tabs.length} tab${tabs.length === 1 ? '' : 's'}`, `<div class="plist">${tabs
             .map(
               (t, i) =>
-                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${aheadBehind(t.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
+                `<div class="prow"><span><b>${TAB_NAMES[t.kind] ?? 'Tab'} ${i + 1}</b><small>${stands?.[i]?.made === false ? '<b>not made</b> · ' : ''}${aheadBehind(t.x - (c ? c.frontX : result!.stats.bounds.min[0]), c ? "front axle" : "nose")} · ${t.side > 0 ? 'right' : 'left'}</small></span><button class="btn sm icon ghost" data-act="tab-remove" data-v="${i}" title="Remove this tab">${icon('trash')}</button></div>`,
             )
             .join('')}</div>
       <div class="row"><button class="btn sm ghost danger" data-act="tab-clear">Remove all</button></div>`, { open: true })
@@ -6023,6 +6070,17 @@ function scaleWindows(factor: number) {
 // The Windows panel itself is in windowspanel.ts.
 let builtSteps: readonly Step[] = [],
   viewBefore = '';
+/** The Hollow panel, on this one of its kinds. */
+function openHollow(kind: HollowKind) {
+  ui.menu = 'shell';
+  actions.tool('hollow');
+  steppedOptions().kind = kind;
+}
+/** What the body as built is, whatever lies beside it; null while that is not known. */
+function bodyIs() {
+  const c = lookup('check');
+  return c && result ? bodyKind(c, result.stats.bounds.size[2]!) : null;
+}
 const winPanelApi: WindowsPanelApi = {
   project: () => project,
   result: () => result,
@@ -6032,8 +6090,8 @@ const winPanelApi: WindowsPanelApi = {
   partly: () => builtKey !== 'false:',
   following: windowsFollow,
   shell: () => {
-    const kind = lookup('check')?.kind;
-    return kind ? (kind === 'shell' || kind === 'skin' ? 'yes' : 'no') : lookups.check.failed === buildToken || (!loaded && !building) ? 'failed' : 'waiting';
+    const kind = bodyIs();
+    return kind ? ({ shell: 'yes', skin: 'skin', solid: 'no' } as const)[kind] : lookups.check.failed === buildToken || (!loaded && !building) ? 'failed' : 'waiting';
   },
   again() {
     lookups.check.failed = -1;
@@ -6085,10 +6143,11 @@ const winPanelApi: WindowsPanelApi = {
   num: numField,
   icon,
   toast: (text, kind) => toast(text, kind),
+  goOrient() {
+    actions['final-go']!('orient');
+  },
   goMaster() {
-    ui.menu = 'shell';
-    actions.tool('hollow');
-    steppedOptions().kind = 'master';
+    openHollow('master');
     masterTold = '';
     renderAll();
   },
@@ -6310,7 +6369,7 @@ function carMark(): string {
   return builtMark.is;
 }
 let carSavedAs = '',
-  // Master Hollow was opened from Lamps: back there when the wall is made.
+  // The Hollow was opened from Lamps: back there when the wall is made.
   masterFrom = false;
 async function backToLamps() {
   masterFrom = false;
@@ -6332,8 +6391,8 @@ const lampsPanel = createLampsPanel({
   looking: () => ui.pointer === 'look',
   bodyKey: () => winPanel.bodyKey(),
   body() {
-    const { hollow, waiting } = winPanel.bodyNow();
-    return { hollow, ...(waiting ? { waiting } : {}) };
+    const { hollow, skin, waiting } = winPanel.bodyNow();
+    return { hollow, ...(skin ? { skin } : {}), ...(waiting ? { waiting } : {}) };
   },
   openCar() {
     const l = winPanel.list();
@@ -6391,6 +6450,11 @@ const lampsPanel = createLampsPanel({
   carWas: () => !!carSavedAs,
   goMaster() {
     winPanelApi.goMaster();
+    masterFrom = true;
+  },
+  goScan() {
+    openHollow('scan');
+    renderAll();
     masterFrom = true;
   },
   goRepair: () => void actions['final-go']!('fix'),
@@ -7120,7 +7184,7 @@ function panelLineCut(editing?: Step<LineCutParams>) {
       ${o.view === 'side' ? '' : `<label class="chk"><input type="checkbox" data-field="lc-mirror" ${o.mirror ? 'checked' : ''}>The same on the other side (mirrors)</label>`}
       <label class="chk"><input type="checkbox" data-field="lc-rim" ${o.rim !== false ? 'checked' : ''}>Close the cut edge</label>
       <label class="chk"><input type="checkbox" data-field="lc-follow" ${lcFollow ? 'checked' : ''}>Follow the body's lines</label>
-      <div class="hint">On: a point you click near a panel line or crease (within 1 mm, as the view shows it) goes onto it, so the cut follows the body's own line.${lcFollow && grooveSnap.busy ? ' Finding the lines…' : ''}</div>
+      <div class="hint">On: a point you click near a panel line or crease (within ${aboutLen(1)}, as the view shows it) goes onto it, so the cut follows the body's own line.${lcFollow && grooveSnap.busy ? ' Finding the lines…' : ''}</div>
       <div class="hint">Where the body is hollow the outer and inner skins are joined along the cut, so the edge is a clean wall; where it is solid the cut is closed flat.</div>`, { open: lineCutReady() })}
     <div class="row"><button class="btn primary sm" data-act="lc-apply"${lineCutReady() ? '' : ' disabled'}>${icon('cutline')}${editing ? 'Update cut' : 'Cut'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
     ${about(`<div class="hint">The cut goes straight through the whole body along the view, so a line drawn from the side cuts both sides of the car. Start and end an open line outside the body. The step goes before windows, posts and the details, after Hollow, so the wall shows along the cut.</div>`)}`;
@@ -7228,7 +7292,7 @@ function panelShape(editing?: Step<ShapeParams>) {
     ${S('turn', 'Turn', t.some((x) => x) ? `${t.map((x) => `${round(x, 0)}°`).join(' · ')}` : 'straight', `${slider('shape-turn-2', 'Turn (round up)', -180, 180, 1, t[2]!, true)}${slider('shape-turn-1', 'Tilt (nose up or down)', -90, 90, 1, t[1]!, true)}${slider('shape-turn-0', 'Lean (to a side)', -90, 90, 1, t[0]!, true)}
       <div class="row"><button class="btn sm ghost" data-act="shape-straight">Straight</button></div>`)}` : ''}
     <div class="row"><button class="btn primary sm" data-act="shape-apply"${o.placed ? '' : ' disabled'}>${icon('shapes')}${editing ? 'Update shape' : o.mode === 'add' ? 'Add shape' : 'Cut shape'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
-    ${about(`<div class="hint">Placed on the body, the shape stands square to the surface, half in and half out: move it out with Up, or in to sink it. Where the body is a closed solid (or a closed wall) the shape is joined or cut cleanly. On an open body an added shape is kept as its own piece overlapping the body (the slicer joins them), and a cut opens the wall where the shape meets it, its edge closed.</div>`)}`;
+    ${about(`<div class="hint">Placed on the body, the shape stands square to the surface, half in and half out: move it out with Up, or in to sink it. It is joined to the body or cut out of it cleanly, on an open body too.</div>`)}`;
 }
 function shapeApply() {
   const params = shapeParams();
@@ -7498,7 +7562,7 @@ function panelTube(editing?: Step<TubeParams>) {
       <label class="chk"><input type="checkbox" data-field="tube-round" ${o.round ? 'checked' : ''}>Round ends</label>
       <label class="chk"><input type="checkbox" data-field="tube-reach" ${o.reach !== false ? 'checked' : ''}>Ends reach the body</label>
       ${o.mode === 'add' ? `<div class="g2"><span class="fx">Fillet${numField('tube-fillet', round(toUnits(o.fillet ?? 0, project!.units), 2), project!.units)}</span></div>` : ''}
-      <div class="hint">Ends reach the body: each end goes on along the tube until it meets the body (up to 40 mm) and joins it, so a roll bar's feet need not be drawn inside. A fillet (0 for none) rounds where it meets the body.</div>
+      <div class="hint">Ends reach the body: each end goes on along the tube until it meets the body (up to ${aboutLen(40)}) and joins it, so a roll bar's feet need not be drawn inside. A fillet (0 for none) rounds where it meets the body.</div>
       <label class="chk"><input type="checkbox" data-field="tube-pair" ${o.pair ? 'checked' : ''}>Both sides (mirrors)</label>`, { open: tubeReady() })}
     ${sizeNotes('tube', tubeParams())}
     <div class="row"><button class="btn primary sm" data-act="tube-apply"${tubeReady() ? '' : ' disabled'}>${icon('tube')}${editing ? 'Update tube' : o.mode === 'add' ? 'Add tube' : 'Cut tube'}</button>${editing ? '<button class="btn ghost sm" data-act="stop-edit">Done</button>' : ''}</div>
@@ -7550,7 +7614,7 @@ const grooveSnap: { key: number; points: Float32Array | null; busy: boolean } = 
 function snapPoints() {
   // (the points of the body as built now only: while they are found, none, never the last build's)
   if (grooveSnap.key === buildToken) return grooveSnap.points;
-  if (grooveSnap.busy) return null;
+  if (grooveSnap.busy || !bodyThere()) return null;
   grooveSnap.busy = true;
   const token = buildToken;  // (the build they were found on, not whatever is current when they come)
   call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 2, points: true } })
@@ -7698,11 +7762,12 @@ function panelAddPart(editing?: Step<PartParams>) {
       return S(
         `part-${s.id}`,
         esc(s.params.name),
-        `${s.params.join ? 'joined' : 'own print'}${p.pair ? ' · pair' : ''}${s.enabled ? '' : ' · off'}`,
+        `${s.params.join ? 'joined' : 'own print'}${p.mirror ? ' · mirrored' : ''}${p.pair ? ' · pair' : ''}${s.enabled ? '' : ' · off'}`,
         `<span class="seg"><button data-act="ap-join" data-v="${s.id}|1" class="${s.params.join ? 'on' : ''}">Joined to the body</button><button data-act="ap-join" data-v="${s.id}|0" class="${s.params.join ? '' : 'on'}">Its own print</button></span>
         <div class="g3">${field(s, 'x', 'Along (from the nose)', u, p.x! - nose)}${field(s, 'y', 'Across')}${field(s, 'z', 'Height')}</div>
         <div class="g3">${field(s, 'rz', 'Turn (top view)', '°')}${field(s, 'ry', 'Tilt (side view)', '°')}${field(s, 'rx', 'Roll (front view)', '°')}</div>
         <div class="g3">${field(s, 'scale', 'Size ×', '×', p.scale ?? 1)}</div>
+        <label class="chk"><input type="checkbox" data-field="ap-${s.id}-mirror" ${p.mirror ? 'checked' : ''}>Mirror the part (a left one becomes a right one)</label>
         <label class="chk"><input type="checkbox" data-field="ap-${s.id}-pair" ${p.pair ? 'checked' : ''}>A pair, mirrored on the other side (mirrors, scoops)</label>
         ${s.params.join ? `<div class="g2"><span class="fx">Fill the gap up to<span class="num"><input data-field="ap-${s.id}-fill" type="number" step="any" min="0" value="${round(toUnits(s.params.fill ?? 0, u), 3)}"><small>${u}</small></span></span><span class="fx">Fillet<span class="num"><input data-field="ap-${s.id}-fillet" type="number" step="any" min="0" value="${round(toUnits(s.params.fillet ?? 0, u), 3)}"><small>${u}</small></span></span></div>
         <div class="hint">The part is joined into one solid with the body. Fill the gap: under the part, where it is no higher above the body than this, it is filled down to the body, so a foot or a base sits flush. A fillet (0 for none) rounds where it meets the body.</div>
@@ -7733,7 +7798,7 @@ function panelAddPart(editing?: Step<PartParams>) {
     <div class="row"><button class="btn primary sm" data-act="ap-load">${icon('open')}Load a part (STL)</button></div>
     ${about(
       '<div class="hint">Put the part in place with the numbers, then join it to the body or keep it as its own print.</div>',
-      steps.length && '<div class="hint">A joined part overlaps the body as its own piece; the slicer joins them when it prints. A part of its own shows see-through and is exported on its own.</div>',
+      steps.length && '<div class="hint">A joined part becomes one piece with the body, on an open body too. A part of its own shows see-through and is exported on its own.</div>',
     )}`;
 }
 
@@ -7756,7 +7821,12 @@ function centreOfMass() {
 // The checks before printing, in their groups. Final check shows them; the top
 // bar's Final check button shows the verdict (what is left to fix, to look at).
 // (title and text are plain text: names from a project file go in them.)
-type FinalRow = { grp: string; state: string; title: string; text: string; tool?: string; label: string };
+const warningsOf = (step: Step<object>) => (result!.results.find((r) => r.id === step.id)?.info?.warnings ?? []) as string[];
+/** Loose bits beside the body. A post or tab that hangs loose is told by its own step, so it is not counted here. */
+const looseParts = () => Math.max(0, result!.stats.parts - 1 - project!.steps.reduce((n, s) => n + (s.enabled && (s.type === 'posts' || s.type === 'mounts') ? looseMade(warningsOf(s)) : 0), 0));
+const stepTitle = (step: Step) => step.editor?.name || (STEP_NAMES[step.type] ?? 'A step');
+/** scan: its button goes straight to the Scan Hollow. */
+type FinalRow = { grp: string; state: string; title: string; text: string; tool?: string; scan?: true; label: string };
 function finalRows(): FinalRow[] {
   const u = project!.units,
     s = result!.stats,
@@ -7764,43 +7834,45 @@ function finalRows(): FinalRow[] {
   const rows: FinalRow[] = [];
   let grp = 'Printable';
   const row = (state: string, title: string, text: string, tool?: string, label = 'Fix') => rows.push({ grp, state, title, text, tool, label });
-  const postInfo = postsStep() && result!.results.find((r) => r.id === postsStep()!.id)?.info;
-  const joinedPieces = partSteps().reduce((n, x) => n + (x.enabled && x.params.join ? (x.params.place.pair ? 2 : 1) : 0), 0);
-  const loose = s.parts - (postInfo?.made ?? 0) - joinedPieces;
+  const undone = (step: Step<object>) => result!.results.find((r) => r.id === step.id)?.state === 'error';
+  // What could not be done is missing from the body. (The lamps have a row of their own for that.)
+  const failed = result!.results.flatMap((r) => {
+    const step = r.state === 'error' && project!.steps.find((x) => x.id === r.id);
+    return step && step.type !== 'lamps' ? [{ step, why: r.error ?? '' }] : [];
+  });
+  for (const { step, why } of failed) row('bad', `${stepTitle(step)} not done`, `${why} The body is without it.`, STEP_PANEL[step.type], 'Look');
   if (s.faultyEdges) row('bad', 'Closed solid', `${s.faultyEdges.toLocaleString()} faulty edges: the slicer may print it wrong.`, 'fix');
   else if (s.openEdges) row('warn', 'Closed solid', `${s.openEdges.toLocaleString()} open edges. Close them, or check the slicer is happy.`, 'openings');
   else row('ok', 'Closed solid', 'No open or faulty edges.');
-  // One solid (the native engine, engine-native/join.ts): posts, parts and the
-  // like joined to the body, instead of overlapping pieces for the slicer.
+  // One solid (the native engine, engine-native/join.ts): what a step made as a piece of its
+  // own (an interior, filled panes) joined to the body, instead of overlapping pieces for the
+  // slicer. Posts, tabs and joined parts are in the body already.
   // (One piece has nothing to join. Asking would hold up every other question about a body just built for seconds.)
-  const alone = s.parts === 1 && !postInfo?.made && !joinedPieces;
+  const alone = s.parts === 1;
   const one = alone ? null : lookup('oneSolid');
   const j = one?.info;
   if (!one) {
-    if (!alone) row('wait', 'One solid', 'Joining posts and parts to the body…');
+    if (!alone) row('wait', 'One solid', 'Joining the pieces to the body…');
   }
   else if (j?.joined) {
     row(
       j.left ? 'warn' : 'ok',
       'One solid',
-      j.left ? `${j.joined} pieces joined into one solid; ${j.left} left as they were (${j.why}).` : `Body, posts and parts joined into one solid (${j.joined} pieces): nothing left overlapping for the slicer.`,
+      j.left ? `${j.joined} pieces joined into one solid; ${j.left} left as they were (${j.why}).` : `All pieces joined into one solid (${j.joined} pieces): nothing left overlapping for the slicer.`,
     );
     // What the slicer will see: where the solid touches itself at a point or along an edge, the STL cannot keep it apart.
     if (one.file.faultyEdges) row('warn', 'In the STL file', `${one.file.faultyEdges.toLocaleString()} edges where the body touches itself at a point or along an edge: a sound solid, but the file shows them as faulty edges. Most slicers print it as it is.`, 'fix', 'Look');
     if (one.parts > 1) row('warn', 'Loose pieces', `${one.parts} separate pieces: a post or part that does not touch the body, or specks?`, 'parts', 'Look');
   } else {
-    if (j?.why && (postInfo?.made || joinedPieces)) row('warn', 'One solid', `Posts and parts are separate pieces overlapping the body (${j.why}). The slicer joins them.`);
-    if (loose > 1) row('warn', 'Loose pieces', `${loose} pieces besides posts and parts: specks or broken bits?`, 'parts', 'Look');
+    const loose = looseParts();
+    if (loose) row('warn', 'Loose pieces', `${loose} loose piece${loose === 1 ? '' : 's'} beside the body: specks or broken bits?`, 'parts', 'Look');
   }
-  const hollow = project!.steps.some((x) => x.type === 'hollow' && x.enabled);
-  const w = wallStats();
-  const min = PRINT_WALLS[pr.process].min;
-  if (!hollow) row('warn', 'Wall', 'The body is not hollowed: it will be heavy. Shell › Hollow.', 'hollow', 'Hollow');
-  else if (!w) {
-    lookup('wallSpots');
-    row('wait', 'Wall', 'Measuring the wall…');
-  } else if (w.count) row('warn', 'Wall', `${w.count} thin spot${w.count === 1 ? '' : 's'} under the ${fmtLen(min, u)} that ${pr.process === 'fdm' ? 'FDM' : 'resin'} prints well, the thinnest ${fmtLen(Math.min(...w.spots.map((s) => s.wall)), u)}. The rest is ${fmtLen(w.median, u)}.`, 'paint', 'Show me');
-  else row('ok', 'Wall', `${fmtLen(w.median, u)}, nowhere under ${fmtLen(min, u)}.`);
+  // (A Hollow that could not be done made no wall.)
+  const hollow = project!.steps.some((x) => x.type === 'hollow' && x.enabled && !undone(x));
+  const facts = { hollowed: hollow, kind: hollow ? null : bodyIs(), wall: wallNow(), min: PRINT_WALLS[pr.process].min, process: pr.process, size: (mm: number) => fmtLen(mm, u) };
+  if (hasWall(facts) && !facts.wall) lookup('wallSpots');
+  const wl = wallLine(facts);
+  rows.push({ grp, title: 'Wall', label: 'Fix', ...wl });
   // Anvil 2.0: skins crossing each other (the engine's check), hollows shut inside the
   // wall (they trap resin), and whether the body fits the printer.
   const chk = lookup('check') as { crossing?: number } | null;
@@ -7813,7 +7885,7 @@ function finalRows(): FinalRow[] {
     const tl = trapped.list;
     if (tl.length && pr.process !== 'fdm') {
       const at = (p: [number, number, number]) => `${fmtLen(p[0] - result!.stats.bounds.min[0], u, 1)} behind the nose, ${fmtLen(p[2] - result!.stats.bounds.min[2], u, 1)} up`;
-      row('warn', 'Trapped hollows', `${tl.length} hollow${tl.length === 1 ? '' : 's'} shut inside the wall: resin stays in ${tl.length === 1 ? 'it' : 'them'}. The biggest is ${round(tl[0]!.volume, 1)} mm³, ${at(tl[0]!.at)}: drill or cut a small drain hole into it (Shape › Add or cut a shape, a round of 1 mm).`, 'addshape', 'Cut a hole');
+      row('warn', 'Trapped hollows', `${tl.length} hollow${tl.length === 1 ? '' : 's'} shut inside the wall: resin stays in ${tl.length === 1 ? 'it' : 'them'}. The biggest is ${u === 'in' ? `${round(tl[0]!.volume / 16387.064, 4)} in³` : `${round(tl[0]!.volume, 1)} mm³`}, ${at(tl[0]!.at)}: drill or cut a small drain hole into it (Shape › Add or cut a shape, a round of ${aboutLen(1)}).`, 'addshape', 'Cut a hole');
     } else if (tl.length) row('ok', 'Trapped hollows', `${tl.length} hollow${tl.length === 1 ? '' : 's'} shut inside the wall: fine for FDM.`);
     else row('ok', 'Trapped hollows', 'No hollows shut inside the wall.');
   }
@@ -7846,10 +7918,13 @@ function finalRows(): FinalRow[] {
   const ps = postsStep();
   if (!ps) row(c ? 'warn' : 'info', 'Posts', 'No body posts yet.', 'posts', 'Add posts');
   else if (postsWrong(ps).length) row('warn', 'Posts', postsWrong(ps).join(' '), 'posts', 'Look');
-  else row('ok', 'Posts', `${ps.params.posts!.length} × ${ps.params.type?.name ?? 'post'}.`);
+  else if (!undone(ps)) row('ok', 'Posts', `${ps.params.posts!.length} × ${ps.params.type?.name ?? 'post'}.`);
+  const ts = tabsStep(), tabWarns = ts ? warningsOf(ts) : [];
+  if (tabWarns.length) row('warn', 'Tabs', tabWarns.join(' '), 'tabs', 'Look');
+  else if (ts?.params.tabs?.length && !undone(ts)) row('ok', 'Tabs', `${ts.params.tabs.length} tab${ts.params.tabs.length === 1 ? '' : 's'}, all made.`);
   // Details that would not print well: cut in too deep, not on the body, or smaller than the printer shows.
-  const detailed = project!.steps.filter((s) => s.enabled && ['text', 'stamp', 'addshape', 'tube', 'round'].includes(s.type));
-  const warnsOf = (s: Step) => [...((result!.results.find((r) => r.id === s.id)?.info?.warnings ?? []) as string[]), ...sizeWarnings(s.type, s.params, printOf())];
+  const detailed = project!.steps.filter((s) => s.enabled && !undone(s) && ['text', 'stamp', 'addshape', 'addpart', 'tube', 'round', 'raise', 'panellines'].includes(s.type));
+  const warnsOf = (s: Step) => [...warningsOf(s), ...sizeWarnings(s.type, s.params, printOf(), aboutLen)];
   const detailWarns = detailed.flatMap(warnsOf);
   if (detailWarns.length) {
     const first = detailed.find((s) => warnsOf(s).length)!;
@@ -7864,9 +7939,10 @@ function finalRows(): FinalRow[] {
   const moved = !!win && windowsOut;
   const holes = win ? 0 : holesNow().reduce((n, w) => n + (w.sides === 'both' ? 2 : 1), 0);
   if (moved) row(windowsFollow() ? 'wait' : 'warn', 'Windows', windowsFollow() ? 'The body changed: Anvil is putting the windows in again.' : 'The body changed, and Anvil could not look where the windows are now. They are left out until it can.', 'windows', 'Look');
+  else if (win && undone(win)) void 0; // (told at the top)
   else if (win) {
     const byMaster = Number((winInfo as { byMaster?: number } | undefined)?.byMaster ?? 0);
-    const warns = [...(winInfo?.warnings ?? []), ...bandWords((winInfo as { bands?: BandMade[] } | undefined)?.bands)];
+    const warns = [...onceEach(winInfo?.warnings ?? []), ...bandWords((winInfo as { bands?: BandMade[] } | undefined)?.bands)];
     row(warns.length ? 'warn' : 'ok', 'Windows', warns.length ? warns.join('; ') : `${[`${allWindows().length} window${allWindows().length === 1 ? '' : 's'}`, winInfo?.cut && `${winInfo.cut} opening${winInfo.cut === 1 ? '' : 's'} cut cleanly`, byMaster && `${byMaster} opened by Master Hollow`, winInfo?.alreadyOpen && `${winInfo.alreadyOpen} open in the model already`].filter(Boolean).join(', ')}.`, 'windows', 'Look');
   } else if (masterWindows) row('ok', 'Windows', `${masterWindows} opened by the Master Hollow.`);
   else if (winPanel.list()?.kind === 'opencar') row('ok', 'Windows', 'An open car: it needs none.');
@@ -7878,7 +7954,7 @@ function finalRows(): FinalRow[] {
     row('info', 'Windows', ideas ? `No windows open yet. Anvil suggests ${ideas}: use them, or paint the body closed.` : 'No windows open: a closed body to paint.', 'windows', 'Look');
   }
   // Whoever cut them: open windows want glass.
-  if (!moved && (win || masterWindows || holes)) {
+  if (!moved && !(win && undone(win)) && (win || masterWindows || holes)) {
     const glass = glassPanel.finalRow() ?? (win ? null : { state: 'warn', text: 'Not made yet.', label: 'Make it' });
     if (glass) row(glass.state, 'Glass', glass.text, 'buck', glass.label);
   }
@@ -7933,7 +8009,7 @@ function panelFinal() {
   if (!windowsStep() && !winPanel.list() && !winPanel.lookFailed && !ui.busy) void winPanel.known().then(() => project && ui.panel === 'final' && renderAll());
   const rows = finalRows();
   const bad = rows.filter((r) => r.state === 'bad').length, warn = rows.filter((r) => r.state === 'warn').length;
-  const rowHtml = (r: (typeof rows)[number]) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.tool}">${r.label}</button>` : ''}</div>`;
+  const rowHtml = (r: (typeof rows)[number]) => `<div class="prow fc-${r.state}"><span class="dot ${r.state === 'ok' ? 'ok' : r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'w' : 'no'}"></span><span><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span>${r.tool ? `<button class="btn sm ghost" data-act="final-go" data-v="${r.scan ? 'scanhollow' : r.tool}">${r.label}</button>` : ''}</div>`;
   // The checks in their groups: a group with something to look at starts open, one where all is well folded.
   const groups = [...new Set(rows.map((r) => r.grp))]
     .map((g) => {
@@ -8043,8 +8119,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'smooth')
     return `${p.faces ? `${runCount(p.faces).toLocaleString()} selected triangles` : `${p.strokes.length} brush spot${p.strokes.length === 1 ? '' : 's'}`} · strength ${p.strength}${p.protect ? ' · inside only' : ''}`;
   if (step.type === 'addpart') return `${esc(p.name)} · ${p.join ? 'joined' : 'its own print'}${p.place?.pair ? ' · a pair' : ''}`;
-  if (step.type === 'windows')
-    return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}${info?.how === 'exact' ? ' · cut exactly' : ''}`;
+  if (step.type === 'windows') {
+    const warned = onceEach((info?.warnings ?? []) as string[]).length;
+    return `${p.windows.length} window${p.windows.length === 1 ? '' : 's'}${info ? ` · ${info.cut} cut` : ''}${info?.alreadyOpen ? ` · ${info.alreadyOpen} already open` : ''}${info?.filled ? ` · ${info.filled} closed` : ''}${info?.recessed ? ` · ${info.recessed} recessed` : ''}${info?.outside ? ` · ${info.outside} glass outside` : ''}${warned ? ` · ${warned} warning${warned === 1 ? '' : 's'}` : ''}${info?.how === 'exact' ? ' · cut exactly' : ''}`;
+  }
   if (step.type === 'posts')
     return `${p.posts.length} × ${p.type?.name ?? 'post'}${p.length > 0 ? `, ${fmtLen(p.length, u, 1)} long` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'thicken') return `to ${fmtLen(p.wall, u)}, on the hidden side`;
@@ -8106,11 +8184,8 @@ function renderStatus() {
   const problems: string[] = [];
   if (s.openEdges) problems.push(`${s.openEdges.toLocaleString()} open edges`);
   if (s.faultyEdges) problems.push(`${s.faultyEdges.toLocaleString()} edge faults`);
-  // Posts are pieces of their own that overlap the body; the slicer joins them.
-  const postInfo = postsStep() && result!.results.find((r) => r.id === postsStep()!.id)?.info;
-  const joined = partSteps().reduce((n, x) => n + (x.enabled && x.params.join ? (x.params.place.pair ? 2 : 1) : 0), 0);
-  const loose = s.parts - (postInfo?.made ?? 0) - joined;
-  if (loose > 1) problems.push(`${loose} loose parts`);
+  const loose = looseParts();
+  if (loose) problems.push(`${loose} loose part${loose === 1 ? '' : 's'}`);
   const broken = result!.results.filter((r) => r.state === 'error').length;
   if (broken) problems.push(`${broken} step${broken > 1 ? 's' : ''} could not be done`);
   // One line for what is wrong, and it opens Final check; the facts beside it stay plain.
@@ -8280,7 +8355,7 @@ function faceNormal(f: number): Vec3 {
 const shutLines: { token: number; faces: Uint8Array | null; busy: boolean } = { token: -1, faces: null, busy: false };
 function shutLineFaces(): Uint8Array | null {
   if (shutLines.token === buildToken) return shutLines.faces;
-  if (!shutLines.busy && result) {
+  if (!shutLines.busy && bodyThere()) {
     shutLines.busy = true;
     const token = buildToken;
     call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 3 } })
@@ -9509,6 +9584,11 @@ const actions: Record<string, Action> = {
       ui.editStep = step.id;
     });
   },
+  'pl-look'() {
+    grooveView = { key: null, value: null, busy: false };
+    if (loaded) renderPanel();
+    else void rebuild();
+  },
   'pl-profile'(v: string) {
     lineOptions().profile = v === 'u' ? 'u' : 'v';
     renderPanel();
@@ -10298,6 +10378,7 @@ const actions: Record<string, Action> = {
       ui.editStep = null;
       return toast('Make printable added at the end of the steps: the crossing skins are joined, the outside kept.');
     }
+    if (v === 'scanhollow') return openHollow('scan'), renderAll();
     if (TOOL_MENU[v]) ui.menu = TOOL_MENU[v];
     actions.tool(v);
   },
@@ -10847,13 +10928,13 @@ const actions: Record<string, Action> = {
     renderAll();
   },
   'toggle-step'(v: string) {
-    commit(() => {
+    turning(() => {
       const s = project!.steps.find((x) => x.id === v);
       if (s) s.enabled = !s.enabled;
     });
   },
   'remove-step'(v: string) {
-    commit(() => {
+    turning(() => {
       project!.steps = project!.steps.filter((x) => x.id !== v);
       if (ui.editStep === v) ui.editStep = null;
       chopStays();
@@ -10862,7 +10943,7 @@ const actions: Record<string, Action> = {
 };
 
 function setOrient(change: Partial<OrientParams>) {
-  commit(() => {
+  turning(() => {
     let s = orientStep();
     if (!s) {
       s = { id: newId(), type: 'orient', enabled: true, params: { front: '+x', up: '+z' } };
@@ -10874,9 +10955,49 @@ function setOrient(change: Partial<OrientParams>) {
       if (change.front) next.up = s.params.front;
       else next.front = s.params.up;
     }
+    // (Mirrored twice is the same car again, and known as that.)
+    if (!next.mirror) delete next.mirror;
     s.params = next;
     s.enabled = true;
   });
+}
+/** A change that may lay the car another way: what was put on it turns with it. */
+function turning(change: () => void) {
+  let words = '';
+  commit(() => {
+    const was = structuredClone(project!.steps), lay = poseOf(was);
+    change();
+    if (poseOf(project!.steps) !== lay) words = turnAlong(was);
+  });
+  if (words) toast(words, 'bad');
+}
+const poseOf = (steps: readonly Step[]) => JSON.stringify(steps.filter((s) => s.enabled && s.type === 'orient').map((s) => s.params));
+/** The car was turned: what was put on it before, and the windows and lamps that were only chosen, turn with it. Inside commit. was: the steps before. Gives what to tell the user. */
+function turnAlong(was: readonly Step[]): string {
+  const p = project!, turned = turnCar(fileBox(p.source.bytes), was, p.steps, !!p.chassis, CUTTING_STEPS), { turn } = turned;
+  p.steps = turned.steps;
+  placesTurned();
+  // (Those that were made go along by themselves as soon as the body is there, with all that was said: follow.)
+  const from = winPanel.markOf(was), mark = winPanel.markOf(p.steps), follows = (type: string) => was.some((s) => s.type === type && s.enabled && !!(s.params as WindowsParams).on);
+  const windows = !!p.windows?.windows.length && !follows('windows'), lamps = !!p.lamps?.lamps.length && !follows('lamps') && !lampsPanel.keptFrom();
+  if (turn) {
+    if (windows) p.windows = cleanChoices(movedWindows(p.windows!, turnedPlaces(choicesToCarry(p.windows!), turn), from, mark));
+    if (lamps) p.lamps = movedLamps(p.lamps!, turnedPlaces(lampsToCarry(p.lamps!), turn)).choices;
+    // (Made, but switched off now: when they are switched on again they are on this body already.)
+    p.steps = p.steps.map((s) => ((s.type === 'windows' || s.type === 'lamps') && !s.enabled && (s.params as WindowsParams).on === from ? turnedStep(s, turn, mark) : s));
+  } else for (const [there, name] of [[windows, 'Windows'], [lamps, 'Lamps']] as const) if (there && !turned.doubt.includes(name)) turned.doubt.push(name);
+  return turnWords(turned);
+}
+/** What the panels hold of a step, or of one that is being set, was for the car as it lay before: they read it again. */
+function placesTurned() {
+  for (const o of [ui.linecut, ui.shape, ui.tube, ui.stamp]) if (o) o.editingId = 'turned';
+  Object.assign(ui.cutoff, { cuts: [], active: 0, editingId: null });
+  Object.assign(ui.slice, { at: null, pivot: null, editingId: null });
+  if (ui.floor) Object.assign(ui.floor, { at: null, atRear: null, openTo: null, editingId: null });
+  ui.interior = ui.interiorFor = ui.interiorTouched = null;
+  ui.sym = ui.symFor = null;
+  ui.stretchFor = null;
+  delete ui.flareOpts;
 }
 
 document.addEventListener('click', (e) => {
@@ -11028,7 +11149,7 @@ document.addEventListener('change', (e) => {
       commit(() => (s.params = { ...s.params, [key]: round(v2, 3) }));
       return;
     }
-    if (key === 'pair') v = (e.target as HTMLInputElement).checked;
+    if (key === 'pair' || key === 'mirror') v = (e.target as HTMLInputElement).checked;
     else {
       v = Number((e.target as HTMLInputElement).value);
       if (!Number.isFinite(v) || (key === 'scale' && !(v > 0))) return renderPanel();

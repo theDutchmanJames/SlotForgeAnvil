@@ -37,11 +37,19 @@ async function replayEngine(source: Mesh, list: readonly Step[], ctx: StepContex
   return replayNative(source, list, null, ctx, c, await steps!);
 }
 
+/** One step on a body, as the app does it: by the engine. What it cannot do is thrown. tape: the spots on the body before it. */
+async function engineStep(mesh: Mesh, type: string, params: object, { tape, ...ctx }: StepContext = {}): Promise<Mesh & { info: any }> {
+  const list = [...(tape?.length ? [{ id: 't', type: 'tape', enabled: true, params: { spots: tape } }] : []), { id: 's', type, enabled: true, params }] as unknown as Step[];
+  const { mesh: made, results } = await replayEngine(mesh, list, ctx), r = results.at(-1)!;
+  if (r.state !== 'ok') throw Error(r.error);
+  return { ...made, info: r.info };
+}
+
 function stopEngine() {
   proc?.stop();
   proc = null;
   client = null;
 }
 
-export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; stopEngine: typeof stopEngine; engineClient: typeof engine };
-module.exports = { built, replayEngine, stopEngine, engineClient: engine };
+export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; engineStep: typeof engineStep; stopEngine: typeof stopEngine; engineClient: typeof engine };
+module.exports = { built, replayEngine, engineStep, stopEngine, engineClient: engine };

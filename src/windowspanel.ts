@@ -36,8 +36,8 @@ export interface WindowsPanelApi {
   partly(): boolean;
   /** The body changed, and Anvil itself is about to make the windows on it again. */
   following(): boolean;
-  /** Did the model come as a shell, so that it needs no Hollow? */
-  shell(): 'yes' | 'no' | 'waiting' | 'failed';
+  /** Did the model come as a shell, so that it needs no Hollow for its windows? skin: as a surface without thickness; windows are cut in it the same way. */
+  shell(): 'yes' | 'skin' | 'no' | 'waiting' | 'failed';
   /** After Stop or a failure: look at the body again. */
   again(): void;
   /** A look for the windows is done. */
@@ -75,6 +75,7 @@ export interface WindowsPanelApi {
   icon(id: string): string;
   toast(text: string, kind?: string): void;
   goMaster(): void;
+  goOrient(): void;
   goGlass(): void;
   goOn(): void;
   /** The view was turned from here: none of the view buttons is on; back: as it was before. */
@@ -212,11 +213,11 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     return s as Step<MasterParams> | undefined;
   }
   // Whether the model came as a shell is looked at once for each body: cutting its windows does not change it.
-  const shells = new Map<string, boolean>();
-  function shellNow(): boolean | null {
+  const shells = new Map<string, 'yes' | 'skin' | 'no'>();
+  function shellNow(): 'yes' | 'skin' | 'no' | null {
     const key = JSON.stringify([bodyKey(), api.built().filter((s) => s.enabled && s.type !== 'windows' && s.type !== 'lamps' && CUTTING_STEPS.has(s.type)).map((s) => s.type)]);
     const known = shells.get(key), now = known == null ? api.shell() : 'no';
-    if (known == null && (now === 'yes' || now === 'no')) shells.set(key, now === 'yes');
+    if (known == null && now !== 'waiting' && now !== 'failed') shells.set(key, now);
     return shells.get(key) ?? null;
   }
   function bodyNow(): BodyNow {
@@ -224,9 +225,10 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     const hollowed = built.find((s) => s.enabled && s.type === 'hollow' && report(s.id)?.state === 'ok');
     const m = masterStep(), info = m && report(m.id)?.state === 'ok' ? (report(m.id)!.info as MasterInfo | undefined) : undefined;
     const step = built.find((s) => s.enabled && s.type === 'windows'), cutInfo = step && (report(step.id)?.info as { windows?: { id?: string; shut?: boolean }[]; warnings?: string[] } | undefined), cut = cutInfo?.windows;
-    const shell = built.some((s) => s.enabled && s.type === 'hollow') ? false : shellNow(), waiting = api.busy() || api.partly() ? 'build' : shell == null ? 'look' : api.following() ? 'build' : undefined;
+    const shell = hollowed ? 'no' : shellNow(), waiting = api.busy() || api.partly() ? 'build' : shell == null ? 'look' : api.following() ? 'build' : undefined;
     return {
-      hollow: !!hollowed || !!shell,
+      hollow: !!hollowed || shell === 'yes' || shell === 'skin',
+      ...(shell === 'skin' ? { skin: true as const } : {}),
       ...(waiting ? { waiting } : {}),
       shut: (cut ?? []).filter((w) => w.shut && w.id).map((w) => w.id!),
       said: cutInfo?.warnings ?? [],
@@ -513,10 +515,17 @@ export function createWindowsPanel(api: WindowsPanelApi) {
     return listPanel(list);
   }
 
+  // The car lies on its side or across: what is looked for on it then are no windows. (As the engine has it for the lamps.)
+  function aside(): boolean {
+    const [l, w, h] = bounds().size as [number, number, number];
+    return w >= 1.2 * l || h >= 1.2 * l;
+  }
+  const had = () => api.built().some((s) => s.enabled && s.type === 'windows' && !!(s.params as { windows?: unknown[] }).windows?.length);
   function listPanel(list: WindowList): string {
     const { fresh } = setNow(), title = (l: W.Line) => api.head('Windows', line(l));
     if (failed?.key === searchKey()) return `${api.head('Windows', '')}${failed.why === 'Stopped.' ? '<div class="note"><b>Stopped.</b> Look again?</div>' : `<div class="note bad">Anvil could not look for the windows. ${esc(failed.why)}</div>`}${foot('', btn('Look again', act('look'), 'primary'))}`;
     if (list.body.waiting === 'look' && api.shell() === 'failed') return `${api.head('Windows', '')}<div class="note bad">Anvil could not look at the body, so it does not know yet whether it is hollow.</div>${foot('', btn('Look again', act('look'), 'primary'))}`;
+    if (aside() && !api.busy() && !api.following()) return `${api.head('Windows', '')}<div class="note bad">This body is wider or higher than it is long, so its nose is not to the front. Turn it first.${had() ? ' The windows it has stay with it.' : ''}</div>${foot('', btn('Go to Orient', act('turn'), 'primary'))}`;
     // (Nor any questions while Anvil puts the known windows on a changed body: they may answer themselves.)
     if (list.kind === 'looking' || api.following()) return `${title(W.headLine(list))}<div class="wl wait" aria-hidden="true">${'<div class="wr"><i></i><i></i></div>'.repeat(4)}</div>`;
     const rows = W.listRows(list)
@@ -708,6 +717,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
       names = !names;
       api.renderPanel();
     },
+    turn: () => api.goOrient(),
     look: () => {
       failed = null;
       api.again();
@@ -1008,7 +1018,7 @@ export function createWindowsPanel(api: WindowsPanelApi) {
         .catch(() => (want.forEach((q) => rough.delete(q.id)), (asking = false)));
     }
     viewport.showPanes(panes());
-    const s = failed?.key === searchKey() ? null : sayNow();
+    const s = failed?.key === searchKey() || aside() ? null : sayNow();
     say = s;
     sayBox.hidden = !say;
     if (say) {
@@ -1277,18 +1287,18 @@ export function createWindowsPanel(api: WindowsPanelApi) {
      * on, from: the mark and the steps of the body they were made on, null when it is not known. Null when Anvil cannot look.
      * plan: what to build now; its `again` counts only when the car was turned: then other windows are the ones Master Hollow opens.
      */
-    async carry(was: readonly W.StepWindow[], on: string | undefined, from: Step[] | null): Promise<{ list: WindowList; choices: WindowChoices; ask: string[]; turned: boolean } | null> {
+    async carry(was: readonly W.StepWindow[], on: string | undefined, from: Step[] | null): Promise<{ list: WindowList; choices: WindowChoices; ask: string[]; fresh: string[]; turned: boolean } | null> {
       const list = await this.settled(), project = api.project(), key = bodyKey();
       if (!list) return null;
-      const all = C.toCarry(was), old = all.map(C.stepOutline);
+      const all = C.toCarry(was), old = all.map(C.stepOutline), had = C.withoutFresh(list.choices);
       try {
         // (Asked apart: a Scale that was put in has grown the user's choices already, but not always the step.)
-        const now = await api.carry(from, old, []), mine = C.choicesToCarry(list.choices), said = from && mine.spots.length ? await api.carry(from, mine.outlines, mine.spots) : null;
+        const now = await api.carry(from, old, []), mine = C.choicesToCarry(had), said = from && mine.spots.length ? await api.carry(from, mine.outlines, mine.spots) : null;
         const carried = all.map((window, i): C.Carried => ({ window, old: old[i]!, outline: W.fineOutline(now.outlines[i]!), fits: now.outlines[i]!.sure }));
         if (api.project() !== project || api.busy() || bodyKey() !== key) return null;
-        const { turned } = now, moved = from ? C.movedWindows(list.choices, said ?? now, on, bodyMark()) : list.choices;
-        const { choices, ask } = C.carryWindows(listWith(moved), was, carried, bodyMark(), turned);
-        return { list: listWith(choices), choices, ask, turned: turned.about || turned.crossed || turned.aside };
+        const { turned } = now, moved = from ? C.movedWindows(had, said ?? now, on, bodyMark()) : had;
+        const { choices, ask, fresh } = C.carryWindows(listWith(moved), was, carried, bodyMark(), turned);
+        return { list: listWith(choices), choices, ask, fresh, turned: turned.about || turned.crossed || turned.aside };
       } catch (e) {
         // (The reason first; what follows from it is told by who asked.)
         if (api.project() === project && !api.busy()) api.toast((e as Error).message, 'bad');

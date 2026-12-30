@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -1357,6 +1359,7 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
   const Mesh& first = !bodies.empty() && bodies[0]->mesh ? *bodies[0]->mesh : none;
   const size_t V = first.vertexCount();
   std::vector<int64_t> numberOf(N, -1);  // a corner of the solid -> its number in the mesh
+  std::vector<std::pair<uint32_t, uint32_t>> one;  // two of the body's corners that lie in one place, and are one in the solid
   tbb::parallel_for(size_t(0), order.size(), [&](size_t i) {
     const uint32_t t = order[i].t;
     if (t >= kNothing || whose[t] < 0) return;
@@ -1379,6 +1382,17 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
       if (t >= kNothing || whose[t] != 0 || (order[i].whole != 0) != (pass == 0)) continue;
       const size_t f = size_t(g.faceID[t]);
       const uint32_t* q = &first.idx[f * 3];
+      if (pass == 0) {
+        Tri s{q[0], q[1], q[2]};
+        if (bodies[0]->flipped[f]) std::swap(s[1], s[2]);
+        for (size_t k = 0; k < 3; ++k) {
+          int64_t& number = numberOf[g.triVerts[t * 3 + k]];
+          const uint32_t own = s[(k + order[i].whole - 1u) % 3];
+          if (number < 0) number = own;
+          else if (number != own) one.emplace_back(uint32_t(number), own);
+        }
+        continue;
+      }
       for (size_t k = 0; k < 3; ++k) {
         const uint64_t v = g.triVerts[t * 3 + k];
         if (numberOf[v] >= 0) continue;
@@ -1499,6 +1513,28 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
       else --done.untouched;
     }
   }
+  // A triangle whose corners fell together is gone from the solid, and its two sides are one edge there. In
+  // the mesh the triangles beside it still hold two corners in that place: where that leaves a gap, they get one.
+  if (!one.empty()) {
+    Joined same(at.size());
+    std::vector<uint8_t> near(at.size(), 0);
+    for (const auto& [a, b] : one) same.join(a, b), near[a] = near[b] = 1;
+    std::map<std::pair<uint32_t, uint32_t>, int> edges;
+    for (size_t t = 0; t < tri.size(); ++t)
+      for (size_t k = 0; k < 3 && !gone[t]; ++k)
+        if (const uint32_t p = tri[t][k], q = tri[t][(k + 1) % 3]; near[p] || near[q]) edges[std::minmax(p, q)] += p < q ? 1 : -1;
+    std::vector<uint8_t> gap(at.size(), 0);
+    for (const auto& e : edges)
+      if (e.second)
+        for (const uint32_t v : {e.first.first, e.first.second})
+          if (near[v]) gap[same.of(v)] = 1;
+    for (size_t t = 0; t < tri.size(); ++t) {
+      if (gone[t]) continue;
+      for (uint32_t& v : tri[t])
+        if (near[v] && gap[same.of(v)]) v = same.of(v);
+      gone[t] = tri[t][0] == tri[t][1] || tri[t][1] == tri[t][2] || tri[t][2] == tri[t][0];
+    }
+  }
   if (options.clean > 0 && std::count(part.begin(), part.end(), uint8_t(1))) done.cleaned = clearHairlines(at, tri, part, fresh, gone, options.clean);
 
   // Corners nobody uses any more go; the others keep their order.
@@ -1524,6 +1560,122 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
   done.from = std::move(from);
   for (const Body* b : bodies) done.notes.insert(done.notes.end(), b->notes.begin(), b->notes.end());
   return done;
+}
+
+static bool partOrJoinOnce(Mesh& m, std::vector<int32_t>& from) {
+  const size_t V = m.vertexCount(), F = m.faceCount();
+  std::vector<uint8_t> used(V, 0), gone(F, 0);
+  for (const uint32_t v : m.idx) used[v] = 1;
+  // The places with more than one corner.
+  std::vector<uint32_t> by;
+  for (uint32_t v = 0; v < V; ++v)
+    if (used[v]) by.push_back(v);
+  const auto place = [&](uint32_t v) { return std::array<float, 3>{m.pos[size_t(v) * 3] + 0.0f, m.pos[size_t(v) * 3 + 1] + 0.0f, m.pos[size_t(v) * 3 + 2] + 0.0f}; };
+  tbb::parallel_sort(by.begin(), by.end(), [&](uint32_t a, uint32_t b) { const auto p = place(a), q = place(b); return p != q ? p < q : a < b; });
+  std::vector<uint32_t> at(V, 0);  // which such place a corner is in, from 1
+  uint32_t places = 0;
+  for (size_t i = 0, j = 0; i < by.size(); i = j) {
+    for (j = i + 1; j < by.size() && place(by[j]) == place(by[i]);) ++j;
+    if (j - i < 2) continue;
+    ++places;
+    for (size_t k = i; k < j; ++k) at[by[k]] = places;
+  }
+  if (!places) return false;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> round;  // the triangles round such a corner
+  for (uint32_t t = 0; t < F; ++t)
+    for (size_t k = 0; k < 3; ++k)
+      if (at[m.idx[size_t(t) * 3 + k]]) round[m.idx[size_t(t) * 3 + k]].push_back(t);
+  const auto corners = [&](uint32_t t) { return Tri{m.idx[size_t(t) * 3], m.idx[size_t(t) * 3 + 1], m.idx[size_t(t) * 3 + 2]}; };
+  const auto first = [](Tri t) {  // (from its lowest corner on: the same triangle is the same three numbers)
+    std::rotate(t.begin(), std::min_element(t.begin(), t.end()), t.end());
+    return t;
+  };
+  // u goes to v, when the surface round it stays one surface.
+  const auto join = [&](uint32_t u, uint32_t v) {
+    std::map<Tri, std::vector<uint32_t>> now;
+    std::vector<uint32_t> all, out;
+    for (const uint32_t c : {u, v})
+      for (const uint32_t t : round[c])
+        if (!gone[t]) all.push_back(t);
+    std::sort(all.begin(), all.end()), all.erase(std::unique(all.begin(), all.end()), all.end());
+    for (const uint32_t t : all) {
+      Tri q = corners(t);
+      for (uint32_t& w : q)
+        if (w == u) w = v;
+      if (q[0] == q[1] || q[1] == q[2] || q[2] == q[0]) {
+        out.push_back(t);
+        continue;
+      }
+      // (two that lie back to back now are nothing)
+      const auto back = now.find(first({q[0], q[2], q[1]}));
+      if (back != now.end() && !back->second.empty()) out.push_back(t), out.push_back(back->second.back()), back->second.pop_back();
+      else now[first(q)].push_back(t);
+    }
+    std::map<std::pair<uint32_t, uint32_t>, int> edges;
+    for (const auto& f : now)
+      for (size_t n = 0; n < f.second.size(); ++n)
+        for (size_t k = 0; k < 3; ++k) ++edges[{f.first[k], f.first[(k + 1) % 3]}];
+    for (const auto& e : edges)
+      if (e.second > 1) return false;
+    for (const uint32_t t : out) gone[t] = 1;
+    for (const uint32_t t : all)
+      if (!gone[t]) {
+        for (size_t k = 0; k < 3; ++k)
+          if (m.idx[size_t(t) * 3 + k] == u) m.idx[size_t(t) * 3 + k] = v;
+        round[v].push_back(t);
+      }
+    round[u].clear();
+    std::vector<uint32_t>& r = round[v];
+    std::sort(r.begin(), r.end()), r.erase(std::unique(r.begin(), r.end()), r.end());
+    return true;
+  };
+  for (bool any = true; any;) {
+    any = false;
+    for (uint32_t t = 0; t < F; ++t)
+      for (size_t k = 0; k < 3 && !gone[t]; ++k) {
+        const uint32_t u = m.idx[size_t(t) * 3 + k], v = m.idx[size_t(t) * 3 + (k + 1) % 3];
+        if (at[u] && at[u] == at[v]) any = join(u, v) || join(v, u) || any;
+      }
+  }
+  // Those that are left stand apart: each goes in by a hair, away from the way it faces.
+  std::fill(used.begin(), used.end(), uint8_t(0));
+  for (uint32_t t = 0; t < F; ++t)
+    for (size_t k = 0; k < 3 && !gone[t]; ++k) used[m.idx[size_t(t) * 3 + k]] = 1;
+  std::vector<uint32_t> many(places + 1, 0);
+  for (uint32_t v = 0; v < V; ++v)
+    if (at[v] && used[v]) ++many[at[v]];
+  const auto corner = [&](uint32_t v) { return vec3(m.pos[size_t(v) * 3], m.pos[size_t(v) * 3 + 1], m.pos[size_t(v) * 3 + 2]); };
+  size_t left = 0;
+  for (const uint32_t v : by) {
+    if (!at[v] || !used[v] || many[at[v]] < 2) continue;
+    ++left;
+    vec3 n(0, 0, 0);
+    for (const uint32_t t : round[v])
+      if (!gone[t]) {
+        const Tri f = corners(t);
+        n += unitOf(crossOf(corner(f[1]) - corner(f[0]), corner(f[2]) - corner(f[0])));
+      }
+    n = unitOf(n);
+    const vec3 to = corner(v) - (lengthOf(n) > 0.5 ? n : vec3(0, 0, double(many[at[v]]))) * 5e-5;
+    m.pos[size_t(v) * 3] = float(to.x), m.pos[size_t(v) * 3 + 1] = float(to.y), m.pos[size_t(v) * 3 + 2] = float(to.z);
+    --many[at[v]];  // (the last one stays)
+  }
+  if (std::getenv("ANVIL_DEBUG")) std::fprintf(stderr, "[places] %u with two corners, %zu triangles gone, %zu corners left there\n", places, size_t(std::count(gone.begin(), gone.end(), 1)), left);
+  std::vector<uint32_t> idx, to(V, 0);
+  std::vector<int32_t> was;
+  std::vector<float> pos;
+  for (uint32_t v = 0, n = 0; v < V; ++v)
+    if (used[v]) to[v] = n++, pos.insert(pos.end(), {m.pos[size_t(v) * 3], m.pos[size_t(v) * 3 + 1], m.pos[size_t(v) * 3 + 2]});
+  for (uint32_t t = 0; t < F; ++t)
+    if (!gone[t]) {
+      for (const uint32_t v : corners(t)) idx.push_back(to[v]);
+      was.push_back(from[t]);
+    }
+  m.pos = std::move(pos), m.idx = std::move(idx), from = std::move(was);
+  return left > 0;
+}
+void partOrJoin(Mesh& m, std::vector<int32_t>& from) {
+  for (int k = 0; k < 4 && partOrJoinOnce(m, from); ++k) {}  // (put apart, one can come to lie on another)
 }
 
 // ------------------------------------------------------------ the exact change
@@ -1564,7 +1716,7 @@ Done applyChange(const Body& body, const Change& change, const Tape& tape) {
       bool trimmed = false;
       if (!taped.IsEmpty() && !m.IsEmpty() && m.BoundingBox().DoesOverlap(taped.BoundingBox())) {
         const double v0 = m.Volume();
-        m = m - taped;
+        m = m - (n.free.IsEmpty() ? taped : taped - n.free);
         trimmed = m.Volume() < v0 - 1e-9;
       }
       if (m.IsEmpty() || !(m.Volume() > 0)) {
@@ -1584,10 +1736,17 @@ Done applyChange(const Body& body, const Change& change, const Tape& tape) {
   // What is added: joined on a wall. On a skin the lid's air would swallow it, so there it
   // stays a piece of its own.
   std::vector<Manifold> join, apart;
+  // (asked at its own corners, not in the middle of it: a layer behind lines all over a car has the driver there)
   const auto onSkin = [&](const Tool& t) {
     if (!body.anySkin()) return false;
-    const Box b = t.solid.BoundingBox();
-    return body.kindAt((b.min + b.max) / 2.0) == Kind::Skin;
+    const MeshGL64 g = t.solid.GetMeshGL64();
+    const size_t n = g.NumVert(), some = std::min<size_t>(n, 15);
+    size_t skin = 0;
+    for (size_t k = 0; k < some; ++k) {
+      const size_t v = (n * k / some) * g.numProp;
+      skin += body.kindAt(vec3(g.vertProperties[v], g.vertProperties[v + 1], g.vertProperties[v + 2])) == Kind::Skin;
+    }
+    return 2 * skin > some;
   };
   for (const Tool& t : adds) {
     if (onSkin(t)) {

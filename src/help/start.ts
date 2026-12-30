@@ -148,7 +148,7 @@ export default [
     body: `<ul class="help-list">
       <li>Open it with <b>Final check</b> in the top bar.</li>
       <li>The checks are grouped in <b>Printable</b>, <b>Fit</b>, <b>Windows, glass and lamps</b> and <b>Weight</b>. A group with something to fix or look at opens by itself.</li>
-      <li>It covers a closed solid, loose pieces, wall thickness, chassis fit, ground clearance, posts, details such as text, windows, glass, lamps, weight and the centre of weight.</li>
+      <li>It covers a closed solid, loose pieces, wall thickness, chassis fit, ground clearance, posts, tabs, steps that could not be done, details such as text, windows, glass, lamps, weight and the centre of weight.</li>
       <li><b>Export STL</b> saves the body, and <b>Export glass</b> the glass, once you have made it.</li>
       <li><b>Skins crossing</b>: where the body's surfaces pass through each other (some slicers print those wrong). <b>Make printable</b> adds a step at the end that joins them into one clean surface, the outside kept.</li>
       <li><b>Trapped hollows</b>: hollows shut inside the wall, which keep resin in. Each gets its size and place, for a small drain hole.</li>

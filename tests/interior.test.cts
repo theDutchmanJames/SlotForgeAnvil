@@ -1,10 +1,15 @@
 'use strict';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { applyInterior, interiorPieces, trayOutline }: typeof import('../src/geometry/interior.ts') = require('../src/geometry/interior.ts');
+const { interiorPieces, trayOutline }: typeof import('../src/geometry/interior.ts') = require('../src/geometry/interior.ts');
 const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
+const skip = !built && 'engine not built';
+const applyInterior = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'interior', params, ctx);
 
 // The test shell: 100 × 40 × 30, 1 mm wall (inside at |y| = 19), open underneath.
 const cockpit = { x0: 30, x1: 70, z: 10 };
@@ -17,9 +22,9 @@ test('tray outline: the inside of the walls less the gap, all along', () => {
   assert.ok(Math.abs(Math.max(...ys) - 18.7) < 0.05 && Math.abs(Math.min(...ys) + 18.7) < 0.05, `y ${Math.min(...ys)} … ${Math.max(...ys)}`);
 });
 
-test('clip-in tray: ledges on the walls, the tray and driver beside the car, all closed', () => {
+test('clip-in tray: ledges on the walls, the tray and driver beside the car, all closed', { skip }, async () => {
   const s = shell();
-  const out = applyInterior(s, { ...cockpit, mount: 'ledges', driver: true, helmet: 6 });
+  const out = await applyInterior(s, { ...cockpit, mount: 'ledges', driver: true, helmet: 6 });
   assert.equal(out.info.ledges, 4);
   assert.deepEqual(out.info.warnings, []);
   assert.equal(meshStats(out).openEdges, meshStats(s).openEdges);

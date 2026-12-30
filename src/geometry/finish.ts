@@ -18,9 +18,6 @@ export interface SmoothParams {
   keepEdges?: boolean;
   protect?: boolean;
 }
-export interface SmoothResult extends Mesh {
-  info: { moved: number };
-}
 /** A turned cutting plane, as slicePlane gives it when tilted. */
 export interface TiltedPlane {
   k: number;
@@ -32,7 +29,7 @@ export interface CapResult {
   mesh: Mesh;
   capped: number;
 }
-/** Where an added part goes (see placePart); pair adds its mirror image. */
+/** Where an added part goes (see placePart). mirror: the part itself is its mirror image, before it is turned; pair adds one on the other side. */
 export interface PartPlace {
   x?: number;
   y?: number;
@@ -41,6 +38,7 @@ export interface PartPlace {
   ry?: number;
   rz?: number;
   scale?: number;
+  mirror?: boolean;
   pair?: boolean;
 }
 export interface AddPartParams {
@@ -52,12 +50,6 @@ export interface AddPartParams {
   fill?: number;
   /** Anvil 2.0: a round of this size where the part meets the body (0: none). */
   fillet?: number;
-}
-export interface AddPartContext {
-  parts?: Map<string, Mesh>;
-}
-export interface AddPartResult extends Mesh {
-  info: { separate: true } | { joined: true };
 }
 
 // ------------------------------------------------------------ smooth
@@ -304,6 +296,15 @@ function zipRings(P: Float32Array, outer: number[], hole: number[]): number[] {
 
 // ------------------------------------------------------------ add a part
 
+/** The part as its other side: a left one is a right one. */
+export function mirrorPart({ positions, indices }: Mesh): Mesh {
+  const idx = Uint32Array.from(indices);
+  for (let f = 0; f < idx.length; f += 3) [idx[f + 1], idx[f + 2]] = [idx[f + 2], idx[f + 1]];
+  return { positions: Float32Array.from(positions, (v, n) => (n % 3 === 1 ? -v : v)), indices: idx };
+}
+/** The part's file as the engine gets it, which places it and adds the one on the other side itself. */
+export const partToPlace = (part: Mesh, place: PartPlace | undefined): Mesh => (place?.mirror ? mirrorPart(part) : part);
+
 // Where an added part goes. The part's own file is first put with the middle
 // of its base at 0, then scaled, turned (round Z, then Y, then X) and moved.
 export function placePart(part: Mesh, { x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, scale = 1 }: PartPlace): Mesh {
@@ -327,26 +328,6 @@ export function placePart(part: Mesh, { x = 0, y = 0, z = 0, rx = 0, ry = 0, rz 
 
 // The part as placed, and its mirror image across the centre line if asked.
 export function partPieces(part: Mesh, place: PartPlace): Mesh[] {
-  const a = placePart(part, place);
-  if (!place.pair) return [a];
-  const pos = Float32Array.from(a.positions, (v, n) => (n % 3 === 1 ? -v : v));
-  const idx = Uint32Array.from(a.indices);
-  for (let f = 0; f < idx.length; f += 3) [idx[f + 1], idx[f + 2]] = [idx[f + 2], idx[f + 1]];
-  return [a, { positions: pos, indices: idx }];
-}
-
-// params: { part: id, name, place, join }. ctx.parts: Map id → mesh.
-// A joined part becomes part of the body (as its own piece overlapping it:
-// the slicer joins them). A separate part is exported on its own instead.
-export function applyAddPart(mesh: Mesh, { part, name, place = {}, join = true }: AddPartParams, ctx: AddPartContext = {}): AddPartResult {
-  const src = ctx.parts?.get(part);
-  if (!src) throw Error(`The file of ${name ?? 'this part'} is missing. Load it again.`);
-  if (!join) return { positions: mesh.positions, indices: mesh.indices, info: { separate: true } };
-  let pos = Array.from(mesh.positions), idx = Array.from(mesh.indices);
-  for (const p of partPieces(src, place)) {
-    const off = pos.length / 3;
-    pos = pos.concat(Array.from(p.positions));
-    for (const v of p.indices) idx.push(v + off);
-  }
-  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx), info: { joined: true } };
+  const a = placePart(partToPlace(part, place), place);
+  return place.pair ? [a, mirrorPart(a)] : [a];
 }

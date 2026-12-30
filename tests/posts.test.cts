@@ -5,7 +5,7 @@ const assert: typeof import('node:assert/strict') = require('node:assert/strict'
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-const { POST_TYPES, fitTestPiece, loosePost, postProfile, postTroubles, revolve }: typeof import('../src/geometry/posts.ts') = require('../src/geometry/posts.ts');
+const { POST_TYPES, fitTestPiece, loosePost, looseMade, postProfile, postTroubles, revolve, tyresMatter }: typeof import('../src/geometry/posts.ts') = require('../src/geometry/posts.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
 
@@ -76,4 +76,18 @@ test('test car Main3: two posts under the roof after hollowing', { skip: (!exist
   assert.equal((results[3].info as { made: number }).made, 2, JSON.stringify(results[3].info));
   const top = bounds(mesh.positions).max[2];
   assert.ok(Math.abs(top - b.max[2]) < 1e-4, 'nothing pokes out of the roof');
+});
+
+test('posts and tabs that hang loose are counted as their step tells them, the others are part of the body', () => {
+  assert.equal(looseMade([]), 0);
+  assert.equal(looseMade(['Posts 1, 2 and 4 are loose pieces: the body is a single thin skin there, with no wall to join to.', 'It does not reach the wall, so it is a loose piece. Move it (at 3.0, 4.0)', 'Post 5: stands where the front right tyre turns']), 4);
+  assert.equal(looseMade(['Tab 3 is a loose piece: the body is a single thin skin there', 'Clip tab 9: too close to the chassis edge, so it is not made']), 1);
+});
+
+test('only tyres that come or go near a post or a tab matter to them', () => {
+  const tyre = (x: number, y: number) => ({ name: 'front right tyre', x, y, z: 9, r: 9, width: 8 }), at = [tyre(-35, 22)], posts = [{ posts: [{ x: -35, y: 20 }] }], tabs = [{ tabs: [{ x: -30, side: 1 }] }];
+  assert.equal(tyresMatter(posts, at, [tyre(-35, 22)]), false, 'the same tyres');
+  for (const l of [posts, tabs]) assert.deepEqual([tyresMatter(l, null, at), tyresMatter(l, at, null), tyresMatter(l, at, [tyre(-34, 22)])], [true, true, true]);
+  assert.equal(tyresMatter([{ posts: [{ x: 20, y: 0 }], tabs: [{ x: 20, side: -1 }] }], at, null), false, 'far from it');
+  assert.equal(tyresMatter([{ tabs: [{ x: -30, side: -1 }] }], at, null), false, 'on the other side');
 });

@@ -526,6 +526,13 @@ test('painted, but masking tape covered it: never ticked as painted, and the lis
   assert.deepEqual(W.panelWarnings(m, said), [], 'said once');
 });
 
+test('a window whose line crosses itself is not cut, and the list says why; what the engine says for both sides is said once', () => {
+  const l = W.windowList(skoda(), null, HOLLOW), step = W.stepWindows(l), row = (said: string) => W.listRows(W.windowList(skoda(), null, { ...HOLLOW, step, shut: ['rear'], said: [said] })).find((x) => x.key === 'rear')!.text;
+  assert.equal(row('Rear window: the outline crosses itself'), 'Its outline crosses itself, so it is not cut. Draw it again.');
+  assert.equal(row('Rear window: its outline has fewer than three points. Draw it again'), 'Its outline is damaged, so it is not cut. Draw it again.');
+  assert.deepEqual(W.onceEach(['Side: tape', 'Side (mirrored): tape', 'Side: tape', 'Back: tape']), ['Side: tape', 'Back: tape']);
+});
+
 test('Master Hollow with its windows closed passes none on as open', () => {
   const l = W.windowList(skoda(), null, mastered(ALL)), w = by(l, 'rear');
   assert.deepEqual(W.stepWithMaster(l, false), []);

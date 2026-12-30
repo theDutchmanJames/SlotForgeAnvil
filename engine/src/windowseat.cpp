@@ -504,6 +504,7 @@ struct Knot {
   std::vector<double> size;  // and its area
   static constexpr double kFlat = 1e-10;  // mm2: a triangle this small is a needle only a cut leaves
   size_t work = 0, most = 0;  // boxes looked at, and how many it may be
+  bool turns = false;         // whether edges may be turned as well
 
   void boxOf(uint32_t t) {
     for (int k = 0; k < 3; ++k) {
@@ -597,6 +598,45 @@ struct Knot {
     }
     return s;
   }
+  /**
+   * Two triangles beside each other, divided along the other way across, where that ends a crossing: no corner moves, and the
+   * surface goes no further than `off` from where it was. The edges of these triangles are tried.
+   */
+  bool turnEdge(const std::vector<uint32_t>& some, double off) {
+    std::vector<uint32_t> near;
+    for (const uint32_t t : some)
+      for (int e = 0; e < 3 && live[t]; ++e) {
+        const uint32_t a = f[t][e], b = f[t][(e + 1) % 3], c = f[t][(e + 2) % 3];
+        uint32_t o = UINT32_MAX, d = 0;
+        int beside = 0;
+        for (const uint32_t s : of[a])
+          if (s != t && live[s])
+            for (int k = 0; k < 3; ++k)
+              if (f[s][k] == b && f[s][(k + 1) % 3] == a) o = s, d = f[s][(k + 2) % 3], ++beside;
+              else if (f[s][k] == a && f[s][(k + 1) % 3] == b) beside = 9;
+        // (between two corners that others hold on to, one of those may have that edge already)
+        if (beside != 1 || c == d || (fixed[c] && fixed[d])) continue;
+        const std::vector<uint32_t> rc = ring(c);
+        if (std::binary_search(rc.begin(), rc.end(), d)) continue;
+        const Vec n = size[t] > size[o] ? way[t] : way[o];
+        if (std::fabs(dot(p[d] - p[a], way[t])) > off && std::fabs(dot(p[c] - p[a], way[o])) > off) continue;
+        Box room = box[t];
+        room.add(box[o]), close(room, near);
+        const std::vector<uint32_t> both{t, o};
+        const double before = wrong(both, near, kInf);
+        if (before <= 0) continue;
+        const auto ft = f[t], fo = f[o];
+        f[t] = {a, d, c}, f[o] = {d, b, c}, boxOf(t), boxOf(o);
+        if (dot(way[t], n) > 0.7 && dot(way[o], n) > 0.7 && wrong(both, near, before) < before) {
+          std::vector<uint32_t>&la = of[a], &lb = of[b];
+          la.erase(std::remove(la.begin(), la.end(), o), la.end()), lb.erase(std::remove(lb.begin(), lb.end(), t), lb.end());
+          of[c].push_back(o), of[d].push_back(t);
+          return true;
+        }
+        f[t] = ft, f[o] = fo, boxOf(t), boxOf(o);
+      }
+    return false;
+  }
   /** faces: the ones that cross something. reach: how far a corner may go to join the next one. patience: after how many rounds without any gain it stops. */
   void loosen(const std::vector<uint32_t>& faces, double reach, int patience) {
     std::mt19937 dice(5);
@@ -621,6 +661,11 @@ struct Knot {
         with.clear(), close(box[i], near);
         if (!crossed(i, near, &with) && size[i] >= kFlat) continue;
         with.push_back(i);
+        if (turns && turnEdge(with, 0.25 * reach)) {
+          idle = 0;
+          open.insert(with.begin(), with.end());
+          continue;
+        }
         std::set<uint32_t> corners;
         for (const uint32_t j : with)
           for (const uint32_t v : f[j])
@@ -636,6 +681,15 @@ struct Knot {
             moves.push_back({s, v, -1, rounded(p[v] + unit(n * (q & 1 ? -1.0 : 1.0) + Vec{roll(), roll(), roll()}) * s)});
           }
         }
+        // (and right through the triangle it is in, to just past its other side)
+        for (const uint32_t j : with)
+          for (size_t q = 0; q < with.size() && turns; ++q)
+            for (const uint32_t v : f[with[q]]) {
+              if (fixed[v] || with[q] == j || size[j] < 1e-6 || f[j][0] == v || f[j][1] == v || f[j][2] == v) continue;
+              const double high = dot(p[v] - p[f[j][0]], way[j]);
+              if (std::fabs(high) > 0.6 * reach) continue;
+              moves.push_back({std::fabs(high), v, -1, rounded(p[v] - way[j] * (high + (high > 0 ? 0.002 : -0.002)))});
+            }
         std::stable_sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.far < b.far; });
         std::unordered_map<uint32_t, double> known;  // what is wrong round a corner that is only moved
         for (const Move& mv : moves) {
@@ -1012,15 +1066,33 @@ void cleanAtCut(Mesh& m, const std::vector<int32_t>& from, const Mesh& before) {
   const CutSpace space(m, freshOf(m, from, before));
   if (space.empty()) return;
   // Which of the triangles there are not in order, and were not so before?
-  const master::Trouble had = master::troubleOf(someOf(before, space.meets(before)));
-  const auto isNew = [&](const master::Vec& p, double reach) {
-    return std::none_of(had.spots.begin(), had.spots.end(), [&](const master::Vec& q) { return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < reach; });
+  const Mesh first = someOf(before, space.meets(before));
+  const master::Trouble had = master::troubleOf(first);
+  const auto middle = [](const Mesh& of, size_t t) {
+    const float *a = &of.pos[size_t(of.idx[t * 3]) * 3], *b = &of.pos[size_t(of.idx[t * 3 + 1]) * 3], *c = &of.pos[size_t(of.idx[t * 3 + 2]) * 3];
+    return master::Vec{(double(a[0]) + b[0] + c[0]) / 3, (double(a[1]) + b[1] + c[1]) / 3, (double(a[2]) + b[2] + c[2]) / 3};
+  };
+  std::vector<master::Vec> crossed;  // where triangles went through each other before (elsewhere they only lay on each other)
+  {
+    const std::vector<uint8_t> hit = crossingTriangles(first.pos, first.idx);
+    for (size_t t = 0; t < hit.size(); ++t)
+      if (hit[t]) crossed.push_back(middle(first, t));
+  }
+  const auto farFrom = [](const std::vector<master::Vec>& all, const master::Vec& p, double reach) {
+    return std::none_of(all.begin(), all.end(), [&](const master::Vec& q) { return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < reach; });
   };
   const auto madeIn = [&](const Mesh& of) {
     const master::Trouble all = master::troubleOf(of);
     master::Trouble o;
-    for (size_t i = 0; i < all.crossing; ++i)
-      if (isNew(all.spots[i], 0.1)) ++o.crossing, o.faces.insert(o.faces.end(), {all.faces[2 * i], all.faces[2 * i + 1]});
+    std::vector<uint8_t> hit;
+    for (size_t i = 0; i < all.crossing; ++i) {
+      bool is = farFrom(had.spots, all.spots[i], 0.1);
+      if (!is && farFrom(crossed, all.spots[i], 0.3)) {
+        if (hit.empty()) hit = crossingTriangles(of.pos, of.idx);
+        is = hit[all.faces[2 * i]] && hit[all.faces[2 * i + 1]];
+      }
+      if (is) ++o.crossing, o.faces.insert(o.faces.end(), {all.faces[2 * i], all.faces[2 * i + 1]});
+    }
     return o;
   };
   const auto through = [&](const Mesh& of) {
@@ -1028,14 +1100,13 @@ void cleanAtCut(Mesh& m, const std::vector<int32_t>& from, const Mesh& before) {
     size_t n = 0;
     for (size_t t = 0; t < hit.size(); ++t) {
       if (!hit[t]) continue;
-      const float *a = &of.pos[size_t(of.idx[t * 3]) * 3], *b = &of.pos[size_t(of.idx[t * 3 + 1]) * 3], *c = &of.pos[size_t(of.idx[t * 3 + 2]) * 3];
-      n += isNew({(double(a[0]) + b[0] + c[0]) / 3, (double(a[1]) + b[1] + c[1]) / 3, (double(a[2]) + b[2] + c[2]) / 3}, 0.3);
+      n += farFrom(crossed, middle(of, t), 0.3);
     }
     return n;
   };
   // One way after another, each from the start, until nothing crosses any more. (What only lies flat on its neighbour gets one try.)
-  static const std::vector<double> kWays[3] = {{0.04, 0.04, 0.025, 0.06, 0.08}, {0.06, 0.03}, {0.025, 0.05, 0.1}};
-  for (int pass = 0; pass < 2; ++pass) {  // (what is left of a big knot is a few small ones)
+  static const std::vector<double> kWays[5] = {{0.04, 0.04, 0.025, 0.06, 0.08}, {0.06, 0.03}, {0.025, 0.05, 0.1}, {0.15}, {0.2, 0.1}};
+  for (int pass = 0; pass < 4; ++pass) {  // (what is left of a big knot is a few small ones; the last two times edges are turned too)
     std::vector<uint8_t> bad(m.faceCount(), 0);
     {
       const std::vector<uint8_t> in = space.meets(m);
@@ -1084,8 +1155,9 @@ void cleanAtCut(Mesh& m, const std::vector<int32_t>& from, const Mesh& before) {
       const size_t began = few;
       const bool small = pass || was.f.size() < 400;  // (there every try is quick)
       size_t work = 0;
-      for (int w = pass; w < 1 + 2 * pass && work < was.most; ++w) {  // (the second and third way only for what the first left)
+      for (int w = pass % 2; w < (pass > 2 ? 5 : pass ? 3 : 1) && work < was.most; ++w) {  // (the second and third way only for what the first left)
         Knot now = was;
+        now.turns = pass > 1;
         now.work = work;
         master::Trouble left = all;
         bool first = true, any = false;

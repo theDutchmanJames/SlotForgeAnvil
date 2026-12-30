@@ -300,11 +300,16 @@ export const STEP_NAMES: Record<string, string> = {
 
 // ------------------------------------------------------------ units
 
+/** digits: decimals in mm. An inch is 25 times as long, so it gets two more, or 0.4 mm would read 0.0 in. */
 export function fmtLen(mm: number, units: Units, digits?: number) {
   if (!Number.isFinite(mm)) return '–';
-  if (units === 'in') return `${(mm / 25.4).toFixed(digits ?? 3)} in`;
+  if (units === 'in') return `${(mm / 25.4).toFixed(Math.min(3, (digits ?? 1) + 2))} in`;
   return `${mm.toFixed(digits ?? (Math.abs(mm) >= 100 ? 1 : 2))} mm`;
 }
+/** A round size in a sentence, such as "about 0.3 mm": as short as it is meant. */
+export const shortLen = (mm: number, units: Units) => (units === 'in' ? `${Number((mm / 25.4).toPrecision(2))} in` : `${Math.round(mm * 100) / 100} mm`);
+/** A piece of surface. */
+export const fmtArea = (mm2: number, units: Units) => (units === 'in' ? `${Number((mm2 / 645.16).toPrecision(2))} in²` : `${mm2 < 10 ? Math.round(mm2 * 10) / 10 : Math.round(mm2)} mm²`);
 export const toUnits = (mm: number, units: Units) => (units === 'in' ? mm / 25.4 : mm);
 export const fromUnits = (v: number, units: Units) => (units === 'in' ? v * 25.4 : v);
 

@@ -39,6 +39,8 @@ const roleNow = (r: WindowRole, t: Turned) => (t.about ? (ENDS[r] ?? r) : r);
 const fine = <T extends number[]>(p: T) => p.map((v) => Math.round(v * 1e4) / 1e4) as T;
 const AHEAD: Partial<Record<WindowRole, Vec3>> = { windscreen: [-1, 0, 0], rear: [1, 0, 0] };
 
+/** Without the windows that only wait for a word (SavedWindow.fresh): on the next body it is seen again whether they are new. */
+export const withoutFresh = (c: WindowChoices): WindowChoices => (c.windows.some((s) => s.fresh) ? { ...c, windows: c.windows.filter((s) => !s.fresh) } : c);
 /** What the user said about windows, for the engine to take along ("carry"): each outline, and the place of each window and of the suggestion it came from. */
 export function choicesToCarry(c: WindowChoices): { outlines: LaidOutline[]; spots: LaidSpot[] } {
   const facing = (s: SavedWindow): Vec3 => s.outline?.normal ?? AHEAD[s.role] ?? [0, s.at[1] < 0 ? -1 : 1, 0];
@@ -56,6 +58,8 @@ export function movedWindows(c: WindowChoices, to: Moved, on: string | undefined
     if (o) s.outline = fineOutline(o);
     if (o?.sure && on && s.on === on) s.on = mark;
     s.role = roleNow(s.role, t);
+    // (A name that Anvil gave it when it was kept, not one of the user's.)
+    if (t.about && s.carried && s.name) s.name = NAMES[s.name] ?? s.name;
     if (t.crossed && s.sides) s.sides = OTHER[s.sides];
   }
   if (t.about) out.none = out.none.map((p) => (p === 'windscreen' ? 'rear' : p === 'rear' ? 'windscreen' : p));
@@ -66,9 +70,10 @@ export function movedWindows(c: WindowChoices, to: Moved, on: string | undefined
  * The user's choices with every window that was made on the old body kept on the new one.
  * list: the windows as Anvil finds them on the new body with the choices where they are now (movedWindows).
  * turned: how the car as a whole turned.
- * mark: the new body's mark. ask: the names of the windows whose fit is in doubt.
+ * mark: the new body's mark. ask: the names of the windows whose fit is in doubt. fresh: those Anvil sees now and did not make
+ * before: a hole that nobody asked for is not cut, so they wait for the user's word.
  */
-export function carryWindows(list: WindowList, was: readonly StepWindow[], carried: readonly Carried[], mark: string, turned: Turned): { choices: WindowChoices; ask: string[] } {
+export function carryWindows(list: WindowList, was: readonly StepWindow[], carried: readonly Carried[], mark: string, turned: Turned): { choices: WindowChoices; ask: string[]; fresh: string[] } {
   let c = structuredClone(list.choices);
   const ask: string[] = [], used = new Set<string>();
   for (const { window: s, old, outline, fits: lies } of carried) {
@@ -134,7 +139,9 @@ export function carryWindows(list: WindowList, was: readonly StepWindow[], carri
     c.windows = [...c.windows.filter((x) => x !== old1), one];
     if (!fits) ask.push(s.name);
   }
-  return { choices: cleanChoices(c) ?? { ...c, windows: [] }, ask };
+  const fresh = carried.length ? list.windows.filter((w) => !w.own && !w.guess && !w.saved && w.state === 'ticked' && w.outline && !w.hole && !w.opened.length && !used.has(w.key)) : [];
+  for (const w of fresh) c = patchWindow(c, w, { fresh: true });
+  return { choices: cleanChoices(c) ?? { ...c, windows: [] }, ask, fresh: fresh.map((w) => w.name) };
 }
 /** The names of the windows the user should look at: they stayed when the body changed, and may not fit any more. */
 export const inDoubt = (c: WindowChoices | null | undefined, made: readonly StepWindow[] = []): string[] => (c?.windows ?? []).filter((w) => w.check && w.tick !== false).map((w) => w.name ?? made.find((m) => m.id === w.id)?.name ?? ROLE_NAMES[w.role]);

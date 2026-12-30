@@ -2,10 +2,15 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { checkClearance, guideZone }: typeof import('../src/geometry/clearance.ts') = require('../src/geometry/clearance.ts');
-const { applyArchCut, applyGuideCut }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
 const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { applyFloor }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
+const skip = !built && 'engine not built';
+const applyArchCut = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'arches', params, ctx);
+const applyGuideCut = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'guidecut', params, ctx);
 
 // A 100 × 40 × 20 block standing 1 mm above the track, centred on Y = 0.
 function body() {
@@ -69,22 +74,22 @@ test('clearance: a chassis STL inside the body is found; corners near posts are 
   assert.equal(skipped.parts.length, 0);
 });
 
-test('cuts ending inside the wall are closed, and a cut never changes the mesh it is given', () => {
+test('cuts ending inside the wall are closed, and a cut never changes the mesh it is given', { skip }, async () => {
   // The test shell's roof: inner skin at z = 29, outer at 30.
   const s = shell();
   const before = s.positions.length;
-  const g = applyGuideCut(s, { x: 50.2, y: 0.1, r: 6, top: 29.5 });
+  const g = await applyGuideCut(s, { x: 50.2, y: 0.1, r: 6, top: 29.5 });
   assert.equal(s.positions.length, before, 'the input is left alone');
   assert.equal(meshStats(g).openEdges, meshStats(shell()).openEdges, 'guide top inside the roof: closed');
   assert.equal(meshStats(g).faultyEdges, 0);
   // An arch whose top ends inside the roof.
-  const a = applyArchCut(s, { cuts: [{ x: 50.2, z: 10, r: 19.5 }], fine: true });
+  const a = await applyArchCut(s, { cuts: [{ x: 50.2, z: 10, r: 19.5 }], fine: true });
   assert.equal(meshStats(a).openEdges, meshStats(shell()).openEdges, 'arch top inside the roof: closed');
   assert.equal(meshStats(a).faultyEdges, 0);
   assert.equal(s.positions.length, before);
 });
 
-test('guide cut: the room for the guide is cut and a shell wall is closed round it', () => {
+test('guide cut: the room for the guide is cut and a shell wall is closed round it', { skip }, async () => {
   // A closed 1 mm shell, its underside opened by the floor line.
   const outer = box(100, 40, 30, 16), inner = box(98, 38, 28, 16);
   const pos = [...outer.positions];
@@ -95,7 +100,7 @@ test('guide cut: the room for the guide is cut and a shell wall is closed round 
   for (let i = 1; i < pos.length; i += 3) pos[i] -= 20;
   const shell = applyFloor({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, { mode: 'cut', at: 5 });
   // Guide at the very nose, 6.3 mm round, 12 mm high: notches the front wall.
-  const out = applyGuideCut(shell, { x: 0.4, y: 0.2, r: 6.3, top: 12 });
+  const out = await applyGuideCut(shell, { x: 0.4, y: 0.2, r: 6.3, top: 12 });
   assert.ok(out.info.removed > 0);
   const st = meshStats(out);
   assert.equal(st.openEdges, 0);

@@ -1,4 +1,4 @@
-import type { Mesh } from './types.ts';
+import type { Mesh, Vec3 } from './types.ts';
 
 // Three million triangles reads in a few seconds and fits easily in memory;
 // Check suggests Reduce for anything over a million.
@@ -79,6 +79,39 @@ export function readSTLMesh(input: ArrayBuffer | ArrayBufferView): Mesh {
     positions: Float32Array.from(target.verts),
     indices: Uint32Array.from(target.tris),
   };
+}
+
+/**
+ * How big the file is when all its points go through m, without making a mesh of it: a few hundredths of a second, so
+ * the page can ask it on the spot. The same points as readSTLMesh reads.
+ */
+export function fileBox(input: ArrayBuffer): (m: readonly (readonly number[])[]) => { min: Vec3; max: Vec3 } {
+  let text: Float32Array | null = null;
+  return (m) => {
+    const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity], [a, b, c] = m as [number[], number[], number[]];
+    const point = (x: number, y: number, z: number) => {
+      const p = a[0]! * x + a[1]! * y + a[2]! * z, q = b[0]! * x + b[1]! * y + b[2]! * z, r = c[0]! * x + c[1]! * y + c[2]! * z;
+      if (p < min[0]) min[0] = p;
+      if (p > max[0]) max[0] = p;
+      if (q < min[1]) min[1] = q;
+      if (q > max[1]) max[1] = q;
+      if (r < min[2]) min[2] = r;
+      if (r > max[2]) max[2] = r;
+    };
+    const data = new DataView(input), count = binaryCount(new Uint8Array(input));
+    if (count)
+      for (let i = 0, at = 96; i < count; i++, at += 50) for (let k = at; k < at + 36; k += 12) point(data.getFloat32(k, true), data.getFloat32(k + 4, true), data.getFloat32(k + 8, true));
+    else {
+      text ??= readSTLMesh(input).positions;
+      for (let i = 0; i < text.length; i += 3) point(text[i]!, text[i + 1]!, text[i + 2]!);
+    }
+    return { min, max };
+  };
+}
+/** How many triangles a binary STL has; 0: it is written as text, or broken. */
+function binaryCount(bytes: Uint8Array): number {
+  const count = bytes.length >= 84 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true) : 0;
+  return count > 0 && 84 + count * 50 <= bytes.length ? count : 0;
 }
 
 // Binary STL in millimetres, with a normal for each triangle.

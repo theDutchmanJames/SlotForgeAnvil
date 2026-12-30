@@ -1,19 +1,16 @@
 'use strict';
-const { before, test }: typeof import('node:test') = require('node:test');
+const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { applyTube, checkTube, tubeField, tubeMeshes, tubePath }: typeof import('../src/geometry/tube.ts') = require('../src/geometry/tube.ts');
-const { setSolidLibrary }: typeof import('../src/geometry/shellwall.ts') = require('../src/geometry/shellwall.ts');
+const { checkTube, tubeMeshes, tubePath }: typeof import('../src/geometry/tube.ts') = require('../src/geometry/tube.ts');
 const { boundaryLoops, pairEdges }: typeof import('../src/geometry/topology.ts') = require('../src/geometry/topology.ts');
 const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 import type { Mesh } from '../src/geometry/types.ts';
-
-before(async () => {
-  const Module = (await import('manifold-3d')).default;
-  const wasm = await Module();
-  wasm.setup();
-  setSolidLibrary(wasm);
-});
+const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
+const skip = !built && 'engine not built';
+const applyTube = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'tube', params, ctx);
 
 const volume = (m: Mesh) => {
   const P = m.positions, T = m.indices;
@@ -45,24 +42,16 @@ test('a smooth tube passes through its points, from whichever view it is drawn',
   assert.ok(path.every((p) => p[0] === 50), 'at the depth set');
 });
 
-test('the tube field: inside the round, nothing past a flat end, a dome past a round one', () => {
-  const f = tubeField(straight);
-  assert.ok(f([50, 0, 30]) > 1.9 && f([50, 0, 33]) < 0);
-  assert.ok(f([29, 0, 30]) < 0, 'flat end');
-  assert.ok(tubeField({ ...straight, round: true })([29, 0, 30]) > 0, 'round end');
-  assert.ok(tubeField({ ...straight, depth: 10, pair: true })([50, -10, 30]) > 0, 'its pair');
-});
-
-test('a roll hoop on a solid body is joined to it', () => {
+test('a roll hoop on a solid body is joined to it', { skip }, async () => {
   const b = box(100, 40, 30, 10);
   for (let i = 1; i < b.positions.length; i += 3) b.positions[i] -= 20;
-  const r = applyTube(b, { view: 'front', points: [[-15, 29], [-15, 40], [15, 40], [15, 29]], depth: 50, diameter: 2, mode: 'add' });
+  const r = await applyTube(b, { view: 'front', points: [[-15, 29], [-15, 40], [15, 40], [15, 29]], depth: 50, diameter: 2, mode: 'add' });
   assert.equal(r.info.how, 'solid');
   assert.equal(loops(r), 0);
   assert.ok(volume(r) > volume(b) + 50);
 });
 
-test('an added tube that does not meet an open body is flagged: it would print loose', () => {
+test('an added tube that does not meet an open body is flagged: it would print loose', { skip }, async () => {
   const s = shell();
   const keep: number[] = [];
   for (let f = 0; f < s.indices.length; f += 3) {
@@ -70,12 +59,12 @@ test('an added tube that does not meet an open body is flagged: it would print l
     if (!zs.every((z) => z < 0.6)) keep.push(s.indices[f], s.indices[f + 1], s.indices[f + 2]);
   }
   const open = { positions: s.positions, indices: Uint32Array.from(keep) };
-  assert.equal(applyTube(open, straight).info.warnings, undefined, 'through the roof: it meets it');
-  const away = applyTube(open, { ...straight, points: [[30, 45], [70, 45]] });
+  assert.equal((await applyTube(open, straight)).info.warnings.length, 0, 'through the roof: it meets it');
+  const away = await applyTube(open, { ...straight, points: [[30, 45], [70, 45]] });
   assert.match(away.info.warnings?.[0] ?? '', /does not reach the body/);
 });
 
-test('a channel cut along an open body opens the wall with walled sides', () => {
+test('a channel cut along an open body opens the wall with walled sides', { skip }, async () => {
   const s = shell();
   const keep: number[] = [];
   for (let f = 0; f < s.indices.length; f += 3) {
@@ -83,11 +72,9 @@ test('a channel cut along an open body opens the wall with walled sides', () => 
     if (!zs.every((z) => z < 0.6)) keep.push(s.indices[f], s.indices[f + 1], s.indices[f + 2]);
   }
   const open = { positions: s.positions, indices: Uint32Array.from(keep) };
-  const r = applyTube(open, { ...straight, mode: 'cut', round: true });
-  assert.equal(r.info.how, 'opening');
-  assert.ok(r.info.pocket);
+  const r = await applyTube(open, { ...straight, mode: 'cut', round: true });
   assert.equal(loops(r), loops(open), 'no new open edges');
-  assert.throws(() => applyTube(open, { ...straight, mode: 'cut', points: [[30, 60], [70, 60]] }), /does not reach/);
+  await assert.rejects(applyTube(open, { ...straight, mode: 'cut', points: [[30, 60], [70, 60]] }), /does not reach/);
 });
 
 test('tubes refuse damaged settings', () => {

@@ -288,6 +288,20 @@ test('a letter ends where the body ends, and never lands on what stands in front
     near(g.side(-11, 7.1), 12.3, 0.001, `${name}, past the mirror`), near(g.side(-6, 7.1), 17, 0.001, `${name}, the mirror itself`);
   }
 });
+test('a letter cut in over the edge of a window runs out there, and nothing hangs in the window', { skip }, async () => {
+  // The side of the window leans 62 degrees, as where a roof meets a rear window, and a thin round bead stands along its edge.
+  const window = [-6, 6].flatMap((y): P3[] => [[6, y, 15], [14, y, 15], [5.4, y, 14.2], [6.6, y, 12], [14, y, 12]]);
+  const bead = [-7, 7].flatMap((y) => Array.from({ length: 24 }, (_, k): P3 => [4.9 + 0.3 * Math.cos((k * Math.PI) / 12), y, 14 + 0.3 * Math.sin((k * Math.PI) / 12)]));
+  const b = await bodies([window], [bead]);
+  for (const [name, m] of [['closed', b.closed], ['open', b.open]] as const) {
+    const r = await run('text', text({ ...roof, at: [3, 0, 14], polys: [square(5, 3)], mode: 'cut', depth: 0.8 }), m), l = look(r.mesh), was = look(m);
+    sound(m, r.mesh, name), assert.equal(await crossings(r.mesh), 0), assert.match(r.says, /reaches past the edge of the body or over an opening/);
+    near(l.top(1, 0.1), 13.2, 0.001, `${name}: its floor`), near(l.top(5.45, 0.1), 13.2, 0.12, `${name}: up to the edge`);
+    // Whatever was free in the window is free: no wall under its edge or beside it.
+    for (let x = 6.65; x < 9; x += 0.07) for (const y of [-2.6, -1, 0.1, 1.7, 2.9]) assert.equal(l.low(x, y), was.low(x, y), `${name}: clear at ${x}, ${y}`);
+    for (const z of [12.95, 12.85, 12.4, 11.9]) near(Math.min(13, l.ray([13, 0.1, z], [-1, 0, 0])), Math.min(13, was.ray([13, 0.1, z], [-1, 0, 0])), 0.02, `${name}: the side of the window at ${z}`);
+  }
+});
 test('a body that is inside out: out is still out', { skip }, async () => {
   for (const m of [inside(closed), inside(open), inside(skin)]) for (const normal of [[0, 0, 1], [0, 0, -1]]) for (const mode of ['raise', 'cut']) {
     const r = await run('text', text({ ...O, normal, mode, depth: 0.3 }), m);
@@ -428,6 +442,65 @@ test('a step, a corner, a small dent and a wide dip are no panel lines', { skip 
   const b = await bodies([block([-10, 11.6, 4], [10, 13, 10]), block([15, -1, 13.8], [16, 0, 15]), block([-20, -5, 13.7], [-10, 5, 15])], [block([-25, 11, 2], [-20, 14, 12])]);
   await assert.rejects(run('panellines', line, b.closed), /No panel lines found/);
 });
+test('a window painted in a frame that was sunk already: two steps, one after the other, are no panel lines', { skip }, async () => {
+  // The frame 0.4 deep, and 0.3 mm inside its edge the pane another 0.3 deep.
+  for (const [ledge, deeper] of [[0.3, 0.3], [0.2, 0.25], [0.45, 0.4], [0.35, 0.4]] as const) {
+    const b = await bodies([block([-10, 11.6, 3], [10, 13, 11]), block([-10 + ledge, 11.6 - deeper, 3 + ledge], [10 - ledge, 13, 11 - ledge]), across]), r = await run('panellines', line, b.closed), l = look(r.mesh);
+    assert.equal(r.info.lines, 1, `a ledge of ${ledge}: only the line across the roof`);
+    for (const x of [-9.95 + ledge, 0, 9.95 - ledge]) near(l.side(x, 7), 11.6 - deeper, 0.001, 'the pane');
+    for (const z of [3 + ledge / 2, 11 - ledge / 2]) near(l.side(0, z), 11.6, 0.001, 'its frame');
+  }
+});
+/** A solid block along x whose top has this profile across it: the places y z of its corners. */
+const topped = async (at: readonly (readonly [number, number])[]) => (await bodies(at.slice(1).map(([y, z], i) => [-40, 40].flatMap((x): P3[] => [[x, at[i]![0], at[i]![1]], [x, y, z], [x, y, 25], [x, at[i]![0], 25]])))).full;
+/** How deep the top goes down across the middle, at x. */
+const dip = (m: Mesh, x: number) => deepest((y) => look(m).top(x, y)).most;
+test('the edge of a bonnet beside a wing that rises, with round edges and little depth, is one line from end to end', { skip }, async () => {
+  // As on a scanned car: 0.2 deep, its sides running out into two panels that both rise away from it.
+  const plain = await topped([[-12.5, 13.43], [-1.6, 12.194], [-1, 12.126], [-0.5, 12.06], [-0.4, 12.038], [-0.3, 12], [-0.2, 11.921], [-0.1, 11.831], [0, 11.815], [0.1, 11.855], [0.2, 11.9], [0.3, 11.948], [0.4, 11.982], [0.5, 12.012], [0.6, 12.04], [0.8, 12.092], [1, 12.137], [1.6, 12.257], [12.5, 13.9]]);
+  const m = finer(plain, 2), was = dip(m, 0.1), r = await run('panellines', { ...line, depth: 0.4, shortest: 4 }, m);
+  assert.equal(r.info.lines, 1), sound(m, r.mesh, 'bonnet');
+  for (const x of [-29, -17, -3, 8, 21, 29]) assert.ok(dip(r.mesh, x) < was - 0.2, `the line is deeper at ${x}`);
+});
+test('a narrow ledge between a sunk pane and its frame is no line', { skip }, async () => {
+  // As in the painted rear window of a car: the pane, a step, the ledge, the frame, and the body falling away behind it.
+  const m = finer(await topped([[-6, 15.9], [-0.42, 11.996], [-0.34, 12.14], [-0.2, 12.146], [0, 12], [0.3, 12.412], [0.65, 12.394], [1.1, 11.3], [12.5, 9]]), 2);
+  await assert.rejects(run('panellines', line, m), /No panel lines found/);
+});
+test('the rim of a window with a dent along its middle is no line; the bars between slots side by side keep theirs', { skip }, async () => {
+  const rim = await topped([[-12.5, 3], [-1.1, 11.58], [-0.5, 12], [-0.4, 12], [0, 11.7], [0.4, 12], [0.5, 12], [1.1, 11.58], [12.5, 3]]);
+  await assert.rejects(run('panellines', line, finer(rim, 2)), /No panel lines found/);
+  const b = await bodies([-2.4, -1.2, 0, 1.2, 2.4].map((y) => block([-2.5, y - 0.2, 13.75], [2.5, y + 0.2, 20])));
+  const r = await run('panellines', line, b.full), l = look(r.mesh);
+  assert.equal(r.info.lines, 5);
+  for (const y of [-2.4, -1.2, 0, 1.2, 2.4]) near(deepest((d) => l.top(1, y + d)).most, 13.5, 0.02, `the slot at ${y}`);
+});
+test('the layer behind a line ends where the body ends: under the car and in a window nothing hangs out', { skip }, async () => {
+  // A line down the side to the open bottom, a window 0.3 mm beside it, and one that ends at a window.
+  const down = v([5, 0, -1], [5, 0, 15], [0.2, 0, 0]), into2 = v([-20, 0, 7], [-9.9, 0, 7], [0, 0, 0.2]);
+  const b = await bodies([down, into2, block([5.5, 9, 4], [12, 13, 10]), block([-10, 9, 4], [-4, 13, 10])]);
+  for (const [name, m] of [['closed', b.closed], ['open', b.open]] as const) {
+    const r = await run('panellines', { ...line, depth: 0.9 }, m), l = look(r.mesh);
+    // (the line runs out over the open rim, so that has more corners there)
+    if (name === 'closed') sound(m, r.mesh, name);
+    else assert.equal(meshStats(r.mesh).faultyEdges, 0), assert.equal(meshStats(r.mesh).parts, meshStats(m).parts);
+    assert.match(r.says, /a layer of 0.5 mm was kept/);
+    near(Math.min(...r.mesh.positions.filter((_, i) => i % 3 === 2)), 0, 1e-6, `${name}: the lowest place`);
+    for (let z = 4.1; z < 9.95; z += 0.1) for (const x of [5.6, 5.8, 6.2, -9.95, -9.9, -9.7, -9.3]) assert.ok(l.side(x, z) < 0, `${name}: the window is clear at ${x}, ${z}`);
+    near(deepest((x) => l.side(5 + x, 12)).most, 11.1, 0.02, `${name}: the line`);
+  }
+});
+test('a driver who is open underneath makes no thin skin of the car he sits in', { skip }, async () => {
+  const b = await bodies([across]), shut = await meshOf((await hulls(block([-6, -4, 2], [0, 4, 9])))[0]!), openOne = without(shut, 2);
+  const beside = (m: Mesh, o: Mesh): Mesh => ({ positions: Float32Array.from([...m.positions, ...o.positions]), indices: Uint32Array.from([...m.indices, ...[...o.indices].map((i) => i + m.positions.length / 3)]) });
+  for (const [type, params] of [['panellines', { ...line, depth: 0.9 }], ['text', text({ ...O, mode: 'cut', depth: 0.9 })]] as const) {
+    const [one, two] = [await run(type, params, beside(b.closed, shut)), await run(type, params, beside(b.closed, openOne))];
+    assert.match(two.says, /a layer of 0.5 mm was kept behind/, `${type}: the wall is still a wall`);
+    assert.match(two.says, /1 part is one surface with an open side/);
+    const [p, q] = [look(one.mesh), look(two.mesh)];
+    for (const [x, y] of [[5, 1], [5, -9], [3, 0.1], [5.2, 6], [0.2, 0.1]] as const) near(q.top(x, y), p.top(x, y), 1e-4, `${type}: from above at ${x}, ${y}`), near(q.low(x, y), p.low(x, y), 1e-4, `${type}: from below at ${x}, ${y}`);
+  }
+});
 test('in a selection only its own lines are cut', { skip }, async () => {
   const b = await bodies([across, ...corner]);
   for (const m of [b.closed, b.open, b.skin]) {
@@ -447,6 +520,21 @@ test('panel lines stop at the masking tape; lines that are deep enough stay', { 
   }
   await assert.rejects(run('panellines', { ...line, depth: 0.15 }, b.closed), /as deep as that already/);
 });
+test('a short dent beside the edge of a sunk pane, or at its foot, is no line; one that runs on is, and so is a short one in the open panel', { skip }, async () => {
+  const pane = block([-25, 2, 13.6], [25, 12.5, 20]), beside = (long: number) => block([-long / 2, 1.4, 13.8], [long / 2, 1.6, 20]), inside1 = block([-2.5, 2.4, 13.4], [2.5, 2.6, 20]), away = block([-2.5, -6, 13.8], [2.5, -5.8, 20]);
+  for (const [cuts, lines] of [[[beside(5)], 0], [[inside1], 0], [[beside(20)], 1], [[away], 1], [[beside(5), away], 1]] as const) {
+    const m = (await bodies([pane, ...cuts])).full;
+    if (!lines) await assert.rejects(run('panellines', line, m), /No panel lines found/);
+    else assert.equal((await run('panellines', line, m)).info.lines, lines);
+  }
+});
+test('what winds about in one small spot is no line, a small ring is one', { skip }, async () => {
+  // Three short grooves in a zigzag, 5.4 mm of line in all, and a ring 2.5 mm across.
+  const zig = [block([0, 0, 13.8], [2, 0.2, 20]), block([1.8, 0, 13.8], [2, 1.6, 20]), block([0, 1.4, 13.8], [2, 1.6, 20])];
+  const ring = Array.from({ length: 16 }, (_, i) => [i, i + 1].flatMap((k) => [1.15, 1.35].flatMap((r) => [13.8, 20].map((z): P3 => [-15 + r * Math.cos((k * Math.PI) / 8), r * Math.sin((k * Math.PI) / 8), z]))));
+  await assert.rejects(run('panellines', { ...line, shortest: 4 }, (await bodies(zig)).full), /No panel lines found/);
+  assert.equal((await run('panellines', { ...line, shortest: 4 }, (await bodies([...zig, ...ring])).full)).info.lines, 1);
+});
 test('the preview marks the same lines, and gives places in them to snap to', { skip }, async () => {
   const b = await bodies([across]), m = b.closed;
   const r = await client.query('panelgrooves', m, { radius: 0.5, min: 0.03, shortest: 2, points: true }), v1 = r.value as { count: number; lines: number };
@@ -455,4 +543,59 @@ test('the preview marks the same lines, and gives places in them to snap to', { 
   assert.equal(faces.length, m.indices.length / 3), assert.ok(faces.some((f) => f));
   assert.ok(pts.length / 3 > 60);
   for (let i = 0; i < pts.length; i += 3) assert.ok(Math.abs(pts[i]! - 5) < 0.2 && pts[i + 2]! < 14.001, 'on the line');
+});
+
+// ------------------------------------------------------------ Close to an edge, a step or a rail
+test('the layer behind a cut letter ends where the body ends, and the user is told when a letter cuts into that edge', { skip }, async () => {
+  // Sides that lean out downwards, cut off flat below, as a car with its bottom sliced off.
+  const shape = (t: number, low: number): P3[] => [-30 + t, 30 - t].flatMap((x) => [-1, 1].flatMap((s): P3[] => [[x, s * (14 - low - t * 1.414), low], [x, s * (4 - t * 0.414), 10 - t]]));
+  const [outer, inner] = await hulls(shape(0, 0), shape(1, -3)), shut = await meshOf(await client.subtract(outer!, [inner!])), n = Math.SQRT1_2;
+  for (const [name, m] of [['closed', shut], ['open', without(shut, 0)]] as const) for (const depth of [0.6, 0.8]) {
+    const letter = (z: number) => text({ at: [0, 14 - z, z], normal: [0, n, n], up: [0, -n, n], polys: [square(4, 1)], mode: 'cut', depth });
+    const near0 = await run('text', letter(1.0), m), far = await run('text', letter(3), m), what = `${name} ${depth}`;
+    // (the lower side of the letter lies 0.3 mm above the edge)
+    assert.ok(Math.min(...near0.mesh.positions.filter((_, i) => i % 3 === 2)) > -1e-6, `${what}: nothing under the car`);
+    assert.match(near0.says, /so close to the edge of the body that it cuts into that edge/, what);
+    sound(m, far.mesh, what), assert.equal(far.says, 'The wall was too thin for Text 1: a layer of 0.5 mm was kept behind it.', what);
+    assert.equal(await crossings(near0.mesh), 0, what), assert.equal(await crossings(far.mesh), 0, what);
+  }
+});
+test('under a lip that hangs over a pane nothing is put behind a cut letter', { skip }, async () => {
+  const b = await bodies([block([-25, -10, 13.5], [25, 0, 20]), block([-25, -0.1, 13.5], [25, 0.5, 13.75])]);
+  for (const m of [b.closed, b.open]) {
+    const r = await run('text', text({ ...O, mode: 'cut', depth: 0.3 }), m), l = look(r.mesh), was = look(m);
+    sound(m, r.mesh, 'letter over the lip'), near(l.top(3, 2), 13.7, 0.001, 'the letter on the roof'), near(l.top(3, -2), 13.2, 0.001, 'and on the pane');
+    for (const x of [-4.3, -4.1, 0, 1.7, 4.1, 4.3]) near(l.ray([x, -5, 13.62], [0, 1, 0]), was.ray([x, -5, 13.62], [0, 1, 0]), 0.001, `free under the lip at ${x}`);
+  }
+});
+test('a letter over a side that leans over has one smooth face there, no stairs', { skip }, async () => {
+  // A roof whose front side leans over the pane below it.
+  const under = [-25, 25].flatMap((x): P3[] => [[x, -0.1, 14], [x, 0, 14], [x, -0.1, 13.2], [x, 1.2, 13.2]]);
+  const m = (await bodies([block([-25, -10, 13.2], [25, 0, 20]), under])).closed;
+  for (const mode of ['raise', 'cut']) {
+    const r = await run('text', text({ ...O, mode, depth: 0.4 }), m), l = look(r.mesh);
+    sound(m, r.mesh, mode);
+    // Looked at from the front, a little higher every time: it goes one way, and at most once back.
+    const h = Array.from({ length: 60 }, (_, i) => l.ray([3, -9, 12.9 + i * 0.03], [0, 1, 0])).filter((v) => v > 6 && v < 11), way = h.slice(1).map((v, i) => Math.sign(Math.round((v - h[i]!) * 1e4))).filter((v) => v);
+    const turns = way.slice(1).filter((v, i) => v !== way[i]).length;
+    assert.ok(h.length > 10 && turns <= 1, `${mode}: ${turns} turns, ${h.map((v) => v.toFixed(3))}`);
+  }
+});
+test('two parts of a line with a short bit between them that is too shallow to find are one line', { skip }, async () => {
+  // At the edge of a sunk pane, where a line has to be long: each part alone is too short.
+  const pane = block([-25, 2, 13.6], [25, 12.5, 20]), part = (a: number, b: number, z = 13.8) => block([a, 1.4, z], [b, 1.6, 20]);
+  await assert.rejects(run('panellines', line, (await bodies([pane, part(-6, -1)])).full), /No panel lines found/);
+  await assert.rejects(run('panellines', line, (await bodies([pane, part(-6, -1), part(1, 6)])).full), /No panel lines found/, 'nothing between them');
+  const r = await run('panellines', { ...line, min: 0.06 }, (await bodies([pane, part(-6, -1), part(-1, 1, 13.975), part(1, 6)])).full), l = look(r.mesh);
+  assert.equal(r.info.lines, 1);
+  for (const x of [-5, -2, -0.5, 0.5, 2, 5]) near(deepest((y) => l.top(x, 1.5 + y)).most, 13.5, 0.05, `cut at ${x}`);
+});
+test('a shallow notch along a rail is no line, and neither is a faint short one', { skip }, async () => {
+  const wedge = (y: number, z: number, w: number, d: number, x = 15): P3[] => [-x, x].flatMap((q): P3[] => [[q, y, z - d], [q, y - w / 2, z], [q, y + w / 2, z], [q, y - w * 2, z + 3 * d], [q, y + w * 2, z + 3 * d]]);
+  const lines = async (cuts: P3[][], adds: P3[][] = []) => { try { return (await run('panellines', line, (await bodies(cuts, adds)).full)).info.lines; } catch (e) { return assert.match(String(e), /No panel lines found/), 0; } };
+  const rail = block([-20, -0.8, 13], [20, 1.4, 15]);
+  assert.equal(await lines([wedge(0, 15, 0.55, 0.14)], [rail]), 0, 'a notch in the frame');
+  assert.equal(await lines([block([-15, -0.1, 14.8], [15, 0.1, 20])], [rail]), 1, 'a real line in it');
+  assert.equal(await lines([block([-1.6, -6, 13.95], [1.6, -5.8, 20])]), 0, 'faint and only just long enough');
+  assert.equal(await lines([block([-1.6, -6, 13.8], [1.6, -5.8, 20])]), 1, 'clear');
 });

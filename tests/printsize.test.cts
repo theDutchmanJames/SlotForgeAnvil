@@ -19,6 +19,11 @@ test('a tube thinner than two nozzle lines (FDM) or 0.6 mm (resin) is flagged', 
   assert.match(sizeWarnings('tube', tube(0.3, 'cut'), fdm)[0]!, /channel .* closes up/);
 });
 
+test('a warning is in the units the user works in; a nozzle is sold in mm', () => {
+  const inch = (v: number) => `${(v / 25.4).toFixed(3)} in`;
+  assert.match(sizeWarnings('tube', tube(0.5), fdm, inch)[0]!, /0\.020 in across: under 0\.031 in .*0\.4 mm nozzle/);
+});
+
 test('stamps: slots, rivets, gaps and depth below what the printer shows', () => {
   // The defaults print in resin.
   for (const k of Object.keys(STAMP_DEFAULTS) as (keyof typeof STAMP_DEFAULTS)[]) assert.deepEqual(sizeWarnings('stamp', stamp(k), resin), [], k);

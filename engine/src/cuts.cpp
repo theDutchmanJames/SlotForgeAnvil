@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -29,12 +30,17 @@
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
 
+#include "intersect.h"
 #include "queries.h"
 #include "steps.h"
 #include "tapesolid.h"
 #include "workbody.h"
 
 namespace anvil {
+
+// windowseat.cpp: what folds over its neighbour by a hair where the surface changed is untangled.
+void cleanAtCut(Mesh& m, const std::vector<int32_t>& from, const Mesh& before);
+
 namespace {
 
 using manifold::CrossSection;
@@ -753,6 +759,22 @@ StepOut applyChopExact(const Mesh& mesh, const nlohmann::json& params, const Tap
     out.mesh.pos[v * 3] = nx, out.mesh.pos[v * 3 + 1] = float(m.at[v].y), out.mesh.pos[v * 3 + 2] = nz;
   }
   out.mesh.idx = std::move(m.idx);
+  if (moved) {
+    // Squeezed flat, corners can fall together and a hairline can fold over its neighbour: put right.
+    std::vector<int32_t> from(out.mesh.faceCount());
+    std::iota(from.begin(), from.end(), 0);
+    work::partOrJoin(out.mesh, from);
+    std::vector<uint8_t> now = crossingTriangles(out.mesh.pos, out.mesh.idx);
+    if (std::count(now.begin(), now.end(), uint8_t(1))) {
+      const std::vector<uint8_t> was = crossingTriangles(mesh.pos, mesh.idx);
+      Mesh rest = out.mesh;  // (the same without those that cross only now: just there it is looked at)
+      std::iota(from.begin(), from.end(), 0);
+      bool any = false;
+      for (size_t t = 0; t < now.size(); ++t)
+        if (now[t] && !(now.size() == was.size() && was[t])) rest.idx[t * 3 + 1] = rest.idx[t * 3 + 2] = rest.idx[t * 3], from[t] = -1, any = true;
+      if (any) cleanAtCut(out.mesh, from, rest);
+    }
+  }
   out.info = {{"moved", moved}, {"held", held}, {"warnings", wordsOf(notes)}};
   return out;
 }

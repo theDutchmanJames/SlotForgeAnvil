@@ -64,11 +64,13 @@ export interface SavedLamp {
   role?: LampRole;
   /** Its outline when it was said: it goes along when the body changes. */
   seen?: Outline;
+  /** What Anvil called it then, so that it keeps its name in the list when it is not found again. */
+  called?: string;
   /** Added by the user; led: only an LED, where there is no lamp. */
   own?: true;
   led?: true;
   from?: LampFrom;
-  /** An added one: the sides it is on. */
+  /** The sides it is on: an added one as the user wants it, one of the model as Anvil saw it when something was said about it. */
   sides?: Sides;
   /** An added LED: the way the body faces there. */
   normal?: Vec3;
@@ -147,6 +149,8 @@ export interface PlannedLamp {
 export interface LampBody {
   /** It has a wall. */
   hollow: boolean;
+  /** It is a skin without thickness: it needs a wall first, and only the Scan Hollow can make it. */
+  skin?: true;
   waiting?: 'build' | 'look';
   /** From "windowset". */
   openCar?: boolean;
@@ -500,6 +504,7 @@ export function cleanLampChoices(d: unknown): LampChoices | null {
       from: oneOf<LampFrom>(s.from, ['click', 'shape', 'corners']),
       sides: oneOf<Sides>(s.sides, ['both', 'left', 'right', 'centre']),
       normal: led ? unit(s.normal) : undefined,
+      called: s.own !== true && typeof s.called === 'string' && s.called.trim() ? s.called.trim().slice(0, 60) : undefined,
       name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 60) : undefined,
       not: s.not === true || undefined,
       answer: oneOf<LampAnswer>(s.answer, ['yes', 'part', 'corners']),
@@ -538,7 +543,7 @@ const isSaved = (a: SavedLamp, b: SavedLamp) => a.id === b.id && apart(a.at, b.a
 // One lamp's answers changed; all others stay as they are.
 function patch(c: LampChoices, r: LampRow, change: Partial<SavedLamp>): LampChoices {
   const out = clone(c), shape = r.on[0]!.outline;
-  const base: SavedLamp = r.own || r.saved?.carried ? { ...r.saved! } : { ...(r.saved ?? {}), id: r.key, at: fine3(r.centre), size: fine(r.size), end: r.end, role: r.role, ...(shape ? { seen: fineOutline(shape) } : {}) };
+  const base: SavedLamp = r.own || r.saved?.carried ? { ...r.saved! } : { ...(r.saved ?? {}), id: r.key, at: fine3(r.centre), size: fine(r.size), end: r.end, role: r.role, sides: r.sides, called: r.saved?.name ? r.saved.called : r.one.replace(/ \d+$/, ''), ...(shape ? { seen: fineOutline(shape) } : {}) };
   const next = tidyLamp(clone({ ...base, ...change })), at = r.saved ? out.lamps.findIndex((s) => isSaved(s, r.saved!)) : -1;
   // (An added one that was taken off meanwhile stays off.)
   if (at < 0 && (r.own || r.saved?.carried)) return out;
@@ -710,6 +715,8 @@ export function scaleLampChoices(c: LampChoices, f: number): LampChoices {
 }
 const other = <T,>(v: T): T => (v === 'left' ? 'right' : v === 'right' ? 'left' : v) as T;
 const BACK: Record<LampRole, LampRole> = { headlamp: 'taillamp', taillamp: 'headlamp', frontlamp: 'rearlamp', rearlamp: 'frontlamp' };
+/** Its name on the other end of the car: a headlight is a taillight there. */
+const otherEnd = (name: string) => name.replace(/headlight|taillight|front|rear/gi, (w) => { const v = ({ headlight: 'taillight', taillight: 'headlight', front: 'rear', rear: 'front' } as Record<string, string>)[w.toLowerCase()]!; return w[0] === w[0]!.toUpperCase() ? cap(v) : v; });
 /** The whole car mirrored: left becomes right. */
 export function mirrorLampChoices(c: LampChoices): LampChoices {
   const out = clone(c);
@@ -720,7 +727,7 @@ export function mirrorLampChoices(c: LampChoices): LampChoices {
     if (s.sides) s.sides = other(s.sides);
     if (s.say) s.say = Object.fromEntries(Object.entries(s.say).map(([k, v]) => [other(k), v]));
     // (Of a pair of the model the left one names the place.)
-    s.at = s.own || s.say?.centre || !(s.say?.left && s.say.right) ? mirrorPoint(s.at) : s.at;
+    s.at = s.own || s.say?.centre || !(s.sides === 'both' || (s.say?.left && s.say.right)) ? mirrorPoint(s.at) : s.at;
   }
   return out;
 }
@@ -820,8 +827,8 @@ function resolve(said: LampSay, fits: readonly (KnownFit | null)[], leds: Record
 const OVER = 0.3,
   TOUCH = 0.05;
 const ledOf = (list: Pick<LampList, 'leds'>, say: LampSay | null): LedSize => (say?.led === 'own' && say.own ? say.own : list.leds[(say?.led ?? DEFAULT_LED) as LedKey] ?? list.leds[DEFAULT_LED]);
-/** The body will be hollowed first. */
-const early = (list: Pick<LampList, 'body' | 'choices'>) => !list.body.hollow && !list.choices.solid;
+/** The body gets its wall first. (Nothing can be cut in a skin, so that one cannot be kept as it is.) */
+export const early = (list: Pick<LampList, 'body' | 'choices'>) => !list.body.hollow && (!!list.body.skin || !list.choices.solid);
 
 // ------------------------------------------------------------ the list
 
@@ -901,11 +908,11 @@ export function lampList(set: LampSet | null, choices: LampChoices | null | unde
   const found = foundOf(set.lamps), saved = matchSaved(found, c.lamps.filter((s) => !s.own)), known = new Set(saved.values()), wait = early(list);
 
   const add = (f: Found | null, s: SavedLamp | null) => {
-    const led = !!s?.led, sides: Sides = f?.sides ?? s!.sides ?? (s!.say?.left && s!.say.right ? 'both' : s!.say?.left ? 'left' : s!.say?.right ? 'right' : sideAt(s!.at)), end = f?.end ?? s!.end;
+    const led = !!s?.led, sides: Sides = f?.sides ?? s!.sides ?? (s!.say?.left && s!.say.right ? 'both' : s!.say?.left ? 'left' : s!.say?.right ? 'right' : s!.led || sideAt(s!.at) === 'centre' ? sideAt(s!.at) : 'both'), end = f?.end ?? s!.end;
     const edges = f ? edgesOf(f) : [], taken = edgeTaken(edges, s?.edge), shape = s?.outline ?? (s?.edge && !taken ? s.seen : undefined) ?? (f ? undefined : s!.seen);
     const by: Partial<Record<Side, Outline>> = led ? {} : shape ? bothSides(shape, sides, f) : taken ? taken.by : Object.fromEntries(Object.entries(f?.by ?? {}).flatMap(([k, e]) => { const o = outlineOf(e); return o ? [[k, o]] : []; }));
     if (sides === 'both' && !led) (by.left ??= by.right && mirrorOutline(by.right)), (by.right ??= by.left && mirrorOutline(by.left));
-    const one = s?.name ?? (led ? 'Your own LED' : f ? Object.values(f.by)[0]!.name : (s!.role && !isMain(s!.role) ? MORE_NAMES : NAMES)[end]);
+    const one = s?.name ?? (led ? 'Your own LED' : f ? Object.values(f.by)[0]!.name : s!.called ?? (s!.role && !isMain(s!.role) ? MORE_NAMES : NAMES)[end]);
     const key = f?.key ?? (list.rows.some((r) => r.key === s!.id) ? `${s!.id}~` : s!.id), edge = !!f || (!!s && !led && (!s.own || s.from === 'click'));
     const home = sideAt(s?.at ?? [0, 0, 0]);
     const row: LampRow = {
@@ -928,8 +935,9 @@ export function lampList(set: LampSet | null, choices: LampChoices | null | unde
     (s?.not ? list.nots : list.rows).push(row);
   };
   for (const f of found) add(f, saved.get(f) ?? null);
-  // Added ones, and those kept or changed that the finder does not see on this body.
-  for (const s of c.lamps) if (s.own || (!known.has(s) && !s.not && (s.outline || (s.say && s.seen)))) add(null, s);
+  // Added ones, and those the user said anything about that the finder does not see on this body: a turned car, say, is looked at anew.
+  for (const s of c.lamps) if (s.own || (!known.has(s) && !s.not && (s.outline || s.seen))) add(null, s);
+  const unseen = (r: LampRow) => !!r.saved && !known.has(r.saved);
 
   // The whole lamp takes its parts along, and a lamp the user put over a found one takes its place.
   const covers = (a: LampRow, b: LampRow, share: number) => a !== b && a.end === b.end && b.on.some((y) => y.outline && a.on.some((x) => x.outline && coverOf(y.outline!, x.outline).ofFirst > share));
@@ -937,7 +945,7 @@ export function lampList(set: LampSet | null, choices: LampChoices | null | unde
   const drawn = (r: LampRow) => r.kind === 'lamp' && !!r.saved?.outline && !r.saved.carried;
   const shared = (a: LampRow, b: LampRow) => (a === b || a.kind !== 'lamp' || b.kind !== 'lamp' ? 0 : Math.max(0, ...a.on.flatMap((x) => b.on.map((y) => (x.outline && y.outline ? coverOf(x.outline, y.outline).ofSmaller : 0)))));
   const gone = new Set<LampRow>();
-  for (const r of list.rows) if (!gone.has(r) && r.kind === 'lamp' && (r.saved?.edge?.what === 'whole' || r.own || r.saved?.carried)) for (const x of list.rows) if (!x.own && x.kind === 'lamp' && !x.saved?.carried && covers(r, x, 0.7)) gone.add(x);
+  for (const r of list.rows) if (!gone.has(r) && r.kind === 'lamp' && (r.saved?.edge?.what === 'whole' || unseen(r) || r.saved?.carried)) for (const x of list.rows) if (!unseen(x) && x.kind === 'lamp' && !x.saved?.carried && covers(r, x, 0.7)) gone.add(x);
   // (Two glasses in one place cannot be: his own takes the place of one Anvil found.)
   for (const r of list.rows) if (!gone.has(r) && drawn(r)) for (const x of list.rows) if (!drawn(x) && !gone.has(x) && shared(r, x) > OVER) gone.add(x);
   // (A part he drew as the whole lamp has the name of the whole lamp.)
@@ -1340,7 +1348,7 @@ export function ledPlace(list: LampList, x: LampSide): { tip: Vec3; dir: Vec3; l
 // What is there on the body of this row, and what is still to do.
 const middleOfStep = (l: StepLamp): Vec3 => l.at ?? middleOf(l.points ?? [[0, 0, 0]]);
 // What was cut: one that was not made, or a glass that only fills a hole of the model, changed nothing.
-const cutThere = (list: LampList) => (list.body.step?.lamps ?? []).filter((l) => !list.body.info?.lamps.some((i) => i.id === l.id && !i.made));
+const cutThere = (list: LampList) => (list.body.info?.notClosed ? [] : list.body.step?.lamps ?? []).filter((l) => !list.body.info?.lamps.some((i) => i.id === l.id && !i.made));
 function settle(list: LampList, r: LampRow) {
   const there = cutThere(list), was = (x: LampSide) => there.some((l) => apart(middleOfStep(l), x.at) < Math.max(1, 0.35 * r.size)), since = !!chassisWords(list);
   for (const x of r.on) {
@@ -1352,7 +1360,8 @@ function settle(list: LampList, r: LampRow) {
     const told = at && !x.moved ? info : x.plan;
     x.notes = told?.notes ?? [];
     x.lit = told && 'led' in told ? told.led : undefined;
-    x.missed = !!x.step && x.done && !!info && !info.made && !(x.notes.includes('hole') && x.step.make === 'glass');
+    // (On a body that is not closed none is cut, whatever the step asks.)
+    x.missed = !!x.step && x.done && (!!list.body.info?.notClosed || (!!info && !info.made && !(x.notes.includes('hole') && x.step.make === 'glass')));
   }
   const said = r.on.filter((x) => x.say), cut = said.filter((x) => x.step);
   if (r.ask) r.state = 'ask';
@@ -1666,11 +1675,11 @@ export function lampWarnings(list: LampList, r: LampRow, sides: Sides = 'both', 
   if (taped.length) say('tape', `There is tape on ${sidesName(r, taped)}.`, 'Anvil did not cut under the tape.', [{ act: 'tape', text: 'Cut it anyway' }]);
   else if (r.state === 'failed') {
     const x = on.find((y) => y.missed) ?? on[0]!, w = failedWhy(list, r, x);
-    say('failed', 'This lamp was not made.', `${w.bold} ${w.text}`, [...(w.buttons ?? []), PAINT]);
+    say('failed', 'This lamp was not made.', `${w.bold} ${w.text}`, list.body.info?.notClosed ? [] : [...(w.buttons ?? []), PAINT]);
   } else if (!on.some((x) => x.blocked)) for (const n of madeNotes(list, r, sides, on)) say('note', n.bold, n.text, n.buttons);
   return out;
 }
-const failedWhy = (list: LampList, r: LampRow, x: LampSide): Told => cannot(x.notes.find((n) => REASONS.includes(n) && n !== 'solid') ?? (x.notes.includes('tape') ? 'tape' : undefined), x.say, !!smallerLed(list, r, x.side));
+const failedWhy = (list: LampList, r: LampRow, x: LampSide): Told => list.body.info?.notClosed && list.body.skin ? { bold: NO_WALL, text: 'The Scan Hollow makes one.', short: 'the body has no wall yet' } : list.body.info?.notClosed ? { bold: 'The body is not one closed solid.', text: 'Repair it first.', short: 'the body is not one closed solid' } : cannot(x.notes.find((n) => REASONS.includes(n) && n !== 'solid') ?? (x.notes.includes('tape') ? 'tape' : undefined), x.say, !!smallerLed(list, r, x.side));
 /** A round spot is the way out: its light box is what does not fit. */
 const needsSpot = (list: LampList, r: LampRow, x: LampSide, why: readonly string[]): boolean => { const only = r.kind === 'lamp' && !!x.say?.whole && onlySpot(list, r, x); return only === undefined ? why.some((w) => w === 'shows' || w === 'beside' || w === 'behind') : only; };
 const thinOf = (p: GlassLampPart) => p.least ?? p.thick;
@@ -1769,17 +1778,21 @@ function madeWords(n: ReturnType<typeof lampCounts>): string {
 }
 /** What stands on the car while there is something to make. */
 const cutYet = (list: LampList, n = lampCounts(list)) => madeWords(n) || (cutThere(list).length ? 'The car still has the old lamps.' : 'Nothing is cut yet.');
+const NO_WALL = 'The body has no wall yet.';
+const NOT_CLOSED: Line = { bold: 'No lamp is cut.', text: 'The body is not one closed solid. Repair it first.' };
 /** The first line under the title. */
 export function headLine(list: LampList): Line {
   if (list.kind === 'looking') return { bold: 'Looking for the lamps\u2026', text: 'You can turn the car meanwhile.' };
   if (list.body.waiting) return { bold: list.body.waiting === 'build' ? 'Working on the car\u2026' : 'Looking at the car\u2026', text: 'You can turn it meanwhile.' };
   if (list.kind === 'none') return { bold: 'No lamps on this car.', text: 'Anvil leaves them as they are.' };
   if (list.kind === 'empty') return { bold: 'No lamps found on this car.', text: '' };
-  const n = lampCounts(list), asks = askRows(list), made = n.madeLamps + n.madeLeds, check = asks.length ? `${pairs(asks)} to check.` : '';
+  const n = lampCounts(list), asks = askRows(list), made = n.madeLamps + n.madeLeds;
+  if (list.body.info?.notClosed && !makeWords(list)) return list.body.skin ? { bold: 'No lamp is cut.', text: NO_WALL } : NOT_CLOSED;
+  const check = asks.length ? `${pairs(asks)} to check.` : '';
   if (made && !n.lamps && !n.leds && !n.close) return { bold: madeWords(n), text: check || leftOut(list) || 'Change one and Anvil makes it again.' };
   const old = n.oldLamps + n.oldLeds;
   if (old) return { bold: madeWords(n) || (list.rows.every((r) => r.on.every((x) => !x.old || x.moved)) ? `${chassisWords(list)} since ${old === 1 ? 'it was' : 'they were'} made.` : `${counted(n.oldLamps, n.oldLeds)} changed since ${old === 1 ? 'it was' : 'they were'} made.`), text: check || `Make ${old === 1 ? 'it' : 'them'} again.` };
-  if (early(list)) return { bold: 'The body is still solid.', text: check || 'Choose now, cut later.' };
+  if (early(list)) return { bold: list.body.skin ? NO_WALL : 'The body is still solid.', text: check || 'Choose now, cut later.' };
   const sure = list.rows.filter((r) => !waits(r) && r.kind === 'lamp' && !r.own), own = list.rows.filter((r) => r.own);
   const bold = made ? madeWords(n) : sure.length ? `${pairs(sure)} found.` : own.length ? `${counted(own.filter((r) => r.kind === 'lamp').reduce((t, r) => t + r.on.length, 0), own.filter((r) => r.kind === 'led').reduce((t, r) => t + r.on.length, 0))} added.` : check;
   return { bold, text: bold === check ? 'Is it a lamp?' : check || 'Click one on the car or in the list.' };
@@ -1863,7 +1876,7 @@ export function lampTag(list: LampList, r: LampRow): { title: string; text: stri
 const theRows = (l: readonly LampRow[]) => (l.length > 2 ? 'The others' : cap(words(l.map(theName))));
 const stays = (l: readonly LampRow[]) => (l.length > 1 || (l[0]!.sides === 'both' && !partOf(l[0]!)) ? 'stay' : 'stays');
 
-export type LampNext = 'busy' | 'master' | 'make' | 'glass' | 'car' | 'repair' | 'none' | 'next';
+export type LampNext = 'busy' | 'master' | 'scan' | 'make' | 'glass' | 'car' | 'repair' | 'none' | 'next';
 /** The button at the bottom. */
 export interface LampStep {
   kind: LampNext;
@@ -1879,18 +1892,19 @@ export function nextStep(list: LampList): LampStep {
   const to = (kind: LampNext, text: string, hint: Line | null = null, more: Partial<LampStep> = {}): LampStep => ({ kind, text, red: true, disabled: false, hint, second: null, ...more });
   if (list.kind === 'looking' || list.body.waiting === 'look') return to('busy', 'Looking\u2026', null, { red: false, disabled: true });
   if (list.body.waiting) return to('busy', 'Working\u2026', null, { disabled: true });
-  const n = lampCounts(list), text = makeWords(list), made = n.madeLamps + n.madeLeds;
+  const n = lampCounts(list), text = makeWords(list), made = n.madeLamps + n.madeLeds, { skin } = list.body;
   if (list.kind === 'none') return text ? to('make', text) : to('next', 'Go on');
   if (list.kind === 'empty') return text ? to('make', text) : to('none', 'No lamps on this car', { bold: '', text: 'Lamps are never needed. You can go on without.' }, { red: false });
-  if (list.body.info?.notClosed && !text) return to('repair', 'Go to Repair', { bold: 'No lamp is cut.', text: 'The body is not one closed solid. Repair it first.' });
+  if (list.body.info?.notClosed && !text) return skin ? to('scan', 'Go to Scan Hollow', { bold: 'No lamp is cut.', text: NO_WALL }) : to('repair', 'Go to Repair', NOT_CLOSED);
   const asks = list.rows.filter(waits), open = list.rows.filter((r) => r.state === 'choose');
   const wait = asks.length ? `${theRows(asks)} ${stays(asks)} closed until you answer.` : open.length > 1 && open.length === list.rows.length ? 'Choose what the lamps become.' : open.length ? `${theRows(open)} ${stays(open)} as ${open.length > 1 || open[0]!.sides === 'both' ? 'they are' : 'it is'} until you choose.` : '';
   const rest = [leftOut(list), wait].filter(Boolean).join(' '), hint: Line = { bold: cutYet(list, n), text: rest };
   // (All painted: a lamp still in doubt does not hold the user up.)
   const painted = !text && list.rows.some((r) => r.state === 'plain') && list.rows.every((r) => r.state === 'plain' || waits(r));
-  // (A mark to paint by needs no wall.)
-  const wall = list.rows.some((r) => r.on.some((x) => x.step && x.step.make !== 'dent' && x.step.make !== 'line'));
+  // (A mark to paint by needs no wall, but in a skin nothing can be cut at all.)
+  const wall = list.rows.some((r) => r.on.some((x) => x.step && (skin || x.step.make !== 'dent' && x.step.make !== 'line')));
   if (early(list) && (wall || !text) && !(made && !text)) {
+    if (!painted && skin) return to('scan', 'Go to Scan Hollow', hint);
     if (!painted) return to('master', 'Go to Master Hollow', hint, { second: wall ? { kind: 'solid', text: 'Keep it solid, cut them now' } : null });
   }
   if (stuck(list).length) return to('make', text || 'Make lamps', { bold: '', text: `What you chose for ${words(list.rows.filter((r) => r.on.some((x) => x.blocked && !x.done)).map(theName))} does not fit.` }, { disabled: true });
@@ -1915,11 +1929,12 @@ export function doneLine(list: LampList, r: LampRow): { hint: Line | null; block
   const old = r.on.some((x) => x.old), bold = old || !made ? (old || cutThere(list).length ? 'The car still has the old lamps.' : 'Nothing is cut yet.') : '';
   return { hint: made && !text ? null : { bold, text: text ? `Next: ${text}.` : '' }, blocked: false };
 }
-/** A solid body: "What happens next". Null: nothing has to wait for the wall. */
+/** A body without a wall: "What happens next". Null: nothing has to wait for the wall. */
 export function hollowPlan(list: LampList): { title: string; steps: string[]; text: string } | null {
-  if (nextStep(list).kind !== 'master') return null;
+  const { kind } = nextStep(list);
+  if (kind !== 'master' && kind !== 'scan') return null;
   const led = list.rows.some((r) => r.on.some((x) => x.step?.led));
-  return { title: 'What happens next', steps: ['Master Hollow makes the wall', 'You come back here', makeWords(list) || 'Choose what the lamps become'], text: `${led ? 'An LED holder' : 'A lamp'} needs the finished wall behind it. Your choices are kept.` };
+  return { title: 'What happens next', steps: [`${kind === 'scan' ? 'Scan' : 'Master'} Hollow makes the wall`, 'You come back here', makeWords(list) || 'Choose what the lamps become'], text: `${led ? 'An LED holder' : 'A lamp'} needs the finished wall behind it. Your choices are kept.` };
 }
 /** The page of a car without lamps. */
 export function emptyPage(list: LampList): { bold: string; text: string }[] {
@@ -1988,7 +2003,7 @@ export function movedLamps(c: LampChoices, to: Carried): { choices: LampChoices;
     if (line) s.outline = fineOutline(line);
     if (seen) s.seen = fineOutline(seen);
     // (The car was turned about or mirrored: the headlights are the taillights now, and what was said about the left one is about the right one.)
-    if (about) (s.end = s.end === 'front' ? 'rear' : 'front'), s.role && (s.role = BACK[s.role]);
+    if (about) (s.end = s.end === 'front' ? 'rear' : 'front'), s.role && (s.role = BACK[s.role]), s.called && (s.called = otherEnd(s.called));
     if (crossed) {
       if (s.sides) s.sides = other(s.sides);
       if (s.say) s.say = Object.fromEntries(Object.entries(s.say).map(([side, v]) => [other(side), v]));
@@ -2055,7 +2070,19 @@ export function carryLamps(set: LampSet, c: LampChoices, sure: readonly boolean[
   const from = choices.lamps.map((s) => (at = out.lamps.findIndex((o, i) => i > at && o.id === s.id && apart(o.at, s.at) < 1e-3)));
   return { choices, ask: lampsInDoubt(list), from };
 }
+/** What was said about the lamps and what the step makes of it, to see whether the user changed any of it since. */
+export const lampsKey = (c: LampChoices, step: Pick<LampsParams, 'lamps' | 'sizes'> | null): string => JSON.stringify([c, step && [step.sizes, step.lamps]]);
 type StepSides = Partial<Record<Side, StepLamp>>;
+/** The lamps that were made, by their place in the choices, and what the step had of each. */
+export type LampsHad = ReadonlyMap<number, StepSides>;
+/** The same by the choices on the changed body. from: of carryLamps; turned: of the same change. */
+export const carriedSides = (had: LampsHad, from: readonly number[], turned?: Turned): Map<number, StepSides> =>
+  new Map(from.flatMap((k, i) => { const h = had.get(k); return h ? [[i, turned?.crossed ? (Object.fromEntries(Object.entries(h).map(([side, l]) => [other(side), l])) as StepSides) : h] as const] : []; }));
+/** Of those that were taken along to a body before (now, wanted), the ones the user said nothing else about since. */
+export function stillWanted(c: LampChoices, before: { now: LampChoices; wanted: LampsHad }): Map<number, StepSides> {
+  const was = before.now.lamps.map((s) => JSON.stringify(s));
+  return new Map(c.lamps.flatMap((s, i) => { const h = before.wanted.get(was.indexOf(JSON.stringify(s))); return h ? [[i, h] as const] : []; }));
+}
 /** What the step has of each lamp the user said something about, by its place in c.lamps. */
 export function stepSides(c: LampChoices, step: LampsParams | null | undefined): Map<number, StepSides> {
   const out = new Map<number, StepSides>(), places = c.lamps.map((s) => { const o = s.led ? null : (s.outline ?? s.seen); return o ? middleOf(o.points) : s.at; });
@@ -2140,7 +2167,7 @@ function openEnds(c: LampChoices, step: LampsParams | null, process: PrintIn, in
   const there = stepSides(c, step), todo: string[] = [], changed: string[] = [], z = engineSizes(sizesNow(c, process)), leds = ledsNow(c);
   for (const [i, s] of c.lamps.entries()) {
     if (s.not) continue;
-    const both = s.led ? s.sides === 'both' : !!s.say?.left && !!s.say.right, one = s.name ?? (s.led ? 'Your own LED' : (s.role && !isMain(s.role) ? MORE_NAMES : NAMES)[s.end]), name = s.led ? lower(one) : `the ${lower(both ? manyOf(one) : one)}`;
+    const both = s.led ? s.sides === 'both' : !!s.say?.left && !!s.say.right, one = s.name ?? (s.led ? 'Your own LED' : s.called ?? (s.role && !isMain(s.role) ? MORE_NAMES : NAMES)[s.end]), name = s.led ? lower(one) : `the ${lower(both ? manyOf(one) : one)}`;
     for (const [side, say] of Object.entries(s.say ?? {}) as [Side, LampSay][]) {
       if (s.own && s.sides && !sidesOf(s.sides).includes(side)) continue;
       const l = there.get(i)?.[side], cut = cutsIt(s, say), led = say.led === 'own' ? say.own : say.led && leds[say.led];
@@ -2172,7 +2199,7 @@ export function finalLine(list: LampList | null, c: LampChoices, process: PrintI
     if (said.some((s) => Object.values(s.say!).some((x) => x.auto && x.make !== 'paint')) && !known) return warn('You chose what they become, but they are not made yet.', 'Make them');
     return said.length ? { state: waiting.length ? 'warn' : 'ok', text: `Painted: nothing is cut.${shut}${still}`, ...(waiting.length ? { label: 'Look' } : {}) } : { state: 'info', text: `None made. Paint them, or make them of clear glass or with an LED.${waiting.length ? ` ${pairs(waiting)} still to answer.` : ''}`, label: 'Look' };
   }
-  if (info?.notClosed) return warn('No lamp is cut: the body is not one closed solid.');
+  if (info?.notClosed) return warn(`No lamp is cut: ${known?.body.skin ? 'the body has no wall yet' : 'the body is not one closed solid'}.`);
   const { closed, noLed, tape, why } = notMade(info), { bad, good } = madeWith(info), doubt = c.lamps.filter((s) => s.check && !s.not).length;
   if (closed.length) return warn(`Not made: ${closed.join('; ')}.${tape ? ' There is tape on it.' : why ? ` ${cap(why)}.` : ''}`);
   if (noLed.length) return warn(`Made with glass, but no LED fits: ${noLed.join('; ')}.`);

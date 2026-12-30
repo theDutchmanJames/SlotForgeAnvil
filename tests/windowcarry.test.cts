@@ -74,7 +74,7 @@ test('Anvil is no longer sure of an open window: it stays open, without a questi
   assert.deepEqual([w.state, w.check, w.changed, r.ask], ['ticked', false, false, []]);
   assert.deepEqual(ids(r.step), ['screen open', 'rear open', 'side1- open']);
   // Sure of it again on the next body: Anvil's own answer goes.
-  const next = follow(setOf([screen(FLUSH), rear()]), car(), r.choices);
+  const next = follow(setOf([screen(FLUSH), rear(), ...pair(1, 'Side window', 5)]), car(), r.choices);
   assert.deepEqual(next.choices.windows, []);
 });
 
@@ -194,7 +194,9 @@ test('a car whose length lies another way now: a pair is no pair any more, so he
 test('the two sides are two windows: the one that was cut on the left only is not the one Anvil finds on the right only', () => {
   const [left, right] = pair(1, 'Side window', 5) as [EngineWin, EngineWin], alone = (w: EngineWin): EngineWin => ({ ...w, twin: undefined }) as EngineWin;
   const r = follow(setOf([screen(), alone(left)]), setOf([screen(), alone(right)]));
-  assert.deepEqual(r.step.filter((w) => w.role === 'side').map((w) => [w.mirror, Math.sign(W.middleOf(w.points)[1])]).sort(), [[false, -1], [false, 1]]);
+  assert.deepEqual(r.step.filter((w) => w.role === 'side').map((w) => [w.mirror, Math.sign(W.middleOf(w.points)[1])]), [[false, -1]]);
+  // The other one was never cut, so it is asked about.
+  assert.deepEqual([r.fresh, r.list.windows.filter((w) => w.role === 'side').map((w) => [w.sides, w.state]).sort()], [['Side window'], [['left', 'ticked'], ['right', 'unsure']]]);
 });
 
 test('a window with its own answer about the raised edge keeps it when the body changes', () => {
@@ -203,4 +205,27 @@ test('a window with its own answer about the raised edge keeps it when the body 
   // Not found any more: it stays by itself, with that answer.
   const gone = follow(car(), setOf([screen(), ...pair(1, 'Side window', 5)]), c);
   assert.equal(gone.choices.windows.find((w) => w.role === 'rear')!.band, false);
+});
+
+test('a window that Anvil sees only on the changed body is not cut: it waits for the user\'s word', () => {
+  // Before, the car had a rear window and side windows; rolled over, a panel in its nose looks like a windscreen.
+  const before = setOf([rear(), ...pair(1, 'Side window', 5)]), after = car(), r = follow(before, after);
+  assert.deepEqual([r.fresh, r.ask], [['Windscreen'], []]);
+  assert.deepEqual(ids(r.step), ['rear open', 'side1- open']);
+  const w = r.list.windows.find((x) => x.key === 'screen')!;
+  assert.deepEqual([w.state, w.why], ['unsure', 'Anvil sees it only since the body changed.']);
+  // Kept in the project, and answered: only then it is cut, or never asked again.
+  const kept = W.cleanChoices(JSON.parse(JSON.stringify(r.choices)))!;
+  assert.equal(W.windowList(after, kept, HOLLOW).windows.find((x) => x.key === 'screen')!.state, 'unsure');
+  assert.deepEqual([true, false].map((yes) => ids(W.stepWindows(W.windowList(after, W.answerWindow(kept, w, yes), HOLLOW))).includes('screen open')), [true, false]);
+  // On the next body it is looked at anew.
+  assert.deepEqual(C.withoutFresh(kept).windows, []);
+  // One that was there already is no news.
+  assert.deepEqual(follow(car(), car()).fresh, []);
+});
+
+test('a window kept by itself is called by its new place when the car turns around, one with a name of the user\'s is not', () => {
+  const outline = C.stepOutline(W.stepWindows(W.windowList(car(), null, HOLLOW))[0]!), one = (name: string, carried?: true) => ({ id: 'kept-screen', at: [-20, 0, 28] as Vec3, size: 26, role: 'windscreen' as const, tick: true, outline, name, ...(carried ? { carried } : {}) });
+  const name = (w: ReturnType<typeof one>) => { const c = { ...W.newChoices(), windows: [w] }, q = C.choicesToCarry(c); return C.movedWindows(c, { outlines: q.outlines.map((o) => ({ ...lineOn(o, ABOUT), off: 0, edge: 0, how: 'moved', sure: true, why: '' })), spots: q.spots.map((x) => ({ ...x, at: ABOUT.move(x.at), off: 0, size: 1, sure: true })), turned: ABOUT.turned }, 'old', 'new').windows[0]!.name; };
+  assert.deepEqual([name(one('Windscreen', true)), name(one('Vent', true)), name(one('Windscreen'))], ['Rear window', 'Vent', 'Windscreen']);
 });

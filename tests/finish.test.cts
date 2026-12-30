@@ -1,10 +1,15 @@
 'use strict';
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
-const { applySlice, bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyAddPart, partPieces }: typeof import('../src/geometry/finish.ts') = require('../src/geometry/finish.ts');
+const { applySlice, bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { partPieces }: typeof import('../src/geometry/finish.ts') = require('../src/geometry/finish.ts');
 const { volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { after: afterAll }: typeof import('node:test') = require('node:test');
+afterAll(() => stopEngine());
+const skip = !built && 'engine not built';
+const applyAddPart = (m: import('../src/geometry/types.ts').Mesh, params: object, ctx: import('../src/geometry/engine.ts').StepContext = {}) => engineStep(m, 'addpart', params, ctx);
 
 
 
@@ -53,7 +58,7 @@ test('slice at an angle: the cut slopes as asked and caps closed', () => {
   assert.throws(() => applySlice(solid, { axis: 'z', at: 10, keep: 'below', tilt: 10, lean: 'z' }));
 });
 
-test('an added part is placed, mirrored if asked, and joined to the body', () => {
+test('an added part is placed, mirrored if asked, and joined to the body', { skip }, async () => {
   const part = box(4, 2, 2, 1);
   const pieces = partPieces(part, { x: 50, y: 10, z: 30, scale: 2, rz: 90, pair: true });
   assert.equal(pieces.length, 2);
@@ -63,11 +68,10 @@ test('an added part is placed, mirrored if asked, and joined to the body', () =>
   assert.ok(volume(pieces[1]) > 0, 'mirror image faces outwards');
   const body = shell();
   const ctx = { parts: new Map([['p1', part]]) };
-  const joined = applyAddPart(body, { part: 'p1', place: { x: 50, z: 30 }, join: true }, ctx);
-  assert.equal(joined.indices.length, body.indices.length + part.indices.length);
-  const apart = applyAddPart(body, { part: 'p1', place: {}, join: false }, ctx);
+  const joined = await applyAddPart(body, { part: 'p1', place: { x: 50, z: 30 }, join: true }, ctx);
+  assert.equal(meshStats(joined).parts, meshStats(body).parts, 'part of the body');
+  assert.ok(volume(joined) > volume(body) + 10);
+  const apart = await applyAddPart(body, { part: 'p1', place: {}, join: false }, ctx);
   assert.equal(apart.indices.length, body.indices.length);
-  assert.throws(() => applyAddPart(body, { part: 'gone', name: 'Wing' }, ctx), /Wing/);
-  const r = replay(body, [{ id: 'a', type: 'addpart', enabled: true, params: { part: 'p1', place: { z: 30 } } }], null, ctx);
-  assert.equal(r.results[0].state, 'ok');
+  await assert.rejects(applyAddPart(body, { part: 'gone', name: 'Wing' }, ctx), /Wing/);
 });

@@ -227,6 +227,24 @@ for (const [what, make] of [['open underneath', under], ['with a single skin', s
     assert.deepEqual(namesOf(all.mesh), namesOf(was));
   });
 
+test('An opening that is painted or closed is closed whole, also where a spot of tape on the pillar beside it reaches in', { skip }, async () => {
+  // Two openings with a pillar of 2 mm between them, and tape of 2 mm all along the pillar.
+  const list = (state: string) => [pane('Door', 15, 8, 20, 14, { state }), pane('Back', 37, 8, 20, 14, { state })];
+  const tape = [9, 11, 13, 15, 17, 19, 21].map((z) => ({ at: [36, -20, z] as Vec3, r: 2 }));
+  for (const [what, make] of [...BODIES, ['with a single skin', skin]] as [string, () => Mesh][])
+    for (const state of ['recess', 'fill']) {
+      const was = (await windows(make(), list('open'))).mesh, { mesh, info } = await windows(was, list(state), {}, tape), bare = (await windows(was, list(state))).mesh;
+      assert.deepEqual(info.warnings, [], what), assert.equal(info.filled, 2);
+      // The pane is as deep beside the tape as it is without any, and nowhere is there a hole.
+      for (let x = 15.13; x < 57; x += 0.41) for (let z = 8.33; z < 21.8; z += 0.77) {
+        const now = wallAt(mesh, x, z)[0], then = wallAt(bare, x, z)[0];
+        assert.ok(now && then && Math.abs(now[0] - then[0]) < 0.02, `${what}, ${state}, at ${x}, ${z}: ${now} and ${then}`);
+      }
+      for (let z = 8.5; z < 21.5; z += 0.5) assert.equal(wallAt(mesh, 36.03, z)[0]?.[0], -20, 'the pillar is as it was');
+      await sound(mesh, what === 'open underneath' ? 2 : 1);
+    }
+});
+
 test('All of a window under masking tape: a painted, a filled and a level edge one are told as not made', { skip }, async () => {
   const spot = [{ at: [25, -20, 15] as Vec3, r: 20 }];
   for (const [what, make] of [...BODIES, ['with a single skin', skin]] as [string, () => Mesh][]) {
@@ -248,6 +266,10 @@ test('All of a window under masking tape: a painted, a filled and a level edge o
   // A window beside the body is not under the tape that lies elsewhere.
   const beside = await windows(closed(), [pane('Door', 15, 8, 20, 14, { state: 'recess' })], {}, [{ at: [80, -20, 15], r: 3 }]);
   assert.deepEqual(beside.info.warnings, []);
+  // Tape on a part of the glass: that part stays up, and it is said.
+  const part = await windows(closed(), [pane('Door', 15, 8, 20, 14, { state: 'recess' })], {}, [{ at: [35, -20, 15], r: 3 }]);
+  assert.deepEqual(part.info.warnings, ['Door: masking tape lies on a part of it, so that part stays as it was']);
+  assert.equal(wallAt(part.mesh, 33, 15)[0]![0], -20), assert.ok(!part.info.windows[0]!.shut);
 });
 
 const joined = (...all: [Mesh, Vec3][]): Mesh => {
@@ -307,6 +329,10 @@ test('What cannot be done is said, with the name of the window', { skip }, async
   crossed.points = [[45, -20, 8], [65, -20, 22], [65, -20, 8], [45, -20, 22]];
   const { mesh, info } = await windows(body, [good, crossed]);
   assert.deepEqual(info.warnings, ['Back: the outline crosses itself']);
+  assert.deepEqual(info.windows.map((w) => [w.name, !!w.shut]), [['Door', false], ['Back', true]], 'and the list hears that it is closed');
+  const line = await windows(body, [good, { ...crossed, points: crossed.points.slice(0, 2) }]);
+  assert.deepEqual(line.info.warnings, ['Back: its outline has fewer than three points. Draw it again']);
+  assert.deepEqual(line.info.windows.map((w) => !!w.shut), [false, true]);
   opened(mesh, 15, 8, 20, 14);
   await assert.rejects(engineClient().step('windows', {}, [], body), /This step has no windows in it/);
   // Solid behind the glass: hollow it first, and nothing changes.

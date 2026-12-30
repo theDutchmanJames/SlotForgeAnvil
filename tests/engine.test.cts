@@ -236,3 +236,12 @@ test('orient turn straightens a box turned in plan', () => {
   const { mesh } = replay({ positions: p, indices: b.indices }, [{ id: 'o', type: 'orient', enabled: true, params: guess as unknown as StepParams }]);
   assert.deepEqual(bounds(mesh.positions).size.map(Math.round), [100, 40, 10]);
 });
+
+test('without the engine no tool does its work another way: each says that the engine is needed', () => {
+  const b = box(20, 10, 6), all = ['addshape', 'tube', 'addpart', 'interior', 'linecut', 'arches', 'guidecut', 'raise', 'posts', 'mounts', 'text', 'stamp', 'panellines', 'windows', 'lamps', 'hollow'];
+  for (const type of all) {
+    const r = replay(b, [{ id: 'a', type, enabled: true, params: {} }]).results[0]!;
+    assert.equal(r.state, 'error', type);
+    assert.match(r.error!, /needs Anvil's engine, and it is not running/, type);
+  }
+});

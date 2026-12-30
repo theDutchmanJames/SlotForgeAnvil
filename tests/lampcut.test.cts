@@ -259,6 +259,20 @@ test('an LED keeps its holder beside a light box, and one that has no room besid
   assert.deepEqual(told.lamps.map((l) => [l.made, l.notes]), [[true, []], [false, ['beside']]]);
 });
 
+test('a rim that slopes away from the lamp stays whole; a thin wall round it goes all round', { skip }, async () => {
+  // A round lamp of flat facets that stands 0.8 out of the nose, once with a rim that slopes back, once with a wall of 0.2.
+  const points = (s: number) => ring(3.5, NOSE - 0.8, s * LAMP), list = [1, -1].map((s) => lamp('glass', { points: points(s) }, s as 1 | -1));
+  const heights = (m: Body, r: number) => { const ray = rayCaster(m.positions, m.indices); return Array.from({ length: 180 }, (_, i) => ray([NOSE - 5, LAMP + r * Math.cos(i * Math.PI / 90 + 0.01), UP + r * Math.sin(i * Math.PI / 90 + 0.01)], [1, 0, 0]) - 5); };
+  for (const [n, wide] of [[26, 4.3], [31, 4.2], [24, 4.4]] as const) {
+    const body = await car({ groove: false, on: [1, -1].map((s) => [...ring(3.64, NOSE - 0.8, s * LAMP, UP, n), ...ring(wide, NOSE, s * LAMP, UP, n)]) }), { mesh, made } = await cut(body, list);
+    assert.equal(made, 2), assert.ok(closed(mesh));
+    for (const r of [3.7, 3.85, 4]) assert.deepEqual(heights(mesh, r).map((h, i) => Math.abs(h - heights(body, r)[i]!) < 1e-3).filter((same) => !same), [], `a rim of ${n} facets, ${wide} wide, at ${r}`);
+  }
+  const body = await car({ groove: false, on: [1, -1].map((s) => drum(3.7, NOSE - 0.8, NOSE + 0.5, s * LAMP)) }), { mesh } = await cut(body, list);
+  assert.ok(closed(mesh));
+  for (const h of heights(mesh, 3.62)) assert.ok(h > -0.15, `the thin wall is gone: ${h}`);
+});
+
 test('no floor is left too thin without a word', { skip }, async () => {
   // A thin body with something close behind it: nothing, or hardly anything, may be added there.
   const body = await kept('thin', () => car({ thick: 0.8, groove: false }));

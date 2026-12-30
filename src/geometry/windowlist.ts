@@ -88,6 +88,8 @@ export interface SavedWindow {
   carried?: boolean;
   /** It stayed when the body changed, but may not fit any more: the user is asked, and it stays meanwhile. */
   check?: boolean;
+  /** Anvil found it only after the body had changed under windows that were made: it is not cut until the user says it is one. */
+  fresh?: boolean;
 }
 /** Everything the user chose in the Windows panel. Kept in the project; undo restores it. */
 export interface WindowChoices {
@@ -128,8 +130,10 @@ export type StepWindow = CarWindow & { openedBy?: 'master'; role?: WindowRole };
 
 /** The body as it is built now. */
 export interface BodyNow {
-  /** It has a wall: some Hollow ran, or the model is a shell. */
+  /** Windows can be cut through it: some Hollow ran, or the model is a shell or a skin. */
   hollow: boolean;
+  /** It is a skin without thickness: nothing can be held in it. */
+  skin?: true;
   /** Not known yet: 'build' while it is being built, 'look' while Anvil still looks whether the model is a shell. */
   waiting?: 'build' | 'look';
   /** Windows of the step (by id) with another skin of the car close behind their opening. */
@@ -320,11 +324,11 @@ const isSaved = (a: SavedWindow, b: SavedWindow) => a.id === b.id && apart(a.at,
 function trimmed(s: SavedWindow): SavedWindow | null {
   const q = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as unknown as SavedWindow;
   if (q.glass && !Object.values(q.glass).some((v) => v !== undefined)) delete q.glass;
-  return q.own || ['tick', 'make', 'name', 'sides', 'outline', 'glass', 'band', 'apart'].some((k) => k in q) ? q : null;
+  return q.own || ['tick', 'make', 'name', 'sides', 'outline', 'glass', 'band', 'apart', 'fresh'].some((k) => k in q) ? q : null;
 }
 // One window's answer changed; all others stay as they are.
 // (An answer of the user's: so it is looked at, and it is his own from now on.)
-const patch = (c: WindowChoices, w: ListWindow, change: Partial<SavedWindow>) => patchWindow(c, w, { carried: undefined, check: undefined, ...change });
+const patch = (c: WindowChoices, w: ListWindow, change: Partial<SavedWindow>) => patchWindow(c, w, { carried: undefined, check: undefined, fresh: undefined, ...change });
 export function patchWindow(c: WindowChoices, w: ListWindow, change: Partial<SavedWindow>): WindowChoices {
   const out = clone(c);
   if (w.key.startsWith('place:')) return out;
@@ -468,6 +472,7 @@ export function cleanChoices(d: unknown): WindowChoices | null {
       on: shape && typeof s.on === 'string' ? s.on.slice(0, 40) : undefined,
       carried: s.carried === true || undefined,
       check: s.check === true || undefined,
+      fresh: s.fresh === true || undefined,
     });
     if (one && !(one.own && c.windows.some((x) => x.own && x.id === one.id))) c.windows.push(one);
   }
@@ -484,6 +489,7 @@ export function cleanChoices(d: unknown): WindowChoices | null {
 // ------------------------------------------------------------ the list
 
 const NO_OUTLINE = 'Anvil sees it, but its edge is not clear enough to follow.';
+const FRESH = 'Anvil sees it only since the body changed.';
 export const ROLE_NAMES: Record<WindowRole, string> = { windscreen: 'Windscreen', rear: 'Rear window', side: 'Side window', roof: 'Roof window', headlamp: 'Headlight', taillamp: 'Taillight', other: 'Window' };
 const RANK: Record<WindowRole, number> = { windscreen: 0, rear: 1, side: 2, roof: 3, other: 4, headlamp: 5, taillamp: 6 };
 
@@ -606,7 +612,7 @@ export function windowList(set: PanelSet | null, choices: WindowChoices | null |
     const key = f?.id ?? (list.windows.some((w) => w.key === s!.id) ? `${s!.id}~` : s!.id);
     const sure = f ? f.first.sure && (f.traced?.sure ?? true) : true;
     const off = (more.away?.[key] ?? 0) > (more.awayFrom ?? 0.3) && !!s?.outline;
-    let why = !f ? '' : !outline ? NO_OUTLINE : sure ? '' : (f.traced?.why ?? f.first.why ?? 'Anvil is not sure this is a window.');
+    let why = !f ? '' : !outline ? NO_OUTLINE : sure ? (s?.fresh ? FRESH : '') : (f.traced?.why ?? f.first.why ?? 'Anvil is not sure this is a window.');
     // (An unsure one that Master Hollow opened was ticked there.)
     const tick = s?.tick ?? (opened.length > 0 && !sure ? true : undefined);
     let state: WindowListState = tick === false ? 'off' : tick || !why ? 'ticked' : 'unsure';
@@ -1109,12 +1115,14 @@ export function bandWords(bands: readonly BandMade[] | undefined): string[] {
 /** A size in words, in the project's units. */
 export type Size = (mm: number) => string;
 const inMm: Size = (mm) => `${mm.toFixed(1)} mm`;
+/** The step's warnings, each once: the engine says them for both sides of the car. */
+export const onceEach = (warnings: readonly string[]): string[] => [...new Set(warnings.map((w) => w.replace(' (mirrored)', '')))];
 /** The step's warnings for the panel. What the strip in a window did is told by its own line, so not "what stood on the glass" for it. */
 export const panelWarnings = (list: WindowList, warnings: readonly string[]) => {
   const thin = list.windows.filter((w) => list.thin.includes(w.key)).map((w) => `${w.name}: what stood on the glass`);
   // (A window that is still closed has its own line in the list, which says why.)
   const shut = list.windows.filter((w) => w.shut).map((w) => `${w.name}:`);
-  return [...new Set(warnings.map((w) => w.replace(' (mirrored)', '')))].filter((w) => !thin.some((t) => w.startsWith(t)) && !shut.some((t) => w.startsWith(t)));
+  return onceEach(warnings).filter((w) => !thin.some((t) => w.startsWith(t)) && !shut.some((t) => w.startsWith(t)));
 };
 const OFF_CAR = 'Part of it lies beside the car, so it is not cut. Drag it onto the car.';
 // Why a window that was to be cut is still closed: one reason, the one the cut gave.
@@ -1127,6 +1135,7 @@ function whyShut(list: WindowList, w: ListWindow): string {
   if (/cannot be made with this outline/.test(said)) return `It cannot be ${what} with this outline. Change the outline a little.`;
   if (/nothing to (cut|paint) here/.test(said)) return `There was nothing to ${what === 'cut' ? 'cut' : 'paint'} here. Move it onto the body.`;
   if (/is solid here|counts as solid here/.test(said)) return 'The body counts as solid there. Hollow it first, then this window can open.';
+  if (/the outline crosses itself|fewer than three points/.test(said)) return `Its outline ${/crosses/.test(said) ? 'crosses itself' : 'is damaged'}, so it is not ${what}. Draw it again.`;
   if (/too small for a/.test(said)) return 'It is too small for glass on the outside. Make the overlap smaller.';
   return 'It is cut, but the car is still closed close behind it, for example by its own glass. Turn or move the window so it lies along the glass.';
 }

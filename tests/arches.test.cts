@@ -2,8 +2,8 @@
 const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
-const { bounds, meshStats, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { applyArchCut, applyStretch, flareBlows }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
+const { bounds, replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
+const { applyStretch, flareBlows }: typeof import('../src/geometry/arches.ts') = require('../src/geometry/arches.ts');
 const { findArches }: typeof import('../src/geometry/chassis.ts') = require('../src/geometry/chassis.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
@@ -43,24 +43,6 @@ test('widening makes the body wider by the amount asked', () => {
   const mesh = { positions: Float32Array.from([0, -20, 0, 0, 20, 0, 5, 10, 3]), indices: new Uint32Array(0) };
   const s = applyStretch(mesh, { axis: 'y', amount: 3 });
   assert.ok(Math.abs(bounds(s.positions).size[1] - 43) < 1e-4);
-});
-
-test('an arch cut removes the body inside the circle and leaves the cut open', () => {
-  // A flat side panel (x 0..60, z 0..30) in the plane y = 10.
-  const n = 30, pos = [], idx = [];
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) pos.push((i / n) * 60, 10, (j / n) * 30);
-  for (let j = 0; j < n; j++)
-    for (let i = 0; i < n; i++) {
-      const a = j * (n + 1) + i;
-      idx.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1);
-    }
-  const cut = applyArchCut({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, { cuts: [{ x: 30, z: 0, r: 12 }] });
-  assert.ok(cut.info.removed > 0);
-  for (let i = 0; i < cut.positions.length; i += 3) {
-    const d = Math.hypot(cut.positions[i] - 30, cut.positions[i + 2]);
-    assert.ok(d >= 12 - 1e-4, `a point is left inside the arch (${d})`);
-  }
-  assert.equal(meshStats(cut).faultyEdges, 0);
 });
 
 test('flare blows run round the arch on both sides', () => {

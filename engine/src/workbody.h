@@ -90,6 +90,7 @@ Body bodyOf(const Mesh& mesh, const Options& options = {});
 struct Named {
   manifold::Manifold solid;
   std::string name;
+  manifold::Manifold free = {};  // where tape does not count for it, as there is nothing under it: an opening that is closed
 };
 
 struct Change {
@@ -153,6 +154,13 @@ Halves divide(const Body& body, const manifold::Manifold& side, const Tape& tape
 Done finish(const Body& body, const manifold::Manifold& solid, const FinishOptions& options = {});
 /** The same for a solid made from several bodies. The first one's triangles keep their order and numbers. */
 Done finish(const std::vector<const Body*>& bodies, const manifold::Manifold& solid, const FinishOptions& options = {});
+
+/**
+ * After corners were moved: those an edge apart that fell into one place are made one, and the triangles between
+ * them go. Two that no edge joins, as on both sides of a slit, are put a hair apart again: in a file they would be one.
+ * from: something per triangle, kept in step.
+ */
+void partOrJoin(Mesh& m, std::vector<int32_t>& from);
 
 }  // namespace work
 }  // namespace anvil

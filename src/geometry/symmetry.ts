@@ -16,9 +16,6 @@ export interface SymmetrizeParams {
   turn?: number;
   tilt?: number;
 }
-export interface SymmetrizeResult extends Mesh {
-  info: { kept: SymmetrySide; at: number };
-}
 /** How far the sides differ about one centre line (mm). */
 export interface SymmetryMismatch {
   mean: number;

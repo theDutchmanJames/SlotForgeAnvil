@@ -48,6 +48,7 @@
 #include "mesh.h"
 #include "rays.h"
 #include "steps.h"
+#include "tapesolid.h"
 #include "windowseat.h"
 #include "workbody.h"
 #undef near
@@ -1098,6 +1099,7 @@ struct Tool {
   Manifold solid;
   std::string name;
   bool skin = false;  // for a window in a single skin
+  Manifold free = {};  // where tape does not count (work::Named)
 };
 struct Tools {
   std::vector<Tool> adds, pockets, through;  // put on; cut away with the faces left there; an opening (on a single skin no faces)
@@ -1153,14 +1155,36 @@ work::Done make(const work::Body& body, const Mesh& mesh, const Tools& t, const 
     work::Change what;
     std::vector<std::string> out;  // not meant for this part
     for (const Tool& a : t.adds)
-      if (all || a.skin == skin) what.adds.push_back({a.solid, a.name});
+      if (all || a.skin == skin) what.adds.push_back({a.solid, a.name, a.free});
       else out.push_back(a.name);
-    for (const Tool& p : t.pockets) (all || !skin || p.skin ? what.pockets : what.through).push_back({p.solid, p.name});
+    for (const Tool& p : t.pockets) (all || !skin || p.skin ? what.pockets : what.through).push_back({p.solid, p.name, p.free});
     for (const Tool& w : t.through) what.through.push_back({w.solid, w.name});
     work::Done done = makeIn(part, its, std::move(what), tape);
     done.missed.insert(done.missed.end(), out.begin(), out.end());
     return done;
   });
+}
+/**
+ * Where a window is open there is nothing for the tape to keep: a spot on the narrow pillar beside it only reaches in
+ * there because it is a ball. What closes the opening is made whole in it, and a hair past its edge, so that the pane
+ * holds on to the frame. outline: the window; deep and pane: where the pane lies. Empty when all of it is under tape.
+ */
+std::array<Manifold, 2> freeOfTape(const work::Body& body, const glass::Surface& s, const Polygons& outline, double deep, double pane, bool skin, const Tape& tape) {
+  const CrossSection cs(outline);
+  const auto slab = [&](const CrossSection& at, double from, double to) { return between(at.ToPolygons(), s, [=](double, double) { return from; }, [=](double, double) { return to; }); };
+  CrossSection air = cs;
+  if (!skin) {  // (a skin's opening has a lid in the solid: there the outline has to say it)
+    const Manifold here = body.solid ^ slab(cs.Offset(0.3, JoinType::Round), deep, deep + 0.2);
+    const glass::Frame& f = s.fr;
+    manifold::mat3x4 flat;
+    for (int k = 0; k < 3; ++k) flat[k] = {f.u[k], f.v[k], f.w[k]}, flat[3][k] = 0;
+    for (int k = 0; k < 3; ++k) flat[3][0] -= f.o[k] * f.u[k], flat[3][1] -= f.o[k] * f.v[k], flat[3][2] -= f.o[k] * f.w[k];
+    if (!here.IsEmpty()) air = cs - CrossSection(here.Transform(flat).Project());
+  }
+  if (!(air.Area() > 0.05)) return {};
+  const Manifold in = slab(air, deep, deep + pane);
+  if (!((in - tapeSolid(tape, {in.BoundingBox()})).Volume() > 0.01 * in.Volume())) return {};
+  return {slab(air.Offset(0.1, JoinType::Round), -3, deep + pane + 1), slab(air.Offset(0.005, JoinType::Round), -3, deep + pane + 1)};
 }
 /** One piece of a mesh taken off: the one with this box. False when it is not there. */
 bool takeOff(Mesh& m, const manifold::Box& box) {
@@ -1263,6 +1287,8 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
     Polygons hole;  // what must be open afterwards
     double over = 0;  // mm of its edge laid over something that stands up through the glass and stays
     size_t said = 0;  // its line in info.windows
+    bool closes = false;  // a pane across an opening
+    std::array<Manifold, 2> free;  // where tape does not count: for what is put on, and for what is cut
     std::vector<int*> counted;  // the numbers it is counted in, for when nothing came of it
   };
   std::vector<std::string> seatless;  // windows in a single skin that were to get a seat
@@ -1297,7 +1323,13 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
     const auto noBand = [&](const char* why) {
       if (band.on()) bands.back()["why"] = why;
     };
+    // (one that is not made has its line in info.windows too: without it the list takes it for open)
+    const auto never = [&](const char* says) {
+      warnings.push_back(c.name + ": " + says);
+      report.push_back({{"id", w.value("id", std::string())}, {"name", c.name}, {"shut", state != "solid"}});
+    };
     if (pts.size() < 3) {
+      never("its outline has fewer than three points. Draw it again");
       noBand("off");
       continue;
     }
@@ -1340,7 +1372,7 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
     double turns = 0;
     for (size_t i = 0; i < ring.size(); ++i) turns += (ring[i].x * ring[(i + 1) % ring.size()].y - ring[(i + 1) % ring.size()].x * ring[i].y) / 2;
     if (outline.empty() || !(cs.Area() > 0) || !whole || std::fabs(std::fabs(turns) - cs.Area()) > 0.02 * cs.Area()) {
-      warnings.push_back(c.name + ": the outline crosses itself");
+      never("the outline crosses itself");
       noBand("crossed");
       continue;
     }
@@ -1407,7 +1439,7 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
         c.toAdd.push_back({wide, {Side::At, std::min(recess, 0.15)}, {Side::At, c.skin ? airBehind(s, outline, cast) : recess + pane}, {}});
         if (c.skin) sunk = sunk.Offset(0.03, JoinType::Round);
         if (sunk.Area() > 0.01) c.toCut.push_back({sunk.ToPolygons(), {Side::Front}, {Side::At, recess}, {}});
-        ++filled, c.counted = {&filled};
+        ++filled, c.counted = {&filled}, c.closes = open && !refit;
         bandHere(true);
       } else if (state == "fill") {
         ++shut;  // (it has its glass)
@@ -1531,6 +1563,16 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
     report[c.said]["shut"] = true;
     changes.erase(changes.begin() + std::ptrdiff_t(i));
   }
+  if (!tape.empty()) {
+    for (Change& c : changes)
+      if (c.closes) c.free = freeOfTape(body(), c.surface, c.surface.outline, recess, pane, c.skin, tape);
+      else if (c.way.IsEmpty() && !c.subs.empty() && recess > 0) {
+        // (tape on the glass itself keeps that part up, as asked: but say so)
+        const Manifold in = between(CrossSection(c.surface.outline).Offset(-0.2, JoinType::Round).ToPolygons(), c.surface, flatDepth(0), flatDepth(recess));
+        const double all = in.Volume(), kept = in.IsEmpty() ? 0 : (in ^ tapeSolid(tape, {in.BoundingBox()})).Volume();
+        if (kept > 0.3 * recess && kept < 0.99 * all) warnings.push_back(c.name + ": masking tape lies on a part of it, so that part stays as it was");
+      }
+  }
   took("plugs");
   std::vector<Tool> ridges;
   const auto raise = [&](double deeper) {
@@ -1594,8 +1636,8 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
   }
   const auto toolsOf = [&](const Change& c, Tools& t) {
     const size_t which = size_t(&c - changes.data());
-    for (const Manifold& m : c.adds) t.adds.push_back({m, toolName(c.name, 'a', which), c.skin});
-    for (const Manifold& m : c.subs) t.pockets.push_back({m, toolName(c.name, 'p', which), c.skin});
+    for (const Manifold& m : c.adds) t.adds.push_back({m, toolName(c.name, 'a', which), c.skin, c.free[0]});
+    for (const Manifold& m : c.subs) t.pockets.push_back({m, toolName(c.name, 'p', which), c.skin, c.free[1]});
     if (!c.way.IsEmpty()) t.through.push_back({c.way, toolName(c.name, 'w', which), c.skin});
   };
   const auto all = [&] {
