@@ -3,7 +3,6 @@
 // all over the middle of its thickness, so half of that is the room it may do without.
 #include <algorithm>
 #include <cmath>
-#include <list>
 #include <queue>
 #include <unordered_map>
 
@@ -23,9 +22,9 @@ constexpr double kRad = 0.017453292519943295;
 
 // The finished body in cells, and what lies straight below any spot of it.
 struct Field {
-  std::string id;
-  Mesh mesh;
-  std::unique_ptr<RayCaster> cast;
+  explicit Field(const bodies::Body& b) : mesh(b.mesh), cast(b.rays()) {}
+  const Mesh& mesh;
+  const std::shared_ptr<const RayCaster> cast;
   double lo[3], hi[3], g = 0.2;
   int n[3];
   std::vector<uint8_t> in;
@@ -43,20 +42,10 @@ struct Field {
     return i >= 0 && j >= 0 && k >= 0 && i < n[0] && j < n[1] && k < n[2] && m[(size_t(j) * n[0] + i) * n[2] + k];
   }
 };
-std::list<std::shared_ptr<const Field>> fields;  // the last two
 
-std::shared_ptr<const Field> fieldOf(const Mesh& mesh, Said& said) {
-  const std::string id = hashOf(mesh, "");
-  for (auto it = fields.begin(); it != fields.end(); ++it)
-    if ((*it)->id == id) {
-      said.again("field");
-      fields.splice(fields.begin(), fields, it);
-      return fields.front();
-    }
-  auto f = std::make_shared<Field>();
-  f->id = id, f->mesh = mesh;
-  f->cast = std::make_unique<RayCaster>(f->mesh.pos, f->mesh.idx);
-  const Bounds b = boundsOf(mesh.pos);
+std::shared_ptr<Field> makeField(const bodies::Body& body) {
+  auto f = std::make_shared<Field>(body);
+  const Bounds b = boundsOf(body.mesh.pos);
   double all = 1;
   for (int k = 0; k < 3; ++k) all *= b.max[k] - b.min[k] + 1;
   f->g = std::max(0.2, std::cbrt(all / 1.2e8));
@@ -85,8 +74,13 @@ std::shared_ptr<const Field> fieldOf(const Mesh& mesh, Said& said) {
       z += 1e-4;
     }
   });
-  fields.push_front(f);
-  while (fields.size() > 2) fields.pop_back();
+  return f;
+}
+/** Kept with the body. */
+std::shared_ptr<const Field> fieldOf(const bodies::Kept& body, Said& said) {
+  bool made = false;
+  const auto f = body->with<Field>("glass goes", [&] { return made = true, makeField(*body); }, [](const Field& f) { return f.in.size(); });
+  if (!made) said.again("field");
   return f;
 }
 
@@ -462,7 +456,8 @@ QueryOut glassGoes(const Mesh& mesh, const nlohmann::json& params) {
   if (mesh.idx.empty()) throw StepError("The body is empty: an earlier step left nothing.");
   Said said;
   QueryOut out;
-  const auto f = fieldOf(mesh, said);
+  const bodies::Kept body = bodies::of(mesh);
+  const auto f = fieldOf(body, said);
   said.lap("field");
   const double play = std::max(0.0, sizeOf(params, "play", 0.2)), mayBend = std::max(0.0, sizeOf(params, "mayBend", 0.9));
   std::vector<Known> known;

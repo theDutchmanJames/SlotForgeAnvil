@@ -8,7 +8,6 @@
 // The underside (opened by the Wrap wall itself) is not among them.
 #include "openings.h"
 
-#include <tbb/parallel_for.h>
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +19,7 @@
 #include <unordered_map>
 
 #include "rays.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -67,7 +67,7 @@ DepthMap depthMap(const RayCaster& cast, const std::vector<float>& pos, const st
   for (int k = 0; k < 3; ++k) m.origin[k] = m.r[k] * a0 + m.u[k] * b0 + m.d[k] * s0;
   const size_t N = size_t(m.W) * m.H;
   m.D.assign(N, INFINITY), m.N.assign(N * 3, 0.f), m.T.assign(N, -1);
-  tbb::parallel_for(0, m.H, [&](int j) {
+  parallelFor(0, m.H, [&](int j) {
     for (int i = 0; i < m.W; ++i) {
       V3 o;
       for (int k = 0; k < 3; ++k) o[k] = m.origin[k] + m.r[k] * (i + 0.5) * h + m.u[k] * (j + 0.5) * h;

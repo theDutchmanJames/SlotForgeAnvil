@@ -16,11 +16,11 @@
 #include <vector>
 
 #include <manifold/cross_section.h>
-#include <tbb/parallel_for.h>
 
 #include "rays.h"
 #include "shelloutside.h"
 #include "shellgrid.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -71,7 +71,7 @@ ShellArches archesOf(const Mesh& mesh, const std::vector<uint8_t>& keep, const S
   A.h = h, A.x0 = b.min[0], A.nx = nx, A.shallow = shallow, A.below = below, A.yMid = (b.min[1] + b.max[1]) / 2;
   for (int s : {1, -1}) {
     std::vector<float> hy(size_t(nx) * nz, NAN);
-    tbb::parallel_for(0, nx, [&](int i) {
+    parallelFor(0, nx, [&](int i) {
       for (int k = 0; k < nz; ++k) {
         const V3 o{b.min[0] + (i + 0.5) * h, s * (b.max[1] + 5), b.min[2] + (k + 0.5) * h};
         const auto r = cast.firstHit(o, {0, double(-s), 0});
@@ -185,7 +185,7 @@ std::vector<uint8_t> throughArches(const Mesh& mesh, const std::vector<uint8_t>&
     }
     return false;
   };
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     if (!keep[f] || !side[f]) return;
     V3 v[3];
     for (int k = 0; k < 3; ++k)

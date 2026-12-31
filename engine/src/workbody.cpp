@@ -30,6 +30,7 @@
 
 #include <manifold/polygon.h>
 
+#include "stopjob.h"
 #include "tapesolid.h"
 
 #undef near  // (Windows' own headers, which TBB brings along)
@@ -861,6 +862,7 @@ Body bodyOf(const Mesh& mesh, const Options& options) {
   int split = 0;  // parts of which it is not clear whether they are a hollow
   const auto faceAt = [&](size_t t) -> Tri& { return t < F ? tri[t] : lid[t - F]; };
   for (int go = 0; go < 2; ++go) {
+    stopPoint();
     // The lids.
     lid.clear(), wide.clear(), at.resize(V);
     body.pieces.clear(), body.lidArea = 0, body.turned = false;
@@ -1064,6 +1066,7 @@ Body bodyOf(const Mesh& mesh, const Options& options) {
 
   // The solid: body and lids under names of their own, every triangle by its own number (so
   // that no two of them are ever joined to one).
+  stopPoint();
   body.bodyId = Manifold::ReserveIDs(2);
   if (!body.closed) body.lidId = body.bodyId + 1;
   MeshGL64 gl;
@@ -1215,7 +1218,9 @@ Done finish(const Body& body, const Manifold& solid, const FinishOptions& option
 
 Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const FinishOptions& options) {
   Done done;
+  stopPoint();
   const MeshGL64 g = solid.GetMeshGL64();
+  stopPoint();
   const size_t T = g.NumTri(), N = g.NumVert();
   // Whose each triangle is: body k (>= 0), its lid (-1), an airy tool (-2), another tool (-3).
   std::vector<int32_t> whose(T, -3);
@@ -1376,6 +1381,7 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
     for (size_t k = 0; k < 3; ++k)
       if (same(0, s[k]) && same(1, s[(k + 1) % 3]) && same(2, s[(k + 2) % 3])) order[i].whole = uint8_t(k + 1);
   });
+  stopPoint();
   for (int pass = 0; pass < 2; ++pass)  // first from the triangles left whole, then from those cut through
     for (size_t i = 0; i < order.size(); ++i) {
       const uint32_t t = order[i].t;
@@ -1467,6 +1473,7 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
   std::vector<vec3> at(V);
   for (size_t v = 0; v < V; ++v) at[v] = vec3(first.pos[v * 3], first.pos[v * 3 + 1], first.pos[v * 3 + 2]);
   std::vector<uint8_t> fresh(V, 0), part, gone;
+  stopPoint();
   std::vector<uint32_t> nothing;
   std::vector<Tri> tri;
   tri.reserve(order.size()), done.from.reserve(order.size());
@@ -1537,6 +1544,7 @@ Done finish(const std::vector<const Body*>& bodies, const Manifold& solid, const
   }
   if (options.clean > 0 && std::count(part.begin(), part.end(), uint8_t(1))) done.cleaned = clearHairlines(at, tri, part, fresh, gone, options.clean);
 
+  stopPoint();
   // Corners nobody uses any more go; the others keep their order.
   std::vector<uint8_t> used(at.size(), 0);
   for (size_t t = 0; t < tri.size(); ++t)
@@ -1707,6 +1715,7 @@ Done applyChange(const Body& body, const Change& change, const Tape& tape) {
   const auto ready = [&](const std::vector<Named>& list, bool airy) {
     std::vector<Tool> out;
     for (const Named& n : list) {
+      stopPoint();
       Manifold m = n.solid;
       if (m.Status() != Manifold::Error::NoError) {
         missed.push_back(n.name);
@@ -1732,6 +1741,7 @@ Done applyChange(const Body& body, const Change& change, const Tape& tape) {
   };
   const std::vector<Tool> adds = ready(change.adds, false), pockets = ready(change.pockets, false), through = ready(change.through, true), last = ready(change.last, true);
   Manifold now = body.solid;
+  stopPoint();
 
   // What is added: joined on a wall. On a skin the lid's air would swallow it, so there it
   // stays a piece of its own.
@@ -1774,7 +1784,8 @@ Done applyChange(const Body& body, const Change& change, const Tape& tape) {
     }
   };
   if (change.cutsFirst) cutAll({&pockets, &through}, false), addAll();
-  else addAll(), cutAll({&pockets, &through}, true);
+  else addAll(), stopPoint(), cutAll({&pockets, &through}, true);
+  stopPoint();
   if (!last.empty()) cutAll({&last}, true);
   if (now.Status() != Manifold::Error::NoError) {
     Body bad;
@@ -1838,6 +1849,7 @@ static Manifold together(const std::vector<Manifold>& parts) {
 Halves divide(const Body& body, const Manifold& side, const Tape& tape, bool keepTaped) {
   Halves h;
   if (!body.ok()) return h;
+  stopPoint();
   const Manifold cut = side.AsOriginal();
   h.cutId = uint32_t(cut.OriginalID());
   const Manifold taped = keepTaped ? tapeSolid(tape, {body.solid.BoundingBox()}) : Manifold();
@@ -1851,6 +1863,7 @@ Halves divide(const Body& body, const Manifold& side, const Tape& tape, bool kee
   // Taped wall that hangs on to nothing on this side goes with the rest.
   std::vector<Manifold> stay, go;
   for (const Manifold& p : h.in.Decompose()) {
+    stopPoint();
     bool in = false;
     if (p.Volume() > 0) in = (p ^ cut).Volume() > 1e-6;
     else {  // (a hollow all inside: with what is round it)

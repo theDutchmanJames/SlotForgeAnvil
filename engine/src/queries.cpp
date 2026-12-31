@@ -200,7 +200,9 @@ const std::map<std::string, QueryFn>& engineQueries() {
       {"lay", layOnBody},  // points and outlines on the body (windowlay.cpp)
       {"carry", carryOutlines},  // they go along when the body changes (windowcarry.cpp)
       {"along", alongSurface},  // Anvil 2.0 (windowcut.cpp)
-      {"tyrefit", tyreFit},  // Anvil 2.0 (tyrefit.cpp)
+      {"tyrefit", tyreFit},  // the largest tyres and the lowest ride (tyrefit.cpp)
+      {"clearance", clearanceOf},  // the body against the chassis (clearance.cpp)
+      {"chassiskeep", chassisKeep},  // the chassis's file, sent once (chassisbody.cpp)
       {"panelgrooves", panelGroovesQuery},  // Anvil 2.0 (details.cpp)
       {"wallspots", wallSpots},  // the wall by its surface, and its thin spots (wallthick.cpp)
       {"walls", wallThicknessMap},  // on every core (wallthick.cpp)
@@ -231,6 +233,11 @@ const std::map<std::string, QueryFn>& engineQueries() {
          return QueryOut{bestMirrorPlane(m, count), {}};
        }},
   };
+  return q;
+}
+
+const std::set<std::string>& quickQueries() {
+  static const std::set<std::string> q = {"lay"};
   return q;
 }
 

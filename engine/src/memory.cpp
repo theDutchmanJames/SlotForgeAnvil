@@ -1,4 +1,4 @@
-// How much memory the engine is using, for the stats op.
+// How much memory the engine is using, for the stats op, and how much there is.
 #include <cstdint>
 
 #ifdef _WIN32
@@ -38,6 +38,18 @@ void memoryUse(uint64_t& now, uint64_t& peak) {
     std::fclose(f);
   }
   if (!now) now = peak;
+#endif
+}
+
+// All the memory this computer has, in bytes.
+uint64_t memoryOfComputer() {
+#ifdef _WIN32
+  MEMORYSTATUSEX all;
+  all.dwLength = sizeof all;
+  return GlobalMemoryStatusEx(&all) ? all.ullTotalPhys : 0;
+#else
+  const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+  return pages > 0 && size > 0 ? uint64_t(pages) * uint64_t(size) : 0;
 #endif
 }
 

@@ -83,7 +83,7 @@ test('test car Main3.stl: import and statistics', { skip: !existsSync(MAIN3) }, 
 });
 
 test('without the engine no tool does its work another way: each says that the engine is needed', () => {
-  const b = box(20, 10, 6), all = ['addshape', 'tube', 'addpart', 'interior', 'linecut', 'arches', 'guidecut', 'raise', 'posts', 'mounts', 'text', 'stamp', 'panellines', 'windows', 'lamps', 'hollow', 'slice', 'cutoff', 'floor', 'orient', 'scale', 'bodyshape', 'stretch', 'solid'];
+  const b = box(20, 10, 6), all = ['addshape', 'tube', 'addpart', 'interior', 'linecut', 'arches', 'guidecut', 'makeroom', 'raise', 'posts', 'mounts', 'text', 'stamp', 'panellines', 'windows', 'lamps', 'hollow', 'slice', 'cutoff', 'floor', 'orient', 'scale', 'bodyshape', 'stretch', 'solid'];
   for (const type of all) {
     const r = replay(b, [{ id: 'a', type, enabled: true, params: {} }]).results[0]!;
     assert.equal(r.state, 'error', type);

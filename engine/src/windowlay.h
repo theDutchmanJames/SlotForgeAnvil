@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "bodies.h"
 #include "bvh.h"
 #include "mesh.h"
 #include "rays.h"
@@ -15,17 +16,12 @@ namespace anvil {
 
 /** A body to lay things on, with what finds its nearest points. */
 struct LayBody {
-  std::string name;
-  Mesh mesh;
-  std::unique_ptr<RayCaster> cast;
-  std::unique_ptr<MeshBVH> near;
+  explicit LayBody(bodies::Kept b);
+  const bodies::Kept body;
+  const Mesh& mesh;
+  std::shared_ptr<const RayCaster> cast;
+  std::shared_ptr<const MeshBVH> near;
 };
-/**
- * The body params.car names. Sent with its mesh it is kept under that name (the last two are), and after that its
- * name is enough. Null: it is not kept any more, and has to be sent again.
- */
-std::shared_ptr<const LayBody> layBody(const Mesh& sent, const nlohmann::json& params);
-std::shared_ptr<const LayBody> keptLayBody(const std::string& name);
 
 /** Each point put on the body along the facing `normal`, from outside. Over an opening it lies as high as the others do. */
 std::vector<Vec3> layDown(const LayBody& body, const std::vector<Vec3>& points, const Vec3& normal);

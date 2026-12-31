@@ -11,6 +11,8 @@ import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-
 import type { MeshBVH } from 'three-mesh-bvh';
 import { guideZone } from './geometry/clearance.ts';
 import type { ClearanceChassis } from './geometry/clearance.ts';
+import { hiddenAlong } from './geometry/drawnarea.ts';
+import { mirrorTwins } from './geometry/mirrormap.ts';
 import type { Opening } from './geometry/repair.ts';
 import type { Mesh, Vec2, Vec3 } from './geometry/types.ts';
 
@@ -210,7 +212,8 @@ export class Viewport {
   declare inside: THREE.Mesh | null;
   declare centres: Float32Array;
   declare normals: Float32Array;
-  declare mirrorMap: Int32Array | null;
+  declare mirrorMap: ((face: number) => number) | null;
+  private turnedBody: boolean | null = null;
   declare original: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null;
   declare showOriginal: boolean;
   declare showCentre: boolean;
@@ -761,6 +764,7 @@ export class Viewport {
       this.normals[f * 3 + 2] = nz / l;
     }
     this.mirrorMap = null;
+    this.turnedBody = null;
 
     const first = !this.box;
     this.box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
@@ -1045,11 +1049,63 @@ export class Viewport {
     }
   }
 
+  /** The body is inside out: its triangles face the other way than they say. (Of an open one only when its volume is less than nothing wherever it is measured from, as in the engine.) */
+  private insideOut(): boolean {
+    if (this.turnedBody === null) {
+      const P = this.positions, I = this.indices, x = P[0], y = P[1], z = P[2];
+      const way = [0, 0, 0], lo = [0, 0, 0], hi = [0, 0, 0];
+      let v = 0;
+      for (let i = 0; i < I.length; i += 3) {
+        const a = I[i] * 3, b = I[i + 1] * 3, c = I[i + 2] * 3;
+        const ax = P[a] - x, ay = P[a + 1] - y, az = P[a + 2] - z, bx = P[b] - x, by = P[b + 1] - y, bz = P[b + 2] - z, cx = P[c] - x, cy = P[c + 1] - y, cz = P[c + 2] - z;
+        v += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+        way[0]! += (by - ay) * (cz - az) - (bz - az) * (cy - ay), way[1]! += (bz - az) * (cx - ax) - (bx - ax) * (cz - az), way[2]! += (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        lo[0] = Math.min(lo[0]!, ax, bx, cx), lo[1] = Math.min(lo[1]!, ay, by, cy), lo[2] = Math.min(lo[2]!, az, bz, cz);
+        hi[0] = Math.max(hi[0]!, ax, bx, cx), hi[1] = Math.max(hi[1]!, ay, by, cy), hi[2] = Math.max(hi[2]!, az, bz, cz);
+      }
+      for (let k = 0; k < 3; k++) v -= Math.min(lo[k]! * way[k]!, hi[k]! * way[k]!);
+      this.turnedBody = v < 0;
+    }
+    return this.turnedBody;
+  }
+
+  /** Of triangles that look at the user, those he can really see, and small hidden bits between them (hiddenAlong). */
+  private onlySeen(faces: number[]): number[] {
+    const tree = this.geometry!.boundsTree as MeshBVH, c = this.centres, n = this.normals, side = this.insideOut() ? -1 : 1;
+    const eye = this.camera === this.perspective ? this.camera.position : null, back = this.viewDirection().negate(), ray = new THREE.Ray(), p = new THREE.Vector3();
+    const seen: number[] = [], hidden: number[] = [];
+    for (const f of faces) {
+      p.set(c[f * 3], c[f * 3 + 1], c[f * 3 + 2]);
+      ray.direction.copy(eye ? p.clone().sub(eye).negate().normalize() : back);
+      ray.origin.copy(p).addScaledVector(ray.direction, 0.03).add(new THREE.Vector3(n[f * 3], n[f * 3 + 1], n[f * 3 + 2]).multiplyScalar(0.03 * side));
+      const far = eye ? ray.origin.distanceTo(eye) : Infinity;
+      // (What the section view leaves out hides nothing.)
+      const shut = this.clipping.length ? tree.raycast(ray, THREE.DoubleSide, 0, far).some((h) => this.clip.distanceToPoint(h.point) >= 0) : !!tree.raycastFirst(ray, THREE.DoubleSide, 0, far);
+      (shut ? hidden : seen).push(f);
+    }
+    return seen.concat(hiddenAlong({ positions: this.positions, indices: this.indices }, seen, hidden));
+  }
+
+  /** Where a drag of the mouse went over the body between two events: places no further apart than `step`, the last one where it is now. */
+  between(from: { clientX: number; clientY: number }, to: { clientX: number; clientY: number }, step: number, hit = this.pick(to)): PickHit[] {
+    const start = this.pick(from), px = Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY);
+    if (!px) return hit ? [hit] : [];
+    // (Off the body at one end it is as far as on the plane through the other.)
+    const at = start ?? hit, way = start && hit ? start.point.distanceTo(hit.point) : at ? new THREE.Vector3(...(this.onViewPlane(from, at.point.toArray() as Vec3) ?? [0, 0, 0])).distanceTo(new THREE.Vector3(...(this.onViewPlane(to, at.point.toArray() as Vec3) ?? [0, 0, 0]))) : 0;
+    const n = Math.min(200, Math.ceil(way / step), Math.ceil(px)), out: PickHit[] = [];
+    for (let i = 1; i < n; i++) {
+      const q = this.pick({ clientX: from.clientX + ((to.clientX - from.clientX) * i) / n, clientY: from.clientY + ((to.clientY - from.clientY) * i) / n });
+      if (q) out.push(q);
+    }
+    if (hit) out.push(hit);
+    return out;
+  }
+
   // Faces inside a sphere (brush).
   facesInSphere(center: THREE.Vector3, radius: number, frontOnly: boolean): number[] {
     const out: number[] = [];
     const sphere = new THREE.Sphere(center, radius);
-    const view = this.viewDirection();
+    const view = this.viewDirection().multiplyScalar(this.insideOut() ? -1 : 1);
     const c = this.centres, n = this.normals;
     (this.geometry!.boundsTree as MeshBVH).shapecast({
       intersectsBounds: (box) => sphere.intersectsBox(box),
@@ -1062,14 +1118,14 @@ export class Viewport {
         return false;
       },
     });
-    return out;
+    return frontOnly ? this.onlySeen(out) : out;
   }
 
   viewDirection() {
     return this.controls.target.clone().sub(this.camera.position).normalize();
   }
 
-  // Faces whose centre falls inside a screen polygon (lasso).
+  // Faces whose centre falls inside a screen polygon (lasso). Drawn so small that there are none: those it touches.
   facesInPolygon(points: Vec2[], frontOnly: boolean): number[] {
     const r = this.canvas.getBoundingClientRect();
     const m = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
@@ -1080,7 +1136,7 @@ export class Viewport {
       minX = Math.min(minX, x); maxX = Math.max(maxX, x);
       minY = Math.min(minY, y); maxY = Math.max(maxY, y);
     }
-    const view = this.viewDirection();
+    const view = this.viewDirection(), side = this.insideOut() ? -1 : 1;
     const camPos = this.camera.position;
     const persp = this.camera === this.perspective;
     const out: number[] = [];
@@ -1094,12 +1150,19 @@ export class Viewport {
       if (sx < minX || sx > maxX || sy < minY || sy > maxY) continue;
       if (frontOnly) {
         const vx = persp ? x - camPos.x : view.x, vy = persp ? y - camPos.y : view.y, vz = persp ? z - camPos.z : view.z;
-        if (n[f * 3] * vx + n[f * 3 + 1] * vy + n[f * 3 + 2] * vz > 0) continue;
+        if ((n[f * 3] * vx + n[f * 3 + 1] * vy + n[f * 3 + 2] * vz) * side > 0) continue;
       }
       if (this.clipping.length && this.clip.distanceToPoint(p.set(x, y, z)) < 0) continue;
       if (inside(sx, sy, poly)) out.push(f);
     }
-    return out;
+    const all = frontOnly ? this.onlySeen(out) : out;
+    if (all.length) return all;
+    const touched = new Set<number>(), step = Math.max(1, Math.floor(points.length / 24)), mid = [0, 1].map((k) => points.reduce((s, q) => s + q[k]!, 0) / points.length) as Vec2;
+    for (const [clientX, clientY] of [mid, ...points.filter((_, i) => i % step === 0)]) {
+      const hit = this.pick({ clientX, clientY });
+      if (hit) touched.add(hit.face);
+    }
+    return [...touched];
   }
 
   // A lasso for masking tape, exact on big triangles too: the faces that may
@@ -1152,44 +1215,11 @@ export class Viewport {
 
   // Face across the centre line, for mirrored selection.
   mirrorOf(face: number): number {
-    if (!this.mirrorMap) this.buildMirrorMap();
-    return this.mirrorMap![face];
-  }
-
-  buildMirrorMap() {
-    const n = this.faceCount, c = this.centres;
-    const cell = Math.max(0.2, Math.cbrt((this.box!.getSize(new THREE.Vector3()).toArray().reduce((a, b) => a * Math.max(b, 1), 1)) / n) * 2);
-    const grid = new Map<string, number[]>();
-    const key = (x: number, y: number, z: number) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
-    for (let f = 0; f < n; f++) {
-      const k = key(c[f * 3], c[f * 3 + 1], c[f * 3 + 2]);
-      const list = grid.get(k);
-      if (list) list.push(f);
-      else grid.set(k, [f]);
+    if (!this.mirrorMap) {
+      const size = this.box!.getSize(new THREE.Vector3()).toArray(), usual = Math.cbrt(size.reduce((a, b) => a * Math.max(b, 1), 1) / this.faceCount);
+      this.mirrorMap = mirrorTwins(this.centres, this.normals, 1.5 * Math.max(0.2, 2 * usual));
     }
-    const map = new Int32Array(n).fill(-1);
-    // A twin faces the mirrored way too: on a thin skin the nearest triangle
-    // across may be on the other face of the panel, turned the other way.
-    const nm = this.normals;
-    for (let f = 0; f < n; f++) {
-      const x = c[f * 3], y = -c[f * 3 + 1], z = c[f * 3 + 2];
-      const fx = nm[f * 3], fy = -nm[f * 3 + 1], fz = nm[f * 3 + 2];
-      const gx = Math.floor(x / cell), gy = Math.floor(y / cell), gz = Math.floor(z / cell);
-      let best = -1, bestD = (cell * 1.5) ** 2;
-      for (let i = -1; i <= 1; i++)
-        for (let j = -1; j <= 1; j++)
-          for (let k = -1; k <= 1; k++)
-            for (const g of grid.get(`${gx + i},${gy + j},${gz + k}`) ?? []) {
-              if (nm[g * 3] * fx + nm[g * 3 + 1] * fy + nm[g * 3 + 2] * fz < 0.5) continue;
-              const d = (c[g * 3] - x) ** 2 + (c[g * 3 + 1] - y) ** 2 + (c[g * 3 + 2] - z) ** 2;
-              if (d < bestD) {
-                bestD = d;
-                best = g;
-              }
-            }
-      map[f] = best;
-    }
-    this.mirrorMap = map;
+    return this.mirrorMap(face);
   }
 
   // ------------------------------------------------------------ overlays

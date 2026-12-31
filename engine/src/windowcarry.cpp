@@ -1,7 +1,6 @@
 // "carry": the outlines of windows and lamps go along when the body under them changes. One question is
-// about one step of the change: `from` (a body kept by "lay" or by the carry before this one) and the body
-// after it (`car`, sent with its mesh unless it is kept). The page's worker asks once for each step that
-// matters; most changes are one.
+// about one step of the change: the body asked about is the one after it, `from` {body: its number} the one
+// before. The page's worker asks once for each step that matters; most changes are one.
 //
 // Most tools that move the body (Chop, Scale, Orient, Stretch, Body shape, Smooth) keep its triangles and
 // only move their corners. Then no rule of any tool is needed: every spot of an outline lies on a triangle
@@ -331,14 +330,9 @@ nlohmann::json listed(const std::vector<Vec3>& l) {
 
 QueryOut carryOutlines(const Mesh& mesh, const nlohmann::json& params) {
   QueryOut out;
-  const std::string was = params.value("from", std::string());
-  // (Looked up first: the new body may push it out of what is kept.)
-  const auto from = was.empty() ? nullptr : keptLayBody(was);
-  const auto to = layBody(mesh, params);
-  if (!to || (!was.empty() && !from)) {
-    out.value = {{"gone", !to ? params.value("car", std::string()) : was}};
-    return out;
-  }
+  const bodies::Kept was = bodies::named(params, "from");
+  const auto from = was ? std::make_unique<const LayBody>(was) : nullptr;
+  const auto to = std::make_unique<const LayBody>(bodies::of(mesh));
   const std::unique_ptr<Moved> move = from ? std::make_unique<Moved>(*from, *to) : nullptr;
   const bool known = move && move->known();
   const double step = 0.5 / glassScale(to->mesh);

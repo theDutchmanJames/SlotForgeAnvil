@@ -21,6 +21,7 @@
 #include "shellparts.h"
 #include "shellwall.h"
 #include "steps.h"
+#include "stoplong.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -106,6 +107,7 @@ StepOut applyClassicNative(const Mesh& mesh, const nlohmann::json& params) {
 }
 
 StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  const Stoppable yes;  // (every Hollow)
   // (Stepped cuts round taped spots; the wall under them is put back here too)
   if (params.value("method", std::string()) == "stepped") return keepUnderTape(mesh, applySteppedWrap(mesh, params, tape), tape);
   if (params.value("method", std::string()) == "clay") return applyClayNative(mesh, params, tape);
@@ -130,7 +132,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
       if (c.contains(key)) t->diameter = c[key].value("diameter", 0.0), t->width = c[key].value("width", 0.0), t->inOut = c[key].value("inOut", 0.0);
   }
   const auto t0 = std::chrono::steady_clock::now();
-  const auto say = [&](const char* what) { std::fprintf(stderr, "[shell] %.1f s %s (%.0f MB, peak %.0f MB)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what, memNowMB(), memPeakMB()); };
+  const auto say = [&](const char* what) { stopPoint(), std::fprintf(stderr, "[shell] %.1f s %s (%.0f MB, peak %.0f MB)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what, memNowMB(), memPeakMB()); };
   const auto& I = mesh.idx;
   const size_t F = I.size() / 3;
   // 1. the outside
@@ -235,7 +237,7 @@ StepOut applyShellNative(const Mesh& mesh, const nlohmann::json& params, const T
   // one printable piece: the body (the biggest); every other piece goes, listed when more than a sliver
   // one printable piece: the body (the biggest); every other piece goes, listed when more
   // than a sliver. The pieces found from the mesh (corners shared), as index.ts does.
-  const MeshGL all = solid.GetMeshGL();
+  const MeshGL all = finished(solid).GetMeshGL();
   say("mesh");
   const size_t NV = all.NumVert(), AF = all.NumTri();
   std::vector<uint32_t> par(NV);

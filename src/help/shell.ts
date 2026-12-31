@@ -124,7 +124,7 @@ export default [
   <li><b>Clear painting</b> takes every painted spot away.</li>
 </ul>
 <p>The painted spots are kept in the <b>Hollow</b> step, and each stroke rebuilds the wall. With <b>Mirror</b> on, the other side gets the same. Switch on <b>Thickness</b> to see the result.</p>
-<p class="help-tip"><b>Tip:</b> where the chassis touches the body, <b>Chassis › Clearance</b> can thin the wall for you, by just the right amount.</p>`,
+<p class="help-tip"><b>Tip:</b> where the chassis touches the body, <b>Make room</b> under <b>Chassis › Clearance</b> takes just enough from the inside.</p>`,
   },
   {
     id: 'interior',

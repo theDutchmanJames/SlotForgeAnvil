@@ -1,31 +1,9 @@
-// Checking an imported model and the light fix. The light fix never moves
-// the visible surface: it removes broken and doubled triangles, untangles
-// surfaces that touch, turns inside-out triangles round, drops specks and
-// closes small holes.
-import { bounds } from './bounds.ts';
+// What Repair's reports say: Check, the light fix and the list of openings. The engine makes them
+// (engine/src/queries.cpp, lightfix.cpp, steps.cpp); here is only how they are read.
 import type { FillMode } from './fill.ts';
-import { faceFrame, rayCaster, sampleFaces } from './rays.ts';
-import type { RayCast } from './rays.ts';
-import {
-  boundaryLoops,
-  cleanFaces,
-  consistentFlips,
-  loopLength,
-  pairEdges,
-  partsOf,
-} from './topology.ts';
 import type { Mesh, Vec3 } from './types.ts';
+import type { OpeningPlaces } from './drawnarea.ts';
 
-/** A loose part as the check sees it: its size, open edges, and what the check found. */
-interface PartInfo {
-  id: number;
-  triangles: number;
-  size: Vec3;
-  open: number;
-  speck?: boolean;
-  closed?: boolean;
-  insideOut?: boolean;
-}
 /** A loose part in the check's report. */
 export interface CheckedPart {
   id: number;
@@ -95,9 +73,10 @@ export interface RepairInfo {
 export interface RepairResult extends Mesh {
   info: RepairInfo;
 }
-/** params: the openings to close (by number in boundary-loop order), how, and how many openings there were. */
+/** params: the openings to close by places on their edges, and how. In an older project by number in boundary-loop order, and how many there were. */
 export interface FillParams {
-  loops: number[];
+  openings?: OpeningPlaces[];
+  loops?: number[];
   mode?: FillMode;
   count?: number | null;
 }
@@ -112,201 +91,3 @@ export interface Opening {
   small: boolean;
   points: Float32Array;
 }
-
-const diagonal = (positions: ArrayLike<number>) => Math.hypot(...bounds(positions).size);
-
-// A speck: a part smaller than 1.5% of the car's diagonal.
-const SPECK = 0.015;
-// A small hole: shorter around than 4% of the car's diagonal.
-export const SMALL_HOLE = 0.04;
-
-function partBoxes(positions: ArrayLike<number>, indices: ArrayLike<number>, part: ArrayLike<number>, count: number): Vec3[] {
-  const box = Array.from({ length: count }, () => [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-  for (let f = 0; f < part.length; f++) {
-    const b = box[part[f]];
-    for (let k = 0; k < 3; k++) {
-      const v = indices[f * 3 + k] * 3;
-      for (let c = 0; c < 3; c++) {
-        const x = positions[v + c];
-        if (x < b[c]) b[c] = x;
-        if (x > b[c + 3]) b[c + 3] = x;
-      }
-    }
-  }
-  return box.map((b): Vec3 => [b[3] - b[0], b[4] - b[1], b[5] - b[2]]);
-}
-
-function signedVolume(positions: ArrayLike<number>, indices: ArrayLike<number>, faces: Iterable<number>): number {
-  let v = 0;
-  for (const f of faces) {
-    const a = indices[f * 3] * 3, b = indices[f * 3 + 1] * 3, c = indices[f * 3 + 2] * 3;
-    v +=
-      positions[a] * (positions[b + 1] * positions[c + 2] - positions[b + 2] * positions[c + 1]) -
-      positions[a + 1] * (positions[b] * positions[c + 2] - positions[b + 2] * positions[c]) +
-      positions[a + 2] * (positions[b] * positions[c + 1] - positions[b + 1] * positions[c]);
-  }
-  return v / 6;
-}
-
-// Does this part face the wrong way? Closed parts: by volume. Open parts:
-// from inside a surface the nearest other surface lies behind it, so the ray
-// backwards should hit sooner than the ray forwards.
-function insideOut(positions: ArrayLike<number>, indices: ArrayLike<number>, faces: number[], closed: boolean, cast: RayCast, eps: number): boolean {
-  if (closed) return signedVolume(positions, indices, faces) < 0;
-  let right = 0, wrong = 0;
-  for (const f of sampleFaces(faces, 160)) {
-    const { centre, normal } = faceFrame(positions, indices, f);
-    if (!normal) continue;
-    const ahead = cast(centre.map((x, k) => x + normal[k] * eps), normal);
-    const behind = cast(centre.map((x, k) => x - normal[k] * eps), normal.map((x) => -x));
-    if (ahead === behind) continue;
-    if (behind < ahead) right++;
-    else wrong++;
-  }
-  return wrong > right;
-}
-
-function partList(mesh: Mesh, twins: ArrayLike<number>): { part: Int32Array; parts: PartInfo[] } {
-  const { positions, indices } = mesh;
-  const { part, sizes } = partsOf(indices.length / 3, twins);
-  const boxes = partBoxes(positions, indices, part, sizes.length);
-  const open = new Uint32Array(sizes.length);
-  for (let e = 0; e < twins.length; e++) if (twins[e] < 0) open[part[Math.floor(e / 3)]]++;
-  return { part, parts: sizes.map((n, i): PartInfo => ({ id: i, triangles: n, size: boxes[i], open: open[i] })) };
-}
-
-// ------------------------------------------------------------ the check
-
-export function checkModel(mesh: Mesh): ModelCheck {
-  const { positions, indices } = mesh;
-  const vcount = positions.length / 3;
-  const diag = diagonal(positions);
-  const { collapsed, doubled } = cleanFaces(indices);
-  const { twins, crowded } = pairEdges(indices, vcount, positions);
-  const { flip } = consistentFlips(indices, twins);
-  let flipped = 0;
-  for (const f of flip) flipped += f;
-  const { part, parts } = partList(mesh, twins);
-  const byPart: number[][] = parts.map(() => []);
-  for (let f = 0; f < part.length; f++) byPart[part[f]].push(f);
-
-  const cast = rayCaster(positions, indices);
-  const eps = diag * 1e-5;
-  const total = indices.length / 3;
-  let insideOutParts = 0;
-  for (const p of parts) {
-    p.speck = Math.hypot(...p.size) < diag * SPECK;
-    p.closed = p.open === 0;
-    if (p.triangles > total * 0.002 && !p.speck)
-      p.insideOut = insideOut(positions, indices, byPart[p.id], p.closed, cast, eps);
-    if (p.insideOut) insideOutParts++;
-  }
-  parts.sort((a, b) => b.triangles - a.triangles);
-
-  // Wall: from the outside of the biggest part, how far to the next surface inwards.
-  const main = parts[0];
-  const walls: number[] = [];
-  for (const f of sampleFaces(byPart[main.id], 400)) {
-    const { centre, normal } = faceFrame(positions, indices, f);
-    if (!normal) continue;
-    const sign = main.insideOut ? -1 : 1;
-    const ahead = cast(centre.map((x, k) => x + sign * normal[k] * eps), normal.map((x) => sign * x));
-    if (ahead !== Infinity) continue; // only faces that look out into the open
-    const d = cast(centre.map((x, k) => x - sign * normal[k] * eps), normal.map((x) => -sign * x));
-    if (d !== Infinity) walls.push(d + eps);
-  }
-  walls.sort((a, b) => a - b);
-  const wall = walls.length ? walls[Math.floor(walls.length / 2)] : null;
-
-  const loops = boundaryLoops(indices, twins).map((loop, i): CheckedLoop => ({
-    id: i,
-    length: loopLength(positions, loop),
-    edges: loop.length,
-    crack: loopArea(positions, loop) <= diag * diag * 1e-9,
-  }));
-  // The same holes the light fix closes: small, with some area.
-  const smallHoles = loops.filter((l) => l.length < diag * SMALL_HOLE && !l.crack).length;
-  const specks = parts.filter((p) => p.speck);
-  const height = bounds(positions).size[2];
-
-  // What kind of model is this?
-  const big = parts.filter((p) => p.triangles > total * 0.02 && !p.speck);
-  let kind: ModelKind;
-  if (big.length >= 3) kind = 'many';
-  else if (thinWall(wall, height)) kind = 'shell';
-  else if (main.closed) kind = 'solid';
-  else kind = 'skin';
-  // Do they overlap, or lie side by side (a set of parts laid out to print)?
-  let overlap = false;
-  if (big.length >= 2) {
-    const box = new Map(big.map((p): [number, [Vec3, Vec3]] => [p.id, [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]]]));
-    for (let f = 0; f < part.length; f++) {
-      const b = box.get(part[f]);
-      if (!b) continue;
-      for (let k = 0; k < 3; k++) {
-        const v = indices[f * 3 + k] * 3;
-        for (let c = 0; c < 3; c++) {
-          if (positions[v + c] < b[0][c]) b[0][c] = positions[v + c];
-          if (positions[v + c] > b[1][c]) b[1][c] = positions[v + c];
-        }
-      }
-    }
-    const list = [...box.values()];
-    const gap = diag * 1e-4;
-    for (let a = 0; a < list.length && !overlap; a++)
-      for (let b = a + 1; b < list.length && !overlap; b++)
-        overlap = [0, 1, 2].every((c) => list[a][0][c] < list[b][1][c] - gap && list[b][0][c] < list[a][1][c] - gap);
-  }
-
-  return {
-    triangles: total,
-    kind,
-    overlap,
-    wall,
-    collapsed,
-    doubled,
-    crowded,
-    flipped,
-    insideOutParts,
-    parts: parts.map(({ id, triangles, size, closed, speck, insideOut }) => ({ id, triangles, size, closed, speck, insideOut: !!insideOut })),
-    partOf: part,
-    specks: specks.length,
-    speckTriangles: specks.reduce((s, p) => s + p.triangles, 0),
-    loops,
-    smallHoles,
-    openEdges: twins.reduce((s, t) => s + (t < 0 ? 1 : 0), 0),
-  };
-}
-
-// ------------------------------------------------------------ the light fix
-
-// ------------------------------------------------------------ closing chosen openings
-
-// Openings with their outline points, for the list and for drawing.
-export function listOpenings(mesh: Mesh): Opening[] {
-  const { positions, indices } = mesh;
-  const { twins } = pairEdges(indices, positions.length / 3, positions);
-  const diag = diagonal(positions);
-  const out: Opening[] = [];
-  boundaryLoops(indices, twins).forEach((loop, id) => {
-    // A crack along a detached edge has no area: nothing to close.
-    if (loopArea(positions, loop) <= diag * diag * 1e-9) return;
-    const points = new Float32Array(loop.length * 3);
-    loop.forEach((v, i) => points.set(positions.subarray(v * 3, v * 3 + 3), i * 3));
-    const length = loopLength(positions, loop);
-    out.push({ id, edges: loop.length, length, small: length < diag * SMALL_HOLE, points });
-  });
-  return out;
-}
-
-function loopArea(p: ArrayLike<number>, loop: readonly number[]): number {
-  const n: Vec3 = [0, 0, 0];
-  for (let i = 0; i < loop.length; i++) {
-    const a = loop[i] * 3, b = loop[(i + 1) % loop.length] * 3;
-    n[0] += (p[a + 1] - p[b + 1]) * (p[a + 2] + p[b + 2]);
-    n[1] += (p[a + 2] - p[b + 2]) * (p[a] + p[b]);
-    n[2] += (p[a] - p[b]) * (p[a + 1] + p[b + 1]);
-  }
-  return Math.hypot(...n) / 2;
-}
-

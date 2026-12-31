@@ -6,8 +6,10 @@
 // panel line depth and the height of text.
 
 import type { Chassis, Step, StepParams, Wheels } from './project.ts';
-import { scaledMarks } from './geometry/raise.ts';
-import type { RaiseMark } from './geometry/raise.ts';
+import { scaledRoom } from './geometry/clearance.ts';
+import type { MakeRoomParams } from './geometry/clearance.ts';
+import { scaledMarks, scaledPlaces } from './geometry/drawnarea.ts';
+import type { AreaMark } from './geometry/drawnarea.ts';
 
 /** Another version of the project: steps it leaves out, and its scale (1:from → 1:to). */
 export interface Variant {
@@ -90,7 +92,7 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   stamp: (p, f) => ({ ...p, at: P(p.at, f), ...more(p, ['size', 'height', 'gap'], f) }) as ScalableParams,
   round: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })), ...more(p, ['size'], f) }),
   raise: ({ marks, ...p }, f) => {
-    const drawn = marks && scaledMarks(marks as RaiseMark[], f);
+    const drawn = marks && scaledMarks(marks as AreaMark[], f);
     return { ...p, ...more(p, ['area', 'by', 'soft'], f), ...(drawn ? { marks: drawn } : {}) };
   },
   tape: (p, f) => ({ ...p, spots: ((p as unknown as { spots?: { at: number[]; r: number }[] }).spots ?? []).map((s) => ({ ...s, at: P(s.at, f), r: L(s.r, f) })) }) as unknown as ScalableParams,
@@ -113,6 +115,7 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
     return { ...p, ...all(q, ['width', 'thick', 'flange', 'flangeThick', 'rivetGap']), arches: (q.arches ?? []).map((a) => ({ ...a, ...all(a, ['x', 'width', 'top', 'out', 'outLeft', 'cover', 'band', 'slide', 'lift', 'tyreX', 'tyreZ', 'tyreR']) })) } as unknown as ScalableParams;
   },
   guidecut: (p, f) => ({ ...p, x: L(p.x, f), y: L(p.y, f), r: L(p.r, f), top: L(p.top, f) }),
+  makeroom: (p, f) => scaledRoom(p as unknown as MakeRoomParams, f) as unknown as ScalableParams,
   posts: (p, f) => ({
     ...p,
     base: L(p.base, f),
@@ -121,7 +124,12 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
   }),
   mounts: (p, f) => ({ ...p, base: L(p.base, f), edge: L(p.edge, f), catchZ: L(p.catchZ, f), ground: L(p.ground, f), tabs: (p.tabs ?? []).map((t) => ({ ...t, x: L(t.x, f) })) }),
   windows: (p, f) => ({ ...p, windows: (p.windows ?? []).map((w) => ({ ...w, points: (w.points ?? []).map((q) => P(q, f)), ...(w.round ? { round: L(w.round, f) } : {}), ...(w.rounds ? { rounds: w.rounds.map((r) => L(r, f)) } : {}) })) }),
-  smooth: (p, f) => ({ ...p, strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
+  // (An area that was picked, and the places parts and openings are named by. How deep a panel line goes stays.)
+  // (How thick a wall the Eraser goes through: a model's own wall grows along, one that Hollow made keeps its size.)
+  delete: (p, f) => ({ ...scaledPlaces(p, f), ...more(p, ['wallMax'], Math.max(1, f)) }),
+  fill: scaledPlaces,
+  panellines: scaledPlaces,
+  smooth: (p, f) => ({ ...scaledPlaces(p, f), strokes: (p.strokes ?? []).map((s) => ({ ...s, at: P(s.at, f), radius: L(s.radius, f) })) }),
   addpart: (p, f) => ({ ...p, place: { ...p.place, x: L(p.place?.x ?? 0, f), y: L(p.place?.y ?? 0, f), z: L(p.place?.z ?? 0, f), scale: L(p.place?.scale ?? 1, f) } }),
   rebuild: (p, f) => ({ ...p, cell: L(p.cell, f) }),
   symmetrize: (p, f) => ({ ...p, at: L(p.at, f) }),
@@ -133,10 +141,11 @@ const SCALE: Record<string, (p: ScalableParams, f: number) => ScalableParams> = 
 
 // A Scale step put in before others (before Hollow, so the wall keeps its thickness): the
 // steps after it were placed on the body at its old size, in millimetres; their places
-// (windows, posts, lamps, text, …) grow or shrink with it, as a variant's do.
+// (windows, posts, lamps, text, …) grow or shrink with it, as a variant's do. (Make room is for the
+// chassis: in this car that is a real one, which keeps its size.)
 export function scaleStepsAfter(steps: Step[], from: number, f: number): Step[] {
   if (!(f > 0) || f === 1) return steps;
-  return steps.map((s, i) => (i < from || !SCALE[s.type] ? s : { ...s, params: SCALE[s.type](s.params as ScalableParams, f) as StepParams }));
+  return steps.map((s, i) => (i < from || !SCALE[s.type] || s.type === 'makeroom' ? s : { ...s, params: SCALE[s.type](s.params as ScalableParams, f) as StepParams }));
 }
 
 // The steps of a variant: those it leaves out gone, and its scale put in.
@@ -180,4 +189,4 @@ export function variantChassis<C extends Chassis | null | undefined>(c: C, f: nu
 }
 
 // The steps a variant can leave out: the ones that add or take away a part.
-export const OPTIONAL_STEPS = ['addpart', 'cutoff', 'text', 'interior', 'lamps', 'mounts', 'posts', 'windows', 'panellines', 'slice', 'guidecut'];
+export const OPTIONAL_STEPS = ['addpart', 'cutoff', 'text', 'interior', 'lamps', 'mounts', 'posts', 'windows', 'panellines', 'slice', 'guidecut', 'makeroom'];

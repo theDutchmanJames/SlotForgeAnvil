@@ -30,6 +30,7 @@
 #include "bvh.h"
 #include "mesh.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "winding.h"
 
 namespace anvil {
@@ -103,6 +104,8 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
   const float band = (float)std::max(3.0, std::max(gap, thin) / cell + 3);
   openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
 
+  stopPoint();
+
   // The distance to the surface as it is, for holding thin parts.
   const openvdb::FloatGrid::Ptr unsignedField = thin > 0 ? grid->deepCopy() : nullptr;
 
@@ -111,17 +114,21 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
   const float tiny = (float)(cell * 1e-4);
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
-    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+    const auto sided = [&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         if (wind.at({w.x(), w.y(), w.z()}) > 0.5) it.setValue(-std::max(*it, tiny));
       }
-    });
+    };
+    leaves.foreach(roundsOf(sided));
+    stopPoint();
   }
   openvdb::tools::signedFloodFill(grid->tree());
   grid->setGridClass(openvdb::GRID_LEVEL_SET);
   // A true distance field again: inner surfaces (doubled and overlapping parts) go.
   grid = openvdb::tools::levelSetRebuild(*grid, 0.0f, band);
+
+  stopPoint();
 
   // Thin parts: everything within half the least thickness of the surface is
   // inside too, so no sheet is thinner than that.
@@ -134,6 +141,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
       if (t < acc.getValue(c)) acc.setValue(c, t);
     }
     grid = openvdb::tools::levelSetRebuild(*grid, 0.0f, band);
+    stopPoint();
   }
 
   // 3. Close gaps (grow, then shrink back), and smooth if asked.
@@ -143,7 +151,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
       filter.offset((float)-gap / 2);
       filter.offset((float)gap / 2);
     }
-    for (int i = 0; i < (int)std::round(smooth); ++i) filter.gaussian(1);
+    for (int i = 0; i < (int)std::round(smooth); ++i) stopPoint(), filter.gaussian(1);
   }
 
   // 4. The new surface.
@@ -151,6 +159,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
   std::vector<openvdb::Vec3I> outTris;
   std::vector<openvdb::Vec4I> outQuads;
   openvdb::tools::volumeToMesh(*grid, outPts, outTris, outQuads, 0.0, 0.0);
+  stopPoint();
   Mesh out = meshOf(outPts, outTris, outQuads);
   if (out.idx.empty()) throw StepError("Nothing to rebuild: this model encloses no space. A single surface needs a wall first (Shell \xE2\x80\xBA Hollow).");
   if (signedVolumeOf(out) < 0)
@@ -166,6 +175,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
     for (size_t f = 0; f < n0.size(); ++f) n0[f] = normalOf(out, f);
     std::vector<uint8_t> moved(out.vertexCount());
     for (size_t v = 0; v < out.vertexCount(); ++v) {
+      if (v % 1024 == 0) stopPoint();
       const auto hit = bvh.closestPointToPoint({out.pos[v * 3], out.pos[v * 3 + 1], out.pos[v * 3 + 2]}, cell);
       if (!hit || hit->distance > cell) continue;
       for (int k = 0; k < 3; ++k) out.pos[v * 3 + k] = (float)hit->point[k];
@@ -191,6 +201,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
     for (uint8_t m : moved) snapped += m;
   }
   const size_t made = out.faceCount();
+  stopPoint();
 
   // 6. Fewer triangles where the surface is flat (it may move a share of a grid cell).
   if (tri != "more") {

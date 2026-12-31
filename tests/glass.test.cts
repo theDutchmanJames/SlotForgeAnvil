@@ -7,7 +7,7 @@ const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../sr
 const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
 const { glassFor }: typeof import('../src/geometry/windows.ts') = require('../src/geometry/windows.ts');
 const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
-const { built, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { built, engineCheck, engineStep, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
 afterAll(() => stopEngine());
 const skip = !built && 'engine not built';
@@ -132,12 +132,11 @@ test('cutting a window keeps small parts the model has elsewhere', { skip }, asy
   assert.equal(meshStats(out).parts, meshStats(car).parts, 'the antenna is still there');
 });
 
-test('Check tells pieces laid out side by side from parts that overlap', async () => {
-  const { checkModel } = await import('../src/geometry/repair.ts');
+test('Check tells pieces laid out side by side from parts that overlap', { skip: !built && 'engine not built' }, async () => {
   const { joinMeshes } = await import('../src/geometry/topology.ts');
   const { box } = (await import('./shapes.cts')) as unknown as import('./shapes.cts').ShapesModule;
   const at = (m: Mesh, x: number) => ({ positions: Float32Array.from(m.positions, (v, i) => (i % 3 === 0 ? v + x : v)), indices: m.indices });
   const b = box(10, 10, 2, 4);
-  assert.equal(checkModel(joinMeshes([b, at(b, 14), at(b, 28)])).overlap, false);
-  assert.equal(checkModel(joinMeshes([b, at(b, 5), at(b, 28)])).overlap, true);
+  assert.equal((await engineCheck(joinMeshes([b, at(b, 14), at(b, 28)]))).overlap, false);
+  assert.equal((await engineCheck(joinMeshes([b, at(b, 5), at(b, 28)]))).overlap, true);
 });

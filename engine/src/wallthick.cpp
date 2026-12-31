@@ -27,6 +27,7 @@
 #include "queries.h"
 #include "rays.h"
 #include "steps.h"
+#include "stopjob.h"
 
 namespace anvil {
 Mesh finishedSolid(const manifold::Manifold& body, int& crumbs, const std::vector<manifold::Box>& regions, const Mesh* before);  // windowcut.cpp
@@ -168,7 +169,7 @@ QueryOut wallThicknessMap(const Mesh& mesh, const nlohmann::json&) {
   const Through wall{cast, fn, epsOf(P)};
   const auto through = [&](const Vec3& p, const Vec3& d) { return wall(p, d).t; };
   std::vector<float> out(V, INFINITY);
-  tbb::parallel_for(size_t(0), V, [&](size_t v) {
+  parallelFor(size_t(0), V, [&](size_t v) {
     const double l = std::sqrt(normals[v * 3] * normals[v * 3] + normals[v * 3 + 1] * normals[v * 3 + 1] + normals[v * 3 + 2] * normals[v * 3 + 2]);
     if (!(l > 0)) return;
     const Vec3 d{-normals[v * 3] / l, -normals[v * 3 + 1] / l, -normals[v * 3 + 2] / l};
@@ -232,7 +233,7 @@ QueryOut wallSpots(const Mesh& mesh, const nlohmann::json& params) {
     float at[3], wall = -1, area = 0;  // wall < 0: not a reading of the wall
   };
   std::vector<Sample> S(start[F]);
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     const size_t n = start[f + 1] - start[f];
     if (!n) return;
     const float *a = &P[size_t(T[f * 3]) * 3], *b = &P[size_t(T[f * 3 + 1]) * 3], *c = &P[size_t(T[f * 3 + 2]) * 3];
@@ -441,7 +442,7 @@ StepOut applyThicken(const Mesh& mesh, const nlohmann::json& params, const Tape&
     float mine, other;
   };
   std::vector<std::vector<Piece>> found(F);
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     if (!(fn[f][0] || fn[f][1] || fn[f][2])) return;
     struct Tri {
       Vec3 p[3], n[3];
@@ -560,7 +561,7 @@ StepOut applyThicken(const Mesh& mesh, const nlohmann::json& params, const Tape&
     }
     return false;
   };
-  tbb::parallel_for(size_t(0), use.size(), [&](size_t i) {
+  parallelFor(size_t(0), use.size(), [&](size_t i) {
     const Piece& q = all[use[i]];
     const Vec3 n = q.normal;
     Vec3 a = std::fabs(n[2]) < 0.9 ? Vec3{-n[1], n[0], 0} : Vec3{0, -n[2], n[1]};

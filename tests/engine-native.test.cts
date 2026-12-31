@@ -186,7 +186,6 @@ test('nothing to join: the same mesh comes back', { skip: !built && 'engine not 
 });
 
 // ------------------------------------------------------------ ported steps: the same mesh as the step's own code
-const { listOpenings }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
 
 /** A bumpy ball: rings × segments, closed at the poles, so holes have curved rims. */
 function ball(rings = 40, segments = 64) {
@@ -263,7 +262,7 @@ test('Close openings (fill): the new patch follows the curve, closed, as fine as
     i = k + 1;
   }
   const holed = (await client.step('delete', { faces: runs, patch: 'open' }, [], m));
-  const loops = listOpenings(holed).map((o) => o.id);
+  const loops = ((await client.query('openings', holed)).value as { id: number }[]).map((o) => o.id);
   assert.equal(loops.length, 3);
   // How far the patch's new corners are from the true sphere.
   const off = (r: { positions: Float32Array }) => {
@@ -294,7 +293,6 @@ test('Close openings (fill): the new patch follows the curve, closed, as fine as
 
 test('Light fix (repair): faults cleared, cracks stitched, the look kept', { skip: !built && 'engine not built' }, async () => {
   const { meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-  const { checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
   // A ball cut in two along x = 0, the right half nudged 0.005 mm: a hairline crack all round.
   const m = ball(40, 64);
   const P = m.positions, T = m.indices, pos = Array.from(P), copy = new Map<number, number>(), idx = Uint32Array.from(T);
@@ -319,7 +317,7 @@ test('Light fix (repair): faults cleared, cracks stitched, the look kept', { ski
   assert.equal(s.openEdges, 0, 'the crack is stitched');
   assert.equal(s.faultyEdges, 0);
   assert.equal(s.parts, 1, 'the speck is gone, the halves are one');
-  assert.equal(checkModel(r).insideOutParts, 0);
+  assert.equal(((await client.query('check', r)).value as { insideOutParts: number }).insideOutParts, 0);
   // Without stitching the crack stays (the setting is honoured).
   assert.ok(meshStats(await client.step('repair', { ...all, stitch: false }, [], cracked)).openEdges > 50);
   // A Light fix step from Anvil 1 (no stitch or needle setting) replays without them.
@@ -557,24 +555,23 @@ test('Wheel arches: a wheel behind a skirt is found from below, on a body with a
 });
 
 test('Wall thickness map and skins: the same as Anvil 1\'s, in the engine', { skip: !built && 'engine not built' }, async () => {
-  const { wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
   // A hollow box with 2 mm walls, and a thicker 5 mm floor.
   const outer = await client.solid(box([-20, -15, 0], [20, 15, 20]).positions, box([-20, -15, 0], [20, 15, 20]).triangles);
   const inner = await client.solid(box([-18, -13, 5], [18, 13, 18]).positions, box([-18, -13, 5], [18, 13, 18]).triangles);
   const m = await client.mesh(await client.subtract(outer, [inner]));
   const mesh = { positions: Float32Array.from(m.positions), indices: m.triangles };
   const ours = new Float32Array((await client.query('walls', mesh)).buffers[0]);
-  const theirs = wallThickness(mesh);
+  // (As Anvil 1 measured them: the corners as they lie in the mesh, an outer one with its inner one or alone.)
+  const theirs = [30.000538, 4.700158, 30.000538, 3.176451, 30.000538, 5.461539, 2.265577, 30.000538, 30.000538, 4.530616, 30.000538, 2.184939, 30.000538, 3.176451, 2.350348, 30.000538];
   assert.equal(ours.length, theirs.length);
   for (let v = 0; v < ours.length; v++) {
     if (!Number.isFinite(theirs[v])) assert.ok(!Number.isFinite(ours[v]), 'corner ' + v);
     else assert.ok(Math.abs(ours[v] - theirs[v]) < 1e-3, `corner ${v}: ${ours[v]} against ${theirs[v]}`);
   }
   const sorted = [...ours].filter(Number.isFinite).sort((x, y) => x - y);
-  // The outer and inner skin, as the panels ask for them: the same as Anvil 1's.
-  const { classifySkins }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
-  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
-  assert.deepStrictEqual([...new Int8Array((await client.query('skins', mesh)).buffers[0])], [...classifySkins(mesh, rayCaster(mesh.positions, mesh.indices))]);
+  // The outer and inner skin, as the panels ask for them: a triangle of the outer box has a corner on it.
+  const outside = (v: number) => [20, 15].some((d, k) => Math.abs(Math.abs(mesh.positions[v * 3 + k]!) - d) < 1e-6);
+  assert.deepStrictEqual([...new Int8Array((await client.query('skins', mesh)).buffers[0])], Array.from({ length: mesh.indices.length / 3 }, (_, f) => (outside(mesh.indices[f * 3]!) ? 1 : 0)));
   // (A box has few corners, most of them on edges: some read the 2 mm wall.)
   assert.ok(sorted.some((x) => Math.abs(x - 2) < 0.3), JSON.stringify(sorted.slice(0, 8)));
 });
@@ -946,31 +943,44 @@ test('Check finds surfaces that cut through each other', { skip: !built && 'engi
 });
 
 test('Check and the openings list in the engine: the same as before; the symmetry report finds the plane', { skip: !built && 'engine not built' }, async () => {
-  const { checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
-  const { symmetryReport }: typeof import('../src/geometry/symmetry.ts') = require('../src/geometry/symmetry.ts');
   const holed = (await client.step('delete', { faces: [100, 30, 1500, 200], patch: 'open' }, [], ball(40, 64)));
   const speck = box([30, 0, 0], [30.05, 0.05, 0.05]);
   const n0 = holed.positions.length / 3;
   const mesh = { positions: Float32Array.from([...holed.positions, ...speck.positions]), indices: Uint32Array.from([...holed.indices, ...speck.triangles.map((v) => v + n0)]) };
-  const a = checkModel(mesh);
   const r = await client.query('check', mesh);
   // (The engine adds the cut-through count, Anvil 2.0: compared apart.)
   const { crossing, ...rest } = r.value as { crossing: number };
   assert.equal(crossing, 0);
-  assert.deepStrictEqual({ ...rest, partOf: [...new Int32Array(r.buffers[0])] }, { ...a, partOf: [...a.partOf] });
-  const oa = listOpenings(mesh);
+  // (Word for word what Anvil 1's own code said of this body.)
+  assert.deepStrictEqual(rest, {
+    triangles: 4774, kind: 'skin', overlap: true, wall: 19.51263180889235, collapsed: 0, doubled: 0, crowded: 0, flipped: 0, insideOutParts: 0,
+    parts: [
+      { id: 1, triangles: 3292, size: [20, 20.125490188598633, 15.51998519897461], closed: false, speck: false, insideOut: false },
+      { id: 0, triangles: 1470, size: [16.803297996520996, 16.542669773101807, 5.070013523101807], closed: false, speck: false, insideOut: false },
+      { id: 2, triangles: 12, size: [0.049999237060546875, 0.05000000074505806, 0.05000000074505806], closed: true, speck: true, insideOut: false },
+    ],
+    specks: 1, speckTriangles: 12,
+    loops: [{ id: 0, length: 5.162715606627836, edges: 32, crack: false }, { id: 1, length: 53.480584000370136, edges: 66, crack: false }, { id: 2, length: 57.419872152890626, edges: 66, crack: false }],
+    smallHoles: 0, openEdges: 164,
+  });
+  const part = new Int32Array(r.buffers[0]);
+  assert.deepStrictEqual([0, 1, 2].map((id) => part.filter((p) => p === id).length), [1470, 3292, 12]);
+  assert.ok(part.subarray(-12).every((p) => p === 2));
   const ro = await client.query('openings', mesh);
   const all = new Float32Array(ro.buffers[0]);
   let at = 0;
-  assert.deepStrictEqual(
-    (ro.value as { edges: number }[]).map((o) => ({ ...o, points: [...all.slice(at, (at += o.edges * 3))] })),
-    oa.map((o) => ({ ...o, points: [...o.points] })),
-  );
+  assert.deepStrictEqual(ro.value, [{ id: 0, edges: 32, length: 5.162715606627836, small: false }, { id: 1, edges: 66, length: 53.480584000370136, small: false }, { id: 2, edges: 66, length: 57.419872152890626, small: false }]);
+  // Each outline's points, one after the other: as long round as told, on the ball.
+  for (const o of ro.value as { edges: number; length: number }[]) {
+    const p = all.slice(at, (at += o.edges * 3)), P = (i: number) => p.subarray((i % o.edges) * 3, (i % o.edges) * 3 + 3);
+    assert.ok(Math.abs(Array.from({ length: o.edges }, (_, i) => Math.hypot(...P(i).map((v, k) => v - P(i + 1)[k]!))).reduce((s, d) => s + d, 0) - o.length) < 1e-3);
+  }
+  assert.equal(at, all.length);
   // The symmetry report (Anvil 2.0: the best mirror plane, turned and tilted too).
   // The bumpy ball is not mirror-symmetric: no turn or tilt is made up for it.
   const sym = (await client.query('symmetry', ball())).value as { best: number; turn: number; tilt: number; atBest: { most: number } };
   assert.ok(sym.turn === 0 && sym.tilt === 0, JSON.stringify(sym));
-  assert.ok(sym.atBest.most <= symmetryReport(ball()).atBest.most * 1.05);
+  assert.ok(sym.atBest.most <= 1.16 * 1.05, `${sym.atBest.most}`); // (1.16: what Anvil 1 found)
 });
 
 test('Stretch (Anvil 2.0): the length goes where the body is plainest, the ends stay; the wings widen alone', { skip: !built && 'engine not built' }, async () => {
@@ -1030,22 +1040,22 @@ test('Tyres (Anvil 2.0): each tyre measured against the body; the largest that f
   // Tyres 10 across under the slab: the track 0.5 below the lowest point (z 0), so the tops at 9.5: 2.5 below the slab.
   const pair = { diameter: 10, width: 4, inOut: 15 };
   const chassis = { frontX: -25, wheelbase: 50, clearance: 0.5, front: pair, rear: pair };
-  const check = (await client.query('tyrefit', mesh, { mode: 'check', chassis, gap: 0.5 })).value as { gaps: { gap: number; where: string }[] };
-  assert.equal(check.gaps.length, 4);
-  for (const g of check.gaps) assert.ok(Math.abs(g.gap - 2.5) < 0.05 && /above/.test(g.where), JSON.stringify(g));
+  const { chassisAsk }: typeof import('../src/geometry/clearance.ts') = require('../src/geometry/clearance.ts');
+  const on = (c: object = {}) => chassisAsk({ ...chassis, deck: 1, guideAhead: 60, ...c }, -0.5);
+  const check = (await client.query('clearance', mesh, on())).value as { tyres: { gap: number; where: string }[] };
+  assert.equal(check.tyres.length, 4);
+  for (const g of check.tyres) assert.ok(Math.abs(g.gap - 2.5) < 0.05 && /above/.test(g.where), JSON.stringify(g));
   // Largest: the tops come up to 0.5 under the slab: diameter 12 (the cap, 16, is not reached).
-  const big = (await client.query('tyrefit', mesh, { mode: 'largest', chassis, gap: 0.5 })).value as { front: { diameter: number; width: number; inOut: number } };
+  const big = (await client.query('tyrefit', mesh, { mode: 'largest', ...on() })).value as { front: { diameter: number } };
   assert.ok(Math.abs(big.front.diameter - 12) < 0.02, 'diameter ' + big.front.diameter);
-  // The width stays as set.
-  assert.ok(big.front.width === 4 && big.front.inOut === 15, JSON.stringify(big.front));
   // The model's own wheel (a box in the tyre's room) is left out of the measure.
   const wheel = box([-28, -17, 0.6], [-22, -13, 8]);
   const withWheel = { positions: Float32Array.from([...positions, ...wheel.positions]), indices: Uint32Array.from([...indices, ...Array.from(wheel.triangles, (v) => v + 16)]) };
-  const again = (await client.query('tyrefit', withWheel, { mode: 'check', chassis, gap: 0.5 })).value as { gaps: { gap: number }[] };
-  assert.ok(Math.abs(again.gaps[0]!.gap - 2.5) < 0.05, 'own wheel left out ' + again.gaps[0]!.gap);
+  const again = (await client.query('clearance', withWheel, on())).value as { tyres: { gap: number }[] };
+  assert.ok(Math.abs(again.tyres[0]!.gap - 2.5) < 0.05, 'own wheel left out ' + again.tyres[0]!.gap);
   // Lowest: tyres 12.5 across; the body comes down until they are 0.5 under the slab, at a ride of 1.0.
-  const low = (await client.query('tyrefit', mesh, { mode: 'lowest', chassis: { ...chassis, front: { ...pair, diameter: 12.5 }, rear: { ...pair, diameter: 12.5 } }, gap: 0.5 })).value as { clearance: number };
-  assert.ok(Math.abs(low.clearance - 1) < 0.01, 'ride ' + low.clearance);
+  const low = (await client.query('tyrefit', mesh, { mode: 'lowest', down: 0.2, ...on({ front: { ...pair, diameter: 12.5 }, rear: { ...pair, diameter: 12.5 } }) })).value as { up: number };
+  assert.ok(Math.abs(0.5 + low.up - 1) < 0.01, 'ride ' + (0.5 + low.up));
 });
 
 test('Text, stamps and panel lines (Anvil 2.0): exact, square-edged, the wall kept behind', { skip: !built && 'engine not built' }, async () => {
@@ -1475,11 +1485,18 @@ test('Stepped and Wrap Fine-tune: a closed floor kept, the inside rounded (never
 
 test('Classic: Fine and Fast detail build on an old shell too (not a settings error)', { skip: !built && 'engine not built' }, async () => {
   const { shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
+  const { rayCaster }: typeof import('../src/geometry/rays.ts') = require('../src/geometry/rays.ts');
   const s = shell();
   const m = { positions: Float32Array.from(s.positions), indices: Uint32Array.from(s.indices) };
   for (const detail of ['fine', 'fast']) {
     const r = await client.step('hollow', { method: 'classic', wall: 1, detail, smooth: 1 }, [], m);
     assert.ok(r.indices.length > 0, detail);
+    // the wall is whole, also just over the opening
+    const cast = rayCaster(r.positions, r.indices);
+    for (const z of [1.5, 2.6, 3.4, 12]) {
+      const from = cast([33.3, -25, z], [0, 1, 0]), thick = cast([33.3, -25 + from + 1e-3, z], [0, 1, 0]) + 1e-3;
+      assert.ok(Math.abs(thick - 1) < 0.08, `${detail}, ${z} mm up: ${thick.toFixed(3)} mm of wall`);
+    }
   }
 });
 

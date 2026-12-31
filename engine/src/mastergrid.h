@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "mesh.h"
+#include "stoplong.h"
 
 #undef near  // (Windows' own headers, which TBB brings along)
 #undef far
@@ -97,7 +98,7 @@ struct Grid {
 /** f(x, y) for every upright column of the grid, on all cores. */
 template <class F>
 void columns(const Grid& g, const F& f) {
-  tbb::parallel_for(tbb::blocked_range<int>(0, g.X, 1), [&](const tbb::blocked_range<int>& r) {
+  parallelFor(tbb::blocked_range<int>(0, g.X, 1), [&](const tbb::blocked_range<int>& r) {
     for (int x = r.begin(); x != r.end(); ++x)
       for (int y = 0; y < g.Y; ++y) f(x, y);
   });
@@ -128,9 +129,11 @@ inline Field distances(const Grid& g, const Mesh& m, double reach, std::vector<i
   const float band = float(reach / g.h + 0.5);
   openvdb::Int32Grid::Ptr tri = openvdb::Int32Grid::create(-1);
   const auto xf = openvdb::math::Transform::createLinearTransform(1.0);
-  const auto udf = openvdb::tools::meshToVolume<openvdb::FloatGrid>(soup, *xf, band, band, openvdb::tools::UNSIGNED_DISTANCE_FIELD, tri.get());
+  StopVdb stop;
+  const auto udf = openvdb::tools::meshToVolume<openvdb::FloatGrid>(stop, soup, *xf, band, band, openvdb::tools::UNSIGNED_DISTANCE_FIELD, tri.get());
+  stopPoint();
   openvdb::tree::LeafManager<openvdb::FloatTree> leaves(udf->tree());
-  leaves.foreach([&](const openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+  eachLeaf(leaves, [&](const openvdb::FloatTree::LeafNodeType& leaf) {
     const auto* ids = nearest ? tri->tree().probeConstLeaf(leaf.origin()) : nullptr;
     for (auto it = leaf.cbeginValueOn(); it; ++it) {
       const openvdb::Coord c = it.getCoord();
@@ -155,7 +158,7 @@ inline void smooth(const Grid& g, Field& f, double sigma) {
   for (float& q : k) q /= sum;
   // A sheet of rows at a time: every row of it is added up at once, so the compiler can do eight points together.
   const auto pass = [&](size_t n, size_t across, const auto& start, size_t sheets, size_t step) {
-    tbb::parallel_for(size_t(0), sheets, [&](size_t s) {
+    parallelFor(size_t(0), sheets, [&](size_t s) {
       thread_local std::vector<float> was, now;
       was.resize(n * across), now.resize(across);
       const size_t o = start(s);
@@ -175,7 +178,7 @@ inline void smooth(const Grid& g, Field& f, double sigma) {
   const size_t Y = g.Y, Z = g.Z, X = g.X;
   pass(X, Z, [&](size_t y) { return y * Z; }, Y, Y * Z);  // along x
   pass(Y, Z, [&](size_t x) { return x * Y * Z; }, X, Z);  // along y
-  tbb::parallel_for(size_t(0), X * Y, [&](size_t c) {     // along z
+  parallelFor(size_t(0), X * Y, [&](size_t c) {     // along z
     thread_local std::vector<float> was;
     was.resize(Z + 2 * size_t(r));
     float* row = &f[c * Z];
@@ -278,7 +281,7 @@ inline Mesh surfaceOf(const Grid& g, Field& f) {
   }();
   const size_t dx = size_t(g.Y) * g.Z, dy = size_t(g.Z);
   const size_t step[8] = {0, dx, dy, dx + dy, 1, dx + 1, dy + 1, dx + dy + 1};  // corner q: x in bit 0, y in bit 1, z in bit 2
-  tbb::parallel_for(size_t(0), size_t(g.X), [&](size_t x) {
+  parallelFor(size_t(0), size_t(g.X), [&](size_t x) {
     for (size_t i = x * dx; i < (x + 1) * dx; ++i)
       if (std::fabs(f[i]) < 1e-4f) f[i] = 1e-4f;
   });
@@ -291,7 +294,7 @@ inline Mesh surfaceOf(const Grid& g, Field& f) {
   std::vector<uint8_t> look(size_t(g.X), 1);
   for (int round = 0; round < 60; ++round) {
     std::vector<std::vector<uint32_t>> unclear(size_t(g.X));
-    tbb::parallel_for(0, g.X - 1, [&](int x) {
+    parallelFor(0, g.X - 1, [&](int x) {
       if (!look[x]) return;
       cells[x].clear();
       for (int y = 0; y < g.Y - 1; ++y) {
@@ -331,7 +334,7 @@ inline Mesh surfaceOf(const Grid& g, Field& f) {
   for (int x = 0; x < g.X; ++x) first[x + 1] = first[x] + uint32_t(cells[x].size());
   Mesh out;
   out.pos.resize(size_t(first[g.X]) * 3);
-  tbb::parallel_for(0, g.X - 1, [&](int x) {
+  parallelFor(0, g.X - 1, [&](int x) {
     for (size_t n = 0; n < cells[x].size(); ++n) {
       const uint32_t c = cells[x][n];
       const size_t i = x * dx + c;
@@ -372,7 +375,7 @@ inline Mesh surfaceOf(const Grid& g, Field& f) {
     return first[x] + uint32_t(it - cells[x].begin());
   };
   std::vector<std::vector<uint32_t>> tris(size_t(g.X));
-  tbb::parallel_for(0, g.X - 1, [&](int x) {
+  parallelFor(0, g.X - 1, [&](int x) {
     for (uint32_t c : cells[x]) {
       const int y = int(c / g.Z), z = int(c % g.Z);
       const size_t i = x * dx + c;

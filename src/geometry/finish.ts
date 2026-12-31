@@ -1,6 +1,7 @@
 // Shape and finish: smoothing, and adding a part from a file.
 // Car frame: X along (front low), Y across (centre line 0), Z up.
 import { bounds } from './bounds.ts';
+import type { AreaMark } from './drawnarea.ts';
 import type { Mesh, Vec3 } from './types.ts';
 
 /** One dab of the smoothing brush: its middle and its reach. */
@@ -10,7 +11,9 @@ export interface SmoothStroke {
 }
 export interface SmoothParams {
   strokes?: SmoothStroke[];
-  /** Runs of faces: first face, count, first face, count, ... */
+  /** The area that was selected. */
+  marks?: AreaMark[];
+  /** In an older project. Runs of faces: first face, count, first face, count, ... */
   faces?: number[] | null;
   strength?: number;
   keepEdges?: boolean;

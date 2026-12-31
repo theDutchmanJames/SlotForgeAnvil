@@ -511,6 +511,16 @@ test('in a selection only its own lines are cut', { skip }, async () => {
   }
   await assert.rejects(run('panellines', { ...line, faces: [0, 1], facesOf: 5 }, b.closed), /no longer matches the model/);
 });
+test('in an area that was drawn the line is cut up to where that ends, also when the triangles are other ones', { skip }, async () => {
+  const b = await bodies([across, ...corner]), marks = [{ line: [0, -1.5, 40, 10, -1.5, 40, 10, 2.5, 40, 0, 2.5, 40], view: [0, 0, -1] }];
+  for (const m of [b.closed, finer(b.closed, 2), b.open]) {
+    const r = await run('panellines', { ...line, marks }, m), l = look(r.mesh), deep = (y: number) => deepest((x) => l.top(5 + x, y)).most;
+    for (const y of [-0.8, 0.5, 1.8]) near(deep(y), 13.5, 0.03, `cut at ${y}`);
+    for (const y of [-2.5, 3.5, 6]) assert.ok(deep(y) > 13.75, `as it was at ${y}: ${deep(y)}`);
+    near(deepest((x) => l.side(-15 + x, 7)).most, 11.8, 0.001, 'the line in the side stays');
+  }
+  await assert.rejects(run('panellines', { ...line, marks: [{ line: [-9, -9, 40, -7, -9, 40, -7, -7, 40], view: [0, 0, -1] }] }, b.closed), /no panel lines in the selection/);
+});
 test('panel lines stop at the masking tape; lines that are deep enough stay', { skip }, async () => {
   const b = await bodies([across]), tape: Tape = [{ at: [5, 3, 14], r: 2 }];
   for (const [name, m] of [['closed', b.closed], ['open', b.open], ['skin', b.skin]] as const) {

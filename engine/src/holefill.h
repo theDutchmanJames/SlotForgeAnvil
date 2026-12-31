@@ -41,6 +41,12 @@ class HoleFiller {
   std::vector<std::vector<uint32_t>> vf_;  // faces round each corner
   void addFace(uint32_t a, uint32_t b, uint32_t c);
   std::vector<uint32_t> neighbours(uint32_t v) const;
+  /** Beyond a corner of the rim: how the surface faces there, and its share of the area. */
+  struct Beyond {
+    std::array<double, 3> facing{0, 0, 0};
+    double area = 0;
+  };
+  std::vector<Beyond> beyondRim(const std::vector<uint32_t>& loop, size_t added) const;
   std::array<double, 3> P(uint32_t v) const { return {pos_[size_t(v) * 3], pos_[size_t(v) * 3 + 1], pos_[size_t(v) * 3 + 2]}; }
 };
 

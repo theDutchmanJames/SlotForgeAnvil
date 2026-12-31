@@ -24,21 +24,17 @@
 //
 // A model that is a thin shell already has no inside to take out: its walls are brought to
 // thickness by the Scan Hollow's method, then opened and cut like the others.
-// ANVIL_DEBUG tells the steps and their times, ANVIL_MASTER_DUMP (a folder) keeps their shapes.
 #include "masterhollow.h"
 
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
 #include <manifold/polygon.h>
-#include <tbb/parallel_for.h>
-#include <tbb/parallel_invoke.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -54,6 +50,7 @@
 #include "masteropen.h"
 #include "queries.h"
 #include "rays.h"
+#include "stoplong.h"
 #include "winding.h"
 #include "windowseat.h"
 
@@ -88,7 +85,7 @@ Manifold solidOf(const Mesh& m, bool whole = false) {
   gl.vertProperties.assign(m.pos.begin(), m.pos.end());
   gl.triVerts.assign(m.idx.begin(), m.idx.end());
   if (!whole) gl = gl.Merge();
-  Manifold s(gl);
+  const Manifold s = solidFrom(gl);
   return s.Status() == Manifold::Error::NoError ? s : Manifold();
 }
 
@@ -134,7 +131,7 @@ Manifold wholeOf(const Mesh& mesh, double gap, int& parts, int& joined) {
     const Manifold fills = partJoins(mesh, gap, joined);
     if (!fills.IsEmpty()) each.push_back(fills);
   }
-  return each.size() == 1 ? each[0] : Manifold::BatchBoolean(each, manifold::OpType::Add);
+  return each.size() == 1 ? each[0] : finished(Manifold::BatchBoolean(each, manifold::OpType::Add));
 }
 
 // ------------------------------------------------------------------ outlines seen square on
@@ -278,7 +275,7 @@ Pieces outerSkin(const Car& car, const Settings& s, const Mesh& sheets, const Pi
   constexpr size_t kChunk = 512;
   const size_t F = M.faceCount(), chunks = (F + kChunk - 1) / kChunk;
   std::vector<Pieces> part(chunks);
-  tbb::parallel_for(size_t(0), chunks, [&](size_t c) {
+  parallelFor(size_t(0), chunks, [&](size_t c) {
     std::vector<std::array<Vec, 3>> stack;
     for (size_t f = c * kChunk; f < std::min(F, (c + 1) * kChunk); ++f) {
       const Vec a = cornerOf(M, M.idx[f * 3]), b = cornerOf(M, M.idx[f * 3 + 1]), d = cornerOf(M, M.idx[f * 3 + 2]);
@@ -320,7 +317,7 @@ Pieces outerSkin(const Car& car, const Settings& s, const Mesh& sheets, const Pi
   if (before) was = std::make_unique<MeshBVH>(before->mesh.pos, before->mesh.idx), plugs = std::make_unique<MeshBVH>(filled->pos, filled->idx);
   constexpr int kSee = 8;  // of some 300 directions in front of it: enough to look into a deep pocket, not through a crack
   std::vector<std::vector<uint8_t>> ok(chunks);
-  tbb::parallel_for(size_t(0), chunks, [&](size_t c) {
+  parallelFor(size_t(0), chunks, [&](size_t c) {
     const Pieces& P = part[c];
     ok[c].assign(P.size(), 0);
     for (size_t i = 0; i < P.size(); ++i) {
@@ -576,12 +573,12 @@ Field insideShare(const Grid& g, const Grid& cg, const WindingNumber& round, con
   constexpr int B = 4;
   const int bx = (cg.X - 1) / B + 2, by = (cg.Y - 1) / B + 2, bz = (cg.Z - 1) / B + 2;
   std::vector<float> at(size_t(bx) * by * bz);
-  tbb::parallel_for(0, bx, [&](int x) {
+  parallelFor(0, bx, [&](int x) {
     for (int y = 0; y < by; ++y)
       for (int z = 0; z < bz; ++z) at[(size_t(x) * by + y) * bz + z] = float(round.at(arr(cg.point(x * B, y * B, z * B))));
   });
   const double clear = 0.5 * B * cg.h * std::sqrt(3.0) + slack;
-  tbb::parallel_for(0, bx - 1, [&](int x) {
+  parallelFor(0, bx - 1, [&](int x) {
     for (int y = 0; y < by - 1; ++y)
       for (int z = 0; z < bz - 1; ++z) {
         float least = 2, most = -2;
@@ -625,6 +622,7 @@ Floors pocketFloors(const Car& car, const Settings& s, const Pieces& skin, const
   for (int x = 0; x < cg.X; x += 3)
     for (int y = 0; y < cg.Y; y += 3)
       for (int z = 0; z < cg.Z; z += 3) {
+        if (!z) stopPoint();
         const Vec p = cg.point(x, y, z);
         if (p.z > car.edge.at(p.x) + w && skinShare[cg.at(x, y, z)] > 0.9f) ++in, full += modelRound.at(arr(p)) > 0.5;
       }
@@ -682,6 +680,7 @@ Floors pocketFloors(const Car& car, const Settings& s, const Pieces& skin, const
   };
   std::vector<Pocket> found;
   for (size_t i = 0; i < f.size(); ++i) {
+    if (i % 1000000 == 0) stopPoint();
     if (done[i] || f[i] <= 0 || away[i] - r < deep) continue;
     stack.assign(1, i), all.clear(), done[i] = 1;
     bool seen = false;
@@ -701,6 +700,7 @@ Floors pocketFloors(const Car& car, const Settings& s, const Pieces& skin, const
     Vec way;
     int looks = 0, free = 0, inward = 0;  // looks from it into the open, and through into the car (on the back of the skin there)
     for (size_t k = 0; k < all.size(); k += std::max<size_t>(1, all.size() / 60)) {
+      stopPoint();
       const size_t q = all[k];
       const Vec p = g.point(int(q / step[0]), int(q / step[1] % g.Y), int(q % g.Z));
       if (round.at(arr(p)) > 0.5) continue;
@@ -715,10 +715,6 @@ Floors pocketFloors(const Car& car, const Settings& s, const Pieces& skin, const
           inward += dot(cross(cornerOf(walls, walls.idx[size_t(a.face) * 3 + 1]) - c0, cornerOf(walls, walls.idx[size_t(a.face) * 3 + 2]) - c0), d2) > 0;
         }
       }
-    }
-    if (std::getenv("ANVIL_DEBUG")) {
-      const Vec a = g.point(lo[0], lo[1], lo[2]), b = g.point(hi[0], hi[1], hi[2]);
-      std::fprintf(stderr, "[master] pocket? %.1f %.1f %.1f to %.1f %.1f %.1f, sees %d, one way %.2f, into the car %d of %d, %zu cells, seen %d\n", a.x, a.y, a.z, b.x, b.y, b.z, free, free ? length(way) / free : 0, inward, looks, all.size(), int(seen));
     }
     const bool through = wide < 8 * w && inward > 0.18 * looks && free > 0.002 * looks && length(way) > 0.5 * free;
     if (!through && (!seen || !free || length(way) < 0.88 * free)) continue;
@@ -735,6 +731,7 @@ Floors pocketFloors(const Car& car, const Settings& s, const Pieces& skin, const
       for (int k = 0; k < 3; ++k) same->lo[k] = std::min(same->lo[k], q.lo[k]), same->hi[k] = std::max(same->hi[k], q.hi[k]);
   }
   for (const Pocket& p : found) {
+    stopPoint();
     ++(p.through ? out.holes : out.pockets);
     if (!p.through && !(s.pockets > 0)) continue;
     const int more = int(std::ceil((deep - depth + 0.4 * w) / g.h));
@@ -770,11 +767,9 @@ struct Inside {
   double grid = 0;
 };
 using Lap = std::function<void(const char*)>;
-using Keep = std::function<void(const char*, const Mesh&)>;
 
-Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mesh& sheets, const nlohmann::json& params, const Lap& lap, const Keep& keep) {
+Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mesh& sheets, const nlohmann::json& params, const Lap& lap) {
   const double w = s.wall;
-  const bool talk = std::getenv("ANVIL_DEBUG") != nullptr;
   // the wall is measured from the skin, from the sheets over open windows, and from the
   // skin carried on straight down below the lower edge (so the edge comes out square)
   Pieces measured = skin;
@@ -833,15 +828,16 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
       rims.push_back(std::move(rim));
     }
     if (x1 > x0) {  // the roof: the top between the windows (a wing behind may stand higher)
-      roofTop = -INFINITY;
+      double top = -INFINITY;
       for (size_t i = 0; i < skin.size(); ++i) {
         const Vec p = skin.middle(i);
-        if (p.x > x0 && p.x < x1) roofTop = std::max(roofTop, p.z);
+        if (p.x > x0 && p.x < x1) top = std::max(top, p.z);
       }
+      if (top > -INFINITY) roofTop = top;  // (no skin between them: an opening found in an upright end of the body)
     }
   }
   Field ct(cg.size(), float(w));
-  tbb::parallel_for(0, cg.X, [&](int x) {
+  parallelFor(0, cg.X, [&](int x) {
     for (int y = 0; y < cg.Y; ++y)
       for (int z = 0; z < cg.Z; ++z) {
         const Vec p = cg.point(x, y, z);
@@ -875,7 +871,7 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
   if (params.contains("strokes") && params["strokes"].is_array() && !params["strokes"].empty()) {
     const nlohmann::json painted = {{"strokes", params["strokes"]}};
     const MeshBVH onSkin(skin.mesh.pos, skin.mesh.idx);
-    tbb::parallel_for(0, cg.X, [&](int x) {
+    parallelFor(0, cg.X, [&](int x) {
       for (int y = 0; y < cg.Y; ++y)
         for (int z = 0; z < cg.Z; ++z) {
           float& t = ct[cg.at(x, y, z)];
@@ -936,7 +932,7 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
     keepBiggest(g, f);
     middles = surfaceOf(g, f);
     const Field away = distances(g, middles, r + 0.7 * w);
-    tbb::parallel_for(size_t(0), size_t(g.X), [&](size_t x) {
+    parallelFor(size_t(0), size_t(g.X), [&](size_t x) {
       const size_t n = size_t(g.Y) * g.Z;
       for (size_t i = x * n; i < (x + 1) * n; ++i) f[i] = float(f[i] > 0 ? r + std::min(0.3 * w, double(f[i])) : r - away[i]);
     });
@@ -950,7 +946,7 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
     const MeshBVH tree(middles.pos, middles.idx);
     std::vector<Vec> at(skin.size());
     std::vector<uint8_t> hit(skin.size(), 0);
-    tbb::parallel_for(size_t(0), skin.size(), [&](size_t i) {
+    parallelFor(size_t(0), skin.size(), [&](size_t i) {
       const Vec p = skin.middle(i);
       const auto q = tree.closestPointToPoint(arr(p), 5 * w + s.round);
       if (!q) return;
@@ -969,7 +965,6 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
       lumps.idx.insert(lumps.idx.end(), {v, v + 1, v + 2});
     }
   }
-  if (talk) std::fprintf(stderr, "[master] lumps at %zu spots\n", lumps.faceCount());
   const auto softLeast = [](double a, double b, double k) {
     const double q = std::max(k - std::fabs(a - b), 0.0) / k;
     return std::min(a, b) - q * q * k * 0.25;
@@ -977,14 +972,14 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
   smooth(g, core, 0.3 * w);
   if (!lumps.idx.empty()) {
     Field share = distances(g, lumps, 3 * w);  // how much the small ball counts, coming and going without beads
-    tbb::parallel_for(size_t(0), size_t(g.X), [&](size_t x) {
+    parallelFor(size_t(0), size_t(g.X), [&](size_t x) {
       const size_t n = size_t(g.Y) * g.Z;
       for (size_t i = x * n; i < (x + 1) * n; ++i) share[i] = float(1 - smoothStep(1.6 * w, 3 * w, share[i]));
     });
     smooth(g, share, 0.8 * w);
     Field tight = ballRoom(0.275 * s.round, 0.15 * w, 0.94 * w);
     smooth(g, tight, 0.15 * w);
-    tbb::parallel_for(size_t(0), size_t(g.X), [&](size_t x) {
+    parallelFor(size_t(0), size_t(g.X), [&](size_t x) {
       const size_t n = size_t(g.Y) * g.Z;
       for (size_t i = x * n; i < (x + 1) * n; ++i)
         if (share[i] > 0) core[i] = float(-softLeast(-double(core[i]), -(std::min(w, double(tight[i])) - 1.2 * w * (1 - share[i])), 0.3 * w));
@@ -992,7 +987,7 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
     smooth(g, core, 0.1 * w);
     lap("lumps");
   }
-  tbb::parallel_for(size_t(0), size_t(g.X), [&](size_t x) {  // never thinner than the least wall
+  parallelFor(size_t(0), size_t(g.X), [&](size_t x) {  // never thinner than the least wall
     const size_t n = size_t(g.Y) * g.Z;
     for (size_t i = x * n; i < (x + 1) * n; ++i) core[i] = float(softLeast(core[i], std::clamp(room(i) - s.least, -w, 1.5 * w), 0.12 * w));
   });
@@ -1001,7 +996,6 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
   const Mesh inner = surfaceOf(g, core);
   Field().swap(core);
   lap("inner shape");
-  keep("inner", inner);
 
   // ---------------------------------------------------------------- 5. backing
   Mesh backing;
@@ -1018,7 +1012,7 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
     // way in comes out in the open air, the part is that slim by design (a lip, a post).
     std::vector<float> behind(measured.size(), 9e9f), closed(skin.size(), 9e9f);
     const auto openAir = [&](const Vec& p) { return round.at(arr(p)) < 0.5 || own.firstHit(arr(p), {0, 0, -1}).face < 0; };
-    tbb::parallel_for(size_t(0), skin.size(), [&](size_t i) {
+    parallelFor(size_t(0), skin.size(), [&](size_t i) {
       const Vec n = skin.n[i], p = skin.middle(i), from = p - n * (1e-4 * w);
       const Vec u = unit(cross(n, std::fabs(n.z) < 0.8 ? Vec{0, 0, 1} : Vec{1, 0, 0})), v = cross(n, u);
       double best = INFINITY, shut = INFINITY;
@@ -1061,12 +1055,10 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
           thin.idx.push_back(uint32_t(thin.vertexCount()));
           for (int c = 0; c < 3; ++c) thin.pos.push_back(skin.mesh.pos[(i * 3 + k) * 3 + c]);
         }
-    keep("thin", thin);
-    if (talk) std::fprintf(stderr, "[master] skin without enough behind it: %zu of %zu pieces\n", thin.faceCount(), skin.size());
     if (!thin.idx.empty()) {
       // the pieces beside a thin one get backing too; what carries the skin on below the edge goes with it
       const MeshBVH tree(thin.pos, thin.idx);
-      tbb::parallel_for(size_t(0), skin.size(), [&](size_t i) {
+      parallelFor(size_t(0), skin.size(), [&](size_t i) {
         if (behind[i] < enough) return;
         const auto q = tree.closestPointToPoint(arr(skin.middle(i)), close);
         if (q && q->distance <= close) behind[i] = float(0.99 * enough);
@@ -1076,6 +1068,7 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
       if (solid) {
         std::unordered_set<uint64_t> near;
         for (size_t f = 0; f < thin.faceCount(); ++f) {
+          if (f % 1024 == 0) stopPoint();
           const Vec p = cornerOf(thin, f * 3);
           for (int k = 0; k < 27; ++k) {
             const Vec q = p + Vec{(k % 3 - 1) * 3 * w, (k / 3 % 3 - 1) * 3 * w, (k / 9 - 1) * 3 * w};
@@ -1134,7 +1127,6 @@ Inside insideOf(const Car& car, const Settings& s, const Pieces& skin, const Mes
       });
       closeBorder(g, f);
       backing = surfaceOf(g, f);
-      keep("backing", backing);
     }
     lap("backing");
   }
@@ -1149,26 +1141,10 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
   const double w = s.wall;
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object(), notes = nlohmann::json::array();
-  const bool talk = std::getenv("ANVIL_DEBUG") != nullptr;
   const auto lap = [&](const char* what) {
+    stopPoint();
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     times[what] = std::round(t * 10) / 10;
-    if (talk) std::fprintf(stderr, "[master] %.1f s %s\n", t, what);
-  };
-  const auto keep = [&](const char* name, const Mesh& m) {  // for looking at a stage: ANVIL_MASTER_DUMP names a folder
-    const char* dir = std::getenv("ANVIL_MASTER_DUMP");
-    if (!dir) return;
-    FILE* f = std::fopen((std::string(dir) + "/" + name + ".stl").c_str(), "wb");
-    if (!f) return;
-    const char head[80] = {0};
-    const uint32_t n = uint32_t(m.faceCount());
-    std::fwrite(head, 1, 80, f), std::fwrite(&n, 4, 1, f);
-    for (size_t t = 0; t < n; ++t) {
-      float q[13] = {0};
-      for (int k = 0; k < 9; ++k) q[3 + k] = m.pos[size_t(m.idx[t * 3 + k / 3]) * 3 + k % 3];
-      std::fwrite(q, 1, 50, f);
-    }
-    std::fclose(f);
   };
 
   // ---------------------------------------------------------------- 1. the model and its openings
@@ -1258,23 +1234,21 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
     if (s.pockets > 0) notes.push_back(floors.pockets ? many(floors.pockets, " deep pocket in the outside was given a floor.", " deep pockets in the outside were given a floor.") : "No deep pockets were found in the outside.");
     lap("pockets");
     if (levelled) {
-      keep("pockets", floors.mesh);
       Manifold floor = solidOf(floors.mesh);
       if (!free.empty()) {
         // (Of a floor that mostly lies there, the rest would hang loose at the opening's edge: it goes whole.)
         const Manifold open = Manifold::BatchBoolean(free, manifold::OpType::Add);
         std::vector<Manifold> stay;
         for (const Manifold& one : floor.Decompose()) {
-          const Manifold rest = one - open;
+          const Manifold rest = finished(one - open);
           if (rest.Volume() > 0.6 * one.Volume()) stay.push_back(rest);
         }
-        floor = Manifold::BatchBoolean(stay, manifold::OpType::Add);
+        floor = finished(Manifold::BatchBoolean(stay, manifold::OpType::Add));
       }
-      whole = whole + floor, car.model = meshOf(whole), floors.mesh = meshOf(floor);
+      whole = finished(whole + floor), car.model = meshOf(whole), floors.mesh = meshOf(floor);
       skin = outerSkin(car, s, sheets, &skin, &floors.mesh);
       lap("skin again");
     }
-    keep("skin", skin.mesh);
   }
 
   // ---------------------------------------------------------------- 2 to 5. the inside
@@ -1288,12 +1262,12 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
     notes.push_back("This model is a thin shell already: its walls were thickened from inside, as the Scan Hollow does. Of the measurements only the wall and the lower edge count for it, not those for the roof, sills, pillars, thinnest spot, roundness or pockets.");
     lap("walls");
   } else {
-    const Inside in = insideOf(car, s, skin, sheets, params, lap, keep);
+    const Inside in = insideOf(car, s, skin, sheets, params, lap);
     grid = in.grid;
-    tbb::parallel_invoke([&] { hollow = solidOf(in.hollow, true); hollow = hollow.Simplify(0.003 * w); },
-                         [&] {
-                           if (!in.backing.idx.empty()) back = solidOf(in.backing, true).Simplify(0.004 * w);
-                         });
+    parallelFor(0, 2, [&](int k) {
+      if (!k) hollow = simplified(solidOf(in.hollow, true), 0.003 * w);
+      else if (!in.backing.idx.empty()) back = simplified(solidOf(in.backing, true), 0.004 * w);
+    }, tbb::simple_partitioner());
     if (hollow.IsEmpty()) throw StepError("There is no room for a hollow of this wall in this model.");
     lap("inner solid");
   }
@@ -1362,13 +1336,14 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
   for (const auto& H : found.edge.hanging) hang.push_back(Manifold::Cube({H.hi[0] - H.lo[0], H.hi[1] - H.lo[1], H.hi[2] - H.lo[2]}).Translate({H.lo[0], H.lo[1], H.lo[2]}));
   if (!hang.empty() && !whole.IsEmpty()) {
     // (only the thing itself: not a sliver of the valance beside it)
-    std::vector<Manifold> bits = (whole ^ Manifold::BatchBoolean(hang, manifold::OpType::Add)).Decompose();
+    std::vector<Manifold> bits = finished(whole ^ Manifold::BatchBoolean(hang, manifold::OpType::Add)).Decompose();
     double most = 0;
     for (const Manifold& b : bits) most = std::max(most, b.Volume());
     bits.erase(std::remove_if(bits.begin(), bits.end(), [&](const Manifold& b) { return b.Volume() < 0.25 * most; }), bits.end());
     if (!bits.empty()) body = body + (Manifold::BatchBoolean(bits, manifold::OpType::Add) - hollow);
   }
-  std::vector<Manifold> pieces = body.Decompose();
+  std::vector<Manifold> pieces = finished(body).Decompose();
+  stopPoint();
   if (pieces.empty()) throw StepError("Nothing was left of the body: the wall may be too thick for this model.");
   std::sort(pieces.begin(), pieces.end(), [](const Manifold& a, const Manifold& b) { return a.Volume() > b.Volume(); });
   body = pieces[0];
@@ -1382,17 +1357,16 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
 
   // ---------------------------------------------------------------- 7. the clean finish
   StepOut out;
-  out.mesh = meshOf(body.Simplify(0.0008 * w));
-  keep("raw", out.mesh);
+  out.mesh = meshOf(simplified(body, 0.0008 * w));
   int healed = 0;
   Trouble bad = troubleOf(out.mesh);
-  if (talk) std::fprintf(stderr, "[master] crossing %zu, crowded %zu\n", bad.crossing, bad.crowded);
   Mesh best;  // (a later round may make it worse again)
   size_t fewest = SIZE_MAX;
   const auto remember = [&] {
     if (bad.crossing + bad.crowded < fewest) fewest = bad.crossing + bad.crowded, best = out.mesh;
   };
   for (int turn = 1; turn <= 6 && (bad.crossing || bad.crowded); ++turn) {
+    stopPoint();
     remember();
     const bool few = bad.crossing + bad.crowded < 60;
     Mesh trial = out.mesh;
@@ -1409,9 +1383,8 @@ StepOut applyMasterHollow(const Mesh& given, const nlohmann::json& params) {
     healed += h.places;
     std::vector<Manifold> ps = h.solid.Decompose();
     const Manifold& big = *std::max_element(ps.begin(), ps.end(), [](const Manifold& a, const Manifold& b) { return a.Volume() < b.Volume(); });
-    trial = meshOf(big.Simplify(0.0008 * w));
+    trial = meshOf(simplified(big, 0.0008 * w));
     const Trouble now = troubleOf(trial);
-    if (talk) std::fprintf(stderr, "[master] healed %d places: crossing %zu, crowded %zu\n", h.places, now.crossing, now.crowded);
     out.mesh = trial, bad = now;
   }
   if (bad.crossing + bad.crowded > fewest) out.mesh = best, bad = troubleOf(out.mesh);

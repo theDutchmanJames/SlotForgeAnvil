@@ -16,6 +16,7 @@
 
 #include "bvh.h"
 #include "rays.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -65,6 +66,7 @@ ShellParts shellParts(const Mesh& mesh, const std::vector<uint8_t>& kind, const 
     p.faces.push_back(uint32_t(f0));
     R.partOf[f0] = int(parts.size());
     for (size_t s = 0; s < p.faces.size(); ++s) {
+      if (s % 65536 == 0) stopPoint();
       const uint32_t f = p.faces[s];
       for (int k = 0; k < 3; ++k)
         for (uint32_t g : edges[edgeKey(id[I[size_t(f) * 3 + k]], id[I[size_t(f) * 3 + (k + 1) % 3]])])
@@ -106,6 +108,7 @@ ShellParts shellParts(const Mesh& mesh, const std::vector<uint8_t>& kind, const 
       const MeshBVH& tree = near(y);
       for (uint32_t v : x->idx) {
         if (!seen.insert(v).second) continue;
+        if (seen.size() % 4096 == 0) stopPoint();
         const auto r = tree.closestPointToPoint({P[size_t(v) * 3], P[size_t(v) * 3 + 1], P[size_t(v) * 3 + 2]}, weld);
         if (r && r->distance < d) d = r->distance;
         if (d == 0) return 0.0;
@@ -124,6 +127,7 @@ ShellParts shellParts(const Mesh& mesh, const std::vector<uint8_t>& kind, const 
     const RayCaster& cast = *cit->second;
     for (size_t t = 0; t < pa.idx.size(); t += 3)
       for (int k = 0; k < 3; ++k) {
+        if (t % 12288 == 0) stopPoint();
         const size_t u = size_t(pa.idx[t + k]) * 3, w = size_t(pa.idx[t + (k + 1) % 3]) * 3;
         const V3 d{double(P[w]) - P[u], double(P[w + 1]) - P[u + 1], double(P[w + 2]) - P[u + 2]};
         const double l = std::hypot(d[0], d[1], d[2]);
@@ -157,6 +161,7 @@ ShellParts shellParts(const Mesh& mesh, const std::vector<uint8_t>& kind, const 
       if (R.what[size_t(i)] != PartKind::Loose) continue;
       for (size_t j = 0; j < parts.size(); ++j) {
         if (R.what[j] != PartKind::Body && R.what[j] != PartKind::Joined) continue;
+        stopPoint();
         if (gap(i, int(j)) <= weld || crossing(i, int(j)) || crossing(int(j), i)) {
           R.what[size_t(i)] = PartKind::Joined;
           grew = true;
@@ -181,6 +186,7 @@ ShellParts shellParts(const Mesh& mesh, const std::vector<uint8_t>& kind, const 
       R.what[size_t(i)] = PartKind::Speck;
       continue;
     }
+    stopPoint();
     int shut = 0, tries = 0;
     std::unordered_set<uint32_t> seenV;
     for (uint32_t v : p.idx) {

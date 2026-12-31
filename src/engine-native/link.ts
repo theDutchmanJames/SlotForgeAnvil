@@ -62,10 +62,19 @@ export function attachEnginePort(port: MessagePort) {
 
 // ------------------------------------------------------------ Stop, for one job
 
+/** What the engine was asked: a step's kind, or a question's name. */
+export interface Asked {
+  op: 'step' | 'query';
+  name: string;
+  /** The page's number of the job it was for. */
+  job: number;
+}
 /** One job of the page, by its number (the worker's own message id). */
 interface Job {
   id: number;
   stopped: boolean;
+  /** What of it the engine has not answered yet. */
+  open: Set<Asked>;
   /** Its answer is given at once: it was stopped. */
   end(): void;
 }
@@ -82,18 +91,38 @@ export class StoppedError extends Error {
   }
 }
 
+// A stopped job that the engine still works on, as the tool has not come to a place where it can stop: told after a moment.
+const LATE = 2000;
+const late = new Set<Asked>();
+let onLate: (what: Asked | null) => void = () => {};
+export function whenEngineLate(fn: (what: Asked | null) => void) {
+  onLate = fn;
+}
+const tellLate = () => onLate([...late][0] ?? null);
+
 /** The engine for one job: its steps and questions carry the job's number, and none is asked once it was stopped. */
 function engineOf(c: EngineClient, job: Job | null): EngineClient {
   if (!job) return c;
   const own = Object.create(c) as EngineClient;
   // (What only takes a moment, or lets go of a solid, is always done.)
   own.request = async (op, args = {}, buffers = []) => {
-    if (op !== 'step' && op !== 'query') return c.request(op, args, buffers);
+    if (op !== 'step' && op !== 'query') {
+      const r = await c.request(op, args, buffers);
+      // (The figures of a body end a build: a stopped one must not go on to its end.)
+      if (job.stopped && op === 'about') throw new StoppedError();
+      return r;
+    }
     if (job.stopped) throw new StoppedError();
+    const asked: Asked = { op, name: String(op === 'step' ? args.type : args.name), job: job.id };
+    job.open.add(asked);
     try {
+      // (A step that was done all the same is kept: it need not be done again.)
       return await c.request(op, { ...args, job: job.id }, buffers);
     } catch (e) {
       throw job.stopped ? new StoppedError() : e;
+    } finally {
+      job.open.delete(asked);
+      if (late.delete(asked)) tellLate();
     }
   };
   return own;
@@ -104,7 +133,7 @@ function engineOf(c: EngineClient, job: Job | null): EngineClient {
  * waits for anything: what is asked of that engine belongs to the job.
  */
 export function asJob<T>(id: number, start: () => T | Promise<T>): Promise<T> {
-  const job: Job = { id, stopped: false, end: () => {} };
+  const job: Job = { id, stopped: false, open: new Set(), end: () => {} };
   const ended = new Promise<never>((_, no) => (job.end = () => no(new StoppedError())));
   jobs.set(id, job);
   starting = job;
@@ -122,7 +151,7 @@ export function asJob<T>(id: number, start: () => T | Promise<T>): Promise<T> {
 /**
  * Ends one job; the engine and the bodies in it stay. The job answers at once that it was stopped. The
  * engine ends its part at the next stopPoint of that tool (engine/src/stopjob.h); a tool without one
- * works on to its end, and the next question waits for that.
+ * works on to its end, and the next step or long question waits for that (whenEngineLate says so).
  */
 export function stopJob(id: number) {
   const job = jobs.get(id);
@@ -130,6 +159,12 @@ export function stopJob(id: number) {
   job.stopped = true;
   if (client) post(encodeFrame({ op: 'cancel', job: id }));
   job.end();
+  const t = setTimeout(() => {
+    if (!job.open.size) return;
+    for (const asked of job.open) late.add(asked);
+    tellLate();
+  }, LATE);
+  (t as { unref?: () => void }).unref?.();
 }
 
 /** The engine, or null when there is none (not in the desktop app, or it stopped). */

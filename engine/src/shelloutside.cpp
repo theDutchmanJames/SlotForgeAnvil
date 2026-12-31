@@ -16,9 +16,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include <tbb/parallel_for.h>
 
 #include "rays.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -414,7 +414,7 @@ ShellOutside shellOutside(const Mesh& mesh, int dirs, double ratio, double pairM
   R.kind.assign(F, 0);
   R.plusF.assign(F, 0);
   R.minusF.assign(F, 0);
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     const size_t a = size_t(I[f * 3]) * 3, c1 = size_t(I[f * 3 + 1]) * 3, c2 = size_t(I[f * 3 + 2]) * 3;
     const V3 A{P[a], P[a + 1], P[a + 2]}, B{P[c1], P[c1 + 1], P[c1 + 2]}, C{P[c2], P[c2 + 1], P[c2 + 2]};
     const V3 e1{B[0] - A[0], B[1] - A[1], B[2] - A[2]}, e2{C[0] - A[0], C[1] - A[1], C[2] - A[2]};

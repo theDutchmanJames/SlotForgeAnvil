@@ -1,4 +1,5 @@
 #include "intersect.h"
+#include "stopjob.h"
 
 #include <algorithm>
 #include <array>
@@ -80,7 +81,7 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
   std::vector<uint8_t> out(F);
   if (F < 2) return out;
   std::vector<std::array<float, 6>> box(F);
-  tbb::parallel_for(uint32_t(0), F, [&](uint32_t f) {
+  parallelFor(uint32_t(0), F, [&](uint32_t f) {
     auto& b = box[f];
     for (int k = 0; k < 3; ++k) b[k] = INFINITY, b[k + 3] = -INFINITY;
     for (int c = 0; c < 3; ++c)
@@ -123,7 +124,7 @@ std::vector<uint8_t> crossingTriangles(const std::vector<float>& pos, const std:
   build(build, 0, F, 0);
   const auto corner = [&](uint32_t v) { return V3{pos[size_t(v) * 3], pos[size_t(v) * 3 + 1], pos[size_t(v) * 3 + 2]}; };
   std::vector<std::atomic<uint8_t>> hit(from ? F : 0);
-  tbb::parallel_for(uint32_t(0), F, [&](uint32_t f) {
+  parallelFor(uint32_t(0), F, [&](uint32_t f) {
     if (from && !(*from)[f]) return;
     const auto& b = box[f];
     const uint32_t a0 = idx[f * 3], a1 = idx[f * 3 + 1], a2 = idx[f * 3 + 2];

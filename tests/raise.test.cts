@@ -5,7 +5,7 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { replay }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
 const { fileVersion }: typeof import('../src/project.ts') = require('../src/project.ts');
-const { DrawnArea, turnedMarks }: typeof import('../src/geometry/raise.ts') = require('../src/geometry/raise.ts');
+const { DrawnArea, turnedMarks }: typeof import('../src/geometry/drawnarea.ts') = require('../src/geometry/drawnarea.ts');
 const { turnCar }: typeof import('../src/geometry/turncar.ts') = require('../src/geometry/turncar.ts');
 const { scaleStepsAfter }: typeof import('../src/variants.ts') = require('../src/variants.ts');
 
@@ -66,5 +66,6 @@ test('marks grow with the car and turn with it', () => {
   const m = [[0, -1, 0], [1, 0, 0], [0, 0, 1]] as never, place = (p: readonly number[]) => [-p[1]! + 5, p[0]!, p[2]!];
   assert.deepEqual(turnedMarks([dab(3)], place, m, false), [{ at: [5, 3, 0], r: 2, view: [0, 0, -1] }]);
   assert.deepEqual(turnedMarks([{ ...dab(3), view: [1, 0, 0] }], place, m, true)![0]!.view, [0, 1, 0]);
-  assert.equal(turnedMarks([{ ...dab(3), both: true }], place, m, false), undefined, 'the other side is no longer the other side: the triangles count');
+  const two = turnedMarks([{ at: [3, 2, 0], r: 2, view: [0, 1, 0], both: true }], place, m, false)!;
+  assert.deepEqual(two.map((k) => [k.at, k.view!.map((x) => x || 0), k.both]), [[[3, 3, 0], [-1, 0, 0], undefined], [[7, 3, 0], [1, 0, 0], undefined]], 'left and right are no pair any more: one mark on each side');
 });

@@ -15,6 +15,7 @@
 #include "mesh.h"
 #include "repair.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "winding.h"
 
 namespace anvil {
@@ -144,6 +145,7 @@ int collapseShortEdges(std::vector<float>& pos, std::vector<uint32_t>& idx, doub
 int splitTJunctions(std::vector<float>& pos, std::vector<uint32_t>& idx, double tol) {
   int split = 0;
   for (int pass = 0; pass < 4; ++pass) {
+    stopPoint();
     const auto twins = pairEdges(idx, pos.size() / 3, &pos).twins;
     std::vector<uint32_t> openCorners;
     std::vector<uint8_t> isOpen(pos.size() / 3);
@@ -269,6 +271,7 @@ StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape
     stitched += mergeNear(pos, idx, stitchWidth, &open);
     clean();
   }
+  stopPoint();
   if (on("winding")) {
     const auto twins = pairEdges(idx, pos.size() / 3, &pos).twins;
     Flips fl = consistentFlips(idx, twins);
@@ -284,6 +287,7 @@ StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape
     std::vector<uint8_t> flipPart(idx.size() / 3);
     bool any = false;
     for (const PartInfo& p : parts) {
+      stopPoint();
       if (jsHypot(p.size[0], p.size[1], p.size[2]) < speckSize) continue;
       const bool wrong = p.open == 0 ? signedVolume(pos, idx, byPart[p.id]) < 0 : insideOutByWinding(pos, idx, byPart[p.id], wind, diag * 2e-4);
       if (!wrong) continue;
@@ -294,6 +298,7 @@ StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape
     if (any) idx = applyFlips(idx, flipPart);
   }
   std::vector<int32_t> twins = pairEdges(idx, pos.size() / 3, &pos).twins;
+  stopPoint();
   if (on("untangle")) {
     Split s = splitTouching(pos, idx, twins);
     int detached = 0;
@@ -325,7 +330,7 @@ StepOut applyLightFix(const Mesh& mesh, const nlohmann::json& params, const Tape
       if (loopLength(dpos, l) < holeSize && loopArea(dpos, l) > diag * diag * 1e-9) loops.push_back(std::move(l));
     if (!loops.empty()) {
       HoleFiller filler(dpos, idx);
-      for (const auto& loop : loops) filler.fill(loop, holeOptions(loop.size() > 8 ? "smooth" : "flat", "match"));
+      for (const auto& loop : loops) stopPoint(), filler.fill(loop, holeOptions(loop.size() > 8 ? "smooth" : "flat", "match"));
       pos.assign(dpos.begin(), dpos.end());
       holes = (int)loops.size();
       if (on("untangle")) {

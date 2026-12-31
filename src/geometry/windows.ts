@@ -57,7 +57,7 @@ export interface CarWindow extends WindowGlass {
 }
 
 /** The steps that cut or fit the body: the windows are looked for on the body as it is before the first of them. */
-export const CUTTING_STEPS: ReadonlySet<string> = new Set(['floor', 'hollow', 'solid', 'windows', 'posts', 'lamps', 'arches', 'guidecut', 'mounts', 'interior']);
+export const CUTTING_STEPS: ReadonlySet<string> = new Set(['floor', 'hollow', 'solid', 'windows', 'posts', 'lamps', 'arches', 'guidecut', 'makeroom', 'mounts', 'interior']);
 /** One outline that is really there: a window, or its mirror image. */
 export interface WindowOutline {
   window: CarWindow;

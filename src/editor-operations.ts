@@ -170,7 +170,7 @@ export function arrangeFeatures(steps: Step[], id: string, { item = 'all', mode 
 
 // Steps a new shaping step goes before: the shell and everything fitted to it,
 // so walls, arches, openings and details are made on the shaped body.
-const AFTER_SHAPING = new Set(['floor', 'hollow', 'hammer', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
+const AFTER_SHAPING = new Set(['floor', 'hollow', 'hammer', 'arches', 'guidecut', 'makeroom', 'windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
 
 // A new step list with the shaping added, or the edited step changed in place.
 export function shapeSteps(steps: Step[], params: BodyShapeParams, editingId: string | null = null): Step[] {

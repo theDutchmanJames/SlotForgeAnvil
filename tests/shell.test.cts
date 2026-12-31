@@ -3,10 +3,10 @@ const { test }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats}: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { thicknessAt, volume, wallThickness }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
+const { thicknessAt, volume }: typeof import('../src/geometry/shell.ts') = require('../src/geometry/shell.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
-const { built, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
+const { built, engineWalls, replayEngine, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { after: afterAll }: typeof import('node:test') = require('node:test');
 afterAll(() => stopEngine());
 
@@ -35,7 +35,7 @@ test('test car Main3: from 3 mm walls to 1 mm', { skip: (!existsSync(MAIN3)) || 
   ])).mesh;
   const s = meshStats(mesh);
   assert.equal(s.faultyEdges, 0);
-  const t = Array.from(wallThickness(mesh)).filter(Number.isFinite).sort((a, b) => a - b);
+  const t = Array.from(await engineWalls(mesh)).filter(Number.isFinite).sort((a, b) => a - b);
   const median = t[Math.floor(t.length / 2)];
   assert.ok(median > 0.85 && median < 1.15, `median wall ${median}`);
   assert.ok(volume(mesh) < volume(before) * 0.5, `volume ${volume(mesh)} vs ${volume(before)}`);

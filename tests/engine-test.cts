@@ -45,11 +45,17 @@ async function engineStep(mesh: Mesh, type: string, params: object, { tape, ...c
   return { ...made, info: r.info };
 }
 
+/** What a panel asks about a body, as the app asks it. */
+const engineAsk = (name: string, mesh: Mesh, params: object = {}) => engine().query(name, mesh, params);
+/** Check's report; the wall at every corner. */
+const engineCheck = async (mesh: Mesh) => (await engineAsk('check', mesh)).value as import('../src/geometry/repair.ts').ModelCheck;
+const engineWalls = async (mesh: Mesh) => new Float32Array((await engineAsk('walls', mesh)).buffers[0]!);
+
 function stopEngine() {
   proc?.stop();
   proc = null;
   client = null;
 }
 
-export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; engineStep: typeof engineStep; stopEngine: typeof stopEngine; engineClient: typeof engine };
-module.exports = { built, replayEngine, engineStep, stopEngine, engineClient: engine };
+export type EngineTestModule = { built: boolean; replayEngine: typeof replayEngine; engineStep: typeof engineStep; stopEngine: typeof stopEngine; engineClient: typeof engine; engineAsk: typeof engineAsk; engineCheck: typeof engineCheck; engineWalls: typeof engineWalls };
+module.exports = { built, replayEngine, engineStep, stopEngine, engineClient: engine, engineAsk, engineCheck, engineWalls };

@@ -35,6 +35,7 @@
 #include "rays.h"
 #include "shellgrid.h"
 #include "skinrefine.h"
+#include "stoplong.h"
 
 namespace anvil {
 
@@ -137,7 +138,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   const std::vector<uint32_t>& SI = mesh.idx;
   const size_t SF = SI.size() / 3;
   const auto t0 = std::chrono::steady_clock::now();
-  const auto say = [&](const char* what) { std::fprintf(stderr, "[wall] %.1f s %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what); };
+  const auto say = [&](const char* what) { stopPoint(), std::fprintf(stderr, "[wall] %.1f s %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what); };
   double zGround = std::numeric_limits<double>::infinity();
   for (size_t i = 2; i < SP.size(); i += 3) zGround = std::min(zGround, double(SP[i]));
 
@@ -289,7 +290,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
       hasVN[v] = 1;
       for (int c = 0; c < 3; ++c) vN[v][c] += q.n[c] * ang;
     }
-  tbb::parallel_for(size_t(0), faces.size(), [&](size_t gi) {
+  parallelFor(size_t(0), faces.size(), [&](size_t gi) {
     SkinFace& q = faces[gi];
     for (int k = 0; k < 3; ++k) {
       const uint32_t v = q.c[k];
@@ -507,7 +508,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     s.seenP.assign(NP, 0), s.bestF.resize(NP), s.bestW.resize(NP), s.bestD.resize(NP), s.bestP.resize(NP);
     return s;
   });
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, N, 4096), [&](const tbb::blocked_range<size_t>& rg) {
+  parallelFor(tbb::blocked_range<size_t>(0, N, 4096), [&](const tbb::blocked_range<size_t>& rg) {
     Scratch& sc = scratch.local();
     std::vector<int>& seenP = sc.seenP;
     std::vector<double>& bestD = sc.bestD;
@@ -668,7 +669,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
       return it == triF.end() ? -1 : long(it->second);
     };
     std::vector<uint8_t> inside(N, 0);
-    tbb::parallel_for(size_t(0), N, [&](size_t g) {
+    parallelFor(size_t(0), N, [&](size_t g) {
       if (reached[g]) return;
       if (!wallC[g]) {
         inside[g] = 1;
@@ -709,7 +710,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     const double half = opt.thinT / 2 / h;
     const std::vector<float> Dseed = distanceTo([&](size_t g) { return inside[g] && Din[g] > half; }, G);
     const std::vector<float> Dout = distanceTo([&](size_t g) { return inside[g] == 1; }, G);
-    tbb::parallel_for(size_t(0), N, [&](size_t g) {
+    parallelFor(size_t(0), N, [&](size_t g) {
       if (Din[g] > half + 3 || Dout[g] > 2 || (!inside[g] && field[g] > 0)) return;
       const V3 p = G.centre(g);
       const auto r = nearAll.closestPointToPoint(p, 3 * h + opt.thinT);
@@ -776,7 +777,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
           for (int c = 0; c < 3; ++c) out[c] = (nn[c] / l) * side[f];
           return true;
         };
-        tbb::parallel_for(size_t(0), N, [&](size_t g) {
+        parallelFor(size_t(0), N, [&](size_t g) {
           if (field[g] > 0 || reached[g]) return;
           const V3 q = G.centre(g);
           const auto r = nearK.closestPointToPoint(q, wall);
@@ -824,7 +825,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     const int rounds = 12;
     const size_t NV = ipos.size() / 3;
     std::vector<float> wgt(NV);
-    tbb::parallel_for(size_t(0), NV, [&](size_t v) {
+    parallelFor(size_t(0), NV, [&](size_t v) {
       const auto r = nearT.closestPointToPoint({ipos[v * 3], ipos[v * 3 + 1], ipos[v * 3 + 2]}, 2 * deep);
       wgt[v] = !r ? 1.0f : float(std::max(0.0, std::min(1.0, (r->distance - deep) / deep)));
     });
@@ -833,6 +834,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     std::vector<uint32_t> pairs;
     for (size_t f = 0; f < iidx.size() / 3; ++f)
       for (int k = 0; k < 3; ++k) {
+        if (f % 65536 == 0) stopPoint();
         const uint32_t a = iidx[f * 3 + k], c = iidx[f * 3 + (k + 1) % 3];
         if (!ekeys.insert(ek(a, c)).second) continue;
         pairs.push_back(a), pairs.push_back(c);
@@ -845,7 +847,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     std::vector<float> tmp(ipos.size());
     for (int it = 0; it < rounds * 2; ++it) {
       const double lam = it % 2 ? -0.53 : 0.5;
-      tbb::parallel_for(size_t(0), NV, [&](size_t v) {
+      parallelFor(size_t(0), NV, [&](size_t v) {
         const int m = deg[v + 1] - deg[v];
         if (!wgt[v] || !m) {
           tmp[v * 3] = ipos[v * 3], tmp[v * 3 + 1] = ipos[v * 3 + 1], tmp[v * 3 + 2] = ipos[v * 3 + 2];
@@ -876,8 +878,8 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   coreGL.numProp = 3;
   coreGL.vertProperties = ipos;
   coreGL.triVerts = iidx;
-  Manifold core = Manifold(coreGL);
-  if (tol > 0) core = core.Simplify(tol);
+  Manifold core = solidFrom(coreGL);
+  if (tol > 0) core = simplified(core, tol);
   say("core simplified");
   size_t snappedN = 0, refinedN = 0, missedN = 0;
   if (opt.wrapOutside) {
@@ -898,7 +900,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     for (size_t f = 0; f < n0.size(); ++f) n0[f] = normalOf(f);
     const std::vector<float> before = m.pos;
     std::vector<uint8_t> moved(m.vertexCount(), 0);
-    tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
+    parallelFor(size_t(0), m.vertexCount(), [&](size_t v) {
       const auto r = nearT.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, h);
       if (!r || r->distance > h) return;
       for (int k = 0; k < 3; ++k) m.pos[v * 3 + k] = float(r->point[k]);
@@ -928,13 +930,13 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
     og.numProp = 3;
     og.vertProperties = m.pos;
     og.triVerts = m.idx;
-    core = Manifold(og);
+    core = solidFrom(og);
     // a skin face the field's surface misses (a trim or badge finer than a cell) gets
     // its exact wedge back; every other wedge goes
     {
       const MeshBVH onOut(m.pos, m.idx);
       std::vector<uint8_t> miss(faces.size(), 0);
-      tbb::parallel_for(size_t(0), faces.size(), [&](size_t g) {
+      parallelFor(size_t(0), faces.size(), [&](size_t g) {
         const V3 &A = VP[faces[g].c[0]], &B = VP[faces[g].c[1]], &C = VP[faces[g].c[2]];
         const V3 pts[4] = {{(A[0] + B[0] + C[0]) / 3, (A[1] + B[1] + C[1]) / 3, (A[2] + B[2] + C[2]) / 3},
                            {(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2},
@@ -978,7 +980,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   size_t nBlocks = 0;
   {
     std::vector<size_t> made(nBatch, 0);
-    tbb::parallel_for(size_t(0), nBatch, [&](size_t bi) {
+    parallelFor(size_t(0), nBatch, [&](size_t bi) {
       std::vector<Manifold> part;
       for (size_t ii = bi * BATCH; ii < std::min(hulls.size(), (bi + 1) * BATCH); ++ii) {
         const size_t i = byX[ii];
@@ -990,6 +992,7 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
       made[bi] = part.size();
       level[bi] = part.empty() ? Manifold() : Manifold::BatchBoolean(part, manifold::OpType::Add);
       level[bi].NumTri();  // worked out now, not left lazy
+      stopPoint();
     });
     for (size_t m : made) nBlocks += m;
   }
@@ -998,20 +1001,20 @@ Manifold shellWall(const Mesh& mesh, const std::vector<uint8_t>& keep, const std
   while (level.size() > 1) {
     const size_t nNext = (level.size() + 7) / 8;
     std::vector<Manifold> next(nNext);
-    tbb::parallel_for(size_t(0), nNext, [&](size_t ni) {
+    parallelFor(size_t(0), nNext, [&](size_t ni) {
       std::vector<Manifold> group;
       for (size_t i = ni * 8; i < std::min(level.size(), (ni + 1) * 8); ++i)
         if (!level[i].IsEmpty()) group.push_back(level[i]);
-      next[ni] = group.empty() ? Manifold() : Manifold::BatchBoolean(group, manifold::OpType::Add);
+      next[ni] = group.empty() ? Manifold() : finished(Manifold::BatchBoolean(group, manifold::OpType::Add));
       next[ni].NumTri();
     });
     level.swap(next);
   }
   say("blocks joined");
-  Manifold solid = level.empty() || level[0].IsEmpty() ? core : level[0] + core;
+  Manifold solid = finished(level.empty() || level[0].IsEmpty() ? core : level[0] + core);
   solid.NumTri();
   say("core joined");
-  if (!cutBlocks.empty()) solid = solid - Manifold::BatchBoolean(cutBlocks, manifold::OpType::Add);
+  if (!cutBlocks.empty()) solid = finished(solid - Manifold::BatchBoolean(cutBlocks, manifold::OpType::Add));
   if (info) {
     (*info)["skinFaces"] = faces.size();
     (*info)["open"] = open.size();

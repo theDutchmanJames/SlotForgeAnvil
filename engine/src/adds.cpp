@@ -46,12 +46,14 @@
 #undef far
 
 #include "bvh.h"
+#include "drawnarea.h"
 #include "intersect.h"
 #include "rays.h"
 #include "skins.h"
 #include "steps.h"
 #include "stopjob.h"
 #include "tapesolid.h"
+#include "wallcut.h"
 #include "workbody.h"
 
 namespace anvil {
@@ -1468,143 +1470,6 @@ std::vector<V3> pickedIn(const json& params, const Mesh& mesh) {
   return all;
 }
 
-// What the user drew himself: strokes of the brush (places on the body, and how wide), and lines drawn
-// round something on the screen (as a line in space, and where it was looked at from).
-struct Drawn {
-  struct Mark {
-    std::vector<V3> at;  // the brush's middles, or the line's corners
-    double r = 0;        // 0: a line
-    V3 view{0, 0, -1}, eye{0, 0, 0}, u{1, 0, 0}, v{0, 1, 0};
-    std::vector<vec2> flat;
-    bool near1 = false, off = false, both = false;
-    /** How far a place is inside of it. */
-    double in(const V3& p) const {
-      double least = kFar;
-      if (r > 0) {
-        for (size_t i = 0; i < at.size(); ++i) {
-          const V3 d = plus(p, at[i], -1);
-          least = std::min(least, dot(d, d));
-          if (i == 0) continue;
-          const V3 e = plus(at[i - 1], at[i], -1);
-          const double l = dot(e, e);
-          if (l <= 0 || l > 4 * r * r) continue;  // (it left the body in between)
-          const V3 q = plus(d, e, -std::clamp(dot(d, e) / l, 0.0, 1.0));
-          least = std::min(least, dot(q, q));
-        }
-        return r - std::sqrt(least);
-      }
-      double scale = 1;
-      V3 q = plus(p, at[0], -1);
-      if (near1) {
-        const V3 d = plus(p, eye, -1), to = plus(at[0], eye, -1);
-        const double deep = dot(d, view), t = dot(to, view) / std::max(deep, 1e-9);
-        if (!(deep > 0)) return -1e3;
-        q = plus(plus(eye, d, t), at[0], -1), scale = 1 / std::max(t, 1e-9);
-      }
-      const vec2 c(dot(q, u), dot(q, v));
-      bool inside = false;
-      for (size_t i = 0; i < flat.size(); ++i) {
-        const vec2 a = flat[i], b = flat[(i + 1) % flat.size()], e = b - a, d = c - a;
-        if ((a.y > c.y) != (b.y > c.y) && c.x < a.x + e.x * d.y / e.y) inside = !inside;
-        const double l = e.x * e.x + e.y * e.y, k = l > 0 ? std::clamp((d.x * e.x + d.y * e.y) / l, 0.0, 1.0) : 0;
-        const vec2 o = d - e * k;
-        least = std::min(least, o.x * o.x + o.y * o.y);
-      }
-      return (inside ? 1 : -1) * std::sqrt(least) * scale;
-    }
-    double facing(const V3& c, const V3& n) const { return dot(n, near1 && !(r > 0) ? unit(plus(c, eye, -1)) : view); }
-  };
-  std::vector<Mark> marks;
-  double edge = 0.05;  // a face looks at the user when it is turned no further from him than this
-  static V3 across(const V3& p) { return {p[0], -p[1], p[2]}; }
-  double in(const V3& p) const {
-    double all = -1e3;
-    for (const Mark& m : marks) {
-      const double g = m.both ? std::max(m.in(p), m.in(across(p))) : m.in(p);
-      all = m.off ? std::min(all, -g) : std::max(all, g);
-    }
-    return all;
-  }
-  bool looks(const V3& c, const V3& n) const {
-    return std::any_of(marks.begin(), marks.end(), [&](const Mark& m) { return !m.off && (m.facing(c, n) <= edge || (m.both && m.facing(across(c), across(n)) <= edge)); });
-  }
-};
-/** What the step says of it. (Anything that is not right there: nothing, and the triangles count.) */
-Drawn drawnIn(const json& params) {
-  Drawn all;
-  const auto list = params.find("marks");
-  if (list == params.end() || !list->is_array()) return all;
-  const auto places = [](const json& m, const char* key) {
-    std::vector<V3> out;
-    const auto v = m.find(key);
-    if (v == m.end() || !v->is_array() || v->size() % 3 || !std::all_of(v->begin(), v->end(), [](const json& n) { return n.is_number() && std::isfinite(n.get<double>()); })) return out;
-    for (size_t i = 0; i + 2 < v->size(); i += 3) out.push_back({(*v)[i].get<double>(), (*v)[i + 1].get<double>(), (*v)[i + 2].get<double>()});
-    return out;
-  };
-  for (const json& m : *list) {
-    if (!m.is_object()) return {};
-    Drawn::Mark k;
-    k.r = num(m, "r", 0), k.off = yes(m, "off"), k.both = yes(m, "both"), k.at = places(m, k.r > 0 ? "at" : "line");
-    const std::vector<V3> view = places(m, "view"), eye = places(m, "eye");
-    if (view.size() != 1 || !(length(view[0]) > 0) || k.at.size() < (k.r > 0 ? 1u : 3u)) return {};
-    k.view = unit(view[0]), k.near1 = eye.size() == 1;
-    if (k.near1) k.eye = eye[0];
-    const Frame f = frameUp(k.view);
-    k.u = f.u, k.v = f.v;
-    if (!(k.r > 0))
-      for (const V3& p : k.at) k.flat.push_back(vec2(dot(plus(p, k.at[0], -1), k.u), dot(plus(p, k.at[0], -1), k.v)));
-    all.marks.push_back(std::move(k));
-  }
-  return all;
-}
-
-/** The triangles of the body that a drawing touches, facing out; none when they are small along its outline: then those the user saw in red say it well enough. */
-std::vector<V3> touchedBy(const Mesh& mesh, bool turned1, Drawn& drawn) {
-  const size_t F = mesh.faceCount();
-  std::vector<uint8_t> in(F, 0);  // 1 inside, 2 across the outline
-  std::vector<double> size(F, 0), look1(F, 1);  // look1: how it is turned to the user
-  const auto corner = [&](size_t f, size_t k) { const size_t v = size_t(mesh.idx[f * 3 + (turned1 && k ? 3 - k : k)]) * 3; return V3{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]}; };
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
-    const V3 p = corner(f, 0), q = corner(f, 1), r = corner(f, 2), n = cross(plus(q, p, -1), plus(r, p, -1)), c = turned(plus(plus(p, q), r), 1.0 / 3);
-    const double wide = std::max({length(plus(p, c, -1)), length(plus(q, c, -1)), length(plus(r, c, -1))}), mid = drawn.in(c);
-    if (!(length(n) > 0) || !drawn.looks(c, unit(n))) return;
-    if (mid < -3 * wide - 0.1) return;  // (seen at a slant a line lies nearer than it is)
-    const int steps = std::clamp(int(std::ceil(wide * 2 / 0.4)), 1, 80);
-    bool some = false, rest = false;
-    for (int i = 0; i <= steps && !(some && rest); ++i)
-      for (int k = 0; k <= steps - i && !(some && rest); ++k) (drawn.in(plus(plus(p, plus(q, p, -1), double(i) / steps), plus(r, p, -1), double(k) / steps)) > 0 ? some : rest) = true;
-    in[f] = some ? rest ? 2 : 1 : 0, size[f] = std::sqrt(1.15 * length(n));
-    for (const Drawn::Mark& m : drawn.marks)
-      if (!m.off) look1[f] = std::min({look1[f], m.facing(c, unit(n)), m.both ? m.facing(Drawn::across(c), Drawn::across(unit(n))) : 1.0});
-  });
-  // What he sees at a very low angle only (the face at the edge of a wheel arch, the wall of the arch behind it) is not what
-  // he meant, when there is more that looks at him.
-  double well = 0, whole = 0;
-  for (size_t f = 0; f < F; ++f)
-    if (in[f]) whole += size[f] * size[f], well += look1[f] < -0.2 ? size[f] * size[f] : 0;
-  if (well > 0.2 * whole) {
-    drawn.edge = -0.2;
-    for (size_t f = 0; f < F; ++f)
-      if (look1[f] >= -0.2) in[f] = 0;
-  }
-  std::vector<double> teeth;
-  double all = 0, sum = 0;
-  for (size_t f = 0; f < F; ++f)
-    if (in[f] == 2) teeth.push_back(size[f]), all += size[f];
-  std::sort(teeth.begin(), teeth.end());
-  double tooth = 0;
-  for (const double t : teeth)
-    if ((sum += t) >= all / 2) {
-      tooth = t;
-      break;
-    }
-  std::vector<V3> out;
-  if (tooth > 0.6)
-    for (size_t f = 0; f < F; ++f)
-      for (size_t k = 0; k < 3 && in[f]; ++k) out.push_back(corner(f, k));
-  return out;
-}
-
 // Part of an area that hangs together and faces one way, more or less.
 struct Patch {
   std::vector<uint32_t> faces;
@@ -2220,9 +2085,9 @@ StepOut raiseOnce(const Mesh& mesh, const json& params, const Tape& tape, bool r
     }
   }
   // Drawn on large triangles: all of them that the drawing touches, not only those with their middle in it.
-  Drawn drawn = drawnIn(params);
+  drawn::Drawn drawn = drawn::drawnIn(params);
   if (!drawn.marks.empty()) {
-    const std::vector<V3> all = touchedBy(mesh, body.turned, drawn);
+    const std::vector<V3> all = drawn::touchedBy(mesh, body.turned, drawn);
     if (all.empty()) drawn.marks.clear();
     else area = areaFrom(all);
   }
@@ -2432,6 +2297,99 @@ StepOut applyRaiseExact(const Mesh& mesh, const json& params, const Tape& tape) 
   }
   out.info.erase("much");
   return out;
+}
+
+// ------------------------------------------------------------ the Eraser, through the whole wall
+
+/**
+ * Small pieces that hang on to nothing after a cut go with it, as the end of a pillar does or the frame of a window.
+ * What the masking tape holds stays, and a large piece (the tail, when the car was cut in two): the user is told of those.
+ */
+int withoutBits(const Mesh& was, Made& made, const Tape& tape) {
+  const Mesh& m = made.mesh;
+  {
+    // (All of it hangs together, mostly: that is quickly seen.)
+    std::vector<uint32_t> up(m.vertexCount());
+    for (uint32_t v = 0; v < up.size(); ++v) up[v] = v;
+    const auto root = [&](uint32_t v) {
+      while (up[v] != v) v = up[v] = up[up[v]];
+      return v;
+    };
+    for (size_t i = 0; i < m.idx.size(); ++i) {
+      const uint32_t a = root(m.idx[i]), b = root(m.idx[i / 3 * 3]);
+      if (a != b) up[std::max(a, b)] = std::min(a, b);
+    }
+    const uint32_t first = m.idx.empty() ? 0 : root(m.idx[0]);
+    if (std::all_of(m.idx.begin(), m.idx.end(), [&](uint32_t v) { return root(v) == first; })) return 0;
+  }
+  const auto partsIn = [](const Mesh& a) { return partsOf(a.faceCount(), pairEdges(a.idx, a.vertexCount(), &a.pos).twins); };
+  const Parts before = partsIn(was), now = partsIn(m);
+  if (now.sizes.size() < 2) return 0;
+  // Which piece of the body each comes from: they share its corners.
+  const auto at = [](const Mesh& a, uint32_t v) { return std::array<float, 3>{a.pos[size_t(v) * 3], a.pos[size_t(v) * 3 + 1], a.pos[size_t(v) * 3 + 2]}; };
+  std::map<std::array<float, 3>, int32_t> old;
+  for (size_t i = 0; i < was.idx.size(); ++i) old.emplace(at(was, was.idx[i]), before.part[i / 3]);
+  struct Bit {
+    double volume = 0;
+    int32_t of = -1;
+    bool fresh = false, taped = false;
+  };
+  std::vector<Bit> bits(now.sizes.size());
+  const V3 o{m.pos[0], m.pos[1], m.pos[2]};
+  for (size_t f = 0; f < m.faceCount(); ++f) {
+    Bit& b = bits[size_t(now.part[f])];
+    std::array<V3, 3> t;
+    for (size_t k = 0; k < 3; ++k) {
+      const std::array<float, 3> p = at(m, m.idx[f * 3 + k]);
+      t[k] = plus(V3{p[0], p[1], p[2]}, o, -1);
+      if (const auto it = old.find(p); it == old.end()) b.fresh = true;
+      else if (b.of < 0) b.of = it->second;
+      b.taped = b.taped || std::any_of(tape.begin(), tape.end(), [&](const TapeSpot& s) { return length(plus(V3{p[0], p[1], p[2]}, V3{s.at[0], s.at[1], s.at[2]}, -1)) < s.r + 0.1; });
+    }
+    b.volume += dot(t[0], cross(t[1], t[2])) / 6;
+  }
+  std::map<int32_t, double> most;
+  for (const Bit& b : bits) most[b.of] = std::max(most[b.of], std::fabs(b.volume));
+  double all = 0;
+  for (const auto& l : most) all = std::max(all, l.second);
+  const auto goes = [&](const Bit& b) { return b.fresh && !b.taped && std::fabs(b.volume) < 0.1 * (b.of < 0 ? all : most[b.of]); };
+  std::vector<uint32_t> keep;
+  for (size_t f = 0; f < m.faceCount(); ++f)
+    if (!goes(bits[size_t(now.part[f])])) keep.insert(keep.end(), m.idx.begin() + std::ptrdiff_t(f * 3), m.idx.begin() + std::ptrdiff_t(f * 3 + 3));
+  const int gone = int(std::count_if(bits.begin(), bits.end(), goes));
+  if (!gone || keep.empty()) return 0;
+  made.mesh = compact(m.pos, keep).mesh;
+  // (What it said of loose pieces was with those.)
+  const auto loose = [](const std::string& s) { return s.find("hang loose now") != std::string::npos || s.find("hangs loose now") != std::string::npos; };
+  made.notes.erase(std::remove_if(made.notes.begin(), made.notes.end(), loose), made.notes.end());
+  if (const int left = int(bits.size()) - gone - int(before.sizes.size()); left > 0) made.notes.push_back(left == 1 ? "A piece of the body hangs loose now at the opening." : std::to_string(left) + " pieces of the body hang loose now at the opening.");
+  return gone;
+}
+
+/**
+ * What was drawn, taken out right through the wall along the way the user looked (wallcut.h), so a closed body stays
+ * closed. False: a single skin, which has no wall.
+ */
+bool openWall(const Mesh& mesh, const json& params, const Tape& tape, StepOut& out) {
+  const work::Body body = bodyFor(mesh);
+  if (body.anySkin()) return false;
+  const double most = num(params, "wallMax", 5);
+  if (!(most > 0) || most > 200) throw StepError("Enter how thick a wall it may go through: up to 200 mm.");
+  const drawn::WallCut cut = drawn::throughWall(body.solid, mesh, params, most);
+  if (cut.thick > 0.5) throw StepError("There is no wall of " + mm(most) + " or less behind most of this area: the way you looked, the body is " + mm(cut.wall) + " thick there. Look straight at the wall, let it go through a thicker wall, or hollow the body first.");
+  const std::string name = "the opening";
+  work::Change c;
+  c.tidy = 0;  // (it is as exact as it has to be, and a panel is a large tool: simplifying it takes longer than the cut)
+  c.through.push_back({cut.solid, name});
+  Made made = joined(mesh, body, c, tape, Bits::Keep, name);
+  if (made.mesh.idx.empty()) throw StepError("This would take away all of the body.");
+  if (std::count(made.missed.begin(), made.missed.end(), name)) throw StepError("The area lies under the masking tape, so nothing changed. Take the tape off there first.");
+  std::vector<std::string> notes;
+  const int bits = withoutBits(mesh, made, tape);
+  tellTouches(mesh, made.mesh, notes), also(notes, made.notes);
+  out.mesh = std::move(made.mesh);
+  out.info = {{"bits", bits}, {"wall", cut.wall}, {"thick", cut.thick}, {"crumbs", made.crumbs}, {"warnings", wordsOf(notes)}};
+  return true;
 }
 
 // ------------------------------------------------------------ Interior

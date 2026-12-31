@@ -10,6 +10,7 @@ import { bounds } from './bounds.ts';
 export { bounds };
 import type { Tape, TapeSpot } from './tape.ts';
 import type { Bounds } from './bounds.ts';
+import type { AreaMark, PartPlaces } from './drawnarea.ts';
 import type { GlueShape, GlueTab } from './gluetabs.ts';
 import type { Mesh } from './types.ts';
 import type { Step } from '../project.ts';
@@ -68,10 +69,16 @@ export interface SliceParams extends SlicePlaneSpec {
   joint?: string;
   glue?: SliceGlue | null;
 }
-/** The Delete step: the triangles, as runs (see encodeRuns), and how to close the openings. */
+/** The Delete step: the area that was picked, or parts by the places on them, and how to close the openings. */
 export interface DeleteParams {
-  faces: number[];
+  marks?: AreaMark[];
+  pieces?: PartPlaces[];
+  /** An older project: the triangles, as runs (see encodeRuns). */
+  faces?: number[];
   patch?: string;
+  /** Through the whole wall, with closed sides; and how thick a wall it may go through, the way he looked (mm). */
+  wall?: boolean;
+  wallMax?: number;
 }
 /** What some steps need besides their own numbers. */
 export interface StepContext {
@@ -79,8 +86,8 @@ export interface StepContext {
   parts?: Map<string, Mesh>;
   /** The masking tape, for the steps that keep it. */
   tape?: Tape;
-  /** The chassis where it sits on the car, as the engine takes it: for what lies behind a lamp. */
-  around?: { positions: number[]; indices: number[] } | null;
+  /** The chassis where it sits on the car: for what lies behind a lamp. */
+  around?: { positions: ArrayLike<number>; indices: ArrayLike<number> } | null;
 }
 /** What a step gives back: the new mesh, and what it says about it. */
 export type StepOutput = Mesh & { info?: object };
@@ -217,6 +224,7 @@ const OPS: Record<string, StepOp> = {
   stretch: needsEngine('Stretch'),
   arches: needsEngine('Wheel arches'),
   guidecut: needsEngine('Guide room'),
+  makeroom: needsEngine('Make room'),
   mounts: needsEngine('Tabs'),
   rebuild: needsEngine('Rebuild'),
   printable: needsEngine('Make printable'),
@@ -240,7 +248,7 @@ const OPS: Record<string, StepOp> = {
 export const STEP_TYPES: readonly string[] = Object.keys(OPS);
 const SHAPES_ONLY = new Set(['orient', 'scale']);
 // Steps that keep what lies under masking tape: they are given the tape (ctx.tape), and the engine keeps it.
-const TAPE_KEPT = new Set(['smooth', 'scansmooth', 'hammer', 'raise', 'windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop', 'posts', 'mounts', 'text', 'stamp', 'panellines']);
+const TAPE_KEPT = new Set(['smooth', 'scansmooth', 'hammer', 'raise', 'windows', 'arches', 'guidecut', 'makeroom', 'lamps', 'hollow', 'delete', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'reduce', 'slice', 'cutoff', 'floor', 'chop', 'posts', 'mounts', 'text', 'stamp', 'panellines']);
 
 // cache (optional): a Map kept between calls. Steps are only redone from the
 // first one that changed, so a slow step (reduce, repair) is not repeated

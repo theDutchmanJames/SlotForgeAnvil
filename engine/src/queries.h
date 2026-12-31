@@ -3,6 +3,7 @@
 #pragma once
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,11 +20,12 @@ struct QueryOut {
 };
 using QueryFn = std::function<QueryOut(const Mesh&, const nlohmann::json& params)>;
 const std::map<std::string, QueryFn>& engineQueries();
+/** The small ones, answered beside a build or a long search (main.cpp): quick, and nothing they use is kept in a place of its own. */
+const std::set<std::string>& quickQueries();
 /** Scale > Orient: the rotation that squares a roughly placed car up (square.cpp). */
 QueryOut squareCar(const Mesh& mesh, const nlohmann::json& params);
 /** Chassis: the wheel arches, seen from the sides with rays (arches.cpp). */
 QueryOut findArchesNew(const Mesh& mesh, const nlohmann::json& params);
-/** Chassis and Tyres: each tyre's gap to the real body; the largest tyres and lowest ride that keep a gap (tyrefit.cpp). */
 /** Slice: the section along an axis, and the best places to slice (cuts.cpp). */
 QueryOut sliceBest(const Mesh& mesh, const nlohmann::json& params);
 /** Slice and Cut off: what goes and where the glue tabs come, before the step is made (cuts.cpp). */
@@ -32,7 +34,11 @@ QueryOut cutView(const Mesh& mesh, const nlohmann::json& params);
 QueryOut findPart(const Mesh& mesh, const nlohmann::json& params);
 /** Measure: the shortest way over the body between two points (windowcut.cpp). */
 QueryOut alongSurface(const Mesh& mesh, const nlohmann::json& params);
+/** Tyres: the largest that fit, and the lowest ride that clears them (tyrefit.cpp). */
 QueryOut tyreFit(const Mesh& mesh, const nlohmann::json& params);
+/** Clearance: the body measured against the whole chassis (clearance.cpp), whose file is kept by its name (chassisbody.cpp). */
+QueryOut clearanceOf(const Mesh& mesh, const nlohmann::json& params);
+QueryOut chassisKeep(const Mesh& mesh, const nlohmann::json& params);
 /** Panel lines: the faces on the grooves a rolling ball finds (details.cpp). */
 QueryOut panelGroovesQuery(const Mesh& mesh, const nlohmann::json& params);
 /** The wall thickness at every corner, on every core (wallthick.cpp). */

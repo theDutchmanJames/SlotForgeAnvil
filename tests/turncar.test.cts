@@ -180,6 +180,7 @@ const SAMPLE: Record<string, object> = {
   chop: { belt: 15, top: 24, front: 3, rear: 1, rake: 1.5, pivot: 28, lean: 0.3 },
   arches: { cuts: [{ x: -30, z: 3, r: 8 }, { x: 28, z: 3, r: 9 }], which: ['front', 'rear'] },
   guidecut: { x: -38, y: 2, r: 5, top: 12 },
+  makeroom: { gap: 0.5, minWall: 0.4, tyres: [[-30, -10], [-30, 10], [28, -10], [28, 10]].map(([x, y], i) => ({ key: ['front-left', 'front-right', 'rear-left', 'rear-right'][i], pair: i < 2 ? 'front' : 'rear', x, y, z: 6, r: 6, half: 3 })), guide: { x: -44, y: 0, r: 3, top: 5 }, deck: { x0: -36, x1: 34, half: 9, top: 4 }, spots: [{ x: -20, y: 6, r: 3 }], tabs: [{ x: 12, side: 1, half: 3 }] },
   archflare: { arches: [{ name: 'front', on: true, x: -30, width: 16, top: 12, out: 2, outLeft: 3, band: 4, slide: 0.5, tyreX: -31, tyreZ: 4, tyreR: 8 }] },
   unaxle: { arches: [{ x: -30, width: 16, top: 12 }] },
   interior: { x0: -20, x1: 15, z: 8, side: 'left', seat: 0.4, driver: true },
@@ -187,6 +188,9 @@ const SAMPLE: Record<string, object> = {
   mounts: { tabs: [{ kind: 'clip', x: 12, side: 1 }] },
   windows: { windows: [{ id: 'w', name: 'Side', points: [[-20, -20, 10], [10, -20, 10], [10, -20, 22], [-20, -20, 20]], corners: [true, true, false, true], rounds: [0, 0, 2, 0], normal: [0, -1, 0], mirror: false, state: 'open' }], depth: 3, fine: true },
   lamps: { lamps: [{ id: 'lamp1-', name: 'Headlight', make: 'glass', points: [[-50, -14, 10], [-50, -8, 10], [-50, -8, 16]], normal: [-1, 0, 0] }, { id: 'led1', name: 'LED', make: 'led', at: [-50, 3, 9], normal: [-1, 0, 0] }], sizes: {} },
+  delete: { marks: [{ line: [-30, 2, 40, -10, 2, 40, -10, 9, 40], view: [0, 0, -1], eye: [-20, 1, 200] }, { area: [-30, 2, 20, -28, 2, 20, -30, 4, 20] }, { at: [-20, 5, 21], r: 2, view: [0, 0, -1], clip: [1, 0, 0, 25], off: true }], pieces: [{ at: [-20, 4, 12, 5, -6, 9], area: 40 }] },
+  fill: { openings: [{ at: [12, -8, 10, 14, -8, 12], length: 9 }], mode: 'smooth', density: 'match' },
+  panellines: { depth: 0.4, radius: 0.5, marks: [{ at: [-20, 5, 21, -18, 5, 21], r: 2, view: [0, 0, -1] }] },
 };
 const around = (a: unknown, b: unknown, what: string): void => {
   if (typeof a === 'number' && typeof b === 'number') return assert.ok(Math.abs(a - b) < 2e-3, `${what}: ${a} and ${b}`);
@@ -302,9 +306,9 @@ test('each step makes the same body on the turned car, turned', { skip: !built &
     }
     return { v, at: c.map((x) => x / v) as Vec3 };
   };
-  const make: Record<string, object> = { ...SAMPLE, floor: { mode: 'cut', at: 3, atRear: 6 }, guidecut: { x: -38, y: 2, r: 5, top: 40 }, interior: { x0: -20, x1: 15, z: 8, driver: false, wheel: false, mount: 'joined' }, stretch: { axis: 'x', amount: 7, from: -20, to: 30, where: 'even' } };
+  const make: Record<string, object> = { ...SAMPLE, floor: { mode: 'cut', at: 3, atRear: 6 }, guidecut: { x: -38, y: 2, r: 5, top: 40 }, interior: { x0: -20, x1: 15, z: 8, driver: false, wheel: false, mount: 'joined' }, stretch: { axis: 'x', amount: 7, from: -20, to: 30, where: 'even' }, delete: { marks: [{ line: [-30, 2, 60, -10, 2, 60, -10, 9, 60, -26, 12, 60], view: [0, 0, -1], eye: [-20, 1, 200] }], wall: true } };
   // (These have nothing to do on this shell, or need more than their settings; Hollow has a test of its own.)
-  for (const k of ['tape', 'unpost', 'unaxle', 'archflare', 'text', 'solid', 'mounts', 'round', 'smooth', 'hollow']) delete make[k];
+  for (const k of ['tape', 'unpost', 'unaxle', 'archflare', 'text', 'solid', 'mounts', 'round', 'smooth', 'hollow', 'fill', 'panellines']) delete make[k];
   let differ = 0;
   for (const [type, params] of Object.entries(make))
     for (const [name, to] of [['around', { front: '+x' }], ['mirrored', { mirror: true }], ['upside down', { up: '-z' }]] as typeof TURNS) {

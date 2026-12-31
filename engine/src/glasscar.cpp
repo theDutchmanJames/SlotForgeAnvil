@@ -553,11 +553,11 @@ QueryOut glassCar(const Mesh& mesh, const nlohmann::json& params) {
   if (car) {
     said.again("fit");
   } else {
-    car = std::make_shared<Car>();
-    car->id = id, car->mesh = mesh, car->wall = std::max(0.2, sizeOf(params, "wall", 1));
+    car = std::make_shared<Car>(bodies::of(mesh));
+    car->id = id, car->wall = std::max(0.2, sizeOf(params, "wall", 1));
     parallelFor(0, 2, [&](int k) {
-      if (k) car->near3 = std::make_unique<MeshBVH>(car->mesh.pos, car->mesh.idx);
-      else car->cast = std::make_unique<RayCaster>(car->mesh.pos, car->mesh.idx);
+      if (k) car->near3 = car->body->nearest();
+      else car->cast = car->body->rays();
     });
     const Bounds b = boundsOf(mesh.pos);
     for (int k = 0; k < 3; ++k) car->lo[k] = b.min[k], car->hi[k] = b.max[k];

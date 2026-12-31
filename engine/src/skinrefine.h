@@ -6,7 +6,6 @@
 // nearest point can lie round the corner, and the skin would fold over itself there.
 // Shared by the Wrap, Scan and Shell Hollows.
 #pragma once
-#include <tbb/parallel_for.h>
 
 #include <algorithm>
 #include <array>
@@ -17,6 +16,7 @@
 
 #include "intersect.h"
 #include "mesh.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -26,6 +26,7 @@ inline size_t unfoldSnapped(Mesh& m, const std::vector<float>& before, std::vect
   size_t back = 0;
   std::vector<uint8_t> look;  // (after the first round only what changed)
   for (int round = 0; round < 8; ++round) {
+    stopPoint();
     const auto wrong = crossingTriangles(m.pos, m.idx, round ? &look : nullptr);
     std::vector<uint8_t> put(m.vertexCount(), 0);
     size_t n = 0;
@@ -53,6 +54,7 @@ std::vector<size_t> refineOntoSkin(Mesh& m, std::vector<uint8_t>& moved, Closest
   const auto ekey = [](uint32_t a, uint32_t b) { return a < b ? (uint64_t(a) << 32) | b : (uint64_t(b) << 32) | a; };
   std::vector<size_t> addedPer;
   for (int round = 0; round < rounds && fine > 0; ++round) {
+    stopPoint();
     const size_t NF = m.faceCount();
     std::vector<uint64_t> want;
     for (size_t f = 0; f < NF; ++f) {
@@ -64,7 +66,7 @@ std::vector<size_t> refineOntoSkin(Mesh& m, std::vector<uint8_t>& moved, Closest
     want.erase(std::unique(want.begin(), want.end()), want.end());
     std::vector<std::array<float, 3>> at(want.size());
     std::vector<uint8_t> split(want.size(), 0);
-    tbb::parallel_for(size_t(0), want.size(), [&](size_t e) {
+    parallelFor(size_t(0), want.size(), [&](size_t e) {
       const uint32_t a = uint32_t(want[e] >> 32), b = uint32_t(want[e] & 0xffffffffu);
       const std::array<double, 3> p{(double(m.pos[a * 3]) + m.pos[b * 3]) / 2, (double(m.pos[a * 3 + 1]) + m.pos[b * 3 + 1]) / 2, (double(m.pos[a * 3 + 2]) + m.pos[b * 3 + 2]) / 2};
       const auto hit = closest(p, reach);
@@ -88,7 +90,7 @@ std::vector<size_t> refineOntoSkin(Mesh& m, std::vector<uint8_t>& moved, Closest
       break;
     }
     std::vector<uint32_t> edgeOf(NF * 3, UINT32_MAX);  // each face's edges that may be split
-    tbb::parallel_for(size_t(0), NF, [&](size_t f) {
+    parallelFor(size_t(0), NF, [&](size_t f) {
       for (int k = 0; k < 3; ++k) {
         const auto it = mid.find(ekey(m.idx[f * 3 + k], m.idx[f * 3 + (k + 1) % 3]));
         if (it != mid.end()) edgeOf[f * 3 + k] = it->second;
@@ -146,7 +148,7 @@ std::vector<size_t> refineOntoSkin(Mesh& m, std::vector<uint8_t>& moved, Closest
     for (int again = 0; again < 12; ++again) {
       cut();
       std::vector<uint8_t> wrong(from.size(), 0);
-      tbb::parallel_for(size_t(0), from.size(), [&](size_t t) {
+      parallelFor(size_t(0), from.size(), [&](size_t t) {
         const uint32_t *n = &nidx[t * 3], *o = &m.idx[size_t(from[t]) * 3];
         if (n[0] < V0 && n[1] < V0 && n[2] < V0) return;
         const auto a = normal(n), b = normal(o);

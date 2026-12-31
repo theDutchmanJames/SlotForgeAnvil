@@ -41,6 +41,7 @@
 #include "masterheal.h"
 #include "queries.h"
 #include "rays.h"
+#include "stopjob.h"
 #include "workbody.h"
 
 #undef near  // (Windows' own headers, which TBB brings along)
@@ -1218,6 +1219,7 @@ StepOut levelEdges(const Mesh& mesh, const Mesh& model, const std::vector<EdgeWi
   const double enough = 0.8, share = 0.9, deepest = std::max(1.6, 2 * least), flatLimit = 0.6;
   const auto t0 = std::chrono::steady_clock::now();
   const auto lap = [&](const char* what) {
+    stopPoint();
     if (std::getenv("ANVIL_DEBUG")) std::fprintf(stderr, "[seat] %.1f s %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), what);
   };
   work::Body whole;
@@ -1236,7 +1238,7 @@ StepOut levelEdges(const Mesh& mesh, const Mesh& model, const std::vector<EdgeWi
   lap("glass");
 
   // ---------------------------------------------------------------- 1. every window read along its axis
-  tbb::parallel_for(size_t(0), seats.size(), [&](size_t n) {
+  parallelFor(size_t(0), seats.size(), [&](size_t n) {
     Seat& q = seats[n];
     q.id = windows[n].id;
     const std::vector<V3>& pts = windows[n].points;
@@ -1394,7 +1396,7 @@ StepOut levelEdges(const Mesh& mesh, const Mesh& model, const std::vector<EdgeWi
     if (close.empty()) close.assign(mesh.idx.begin(), mesh.idx.begin() + 3);
     const MeshBVH onBody(mesh.pos, close);
     std::vector<std::vector<Dot>> part(model.faceCount());
-    tbb::parallel_for(size_t(0), model.faceCount(), [&](size_t f) {
+    parallelFor(size_t(0), model.faceCount(), [&](size_t f) {
       V3 c[3];
       for (int k = 0; k < 3; ++k)
         for (int d = 0; d < 3; ++d) c[k][d] = model.pos[size_t(model.idx[f * 3 + k]) * 3 + d];
@@ -1448,7 +1450,7 @@ StepOut levelEdges(const Mesh& mesh, const Mesh& model, const std::vector<EdgeWi
         for (int k = 0; k < 3; ++k) p[k] += z * seats[n].s.fr.w[k];
         posts[n].add(p);
       }
-  tbb::parallel_for(size_t(0), seats.size(), [&](size_t n) {
+  parallelFor(size_t(0), seats.size(), [&](size_t n) {
     Seat& q = seats[n];
     if (q.rim.empty()) return;
     const int nx = q.edge.nx, ny = q.edge.ny;
@@ -1610,7 +1612,7 @@ StepOut levelEdges(const Mesh& mesh, const Mesh& model, const std::vector<EdgeWi
   std::vector<Manifold> off, on, air, guard;  // air: the opening and what is in front of the outside, where nothing is put. guard: the wall a window's glass rests on, which the seats of its neighbours leave alone
   off.resize(seats.size()), on.resize(seats.size()), air.resize(seats.size()), guard.resize(seats.size());
   std::vector<nlohmann::json> tells(seats.size());
-  tbb::parallel_for(size_t(0), seats.size(), [&](size_t n) {
+  parallelFor(size_t(0), seats.size(), [&](size_t n) {
     Seat& q = seats[n];
     if (q.rim.empty()) {
       tells[n] = {{"id", q.id}, {"made", false}};

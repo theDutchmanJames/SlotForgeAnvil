@@ -1,14 +1,15 @@
 // A build with the native engine (Anvil 2.0): replay goes through the steps and keeps
-// what each gave; the engine does the work of each. One it hands back (info.fallback) would
-// go to the step's own code in geometry/engine.ts, but there it hands back only a Hollow it
-// does not know (shellstep.cpp), and the page has no code for that: the user is told why.
+// what each gave; the engine does the work of each. A job that is stopped ends here at once:
+// the steps that were done stay in the cache, and nothing is said about the others.
 import { replaySteps, runStep } from '../geometry/engine.ts';
 import { windowsForEngine } from '../geometry/windows.ts';
 import { partToPlace } from '../geometry/finish.ts';
 import type { AddPartParams } from '../geometry/finish.ts';
+import { roomFile } from '../geometry/clearance.ts';
+import type { MakeRoomParams } from '../geometry/clearance.ts';
+import { withChassis } from './chassis.ts';
 import { VIEW_AXES, checkLineCut, cutRegions } from '../geometry/linecut.ts';
 import type { LineCutParams } from '../geometry/linecut.ts';
-import type { StepCall } from '../geometry/engine.ts';
 import { DETAIL_SCALE } from '../geometry/shell.ts';
 import type { ClayHollowParams } from '../geometry/clay.ts';
 import type { WindowsParams } from '../geometry/windows.ts';
@@ -17,16 +18,15 @@ import type { Step } from '../project.ts';
 import type { Mesh } from '../geometry/types.ts';
 import type { EngineClient } from './client.ts';
 
-// The engine handed a step back: the page's own code does it. For a step that only the
-// engine does there is none, so the engine's own reason is what the user sees, not "not running".
-function handBack(c: StepCall, out: StepOutput): StepOutput {
-  try {
-    return runStep(c);
-  } catch (e) {
-    if (!/needs Anvil's engine, and it is not running/.test((e as Error).message)) throw e;
-    const why = (out.info as { why?: string } | undefined)?.why;
-    throw Error(why ? `${why}` : 'Anvil\'s engine could not do this step on this model.');
-  }
+// The chassis for what lies behind a lamp, as the engine takes a body: the same one each time, so it is sent once.
+const arounds = new WeakMap<object, Mesh>();
+export function aroundMesh(around: NonNullable<StepContext['around']>): Mesh {
+  if (around.positions instanceof Float32Array && around.indices instanceof Uint32Array) return around as Mesh;
+  const known = arounds.get(around);
+  if (known) return known;
+  const mesh = { positions: Float32Array.from(around.positions), indices: Uint32Array.from(around.indices) };
+  arounds.set(around, mesh);
+  return mesh;
 }
 
 export async function replayNative(
@@ -66,9 +66,15 @@ export async function replayNative(
         } else if (c.type === 'raise') {
           // All of it is the engine's: the outline of the area, the hard and the soft edge, on every body.
           out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
+        } else if (c.type === 'makeroom') {
+          // The chassis as it stood when the room was made. Its file came along with the project, and is kept in the engine by its name.
+          out = await withChassis(engine, { get: (id) => c.ctx.parts?.get(roomFile(id)) }, c.params as MakeRoomParams, async () => {
+            const r = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
+            return { ...r, gone: !!(r.info as { gone?: boolean } | undefined)?.gone };
+          });
         } else if (c.type === 'lamps') {
           // All lamps in one cut. What lies behind them is the body itself and, when one is set, the chassis.
-          out = await engine.step(c.type, { ...(c.params as object), ...(c.ctx.around ? { around: c.ctx.around } : {}) }, c.ctx.tape, c.mesh);
+          out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh, c.ctx.around ? { around: aroundMesh(c.ctx.around) } : {});
         } else if (c.type === 'hollow' && !['stepped', 'clay', 'shell', 'field', 'scan', 'master'].includes((c.params as { method?: string }).method ?? 'classic')) {
           // The Classic Hollow: the Wrap Hollow's wall, its outside the model's own skin (or, cleaned out, found by wrapping).
           out = await engine.step(c.type, { ...(c.params as object), method: 'classic' }, c.ctx.tape, c.mesh);
@@ -76,12 +82,10 @@ export async function replayNative(
           // The Clay Hollow: its wheel arches and an old inner skin are found in the engine too.
           const p = c.params as unknown as ClayHollowParams;
           out = await engine.step(c.type, { ...p, detailScale: DETAIL_SCALE[p.detail ?? 'normal'] }, c.ctx.tape, c.mesh);
-        } else {
-          out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
-          if ((out.info as { fallback?: boolean } | undefined)?.fallback) out = handBack(c, out);
-        }
+        } else out = await engine.step(c.type, c.params, c.ctx.tape, c.mesh);
       } else out = runStep(c);
     } catch (e) {
+      if ((e as { stopped?: boolean }).stopped) throw e;
       r = run.throw(e);
       continue;
     }

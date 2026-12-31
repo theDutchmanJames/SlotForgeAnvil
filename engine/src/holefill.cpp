@@ -59,6 +59,97 @@ std::vector<uint32_t> HoleFiller::neighbours(uint32_t v) const {
   return out;
 }
 
+/**
+ * How the surface goes on beyond each corner of the rim. Where the rim runs in or beside a narrow groove (a panel line),
+ * the wall of that groove would throw the whole patch up or down: then it is the surface behind it that counts.
+ * The patch has to be in place, as a soap film: that says roughly which way it runs.
+ */
+std::vector<HoleFiller::Beyond> HoleFiller::beyondRim(const std::vector<uint32_t>& loop, size_t added) const {
+  constexpr double kReach = 1;       // mm: how wide a groove may be
+  constexpr double kSteep = 0.35;    // rad: less than this is the shape of the panel, not a groove
+  const size_t n = loop.size(), first = idx_.size() / 3 - added;
+  const auto facing = [&](size_t f) { const uint32_t* t = &idx_[f * 3]; return cross(sub(P(t[1]), P(t[0])), sub(P(t[2]), P(t[0]))); };
+  const auto middle = [&](size_t f) { const uint32_t* t = &idx_[f * 3]; const V3 a = P(t[0]), b = P(t[1]), c = P(t[2]); return V3{(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3}; };
+  struct Side {
+    V3 near{0, 0, 0}, chosen{0, 0, 0};
+    double off = 0;
+  };
+  std::vector<Side> sides(n);
+  for (size_t k = 0; k < n; ++k) {
+    const uint32_t a = loop[k], b = loop[(k + 1) % n];
+    const V3 pa = P(a), pb = P(b), along = sub(pb, pa);
+    const double edge = len(along);
+    const auto away = [&](const V3& p) {  // from this edge of the rim
+      const V3 d = sub(p, pa);
+      const double t = edge > 0 ? std::max(0.0, std::min(1.0, dot(d, along) / (edge * edge))) : 0;
+      return len({d[0] - along[0] * t, d[1] - along[1] * t, d[2] - along[2] * t});
+    };
+    // Outward from the rim, triangle by triangle, on its own side of it.
+    const auto walk = [&](bool patch, const auto& visit) {
+      std::vector<uint32_t> list, corners;
+      for (uint32_t f : vf_[a])
+        if ((f >= first) == patch && std::count(vf_[b].begin(), vf_[b].end(), f)) list.push_back(f);
+      std::unordered_set<uint32_t> seen(list.begin(), list.end());
+      for (size_t i = 0; i < list.size() && i < 400; ++i) {
+        const uint32_t f = list[i];
+        if (!visit(f, away(middle(f)))) return;
+        for (int c = 0; c < 3; ++c) {
+          const uint32_t p = idx_[size_t(f) * 3 + c], q = idx_[size_t(f) * 3 + (c + 1) % 3];
+          for (uint32_t g : vf_[p])
+            if ((g >= first) == patch && !seen.count(g) && std::count(vf_[q].begin(), vf_[q].end(), g) && (away(P(p)) < kReach || away(P(q)) < kReach)) seen.insert(g), list.push_back(g);
+        }
+      }
+    };
+    V3 film{0, 0, 0};
+    walk(true, [&](uint32_t f, double d) {
+      const V3 g = facing(f);
+      if (d < kReach || f == first) for (int c = 0; c < 3; ++c) film[c] += g[c];
+      return true;
+    });
+    Side& s = sides[k];
+    // (Triangles thinner than a hair do not say how the surface lies.)
+    double got = 0;
+    const double least = std::min(0.02 * edge * edge, 0.005);
+    walk(false, [&](uint32_t f, double) {
+      const V3 g = facing(f);
+      for (int c = 0; c < 3; ++c) s.near[c] += g[c];
+      got += len(g) / 2;
+      s.off = std::max(s.off, away(middle(f)));
+      return got < least;
+    });
+    s.chosen = s.near;
+    const double steep = len(film) > 0 ? bend(s.near, film) : 0;
+    if (steep < kSteep) continue;
+    // Behind the groove: what runs as the patch does, when there is enough of it.
+    V3 behind{0, 0, 0};
+    double much = 0;
+    walk(false, [&](uint32_t f, double) {
+      const V3 g = facing(f);
+      if (bend(g, film) < steep / 2) {
+        for (int c = 0; c < 3; ++c) behind[c] += g[c];
+        much += len(g) / 2;
+      }
+      return true;
+    });
+    if (much > 0.1 * edge * kReach && bend(behind, film) < steep / 2) s.chosen = behind;
+  }
+  std::vector<Beyond> out(n);
+  for (size_t k = 0; k < n; ++k) {
+    const size_t before = (k + n - 1) % n;
+    const V3 p = P(loop[k]);
+    V3 g{0, 0, 0};
+    double area = 0;
+    for (const size_t s : {before, k}) {
+      const double l = len(sides[s].chosen), edge = len(sub(P(loop[s == k ? (k + 1) % n : before]), p));
+      for (int c = 0; c < 3 && l > 0; ++c) g[c] += sides[s].chosen[c] / l * edge;
+      area += edge * sides[s].off / 2;
+    }
+    const double l = len(g);
+    if (l > 0) out[k] = {{g[0] / l, g[1] / l, g[2] / l}, area};
+  }
+  return out;
+}
+
 size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions& opts) {
   // An outline that touches itself at a corner (a figure 8) is two holes: each
   // part closed on its own, so no triangle reaches across the pinch.
@@ -288,10 +379,10 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
 
   // 3. The patch's shape. Unknowns: the new corners. Soft: each the
   // (cotangent-weighted) middle of its neighbours, a soap film. Smooth: the
-  // bending spread evenly over the patch and its rim (least squares of the
-  // Laplacian), so the curve of the surface round the hole carries across.
-  // A hole whose smooth patch runs far outside its outline keeps the patch as
-  // triangulated (the least bending across it): no spikes, whatever the rim.
+  // bending spread evenly over the patch and its rim (least squares of its
+  // mean curvature), so the curve of the surface round the hole carries across.
+  // A hole whose smooth patch runs far outside its outline keeps the soft one:
+  // no spikes, whatever the rim.
   std::unordered_map<uint32_t, int32_t> unk;  // corner -> unknown number
   std::vector<uint32_t> U;
   for (uint32_t v = firstNew; v < lastNew; ++v) unk[v] = (int32_t)U.size(), U.push_back(v);
@@ -314,97 +405,18 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
     }
     return std::vector<std::pair<uint32_t, double>>(w.begin(), w.end());
   };
-  const auto solve = [&](bool smooth) {
-    std::vector<uint32_t> S = U;  // corners whose bending counts
-    if (smooth) {
-      std::unordered_set<uint32_t> inS(U.begin(), U.end());
-      for (uint32_t v : loop)
-        if (inS.insert(v).second) S.push_back(v);
-    }
-    std::vector<std::vector<std::pair<uint32_t, double>>> wS(S.size());
-    std::vector<double> wsum(S.size(), 0), area(S.size(), 0);
-    for (size_t i = 0; i < S.size(); ++i) {
-      wS[i] = weights(S[i]);
-      for (const auto& [v, w] : wS[i]) wsum[i] += w;
-      // Each corner's share of the area round it: the bending is measured per area.
-      for (uint32_t f : vf_[S[i]]) {
-        const uint32_t* t = &idx_[size_t(f) * 3];
-        area[i] += len(cross(sub(P(t[1]), P(t[0])), sub(P(t[2]), P(t[0])))) / 6;
-      }
-      if (!(area[i] > 0)) area[i] = 1;
-    }
-    // A's diagonal, for scaling.
-    std::vector<double> diag(m, 0);
-    for (size_t i = 0; i < S.size(); ++i) {
-      auto it = unk.find(S[i]);
-      if (!smooth) {
-        diag[i] = wsum[i];
-        continue;
-      }
-      if (it != unk.end()) diag[it->second] += wsum[i] * wsum[i] / area[i];
-      for (const auto& [v, w] : wS[i]) {
-        auto jt = unk.find(v);
-        if (jt != unk.end()) diag[jt->second] += w * w / area[i];
-      }
-    }
-    for (double& d : diag)
-      if (!(d > 0)) d = 1;
-    // (K x) at row i, and y = A p (soft: K_UU; smooth: K_SU^T K_SU).
-    const auto Krow = [&](size_t i, const auto& val) {
-      double t = wsum[i] * val(S[i]);
-      for (const auto& [v, w] : wS[i]) t -= w * val(v);
-      return t;
-    };
-    const auto spread = [&](size_t i, double t, std::vector<double>& y, double sign) {
-      auto it = unk.find(S[i]);
-      if (it != unk.end()) y[it->second] += sign * wsum[i] * t;
-      for (const auto& [v, w] : wS[i]) {
-        auto jt = unk.find(v);
-        if (jt != unk.end()) y[jt->second] -= sign * w * t;
-      }
-    };
-    // (each row's unknowns as plain indices, looked up once: the solver runs this
-    // thousands of times, and a hash lookup per entry made a big patch crawl)
-    std::vector<int64_t> selfU(S.size());
-    std::vector<std::vector<std::pair<int64_t, double>>> nbU(S.size());
-    for (size_t i = 0; i < S.size(); ++i) {
-      const auto it = unk.find(S[i]);
-      selfU[i] = it == unk.end() ? -1 : int64_t(it->second);
-      for (const auto& [v, w] : wS[i]) {
-        const auto jt = unk.find(v);
-        if (jt != unk.end()) nbU[i].emplace_back(int64_t(jt->second), w);
-      }
-    }
-    const auto apply = [&](const std::vector<double>& p, std::vector<double>& y) {
-      std::fill(y.begin(), y.end(), 0.0);
-      for (size_t i = 0; i < S.size(); ++i) {
-        double t = selfU[i] >= 0 ? wsum[i] * p[size_t(selfU[i])] : 0.0;
-        for (const auto& [j, w] : nbU[i]) t -= w * p[size_t(j)];
-        if (smooth) {
-          t /= area[i];
-          if (selfU[i] >= 0) y[size_t(selfU[i])] += wsum[i] * t;
-          for (const auto& [j, w] : nbU[i]) y[size_t(j)] -= w * t;
-        } else y[i] = t;  // S == U, in the same order
-      }
-    };
-    std::vector<double> out(m * 3);
-    for (int axis = 0; axis < 3; ++axis) {
-      const auto known = [&](uint32_t v) { return unk.count(v) ? 0.0 : pos_[size_t(v) * 3 + axis]; };
-      std::vector<double> b(m, 0.0);
-      for (size_t i = 0; i < S.size(); ++i) {
-        const double t = Krow(i, known);
-        if (smooth) spread(i, t / area[i], b, -1);
-        else b[i] = -t;
-      }
-      // Conjugate gradients, scaled by the diagonal, from where the corners are now.
+  // Conjugate gradients for each axis, scaled by the diagonal: x is where it starts and what comes out (three numbers a corner).
+  const auto conjugate = [&](const auto& apply, const std::vector<double>& diag, const std::vector<double>& rhs, std::vector<double>& x3, double fine) {
+    for (size_t axis = 0; axis < 3; ++axis) {
       std::vector<double> x(m), r(m), z(m), d(m), q(m);
-      for (size_t i = 0; i < m; ++i) x[i] = pos_[size_t(U[i]) * 3 + axis];
+      for (size_t i = 0; i < m; ++i) x[i] = x3[i * 3 + axis];
       apply(x, q);
       double rz = 0, bb = 0;
-      for (size_t i = 0; i < m; ++i) r[i] = b[i] - q[i], z[i] = r[i] / diag[i], d[i] = z[i], rz += r[i] * z[i], bb += b[i] * b[i] / diag[i];
-      // (to a millionth of the start, residual squared: far finer than a print shows;
-      // the squared bending of the smooth patch never reaches a trillionth in time)
-      const double stop = 1e-12 * std::max(bb, 1e-30);
+      for (size_t i = 0; i < m; ++i) {
+        const double b = rhs[i * 3 + axis];
+        r[i] = b - q[i], z[i] = r[i] / diag[i], d[i] = z[i], rz += r[i] * z[i], bb += b * b / diag[i];
+      }
+      const double stop = fine * std::max(bb, 1e-30);
       const int most = int(std::min<size_t>(20000, 200 + 4 * m));
       for (int it = 0; it < most && rz > stop; ++it) {
         apply(d, q);
@@ -418,18 +430,141 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
         rz = rz2;
         for (size_t i = 0; i < m; ++i) d[i] = z[i] + beta * d[i];
       }
-      for (size_t i = 0; i < m; ++i) out[i * 3 + axis] = x[i];
+      for (size_t i = 0; i < m; ++i) x3[i * 3 + axis] = x[i];
     }
-    return out;
+  };
+  // Row by row, as plain numbers: what is not unknown has -1.
+  struct Row {
+    int64_t self;
+    double sum = 0;
+    std::vector<std::pair<int64_t, double>> to;
+    std::vector<std::pair<uint32_t, double>> all;
+  };
+  const auto rowOf = [&](uint32_t v) {
+    Row r;
+    const auto num = [&](uint32_t w) { const auto it = unk.find(w); return it == unk.end() ? int64_t(-1) : int64_t(it->second); };
+    r.self = num(v), r.all = weights(v);
+    for (const auto& [w, k] : r.all) {
+      r.sum += k;
+      if (const int64_t j = num(w); j >= 0) r.to.emplace_back(j, k);
+    }
+    return r;
+  };
+  const auto soft = [&] {
+    std::vector<Row> rows;
+    std::vector<double> diag(m), rhs(m * 3, 0), x(m * 3);
+    for (size_t i = 0; i < m; ++i) {
+      rows.push_back(rowOf(U[i])), diag[i] = rows[i].sum > 0 ? rows[i].sum : 1;
+      for (size_t k = 0; k < 3; ++k) x[i * 3 + k] = pos_[size_t(U[i]) * 3 + k];
+      for (const auto& [v, w] : rows[i].all)
+        for (size_t k = 0; k < 3 && !unk.count(v); ++k) rhs[i * 3 + k] += w * pos_[size_t(v) * 3 + k];
+    }
+    conjugate([&](const std::vector<double>& p, std::vector<double>& y) {
+      for (size_t i = 0; i < m; ++i) {
+        double t = rows[i].sum * p[i];
+        for (const auto& [j, w] : rows[i].to) t -= w * p[size_t(j)];
+        y[i] = t;
+      }
+    }, diag, rhs, x, 1e-12);
+    return x;
   };
   const auto place = [&](const std::vector<double>& x) {
     for (size_t i = 0; i < m; ++i)
       for (int k = 0; k < 3; ++k)
         if (std::isfinite(x[i * 3 + k])) pos_[size_t(U[i]) * 3 + k] = x[i * 3 + k];
   };
-  if (opts.shape == HoleOptions::Shape::Soft) place(solve(false));
+  const auto held = [&] {
+    std::vector<double> x(m * 3);
+    for (size_t i = 0; i < m; ++i)
+      for (size_t k = 0; k < 3; ++k) x[i * 3 + k] = pos_[size_t(U[i]) * 3 + k];
+    return x;
+  };
+  if (opts.shape == HoleOptions::Shape::Soft) place(soft());
   if (opts.shape == HoleOptions::Shape::Smooth) {
-    const std::vector<double> smoothX = solve(true);
+    const std::vector<double> flat = held(), film = soft();
+    place(film);
+    const std::vector<Beyond> beyond = beyondRim(loop, faces.size());
+    place(flat);
+    // The bending of the patch as it is: at each corner how its triangles' area grows when it moves (that is 0 on
+    // anything flat, whatever the triangles are like), at the rim with the surface that goes on beyond it.
+    std::vector<uint32_t> S = U;
+    S.insert(S.end(), loop.begin(), loop.end());
+    std::unordered_map<uint32_t, size_t> rowAt;
+    for (size_t i = 0; i < S.size(); ++i) rowAt[S[i]] = i;
+    const size_t f0 = idx_.size() / 3 - faces.size();
+    const auto bending = [&](std::vector<V3>& H, std::vector<double>& area) {
+      H.assign(S.size(), V3{0, 0, 0}), area.assign(S.size(), 0);
+      for (size_t f = f0; f < idx_.size() / 3; ++f) {
+        const uint32_t* t = &idx_[f * 3];
+        const V3 g = normal(t[0], t[1], t[2]);
+        const double l = len(g);
+        if (!(l > 0)) continue;
+        for (int k = 0; k < 3; ++k) {
+          const size_t i = rowAt[t[k]];
+          const V3 e = cross(g, sub(P(t[(k + 2) % 3]), P(t[(k + 1) % 3])));
+          for (int c = 0; c < 3; ++c) H[i][c] += e[c] / l / 2;
+          area[i] += l / 6;
+        }
+      }
+      for (size_t k = 0; k < n; ++k) {
+        const size_t i = m + k, before = (k + n - 1) % n;
+        const V3 e = cross(beyond[k].facing, sub(P(loop[(k + 1) % n]), P(loop[before])));
+        for (int c = 0; c < 3; ++c) H[i][c] += e[c] / 2;
+        area[i] += beyond[k].area;
+      }
+      double all = 0;
+      for (size_t i = 0; i < S.size(); ++i) {
+        if (!(area[i] > 0)) area[i] = 1;
+        all += dot(H[i], H[i]) / area[i];
+      }
+      return all;
+    };
+    std::vector<V3> H;
+    std::vector<double> area;
+    double now = bending(H, area);
+    // Moved until it bends least. The weights are never negative here, so it can always be solved.
+    for (int round = 0; round < 6 && now > 0; ++round) {
+      std::vector<Row> rows;
+      for (const uint32_t v : S) rows.push_back(rowOf(v));
+      std::vector<double> diag(m, 0), rhs(m * 3, 0), x(m * 3, 0);
+      for (size_t i = 0; i < S.size(); ++i) {
+        const Row& r = rows[i];
+        if (r.self >= 0) diag[size_t(r.self)] += r.sum * r.sum / area[i];
+        for (const auto& [j, w] : r.to) diag[size_t(j)] += w * w / area[i];
+        for (size_t c = 0; c < 3; ++c) {
+          const double t = H[i][c] / area[i];
+          if (r.self >= 0) rhs[size_t(r.self) * 3 + c] -= r.sum * t;
+          for (const auto& [j, w] : r.to) rhs[size_t(j) * 3 + c] += w * t;
+        }
+      }
+      for (double& d : diag)
+        if (!(d > 0)) d = 1;
+      conjugate([&](const std::vector<double>& p, std::vector<double>& y) {
+        std::fill(y.begin(), y.end(), 0.0);
+        for (size_t i = 0; i < S.size(); ++i) {
+          const Row& r = rows[i];
+          double t = r.self >= 0 ? r.sum * p[size_t(r.self)] : 0.0;
+          for (const auto& [j, w] : r.to) t -= w * p[size_t(j)];
+          t /= area[i];
+          if (r.self >= 0) y[size_t(r.self)] += r.sum * t;
+          for (const auto& [j, w] : r.to) y[size_t(j)] -= w * t;
+        }
+      }, diag, rhs, x, 1e-8);
+      const std::vector<double> was = held();
+      double got = now;
+      for (double step = 1; step > 0.1; step /= 2) {
+        std::vector<double> to = was;
+        for (size_t i = 0; i < to.size(); ++i) to[i] += step * x[i];
+        place(to);
+        if ((got = bending(H, area)) < now) break;
+      }
+      const bool better = got < now;
+      if (!better) place(was), bending(H, area);
+      const bool enough = got > 0.98 * now;
+      now = std::min(now, got);
+      if (!better || enough) break;
+    }
+    const std::vector<double> smoothX = held();
     // How big the hole is: its rim's box.
     double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
     for (uint32_t v : loop)
@@ -449,7 +584,7 @@ size_t HoleFiller::fill(const std::vector<uint32_t>& outline, const HoleOptions&
     worstStray = std::max(worstStray, size > 0 ? most / size : 0);
     if (fits && (!opts.guard || most <= room)) place(smoothX);
     else {  // the solve ran off: the soft patch instead (a soap film over the outline)
-      place(solve(false));
+      place(film);
       fellBack++;
     }
   }

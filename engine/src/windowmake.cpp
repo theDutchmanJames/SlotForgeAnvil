@@ -48,6 +48,7 @@
 #include "mesh.h"
 #include "rays.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "tapesolid.h"
 #include "windowseat.h"
 #include "workbody.h"
@@ -1297,7 +1298,7 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
   nlohmann::json bands = nlohmann::json::array();  // what became of each band asked for
   // The glass of every window whose hole stays as it is, all at once.
   std::vector<std::optional<glass::Surface>> glassOf(asked.size());
-  tbb::parallel_for(size_t(0), asked.size(), [&](size_t i) {
+  parallelFor(size_t(0), asked.size(), [&](size_t i) {
     const auto& w = asked[i];
     if (w.contains("was") && !byMaster(w)) return;
     const std::string name = w.value("name", std::string("Window"));
@@ -1313,6 +1314,7 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
   });
   took("glass");
   for (size_t which = 0; which < asked.size(); ++which) {
+    stopPoint();
     const auto& w = asked[which];
     Change c;
     c.name = w.value("name", std::string("Window"));
@@ -1525,13 +1527,13 @@ static StepOut cutWindows(const Mesh& mesh, const nlohmann::json& params, const 
     c.adds.resize(c.toAdd.size()), c.subs.resize(c.toCut.size());
     for (size_t k = 0; k < c.toAdd.size() + c.toCut.size() + c.toOpen.size(); ++k) plugs.push_back({i, int(k)});
   }
-  tbb::parallel_for(size_t(0), plugs.size(), [&](size_t n) {
+  parallelFor(size_t(0), plugs.size(), [&](size_t n) {
     Change& c = changes[plugs[n].first];
     const size_t k = size_t(plugs[n].second), a = c.toAdd.size(), b = a + c.toCut.size();
     (k < a ? c.adds[k] : k < b ? c.subs[k - a] : c.way) = (k < a ? c.toAdd[k] : k < b ? c.toCut[k - a] : c.toOpen[k - b]).make(c.surface);
   }, tbb::simple_partitioner());
   // What goes behind one window stays out of the opening of the next.
-  tbb::parallel_for(size_t(0), changes.size(), [&](size_t i) {
+  parallelFor(size_t(0), changes.size(), [&](size_t i) {
     Change& c = changes[i];
     if (c.adds.empty()) return;
     std::vector<const Change*> others;

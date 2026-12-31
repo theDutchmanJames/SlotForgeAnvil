@@ -1,13 +1,14 @@
 'use strict';
 import type { Mesh } from '../src/geometry/types.ts';
-const { test }: typeof import('node:test') = require('node:test');
+const { test, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { existsSync, readFileSync }: typeof import('node:fs') = require('node:fs');
 const { bounds, meshStats }: typeof import('../src/geometry/engine.ts') = require('../src/geometry/engine.ts');
-const { checkModel}: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
+const { built, engineCheck, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { applyReduce }: typeof import('../src/geometry/reduce.ts') = require('../src/geometry/reduce.ts');
 const { readSTLMesh }: typeof import('../src/geometry/stl-mesh.ts') = require('../src/geometry/stl-mesh.ts');
 const { model }: import('./models.cts').ModelsModule = require('./models.cts');
+after(() => stopEngine());
 
 function box(sx: number, sy: number, sz: number, ox = 0, oy = 0, oz = 0): Mesh {
   const o = [ox, oy, oz];
@@ -47,11 +48,11 @@ function grid(nx: number, ny: number, sx: number, sy: number, z: number): Mesh {
 
 
 
-test('check tells a shell from a solid and measures the wall', () => {
-  const shell = checkModel(merge(box(100, 40, 30), inverted(box(98, 38, 28, 1, 1, 1))));
+test('check tells a shell from a solid and measures the wall', { skip: !built && 'engine not built' }, async () => {
+  const shell = await engineCheck(merge(box(100, 40, 30), inverted(box(98, 38, 28, 1, 1, 1))));
   assert.equal(shell.kind, 'shell');
   assert.ok(Math.abs(shell.wall! - 1) < 0.05, `wall ${shell.wall}`);
-  assert.equal(checkModel(box(100, 40, 30)).kind, 'solid');
+  assert.equal((await engineCheck(box(100, 40, 30))).kind, 'solid');
 });
 
 
@@ -72,8 +73,8 @@ const CARS = {
   mclaren: model('McLaren_MP4_12C.stl'),
   main3: model('Main3.stl'),
 };
-test('test car Main3: check says shell with about 3 mm walls', { skip: !existsSync(CARS.main3) }, () => {
-  const c = checkModel(readSTLMesh(readFileSync(CARS.main3)));
+test('test car Main3: check says shell with about 3 mm walls', { skip: !existsSync(CARS.main3) || (!built && 'engine not built') }, async () => {
+  const c = await engineCheck(readSTLMesh(readFileSync(CARS.main3)));
   assert.equal(c.kind, 'shell');
   assert.ok(c.wall! > 2 && c.wall! < 4.5, `wall ${c.wall}`);
   assert.equal(c.parts.length, 1);

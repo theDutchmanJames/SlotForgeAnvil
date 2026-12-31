@@ -376,7 +376,7 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 /* The progress bar: all the work Anvil does in the background. */
 .busy-bar { right: 14px; bottom: 14px; z-index: 7; width: 300px; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); font-size: 12.5px; }
 .busy-text { display: flex; justify-content: space-between; gap: 10px; }
-.busy-text span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.busy-text span:first-child { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
 #busy-time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
 .busy-row { display: flex; align-items: center; gap: 10px; }
 .busy-row .busy-track { flex: 1; }
@@ -394,7 +394,8 @@ select.num { font: 500 12.5px var(--font-ui); color: var(--ink); }
 #app.guided .tools { height: 0; min-height: 0; padding: 0; border: 0; overflow: hidden; visibility: hidden; }
 #app.guided .ws { grid-template-columns: 220px minmax(0, 1fr) 300px; }
 /* Messages stay clear of Back and Next. */
-body:not(.at-home):has(#app.guided) #toasts { right: 316px; bottom: 120px; }
+/* Over the car, above the progress bar: never on a button of the panel, or on Stop. */
+body:not(.at-home) #toasts { right: 316px; bottom: 120px; }
 .modes { display: flex; align-items: center; }
 .modes:empty { display: none; }
 .gmode { flex-wrap: nowrap; }
@@ -632,7 +633,7 @@ body:has(.gviews:not([hidden]) .play):has(.legend:not([hidden])) #glassview .key
 .gfig { width: 100%; font-family: var(--font-ui); }
 .prow.asked { outline: 2px solid var(--warn); outline-offset: 2px; border-radius: 7px; }
 /* (Messages stand beside the panel, not over its main button.) */
-body:not(.at-home):has(.wf) #toasts { right: 372px; bottom: 90px; }
+body:not(.at-home):has(.wf) #toasts { right: 372px; bottom: 120px; }
 
 /* The Lamps panel (lampspanel.ts), and what it draws over the view. */
 #lampview .nm.dim { opacity: .45; }

@@ -75,11 +75,16 @@ test('points on the body, the body under them and how far they lie off it: as me
 
 test('a body is sent once; one the engine let go of is sent again', { skip }, async () => {
   const bodies = [body, egg(60, 30), egg(80, 40), body], e = engineClient(), sizes: number[] = [], own = Object.create(e) as typeof e;
-  own.query = (name, mesh, params) => (sizes.push(mesh.indices.length), e.query(name, mesh, params));
+  own.request = (op, args, buffers = []) => (buffers.length && sizes.push((buffers[1] as Uint32Array).length), e.request(op, args, buffers));
+  const all = async () => { for (const b of bodies) for (let i = 0; i < 2; i++) assert.ok((await L.layOn(own, b, { off: [[[0, 0, 30]]] })).off![0]! < 0.01); };
   await L.layOn(own, body, {});
   sizes.length = 0;
-  for (const b of bodies) for (let i = 0; i < 2; i++) assert.ok((await L.layOn(own, b, { off: [[[0, 0, 30]]] })).off![0]! < 0.01);
-  assert.deepEqual(sizes, [0, 0, bodies[1]!.indices.length, 0, bodies[2]!.indices.length, 0, 0, body.indices.length, 0]);
+  await all();
+  assert.deepEqual(sizes, [bodies[1]!.indices.length, bodies[2]!.indices.length]);
+  sizes.length = 0;
+  await e.request('drop', { all: true });
+  await all();
+  assert.deepEqual(sizes, [body, bodies[1]!, bodies[2]!].map((m) => m.indices.length));
 });
 
 test('turned, grown and mirrored: the outline goes exactly along, with its facing and its roundings', { skip }, async () => {

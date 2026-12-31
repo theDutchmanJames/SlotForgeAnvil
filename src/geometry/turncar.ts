@@ -16,9 +16,10 @@ import type { TextPlacement } from './detail.ts';
 import { stampItems } from './stamps.ts';
 import type { StampParams } from './stamps.ts';
 import type { AddPartParams } from './finish.ts';
+import type { MakeRoomParams } from './clearance.ts';
 import type { HammerOptions } from './hammer.ts';
-import { turnedMarks } from './raise.ts';
-import type { RaiseMark } from './raise.ts';
+import { turnedMarks, turnedPlacesOf } from './drawnarea.ts';
+import type { AreaMark } from './drawnarea.ts';
 import type { LineCutParams, LineView } from './linecut.ts';
 import type { MountsParams } from './mounts.ts';
 import type { PostsParams } from './posts.ts';
@@ -208,12 +209,18 @@ const arch = <T extends { x: number; top: number }>(a: T, turn: Place): T => ({ 
  * doubt: it went along, but this of it may not fit (true: the step as a whole).
  */
 type Turner = (params: never, turn: Place) => { params: object; doubt?: string | boolean } | null;
+/** An area that was picked, and parts and openings by the places on them. */
+const placed = <T extends object>(p: T, turn: Place): T => turnedPlacesOf(p, at(turn), turn.m, paired(turn));
 const TURNERS: Record<string, Turner> = {
   tape: (p: { spots?: { at: Vec3; r: number }[] }, turn) => ({ params: { ...p, spots: spots(p.spots, turn) } }),
-  smooth: (p: { strokes?: { at: Vec3 }[] }, turn) => ({ params: p.strokes ? { ...p, strokes: spots(p.strokes, turn) } : p }),
+  smooth: (p: { strokes?: { at: Vec3 }[]; marks?: AreaMark[] }, turn) => ({ params: { ...placed(p, turn), ...(p.strokes ? { strokes: spots(p.strokes, turn) } : {}) } }),
+  // (Those of an older project have triangles and openings by number, which turn with the car. The engine says itself when they are not the same ones any more.)
+  delete: (p: object, turn) => ({ params: placed(p, turn) }),
+  fill: (p: object, turn) => ({ params: placed(p, turn) }),
+  panellines: (p: object, turn) => ({ params: placed(p, turn) }),
   round: (p: { strokes?: { at: Vec3 }[] }, turn) => ({ params: { ...p, strokes: spots(p.strokes, turn) } }),
   hammer: (p: HammerOptions, turn) => ({ params: { ...p, blows: spots(p.blows, turn).map((b) => (b.move ? { ...b, move: fine3(apply(turn.m, b.move)) } : b)), dollies: spots(p.dollies, turn) }, doubt: !paired(turn) && p.blows?.some((b) => b.mirror) }),
-  raise: (p: { area?: number[]; marks?: RaiseMark[] }, turn) => {
+  raise: (p: { area?: number[]; marks?: AreaMark[] }, turn) => {
     if (!p.area) return { params: p };
     const area: number[] = [], order = det(turn.m) < 0 ? [0, 6, 3] : [0, 3, 6];
     for (let i = 0; i + 9 <= p.area.length; i += 9) for (const k of order) area.push(...at(turn)(p.area.slice(i + k, i + k + 3)));
@@ -332,6 +339,18 @@ const TURNERS: Record<string, Turner> = {
     const q = at(turn)([p.x, p.y ?? 0, p.top]);
     return { params: { ...p, x: q[0], y: q[1], top: q[2] } };
   },
+  // Room for a chassis that is not there any more: it goes along with the inside it was taken from.
+  makeroom: (p: MakeRoomParams, turn) => {
+    const about = flipped(turn, 0);
+    if (!upright(turn) || !lengthwise(turn) || about !== flipped(turn, 1)) return null;
+    const go = at(turn), x = along(turn, 0), on = <T extends { x: number; y: number }>(s: T, z = 0): T => ({ ...s, x: go([s.x, s.y, z])[0], y: go([s.x, s.y, z])[1] });
+    return { params: {
+      ...p, tyres: p.tyres.map((t) => ({ ...on(t), z: along(turn, 2)(t.z) })), guide: { ...on(p.guide), top: along(turn, 2)(p.guide.top) },
+      ...(p.deck ? { deck: { ...p.deck, x0: x(about ? p.deck.x1 : p.deck.x0), x1: x(about ? p.deck.x0 : p.deck.x1), top: along(turn, 2)(p.deck.top) } } : {}),
+      ...(p.file ? { file: { ...p.file, at: go(p.file.at), flip: about !== !!p.file.flip } } : {}),
+      ...(p.spots ? { spots: p.spots.map((s) => on(s)) } : {}), ...(p.tabs ? { tabs: p.tabs.map((t) => ({ ...t, x: x(t.x), side: about ? -t.side : t.side })) } : {}),
+    } };
+  },
   // New arches on the model's own. (The tyre they clear is the chassis's: that one does not turn.)
   archflare: (p: { arches?: { name?: string; x: number; top: number; out?: number; outLeft?: number; cover?: number; slide?: number; tyreX?: number; tyreZ?: number; tyreR?: number }[] }, turn) => {
     if (!upright(turn) || !lengthwise(turn)) return null;
@@ -367,10 +386,10 @@ const TURNERS: Record<string, Turner> = {
   },
 };
 const otherEnd = (n: string) => ({ front: 'rear', rear: 'front' })[n] ?? n;
-/** Steps with no place of their own: the whole body, sizes, or triangles and openings by number, which turn with the car. (By number the engine says itself when they are not the same ones any more.) */
-const NO_PLACE = new Set(['orient', 'scale', 'delete', 'fill', 'repair', 'rebuild', 'printable', 'reduce', 'scansmooth', 'thicken', 'panellines']);
+/** Steps with no place of their own: the whole body, or sizes. */
+const NO_PLACE = new Set(['orient', 'scale', 'repair', 'rebuild', 'printable', 'reduce', 'scansmooth', 'thicken']);
 /** What is made for the chassis stays with it, when there is one: that does not turn with the body. */
-const HOLDS = new Set(['posts', 'mounts', 'arches', 'guidecut']);
+const HOLDS = new Set(['posts', 'mounts', 'arches', 'guidecut', 'makeroom']);
 /** What happens to a step of this kind when the car is turned. Null: Anvil does not know, and names it. */
 export const howItTurns = (type: string): 'turns' | 'none' | null => (Object.hasOwn(TURNERS, type) ? 'turns' : NO_PLACE.has(type) ? 'none' : null);
 

@@ -77,7 +77,7 @@ export default [
   <li><b>Diameter</b> and <b>Width</b> the size of the tyre.</li>
 </ul>
 <p>Some models have their own axle ends in the wheel wells, right where your axles go. Anvil says so, with a <b>Remove axle ends</b> button: it cuts them off level with the back of the wheel well and closes the wall there. It becomes a step you can switch off.</p>
-<p>Under each pair Anvil shows the outer width across both tyres, and how far inside the body they are, or how far they stick out. It also measures each tyre against the real body: the gap, and where it is (above the tyre at the top of the arch, ahead of or behind it, or beside it at the liner). Parts of the model lying wholly inside a tyre's room, such as the model's own wheels, are left out. The line on the car and the status bar go by this measurement.</p>
+<p>Under each pair Anvil shows the outer width across both tyres, and how far they are under the wing over them, or how far they stick out of it. It also measures each tyre against the real body: the gap, and where it is (above the tyre at the top of the arch, ahead of or behind it, or beside it at the liner). Parts of the model lying wholly inside a tyre's room, such as the model's own wheels, are left out. The line on the car and the status bar go by this measurement.</p>
 <p><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under <b>Clearance</b>: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</p>
 <p class="help-tip"><b>Tip:</b> if the tyres stick out or come too close to the body, the line on the car offers a fix with one click: move them in, widen the body, make them the largest that fit or cut the arch.</p>`,
   },
@@ -86,7 +86,7 @@ export default [
     tool: 'clearance',
     title: 'Clearance',
     note: 'Shows in red where the body comes too close to the tyres, the guide or the chassis, with a fix for each spot.',
-    words: 'touch hit rub collide gap guide room swing motor gears magnet thin wall',
+    words: 'touch hit rub collide gap guide room swing motor gears magnet thin wall make room inside',
     related: ['chassis', 'arches', 'paint', 'final'],
     body: `<p>Set up a chassis first. Check clearance once the body is hollowed and the chassis numbers are your own; <b>Final check</b> lists anything that still touches.</p>
 <h4>Room</h4>
@@ -99,10 +99,11 @@ export default [
 <ul class="help-list">
   <li><b>In the way of the tyre</b> <b>Cut the front arches round the tyres</b> (or rear) adds a Wheel arches step.</li>
   <li><b>In the room the guide swings in</b> <b>Cut room for the guide</b> adds a Guide room step. There is only ever one: cutting again updates it.</li>
-  <li><b>Touching the chassis</b> <b>Thin the wall here</b> thins the wall from the inside at that spot. It needs a Hollow step, and the spot is kept in it like a painted spot.</li>
 </ul>
-<p>Where the posts and tabs meet the chassis is left out: they are meant to touch.</p>
-<p class="help-tip"><b>Tip:</b> if Anvil says a spot is too deep to thin away, or it is already thinned, the outside of the body itself is in the way. Raise the body on the chassis, or move the chassis.</p>`,
+<h4>Make room</h4>
+<p><b>Make room</b> takes the inside of the body away where the tyres, the guide or the chassis need it. The outside stays exactly as it is, and at least the thinnest wall your printer makes is left. The body has to be hollow first. It becomes a <b>Make room</b> step, always the last one. When the chassis has moved, press it again: the step is updated.</p>
+<p>If something still touches after that, Anvil says how far the body must go up. Raise it under <b>Chassis › Move the chassis</b>.</p>
+<p>Where the posts and tabs meet the chassis is left out: they are meant to touch.</p>`,
   },
   {
     id: 'arches',

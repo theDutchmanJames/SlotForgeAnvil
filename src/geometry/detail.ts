@@ -1,6 +1,7 @@
 // What the page still needs for fine detail: the settings of Panel lines and Text, the frame a
 // text or stamp stands in (for its outline in the view), and the letters of Anvil 1 that the
 // windows' own code uses. The tools themselves are in the engine (engine/src/details.cpp).
+import type { AreaMark } from './drawnarea.ts';
 import type { Vec2, Vec3 } from './types.ts';
 
 export interface GrooveOptions {
@@ -19,7 +20,9 @@ export interface PanelLineOptions extends GrooveOptions {
   /** Anvil 2.0: an even layer kept behind the groove, at least minWall (mm). */
   backing?: boolean;
   minWall?: number;
-  /** Pairs of first face and face count (a selection), or null for the whole body. */
+  /** The area that was selected; none: the whole body. */
+  marks?: AreaMark[];
+  /** In an older project: pairs of first face and face count. */
   faces?: ArrayLike<number> | null;
   /** How many triangles the body had when the selection was made (a change before it is noticed). */
   facesOf?: number;

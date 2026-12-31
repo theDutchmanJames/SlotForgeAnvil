@@ -27,13 +27,13 @@
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
 #include <openvdb/tree/LeafManager.h>
-#include <tbb/parallel_for.h>
 
 #include "bvh.h"
 #include "mesh.h"
 #include "skinrefine.h"
 #include "rays.h"
 #include "steps.h"
+#include "stoplong.h"
 
 namespace anvil {
 namespace {
@@ -113,7 +113,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
   nlohmann::json counts = nlohmann::json::object();  // (how many, not how long: apart from the times)
-  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const auto lap = [&](const char* what) { stopPoint(), times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
   const double T = std::max(0.2, params.value("wall", 1.0));
   const double h = std::clamp(params.value("detail", T / 6), 0.03, 0.4);
   {
@@ -134,7 +134,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   }
   std::vector<V3> fn(F), fc(F);
   std::vector<float> sky[2] = {std::vector<float>(F, 0), std::vector<float>(F, 0)};
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
     fn[f] = unit3(cross3({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
     fc[f] = {(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3};
@@ -160,7 +160,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   size_t inner = 0;
   {
     std::vector<uint8_t> drop(F, 0);
-    tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    parallelFor(size_t(0), F, [&](size_t f) {
       if (!out[f]) return;
       const V3 d{-fn[f][0] * out[f], -fn[f][1] * out[f], -fn[f][2] * out[f]};
       const auto hit = rays.firstHit({fc[f][0] + d[0] * 1e-4, fc[f][1] + d[1] * 1e-4, fc[f][2] + d[2] * 1e-4}, d);
@@ -259,7 +259,9 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   for (size_t v = 0; v < mesh.vertexCount(); ++v) zhi = std::max(zhi, double(mesh.pos[v * 3 + 2]));
   const WallMap wmap(params, T, zlo, zhi);
   const float band = float((wmap.most + 3 * h) / h + 1);
-  openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, tris, {}, band);
+  StopVdb stop;
+  openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(stop, *xform, pts, tris, {}, band);
+  stopPoint();
   const MeshBVH bvh(mesh.pos, oidx);
   const float outsideV = float(band * h);
   // the rims: edges of the outer faces used by one of them only (an opening's edge)
@@ -306,7 +308,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   };
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
-    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+    eachLeaf(leaves, [&](openvdb::FloatTree::LeafNodeType& leaf) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         const V3 p{w.x(), w.y(), w.z()};
@@ -360,7 +362,8 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       }
     }
     if (!seen.empty()) {
-      auto film = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xform, pts, seen, {}, 3.0f);
+      auto film = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(stop, *xform, pts, seen, {}, 3.0f);
+      stopPoint();
       auto acc = grid->getAccessor();
       // (a full grid cell behind the sheet, so no thin film falls between the grid points
       // and the wall keeps its body; six tenths of one in front of it, so a panel gap
@@ -371,7 +374,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         if (*it < rIn) band.push_back({it.getCoord(), *it});
       std::vector<float> val(band.size());
       const MeshBVH filmBvh(mesh.pos, filmIdx.empty() ? oidx : filmIdx);
-      tbb::parallel_for(size_t(0), band.size(), [&](size_t i) {
+      parallelFor(size_t(0), band.size(), [&](size_t i) {
         const float d = band[i].second;
         if (d < rOut || rIn <= rOut) { val[i] = d - (rIn > rOut ? rIn : rOut); return; }
         // between the two: behind the sheet (inside its facing) keeps the full cell
@@ -427,7 +430,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
         low2[size_t(cy) * NX + cx] = m;
       }
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
-    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
+    eachLeaf(leaves, [&](openvdb::FloatTree::LeafNodeType& leaf) {
       for (auto it = leaf.beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xform->indexToWorld(it.getCoord());
         const int cx = int((w.x() - xl) / cs) + 1, cy = int((w.y() - yl) / cs) + 1;
@@ -450,9 +453,10 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
   if (least > 0) {
     auto closed = grid->deepCopy();
     {
-      openvdb::tools::LevelSetFilter<openvdb::FloatGrid> filter(*closed);
+      openvdb::tools::LevelSetFilter<openvdb::FloatGrid, openvdb::FloatGrid::ValueConverter<float>::Type, StopVdb> filter(*closed, &stop);
       filter.offset(float(-least / 2));
       filter.offset(float(least / 2));
+      stopPoint();
     }
     auto acc = grid->getAccessor();
     const auto cacc = closed->getConstAccessor();
@@ -460,7 +464,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     for (auto it = closed->cbeginValueOn(); it; ++it)
       if (*it < 0 && *it < acc.getValue(it.getCoord()) - 1e-4f) cand.push_back(it.getCoord());
     std::vector<uint8_t> keep(cand.size(), 0);
-    tbb::parallel_for(size_t(0), cand.size(), [&](size_t i) {
+    parallelFor(size_t(0), cand.size(), [&](size_t i) {
       const openvdb::Vec3d w = xform->indexToWorld(cand[i]);
       const V3 p{w.x(), w.y(), w.z()};
       if (p[2] < zlo) return;
@@ -525,7 +529,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
     for (size_t f = 0; f < n0.size(); ++f)
       for (int k = 0; k < 3; ++k)
         for (int c = 0; c < 3; ++c) vn[m.idx[f * 3 + k]][c] += n0[f][c];
-    tbb::parallel_for(size_t(0), m.vertexCount(), [&](size_t v) {
+    parallelFor(size_t(0), m.vertexCount(), [&](size_t v) {
       const auto hit = skin.closestPointToPoint({m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]}, 1.6 * h);
       if (!hit || hit->distance > 1.6 * h) return;
       // (nearest an opening's edge: left on the smooth surface, else neighbours going
@@ -553,6 +557,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       moved[v] = 1;
     });
     for (int round = 0; round < 8; ++round) {
+      stopPoint();
       int back = 0;
       for (size_t f = 0; f < n0.size(); ++f) {
         const V3 n = normalOf(f);
@@ -583,6 +588,7 @@ StepOut applyScanHollow(const Mesh& mesh, const nlohmann::json& params) {
       const double tol = params.value("toothTolerance", 0.35) * h;
       std::vector<uint8_t> evened(NV, 0);
       for (int round = 0; round < int(params.value("toothRounds", 4)); ++round) {
+        stopPoint();
         std::vector<float> nd = d;
         size_t changed = 0;
         for (size_t v = 0; v < NV; ++v) {

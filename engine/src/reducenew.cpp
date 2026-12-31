@@ -23,6 +23,8 @@
 #include "intersect.h"
 #include "mesh.h"
 #include "steps.h"
+#include "stopjob.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -330,7 +332,9 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
     V3 p;
   };
   std::vector<Step> steps;  // what was done, to do it again without the parts that went wrong
-  while (faces > goal && !heap.h.empty()) {
+  for (size_t turn = 0; faces > goal && !heap.h.empty(); ++turn) {
+    if (turn % 1024 == 0) stopPoint();
+    stopPoint();
     const auto [cost, e] = heap.pop();
     const uint32_t a = e.a, b = e.b;
     if (stamp[a] != e.sa || stamp[b] != e.sb) continue;
@@ -376,6 +380,7 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
     bool asked = false;
     std::vector<uint8_t> stays(V, 0);
     for (int round = 0; round < 6; ++round) {
+      stopPoint();
       const std::vector<uint8_t> hit = crossingTriangles(out.pos, out.idx);
       if (!std::count(hit.begin(), hit.end(), uint8_t(1))) break;
       if (!asked) {
@@ -436,6 +441,7 @@ static StepOut reduceImpl(const Mesh& mesh, const nlohmann::json& params, const 
   {
     const MeshBVH bvh(out.pos, out.idx);
     for (uint32_t v = 0; v < V; ++v) {
+      if (v % 4096 == 0) stopPoint();
       const auto hit = bvh.closestPointToPoint({mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]});
       if (!hit) continue;
       most = std::max(most, hit->distance);

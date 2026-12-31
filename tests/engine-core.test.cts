@@ -58,7 +58,7 @@ type Tape = { at: P3; r: number }[];
 // - What details.cpp does (text, stamps, panel lines) is done by the engine on every body, tape or not.
 // - Tape never reaches addpart, archflare, symmetrize, round, rebuild, printable
 //   and bodyshape, so they work right through it. Posts, tabs and interior do not get it either, but the outside stays there.
-// - Delete does get it, and keeps only triangles that lie wholly under it.
+// - Delete cuts along the edge of the tape: a spot in the middle of what goes stays there by itself.
 // - The Hollows do not hold tape on a body that is not closed (seen here, the cause not looked for), and thicken not on a closed one.
 // - On a body that is inside out: hammer goes
 //   the wrong way; unpost says the post is gone, but it still stands, with a dent in the roof over it; thicken does
@@ -82,6 +82,7 @@ hollow scan        | .    .    | .    t    | -    -    | -    -    | -    -    |
 hollow master      | .    .    | -    -    | -    -    | -    -    | -    -    |
 arches             | .    .    | .    .    | .    .    | .    .    | .    .    |
 guidecut           | .    .    | .    .    | .    .    | .    .    | .    .    |
+makeroom           | .    .    | .    .    | .    .    | .    .    | .    .    |
 floor cut          | .    .    | .    .    | .    .    | .    .    | .    .    |
 floor rake and lip | .    .    | .    .    | .    .    | .    .    | .    .    |
 floor squish       | .    .    | .    .    | .    .    | .    .    | .    .    |
@@ -114,8 +115,10 @@ mounts             | .    .    | .    .    | .    .    | c    c    | .    .    |
 unpost             | .    .    | R    R    | R    R    | R    R    | wcf  wcf  |
 unaxle             | .    .    | R    R    | R    R    | R    R    | .    .    |
 archflare          | .    t    | R    R    | R    R    | R    R    | R    R    |
-delete             | .    t    | .    t    | .    t    | .    t    | .    t    |
+delete             | .    .    | .    .    | .    .    | .    .    | .    .    |
 delete and close   | .    .    | .    .    | .    .    | .    .    | .    .    |
+delete drawn       | .    .    | .    .    | .    .    | .    .    | .    .    |
+delete drawn and close | .    .    | .    .    | .    .    | .    .    | .    .    |
 fill               | .    .    | .    .    | .    .    | .    .    | .    .    |
 repair             | .    .    | .    .    | .    .    | .    .    | w    w    |
 rebuild            | .    t    | .    t    | .    t    | cf   ctf  | .    t    |
@@ -124,6 +127,7 @@ reduce             | .    .    | .    .    | .    .    | .    .    | .    .    |
 symmetrize         | .    t    | .    t    | .    t    | .    t    | .    t    |
 solid              | .    .    | .    .    | .    .    | .    .    | .    .    |
 thicken            | .    t    | R    R    | R    R    | R    R    | N    N    |
+smooth drawn       | .    .    | .    .    | .    .    | .    .    | .    .    |
 smooth             | .    .    | .    .    | .    .    | .    .    | .    .    |
 scansmooth         | .    .    | f    f    | f    f    | f    f    | .    .    |
 hammer             | .    .    | .    .    | .    .    | .    .    | w    w    |
@@ -136,7 +140,7 @@ orient             | .    .    | .    .    | .    .    | .    .    | .    .    |
 scale              | .    .    | .    .    | .    .    | .    .    | .    .    |
 `;
 /** In how many cases each letter stands. These numbers may only go down. */
-const MOST: Record<string, number> = { R: 26, N: 18, w: 8, o: 0, c: 14, t: 39, f: 10 };
+const MOST: Record<string, number> = { R: 26, N: 18, w: 8, o: 0, c: 14, t: 34, f: 10 };
 
 // ------------------------------------------------------------ the bodies
 interface Family {
@@ -259,6 +263,7 @@ interface Params {
   hollow: ({ method: 'classic'; wall: number } & Hollow) | import('../src/geometry/shellwall.ts').SteppedHollowParams & Pick<Hollow, 'detail'> | ({ method: 'clay' } & import('../src/geometry/clay.ts').ClayHollowParams & Pick<Hollow, 'detail'>) | { method: 'shell'; wall: number; chassis: null; detail: string } | { method: 'field' | 'scan'; wall: number; detail: number } | import('../src/geometry/masterhollow.ts').MasterParams;
   arches: import('../src/geometry/arches.ts').ArchCutParams;
   guidecut: import('../src/geometry/arches.ts').GuideCutParams;
+  makeroom: import('../src/geometry/clearance.ts').MakeRoomParams;
   floor: import('../src/geometry/shell.ts').FloorParams;
   slice: Slice & ({ joint?: undefined } | { joint: 'lap'; wall: number; lapDepth: number; clearance: number } | { joint: 'pins'; pins: number; pinDiameter: number; pinLength: number; clearance: number });
   cutoff: import('../src/geometry/cutoff.ts').CutoffParams;
@@ -358,6 +363,8 @@ const picked = (f: Family, m: Mesh) => {
   for (let t = 0; t < m.indices.length; t += 3) if ([0, 1, 2].every((k) => Math.hypot(...f.bonnet.map((v, a) => v - m.positions[m.indices[t + k]! * 3 + a]!)) < 6)) out.push(t / 3, 1);
   return out;
 };
+/** The same place, drawn round from above. */
+const drawn = (f: Family) => ({ line: Array.from({ length: 24 }, (_, i) => [f.bonnet[0] + 5 * Math.cos((i * Math.PI) / 12), f.bonnet[1] + 5 * Math.sin((i * Math.PI) / 12), 60]).flat(), view: [0, 0, -1] });
 const lampOn = (make: 'glass' | 'led') => (f: Family, m: Mesh): Params['lamps'] => {
   const ray = rayCaster(m.positions, m.indices);
   return { sizes: lampSizes('resin'), lamps: [{ id: 'l', name: 'Lamp', make, normal: [0, 1, 0], led: LEDS['1.8'], points: Array.from({ length: 24 }, (_, i): P3 => {
@@ -431,6 +438,9 @@ const ROWS: Row[] = [
   { type: 'guidecut', part: 'cuts', p: () => ({ x: -36, y: 0, r: 3.2, top: 6, closeWalls: true }), near: by((p) => Math.hypot(p[0]! + 36, p[1]!) < 4.7 && p[2]! < 7),
     // (Under the car it was free already: the nose is what is in the guide's way, up to 6 mm.)
     work: (k) => { const nose = (b: Known, z: number) => b.ray([-60, 0.1, z], [1, 0, 0]) - 60; for (const z of [3, 5.7]) k.is(`nose free at ${z}`, nose(k.now, z) - nose(k.was, z), 1, Infinity); k.is('nose above it', nose(k.now, 6.2) - nose(k.was, 6.2), -0.01, 0.01); } },
+  // (The deck of a chassis 0.4 mm into the wall behind the doors: 0.7 is taken of it. A single skin has no inside, so nothing is.)
+  { type: 'makeroom', part: 'cuts', p: () => ({ gap: 0.3, minWall: 0.4, tyres: [], guide: { x: -99, y: 0, r: 1, top: -50 }, deck: { x0: -8, x1: 4, half: 14.2, top: 7 } }), near: by((p) => Math.abs(p[0]! + 2) < 8 && p[2]! < 8.5 && Math.abs(p[1]!) > 12),
+    work: (k) => (k.body === 'skin' ? k.is('left as it is', k.now.side(-6, 4) - k.was.side(-6, 4), -0.001, 0.001) : k.is('wall left', k.now.side(-6, 4) - k.now.inner(-6, 4), 0.4, 0.55)) },
   { type: 'floor', kind: 'cut', part: 'cuts', p: () => ({ mode: 'cut', at: 3.6, closeWalls: true }), near: slab(2, -9, 3.7), work: (k) => k.is('lowest', k.now.min[2]!, k.taped ? HANGS[0] : 3.59, k.taped ? HANGS[1] : 3.61) },
   { type: 'floor', kind: 'rake and lip', part: 'cuts', p: () => ({ mode: 'cut', at: 3.6, atRear: 4, lip: 1.8, openTo: 4.3, closeWalls: true }), near: slab(2, -9, 4.4), work: (k) => { k.is('lowest', k.now.min[2]!, k.taped ? HANGS[0] : 3.59, k.taped ? HANGS[1] : 3.61), k.is('lowest at the tail', k.now.lowest((p) => p[0]! > 36), 3.95, 4.05); } },
   { type: 'floor', kind: 'squish', part: 'cuts', p: () => ({ mode: 'squish', at: 3.6, blend: 6 }), near: slab(2, -9, 9.65), loose: 0.08, work: (k) => k.is('lowest', k.now.min[2]!, k.taped ? HANGS[0] : 3.59, k.taped ? HANGS[1] : 3.61) },
@@ -476,8 +486,11 @@ const ROWS: Row[] = [
   { type: 'archflare', part: 'adds', p: () => ({ style: 'lip', width: 3, thick: 1, open: true, arches: [{ name: 'front', x: -WELL, width: 12, top: 9, out: 1.5 }] }), near: by((p) => Math.abs(p[0]! + WELL) < 12),
     work: (k) => { const x = -WELL - 5.2, z = 3 + 3.9; k.is('further out', k.now.side(x, z) - k.was.side(x, z), 0.8, 1.9); } },
   // Repair
-  { type: 'delete', part: 'repair', p: (f, m) => ({ faces: picked(f, m), patch: 'open' }), opens: true, near: ball(bonnet, 6.5), work: (k) => k.clear([-31.5, -1, k.was.top(-31.5, -1)], 0.8) },
-  { type: 'delete', kind: 'and close', part: 'repair', p: (f, m) => ({ faces: picked(f, m), patch: 'curve' }), near: ball(bonnet, 6.5), work: (k) => { k.is('changed', k.moved, 0.02, 0.3), k.on([...BARE, k.was.top(...BARE)], 0.2); } },
+  { type: 'delete', part: 'repair', p: (f, m) => ({ faces: picked(f, m), patch: 'open' }), opens: true, more: 2, near: ball(bonnet, 6.5), work: (k) => k.clear([-31.5, -1, k.was.top(-31.5, -1)], 0.8) },
+  { type: 'delete', kind: 'and close', part: 'repair', p: (f, m) => ({ faces: picked(f, m), patch: 'curve' }), near: ball(bonnet, 6.5), work: (k) => { k.is('changed', k.moved, 0.005, 0.3), k.on([...BARE, k.was.top(...BARE)], 0.2); } },
+  // (An area that was drawn: cut along its line, on every body.)
+  { type: 'delete', kind: 'drawn', part: 'repair', p: (f) => ({ marks: [drawn(f)], patch: 'open' }), opens: true, more: 2, near: ball(bonnet, 6.5), work: (k) => k.clear([-31.5, -1, k.was.top(-31.5, -1)], 0.8) },
+  { type: 'delete', kind: 'drawn and close', part: 'repair', p: (f) => ({ marks: [drawn(f)], patch: 'curve' }), near: ball(bonnet, 6.5), work: (k) => { k.is('changed', k.moved, 0.005, 0.3), k.on([...BARE, k.was.top(...BARE)], 0.2); } },
   { type: 'fill', part: 'repair', p: (_, m) => ({ loops: rims(m).map((_, i) => i), mode: 'smooth', density: 'match' }), closes: true, mends: true, work: (k) => k.is('open edges', k.now.stats.openEdges, 0, 0) },
   { type: 'repair', part: 'repair', first: broken, p: () => ({ clean: true, stitch: true, holes: true, winding: true }), mends: true, loose: 0.1,
     work: (k) => { const good = knowOf(k.f.bodies[k.body]); k.is('parts', k.now.stats.parts, 1, good.stats.parts), k.is('open edges', k.now.stats.openEdges, 0, good.stats.openEdges), k.is('volume as it should be', k.now.volume / Math.abs(good.volume), 0.99, 1.01); } },
@@ -490,6 +503,7 @@ const ROWS: Row[] = [
   { type: 'solid', part: 'repair', p: () => ({}), closes: true, outside: true, mends: true, near: slab(2, -9, 4), loose: 0.05, work: (k) => { k.is('volume', k.now.volume, 24000, 28500), k.is('closed below at', k.now.low(-5, 4), 0.8, 2.5); } },
   { type: 'thicken', part: 'repair', p: () => ({ min: 0.8, wall: 1 }), outside: true, loose: 0.05, work: (k) => k.is('changed', k.moved, 0.1, 1) },
   // Shape
+  { type: 'smooth', kind: 'drawn', part: 'shape', p: (f) => ({ marks: [drawn(f)], strength: 5 }), near: ball(bonnet, 6), work: (k) => k.is('changed', k.moved, 0.01, 0.3) },
   { type: 'smooth', part: 'shape', p: (f) => ({ strokes: [{ at: f.bonnet, radius: 4 }], strength: 5 }), near: ball(bonnet, 5), work: (k) => k.is('changed', k.moved, k.taped ? 0.025 : 0.03, 0.3) },
   { type: 'scansmooth', part: 'shape', p: () => ({ tolerance: 0.03, strength: 3 }), loose: 0.05, work: (k) => k.is('changed', k.moved, 0.01, 0.3) },
   { type: 'hammer', part: 'shape', p: (f) => ({ blows: [{ kind: 'out', at: f.bonnet, radius: 3, depth: 0.4 }] }), near: ball(bonnet, 5), work: (k) => k.is('higher', k.now.top(-29.05, 0.95) - k.was.top(-29.05, 0.95), 0.36, 0.42) },
@@ -762,7 +776,7 @@ if (!isMainThread) {
     }
   });
 } else {
-  const skip = !built && 'engine not built', PARTS = Math.max(1, Number(process.env.ANVIL_ENGINES) || Math.min(4, availableParallelism() / 3));
+  const skip = !built && 'engine not built', PARTS = Math.max(1, Number(process.env.ANVIL_ENGINES) || Math.min(4, Math.floor(availableParallelism() / 3)));
   interface Part { worker: InstanceType<typeof Worker>; pid?: number }
   const idle: Part[] = [], all = new Set<Part>();
   /** A part that failed or is stuck is never asked again: it goes, and its engine with it. */

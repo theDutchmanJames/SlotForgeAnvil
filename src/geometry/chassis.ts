@@ -4,6 +4,7 @@
 import { bounds } from './bounds.ts';
 import type { Bounds } from './bounds.ts';
 import type { ChassisPart } from './chassisparts.ts';
+import type { TyreOnBody } from './clearance.ts';
 
 /** One axle's wheels (mm): tyre diameter and width, and how far out each tyre's middle is. */
 export interface Wheels {
@@ -99,13 +100,18 @@ export interface Arches {
 }
 /** How one axle's tyres sit in the body. */
 export interface WheelFit {
+  /** How far out the tyres reach. */
   outer: number;
-  stickOut: number;
-  top: number;
+  /** How far they stand out of the wing over them, the worse of the two (below 0: under it). null: not measured yet, or an open wheel. */
+  stickOut: number | null;
+  /** The smallest gap of the two to the body. null: not measured yet, or nothing near. */
+  gap: number | null;
 }
-/** How well chassis and body fit (mm). problems: 'wheelbase', 'front-wide', 'rear-tall' and the like. */
+/** How well chassis and body fit (mm). problems: 'wheelbase', 'front-wide', 'rear-close' and the like. */
 export interface FitReport {
   problems: string[];
+  /** False: the tyres are not measured yet, so nothing is said of them. */
+  measured: boolean;
   bodyWheelbase?: number;
   wheelbaseOff?: number;
   frontOff?: number;
@@ -266,29 +272,24 @@ export function suggestChassis(found: Arches): Chassis {
 
 const round = (v: number, d = 2) => Number(Number(v).toFixed(d));
 
-// How well do chassis and body fit? Distances in mm.
-export function fitReport(chassis: Pick<Chassis, 'frontX' | 'wheelbase' | 'clearance' | 'front' | 'rear'>, found: Arches): FitReport {
-  const { arches, bounds: b } = found;
-  const out = { problems: [] as string[] } as FitReport;
-  const ends = frontRear(found);
+// How well do chassis and body fit? Distances in mm. tyres: each one measured on the body (the engine's
+// "clearance"), the one measure for whether it fits; the arches only tell where the axles go.
+export function fitReport(chassis: Pick<Chassis, 'frontX' | 'wheelbase' | 'front' | 'rear' | 'gap'>, found: Arches, tyres: readonly TyreOnBody[] | null = null): FitReport {
+  const { arches } = found;
+  const out = { problems: [] as string[], measured: !!tyres } as FitReport;
   if (arches.length === 2) {
     out.bodyWheelbase = arches[1].x - arches[0].x;
     out.wheelbaseOff = out.bodyWheelbase - chassis.wheelbase;
     if (Math.abs(out.wheelbaseOff) > 0.5) out.problems.push('wheelbase');
     out.frontOff = arches[0].x - chassis.frontX;
   }
-  const ground = b.min[2] - chassis.clearance;
-  for (const [key, i] of [['front', 0], ['rear', 1]] as const) {
-    const t = chassis[key];
-    const outer = t.inOut + t.width / 2;
-    const a = ends[i];
-    const half = a ? a.halfWidth : b.size[1] / 2;
-    const stickOut = outer - half;
-    out[key] = { outer, stickOut, top: ground + t.diameter };
-    // An open wheel is meant to stand out beside the body, and has no arch over it.
-    if (a?.open) continue;
-    if (stickOut > 0.05) out.problems.push(`${key}-wide`);
-    if (a && ground + t.diameter > a.top - 0.3) out.problems.push(`${key}-tall`);
+  for (const key of ['front', 'rear'] as const) {
+    const t = chassis[key], both = (tyres ?? []).filter((x) => x.key.startsWith(key));
+    const outs = both.flatMap((x) => (x.out == null ? [] : [x.out])), gaps = both.flatMap((x) => (x.gap == null ? [] : [x.gap]));
+    const stickOut = outs.length ? Math.max(...outs) : null, gap = gaps.length ? Math.min(...gaps) : null;
+    out[key] = { outer: t.inOut + t.width / 2, stickOut, gap };
+    if (stickOut != null && stickOut > 0.05) out.problems.push(`${key}-wide`);
+    if (gap != null && gap < (chassis.gap ?? 0.5) - 0.01) out.problems.push(`${key}-close`);
   }
   return out;
 }

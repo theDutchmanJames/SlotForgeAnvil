@@ -31,6 +31,7 @@
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
 
+#include "bodies.h"
 #include "intersect.h"
 #include "gluetabs.h"
 #include "queries.h"
@@ -1681,33 +1682,29 @@ StepOut cutOff(const Mesh& mesh, const work::Body& body, const nlohmann::json& p
 
 // The body a view was last asked about, kept as a solid: the panels ask again at every change.
 struct KeptBody {
-  Mesh of;
   work::Body body;
   std::map<std::string, std::shared_ptr<const glue::Edge>> edges;
   std::string key;  // and what the last planes of a cut off freed
   CutView cut;
 };
-KeptBody& theKept() {
-  static KeptBody k;
-  return k;
-}
-KeptBody& keptBody(const Mesh& mesh) {
-  KeptBody& k = theKept();
-  if (k.of.pos != mesh.pos || k.of.idx != mesh.idx) {
-    k = KeptBody(), k.of = mesh;
-    k.body = work::bodyOf(k.of);
-  }
-  if (k.edges.size() > 6) k.edges.clear();
+constexpr const char* kView = "cut view";
+std::shared_ptr<KeptBody> keptBody(const bodies::Kept& of) {
+  const auto k = of->with<KeptBody>(kView, [&] {
+    auto made = std::make_shared<KeptBody>();
+    made->body = work::bodyOf(of->mesh);
+    return made;
+  }, [n = of->mesh.faceCount()](const KeptBody&) { return n * 260; });
+  if (k->edges.size() > 6) k->edges.clear();
   return k;
 }
 }  // namespace
 
 StepOut applyCutoffExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  theKept() = KeptBody();  // (the cut is made: that view is over)
+  bodies::of(mesh)->forget(kView);  // (the cut is made: that view is over)
   return cutOff(mesh, bodyFor(mesh), params, tape, nullptr);
 }
 StepOut applySliceExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
-  theKept() = KeptBody();
+  bodies::of(mesh)->forget(kView);
   return sliced(mesh, bodyFor(mesh), params, tape, nullptr);
 }
 
@@ -1719,7 +1716,9 @@ QueryOut cutView(const Mesh& mesh, const nlohmann::json& asked) {
   QueryOut out;
   out.value = {{"error", nullptr}, {"share", 0}, {"tabs", nlohmann::json::array()}, {"warnings", nlohmann::json::array()}};
   try {
-    KeptBody& kept = keptBody(mesh);
+    const bodies::Kept of = bodies::of(mesh);
+    const std::shared_ptr<KeptBody> own = keptBody(of);
+    KeptBody& kept = *own;
     const work::Body& body = kept.body;
     view.edges = &kept.edges;
     if (!body.ok()) throw StepError(body.why);

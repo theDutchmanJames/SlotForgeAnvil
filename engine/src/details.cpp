@@ -46,6 +46,7 @@
 #undef far
 
 #include "bvh.h"
+#include "drawnarea.h"
 #include "look_dirs.h"
 #include "mesh.h"
 #include "protocol.h"
@@ -53,6 +54,7 @@
 #include "rays.h"
 #include "skins.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "tapesolid.h"
 #include "workbody.h"
 
@@ -1844,7 +1846,7 @@ Found linesOf(const std::vector<Site>& sites, std::optional<double> shortest = {
   Boxes near(wide);
   for (uint32_t i = 0; i < sites.size(); ++i) near.put(sites[i].s, i);
   std::vector<Site> even = sites;
-  tbb::parallel_for(size_t(0), sites.size(), [&](size_t i) {
+  parallelFor(size_t(0), sites.size(), [&](size_t i) {
     const Site& a = sites[i];
     V3 mid{0, 0, 0}, up{0, 0, 0}, t{0, 0, 0};
     double n = 0;
@@ -1878,7 +1880,7 @@ Found linesOf(const std::vector<Site>& sites, std::optional<double> shortest = {
   Boxes all(hop);
   for (uint32_t i = 0; i < out.nodes.size(); ++i) all.put(out.nodes[i].s, i);
   std::vector<std::array<int64_t, 2>> next(out.nodes.size(), {-1, -1});
-  tbb::parallel_for(size_t(0), out.nodes.size(), [&](size_t i) {
+  parallelFor(size_t(0), out.nodes.size(), [&](size_t i) {
     const Node& a = out.nodes[i];
     std::array<double, 2> least{hop, hop};
     all.near(a.s, [&](uint32_t j) {
@@ -1933,7 +1935,7 @@ Found linesOf(const std::vector<Site>& sites, std::optional<double> shortest = {
 constexpr double kClear = 0.08;   // mm: a groove this deep is seen
 void onlyLong(Found& out, const std::vector<Site>& sites, double shortest, size_t corners, const std::function<bool(const Node&)>& counts = {}) {
   std::vector<uint8_t> good(out.nodes.size(), 1);
-  if (counts) tbb::parallel_for(size_t(0), good.size(), [&](size_t i) { good[i] = counts(out.nodes[i]); });
+  if (counts) parallelFor(size_t(0), good.size(), [&](size_t i) { good[i] = counts(out.nodes[i]); });
   std::vector<int32_t> line(out.nodes.size(), -1);
   std::vector<uint8_t> stays;
   for (uint32_t i = 0; i < out.nodes.size(); ++i) {
@@ -2091,9 +2093,9 @@ void toTheEnd(Found& found, const Ball& ball, double r, double least) {
 
 /**
  * The panel lines of a body: slots on its outside that a ball of radius r cannot roll into.
- * m has to be the right way round. only: these triangles alone (empty: all).
+ * m has to be the right way round. only: what lies in this area alone (none: all).
  */
-Found findLines(const Mesh& m, double r, double least, double shortest, const std::vector<uint8_t>& only, json& times_) {
+Found findLines(const Mesh& m, double r, double least, double shortest, const drawn::Places* only, json& times_) {
   const auto start = std::chrono::steady_clock::now();
   const auto ms = [&] { return int(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()); };
   const size_t V = m.vertexCount(), F = m.faceCount();
@@ -2147,7 +2149,7 @@ Found findLines(const Mesh& m, double r, double least, double shortest, const st
   // The corners where a ball has no room. On a fine mesh one of them in every small box will do: the deepest.
   constexpr double gap = 0.15;
   std::vector<float> tight(V, 0);
-  tbb::parallel_for(size_t(0), V, [&](size_t v) {
+  parallelFor(size_t(0), V, [&](size_t v) {
     if (!(dot(normal[v], normal[v]) > 0.5)) return;
     if (const double t = ball.tight(at(uint32_t(v)), normal[v]); t >= least * 0.5) tight[v] = float(t);
   });
@@ -2168,7 +2170,7 @@ Found findLines(const Mesh& m, double r, double least, double shortest, const st
   for (size_t v = 0; v < V; ++v)
     if (tight[v] > 0 && (by[v] = boxes.at(boxAt(v))) == v) some.push_back(uint32_t(v));
   std::vector<uint8_t> in(V, 0);
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, some.size(), 32), [&](const tbb::blocked_range<size_t>& part) {
+  parallelFor(tbb::blocked_range<size_t>(0, some.size(), 32), [&](const tbb::blocked_range<size_t>& part) {
     std::vector<Site> mine;
     for (size_t i = part.begin(); i < part.end(); ++i) {
       const uint32_t v = some[i];
@@ -2209,7 +2211,7 @@ Found findLines(const Mesh& m, double r, double least, double shortest, const st
     double tight;
   };
   std::vector<std::vector<Along>> found(longs.size());
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, longs.size(), 64), [&](const tbb::blocked_range<size_t>& part) {
+  parallelFor(tbb::blocked_range<size_t>(0, longs.size(), 64), [&](const tbb::blocked_range<size_t>& part) {
     for (size_t i = part.begin(); i < part.end(); ++i) {
       const Long& e = longs[i];
       const V3 a = at(e.a), b = at(e.b), n = unit(plus(face[e.f], face[e.g]));
@@ -2230,7 +2232,7 @@ Found findLines(const Mesh& m, double r, double least, double shortest, const st
     }
   std::vector<Along> rest;
   for (const auto& q : best) rest.push_back(q.second);
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, rest.size(), 32), [&](const tbb::blocked_range<size_t>& part) {
+  parallelFor(tbb::blocked_range<size_t>(0, rest.size(), 32), [&](const tbb::blocked_range<size_t>& part) {
     std::vector<Site> mine;
     for (size_t i = part.begin(); i < part.end(); ++i) {
       const Long& e = longs[rest[i].edge];
@@ -2251,19 +2253,23 @@ Found findLines(const Mesh& m, double r, double least, double shortest, const st
   for (size_t v = 0; v < V; ++v)  // (the corners beside one in a line are in it too)
     if (tight[v] > 0 && by[v] != v && out.corners[by[v]] == 1) out.corners[v] = 2;
   // In a selection: only the lines, or the parts of them, that lie in it.
-  if (!only.empty()) {
-    std::vector<uint8_t> picked(V, 0);
-    for (size_t f = 0; f < F; ++f)
-      if (only[f])
-        for (size_t k = 0; k < 3; ++k) picked[m.idx[f * 3 + k]] = 1;
-    Boxes near(0.4);
-    for (uint32_t i = 0; i < sites.size(); ++i)
-      if (picked[sites[i].v[0]] && picked[sites[i].v[1]]) near.put(sites[i].s, i);
-    for (Node& n : out.nodes) {
-      bool got = false;
-      near.near(n.s, [&](uint32_t i) { got = got || length(minus(sites[i].s, n.s)) < 0.3; });
-      n.gone = n.gone || !got;
+  if (only) {
+    std::vector<Boxes> near;  // of each part of it that is triangles: the places on those
+    for (const std::vector<uint8_t>& area : only->areas()) {
+      std::vector<uint8_t> picked(V, 0);
+      for (size_t f = 0; f < F; ++f)
+        if (area[f])
+          for (size_t k = 0; k < 3; ++k) picked[m.idx[f * 3 + k]] = 1;
+      near.emplace_back(0.4);
+      for (uint32_t i = 0; i < sites.size(); ++i)
+        if (picked[sites[i].v[0]] && picked[sites[i].v[1]]) near.back().put(sites[i].s, i);
     }
+    for (Node& n : out.nodes)
+      n.gone = n.gone || !only->has(n.s, n.up, [&](size_t area) {
+        bool got = false;
+        near[area].near(n.s, [&](uint32_t i) { got = got || length(minus(sites[i].s, n.s)) < 0.3; });
+        return got;
+      });
   }
   times_["tFound"] = ms();
   return out;
@@ -2379,21 +2385,11 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const json& params, const Tape& t
     }
     found = linesOf(sites), onlyLong(found, sites, 0, 1);
   } else {
-    std::vector<uint8_t> only;
-    if (params.contains("faces") && params["faces"].is_array()) {
-      const json& f = params["faces"];
-      only.assign(mesh.faceCount(), 0);
-      if (params.contains("facesOf") && params["facesOf"].is_number() && params["facesOf"].get<double>() != double(mesh.faceCount())) throw StepError("This step no longer matches the model, because an earlier step changed it. Remove it and make it again.");
-      for (size_t i = 0; i + 1 < f.size(); i += 2) {
-        if (!f[i].is_number() || !f[i + 1].is_number()) throw StepError("This panel lines step is damaged. Remove it and make it again.");
-        const double a = f[i].get<double>(), n = f[i + 1].get<double>();
-        if (!(a >= 0 && n >= 0 && a + n <= double(only.size()))) throw StepError("This step no longer matches the model, because an earlier step changed it. Remove it and make it again.");
-        std::fill(only.begin() + std::ptrdiff_t(a), only.begin() + std::ptrdiff_t(a + n), uint8_t(1));
-      }
-    }
-    found = findLines(turnedRight(mesh, body), r, num(params, "min", 0.04), num(params, "shortest", 3), only, times_);
+    std::unique_ptr<const drawn::Places> only;
+    if (drawn::given(params)) only = std::make_unique<const drawn::Places>(mesh, params);
+    found = findLines(turnedRight(mesh, body), r, num(params, "min", 0.04), num(params, "shortest", 3), only.get(), times_);
     if (std::all_of(found.nodes.begin(), found.nodes.end(), [](const Node& n) { return n.gone; }))
-      throw StepError(!only.empty() && found.lines ? "There are no panel lines in the selection. Select the triangles in and round a line." : "No panel lines found to deepen. Try a wider search or a smaller minimum depth.");
+      throw StepError(only && found.lines ? "There are no panel lines in the selection. Draw round a line, or over it." : "No panel lines found to deepen. Try a wider search or a smaller minimum depth.");
   }
   std::vector<Node>& nodes = found.nodes;
   // How deep each place may go: with a layer kept behind it all the way, else no deeper than the wall allows.
@@ -2405,10 +2401,11 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const json& params, const Tape& t
     double top = 0, floor = 0;
     bool thin = false;
   };
+  stopPoint();
   std::vector<Behind> behind(nodes.size());
   std::vector<uint8_t> why(nodes.size(), 0);  // 1: that deep already, 2: the wall is too thin
   const auto across = [&](const Node& n) { return unit(cross(n.up, n.t)); };
-  tbb::parallel_for(size_t(0), nodes.size(), [&](size_t i) {
+  parallelFor(size_t(0), nodes.size(), [&](size_t i) {
     Node& n = nodes[i];
     if (n.gone) return;
     const V3 in = times(n.up, -1);
@@ -2491,6 +2488,7 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const json& params, const Tape& t
   };
   int runs = 0;
   for (const std::vector<uint32_t>& run : runsOf(nodes)) {
+    stopPoint();
     ++runs;
     std::vector<Station> way;
     V3 side{0, 0, 0};
@@ -2543,6 +2541,7 @@ StepOut applyPanelLinesExact(const Mesh& mesh, const json& params, const Tape& t
   work::Change c;
   c.tidy = 0;
   const std::string name = "The panel lines", back = "The wall behind them";
+  stopPoint();
   const Manifold tool = Manifold::BatchBoolean(cuts, OpType::Add);
   c.pockets.push_back({tool, name});
   const bool kept = !backs.empty();
@@ -2568,7 +2567,7 @@ QueryOut panelGroovesQuery(const Mesh& mesh, const json& params) {
   if (volumeOf(mesh) < 0)
     for (size_t f = 0; f < m.faceCount(); ++f) std::swap(m.idx[f * 3 + 1], m.idx[f * 3 + 2]);
   json times_ = json::object();
-  const Found found = findLines(m, std::max(0.05, num(params, "radius", 0.5)), num(params, "min", 0.04), num(params, "shortest", 3), {}, times_);
+  const Found found = findLines(m, std::max(0.05, num(params, "radius", 0.5)), num(params, "min", 0.04), num(params, "shortest", 3), nullptr, times_);
   std::vector<uint8_t> faces(mesh.faceCount(), 0);
   int count = 0;
   for (const uint8_t k : found.corners) count += k > 0;

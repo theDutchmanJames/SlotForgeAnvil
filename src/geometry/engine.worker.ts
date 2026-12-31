@@ -1,28 +1,25 @@
 // Geometry runs here so the window stays responsive on dense car models.
 import { readSTLMesh } from './stl-mesh.ts';
-import { meshStats } from './engine.ts';
 import type { Orientation, OrientParams } from './engine.ts';
 import type { EngineClient } from '../engine-native/client.ts';
-import { checkModel, listOpenings } from './repair.ts';
-import { classifySkins, volume, wallThickness } from './shell.ts';
-import { rayCaster } from './rays.ts';
 import { carryOver, layOn } from '../engine-native/lay.ts';
 import { findArches, finishArches } from './chassis.ts';
 import type { Arch } from './chassis.ts';
 import type { EngineEdge, EngineWindow, FitAnswer, GlassAnswer, LampSet, LampsInfo, WindowSet } from './trace.ts';
 import { CUTTING_STEPS } from './windows.ts';
 import { lampsPlace, notMade } from './lamplist.ts';
-const EMPTY_MESH = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
 import type { GlassMeshPart } from './glass.ts';
-import { symmetryReport } from './symmetry.ts';
 import type { OpeningPreview } from './shellwall.ts';
 import type { SteppedHollowPreview } from './shellwall.ts';
 import { onProgress, progressSink } from './progress.ts';
-import { asJob, attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps, noEnginePort, stopJob, whenEngineCloses } from '../engine-native/link.ts';
-import { replayNative } from '../engine-native/replay.ts';
+import { asJob, attachEnginePort, engineFor, engineState, nativeEngine, nativeSteps, noEnginePort, stopJob, whenEngineCloses, whenEngineLate } from '../engine-native/link.ts';
+import { aroundMesh, replayNative } from '../engine-native/replay.ts';
 import { asStl, joinPieces } from '../engine-native/join.ts';
+import { withChassis } from '../engine-native/chassis.ts';
+import { clearanceFrom } from './clearance.ts';
+import type { EngineClearance } from './clearance.ts';
 import type { JoinInfo } from '../engine-native/join.ts';
-import type { MeshStats, ReplayCache, StepContext } from './engine.ts';
+import type { ReplayCache, ReplayResult, StepContext } from './engine.ts';
 import type { ModelCheck, Opening } from './repair.ts';
 import type { SolidPreview } from './solid.ts';
 import type { SymmetryReport } from './symmetry.ts';
@@ -43,23 +40,39 @@ let current: Mesh | null = null; // the last built shape
 let body: Mesh | null = null; // the same before its posts
 let lastSteps: Step[] | null = null;
 let cache: ReplayCache = new Map();
-const ctx: StepContext & { parts: Map<string, Mesh> } = { parts: new Map() }; // added parts' files, by id, and the chassis
+const ctx: StepContext & { parts: Map<string, Mesh>; chassis: Map<string, Mesh> } = { parts: new Map(), chassis: new Map() }; // added parts' files, by id, and the chassis
 let variantCache: ReplayCache = new Map();
 // Which way a car lies in its file, and the angles that square it up (Scale › Orient). `level`: 'resting' makes the line it
 // rests on level, 'keep' keeps the file's pitch; with the front and the top given only the angles are looked for.
 async function standOf(engine: Promise<EngineClient | null>, mesh: Mesh, params: { level: string; front?: string; up?: string }): Promise<Orientation> {
-  const e = await engine;
-  if (!e) throw Error(`Standing a car right needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+  const e = (await engine) ?? noEngine('Standing a car right');
   return (await e.query('orientguess', mesh, params)).value as Orientation;
 }
+const noEngine = (what: string): never => {
+  throw Error(`${what} needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+};
+/** The engine for the job that starts now. Taken before anything is waited for, so Stop finds what is asked of it (link.ts). */
+const engineNow = (what: string): EngineClient => nativeEngine() ?? noEngine(what);
 let buildSeq = 0;
+// The car as it is now, to put back when the build after it turns out to be stopped.
+function carNow(): () => void {
+  const was = { source, current, body, lastSteps };
+  return () => {
+    if (source !== was.source) return;
+    ({ current, body, lastSteps } = was);
+    checked = openings = walls = skins = solidView = symmetryView = null;
+  };
+}
+// The last build that was done, by its number, and how to take it back: Stop may come when it is done here, but not shown yet.
+let done: { id: number; back: () => void } | null = null;
+// The jobs that wait for the engine's first answer. One that is stopped by then is not begun.
+const early = new Set<number>();
 // One solid (engine-native/join.ts), for the final check and the export: the
 // built body with its posts, parts and the like joined in. The body being
 // worked on keeps its pieces (the tools pick them); each built mesh is joined
 // once.
 const joinedOf = new WeakMap<Mesh, { mesh: Mesh; info: JoinInfo }>();
-async function oneSolid(mesh: Mesh): Promise<{ mesh: Mesh; info: JoinInfo | null }> {
-  const engine = nativeEngine();
+async function oneSolid(mesh: Mesh, engine = nativeEngine()): Promise<{ mesh: Mesh; info: JoinInfo | null }> {
   if (!engine) return { mesh, info: null };
   const known = joinedOf.get(mesh);
   if (known) return known;
@@ -82,10 +95,18 @@ let checked: ModelCheck | null = null,
 const copy = <T extends { slice(): T }>(a: T) => a.slice();
 
 // The body before it was hollowed and before anything was cut or fitted, as the windows are looked for on it.
-async function wholeBody(): Promise<Mesh> {
+async function wholeBody(engine: EngineClient | null = nativeEngine()): Promise<Mesh> {
   if (!source || !lastSteps) throw Error('No model is built yet.');
   const at = lastSteps.findIndex((s) => CUTTING_STEPS.has(s.type) && s.enabled);
-  return at < 0 ? current! : (await replayNative(source!, lastSteps!.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+  return at < 0 ? current! : (await replayNative(source!, lastSteps!.slice(0, at), cache, ctx, engine, await nativeSteps())).mesh;
+}
+// A built shape as the page shows it. Copies: the worker keeps its own for the cache and later questions.
+async function shapeOf(engine: EngineClient, { mesh, original, results }: ReplayResult) {
+  const { twins, centre, ...stats } = await engine.about(mesh);
+  return {
+    value: { positions: copy(mesh.positions), indices: copy(mesh.indices), twins, original: { positions: copy(original.positions), indices: copy(original.indices) }, results, stats: { ...stats, centre: centre ?? undefined, twins: undefined } },
+    transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
+  };
 }
 
 // The bodies on the way to the last two whole ones, after each of their steps: what was made on the
@@ -108,8 +129,8 @@ function keepWay(steps: readonly Step[]) {
   while (ways.size > 2) ways.delete(ways.keys().next().value!);
 }
 /** The whole body after each of these steps; the file as it came first. */
-async function wayOf(steps: readonly Step[]): Promise<Mesh[]> {
-  const on = uncut(steps), known = ways.get(wayKey(on)) ?? [], out = [source!], engine = nativeEngine(), has = await nativeSteps();
+async function wayOf(steps: readonly Step[], engine: EngineClient): Promise<Mesh[]> {
+  const on = uncut(steps), known = ways.get(wayKey(on)) ?? [], out = [source!], has = await nativeSteps();
   // (A copy of the cache: what is made again for this takes no place of the car's own steps.)
   const own: ReplayCache = new Map(cache);
   for (let i = 0; i < on.length; i++) out.push(known[i] ?? (await replayNative(source!, on.slice(0, i + 1), own, ctx, engine, has)).mesh);
@@ -118,45 +139,32 @@ async function wayOf(steps: readonly Step[]): Promise<Mesh[]> {
 const evenScale = (steps: readonly Step[]) => steps.reduce((f, s) => (s.type === 'scale' && !(s.params as { along?: unknown }).along ? f * (Number((s.params as { factor?: number }).factor) || 1) : f), 1);
 // The glass: the body it is made for, and the curve of the glass the model had.
 const FITTED_LATER = new Set(['posts', 'mounts', 'lamps', 'interior']);
+const NOTHING: Mesh = { positions: new Float32Array(0), indices: new Uint32Array(0) };
 let glassCar: { car: string; mesh: Mesh; params: object } | null = null;
 const curves = new WeakMap<Mesh, Map<string, unknown>>();
-function windowsEngine() {
+const windowsEngine = () => engineNow('Looking for the windows');
+const lampsEngine = () => engineNow('Making the lamps');
+const besideLamps = (): Record<string, Mesh> => (ctx.around ? { around: aroundMesh(ctx.around) } : {});
+function chassisEngine() {
   const engine = nativeEngine();
-  if (!engine) throw Error(`Looking for the windows needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
-  return engine;
-}
-
-function lampsEngine() {
-  const engine = nativeEngine();
-  if (!engine) throw Error(`The lamps need Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+  if (!engine) throw Error(`Measuring the body against the chassis needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
   return engine;
 }
 // The body the lamps are cut in: hollowed, its windows cut, and nothing fitted yet; and the tape on it.
-async function beforeLamps(): Promise<{ mesh: Mesh; tape: TapeSpot[] }> {
+async function beforeLamps(engine: EngineClient): Promise<{ mesh: Mesh; tape: TapeSpot[] }> {
   if (!current || !source || !lastSteps) throw Error('No model is built yet.');
   const steps = lastSteps, to = lampsPlace(steps), before = steps.slice(0, to);
-  const mesh = to === steps.length ? current : (await replayNative(source, before, cache, ctx, nativeEngine(), await nativeSteps())).mesh;
+  const mesh = to === steps.length ? current : (await replayNative(source, before, cache, ctx, engine, await nativeSteps())).mesh;
   return { mesh, tape: before.flatMap((s) => (s.enabled && s.type === 'tape' ? ((s.params.spots ?? []) as TapeSpot[]) : [])) };
 }
 
 const methods = {
-  // A preview of steps not yet committed: replayed with a cache of its own, so
-  // the current body, its checks and the exports stay as they are.
+  // A preview of steps not yet committed. It starts from what is built already, in a copy of the
+  // cache, so the current body, its checks and the exports stay as they are.
   async previewSteps({ steps }) {
     if (!source) throw Error('No model is loaded.');
-    const { mesh, original, results } = await replayNative(source, steps, new Map(), ctx, nativeEngine(), await nativeSteps());
-    const stats = meshStats(mesh);
-    return {
-      value: {
-        positions: copy(mesh.positions),
-        indices: copy(mesh.indices),
-        twins: stats.twins,
-        original: { positions: copy(original.positions), indices: copy(original.indices) },
-        results,
-        stats: { ...stats, twins: undefined },
-      },
-      transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
-    };
+    const engine = engineNow('The preview');
+    return shapeOf(engine, await replayNative(source, steps, new Map(cache), ctx, engine, await nativeSteps()));
   },
   // bytes: the STL file. Returns how the car stands in it, squared up finely (known: a project that has its Orient step already, nothing to look for).
   async load({ bytes, known }) {
@@ -164,6 +172,7 @@ const methods = {
     // A build still running on the old model must not set its body.
     ++buildSeq;
     source = readSTLMesh(bytes);
+    void nativeEngine()?.forget().catch(() => {});
     cache = new Map();
     ways.clear();
     glassCar = null;
@@ -191,58 +200,33 @@ const methods = {
     if (!source) throw Error('No model is loaded.');
     // Builds can overlap while the engine works (the page starts a new one on
     // each change and keeps the newest): only the newest sets the body here.
-    const seq = ++buildSeq;
-    const { mesh, original, results } = await replayNative(source, steps, cache, ctx, nativeEngine(), await nativeSteps());
-    if (seq !== buildSeq) {
-      const stats = meshStats(mesh);
-      return { value: { positions: copy(mesh.positions), indices: copy(mesh.indices), twins: stats.twins, original: { positions: copy(original.positions), indices: copy(original.indices) }, results, stats: { ...stats, twins: undefined } }, transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer] };
-    }
-    current = mesh;
-    lastSteps = steps;
+    const seq = ++buildSeq, engine = engineNow('Building the car'), has = await nativeSteps();
+    const built = await replayNative(source, steps, cache, ctx, engine, has);
     // The body without its posts, for finding the arches: a post hanging below
-    // the sills must not look like part of the body. Comes from the cache.
-    const at = steps.findIndex((s) => (s.type === 'posts' || s.type === 'mounts' || s.type === 'interior') && s.enabled);
-    const bodyNow = at < 0 ? mesh : (await replayNative(source, steps.slice(0, at), cache, ctx, nativeEngine(), await nativeSteps())).mesh;
-    // A newer build may have finished meanwhile: it set the body, so this one stops here.
-    if (seq !== buildSeq) {
-      const stats = meshStats(mesh);
-      return { value: { positions: copy(mesh.positions), indices: copy(mesh.indices), twins: stats.twins, original: { positions: copy(original.positions), indices: copy(original.indices) }, results, stats: { ...stats, twins: undefined } }, transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer] };
-    }
+    // the sills must not look like part of the body, and room made for the chassis
+    // takes part of the wheel wells. Comes from the cache.
+    const at = steps.findIndex((s) => (s.type === 'posts' || s.type === 'mounts' || s.type === 'interior' || s.type === 'makeroom') && s.enabled);
+    const bodyNow = at < 0 || seq !== buildSeq ? built.mesh : (await replayNative(source, steps.slice(0, at), cache, ctx, engine, has)).mesh;
+    const shape = await shapeOf(engine, built);
+    // (All at once, and last: a build that is stopped or overtaken leaves the body before it as it was.)
+    if (seq !== buildSeq) return shape;
+    const back = carNow();
+    current = built.mesh;
     body = bodyNow;
+    lastSteps = steps;
     keepWay(steps);
     checked = openings = walls = skins = solidView = symmetryView = null;
-    const stats: MeshStats & { volume?: number } = meshStats(mesh);
-    // Weight needs a closed body.
-    if (stats.openEdges === 0 && stats.faultyEdges === 0) stats.volume = volume(mesh);
-    // Copies: the worker keeps its own for the cache and later checks.
-    return {
-      value: {
-        positions: copy(mesh.positions),
-        indices: copy(mesh.indices),
-        twins: stats.twins,
-        original: { positions: copy(original.positions), indices: copy(original.indices) },
-        results,
-        stats: { ...stats, twins: undefined },
-      },
-      transfer: (v: BuiltShape) => [v.positions.buffer, v.indices.buffer, v.twins.buffer, v.original.positions.buffer, v.original.indices.buffer],
-    };
+    return { ...shape, back };
   },
   // What is wrong with the shape as it stands now.
   async check() {
     if (!current) throw Error('No model is built yet.');
     // (The body may be built again while the engine answers: keep the answer only for the body it is about.)
-    const mesh = current;
+    const mesh = current, engine = engineNow('Checking the model');
     let c = checked;
     if (!c) {
-      const engine = await engineFor('check');
-      try {
-        if (!engine) throw Error('no engine');
-        const r = await engine.query('check', mesh);
-        c = { ...(r.value as Omit<ModelCheck, 'partOf'>), partOf: new Int32Array(r.buffers[0]), crossingFaces: r.buffers[1] ? new Uint8Array(r.buffers[1]) : undefined };
-      } catch {
-        // (no engine, or it could not answer: the page's own check)
-        c = checkModel(mesh);
-      }
+      const r = await engine.query('check', mesh);
+      c = { ...(r.value as Omit<ModelCheck, 'partOf'>), partOf: new Int32Array(r.buffers[0]), crossingFaces: r.buffers[1] ? new Uint8Array(r.buffers[1]) : undefined };
       if (current === mesh) checked = c;
     }
     return { value: { ...c, partOf: copy(c.partOf), crossingFaces: c.crossingFaces ? copy(c.crossingFaces) : undefined }, transfer: (v: ModelCheck) => [v.partOf.buffer, ...(v.crossingFaces ? [v.crossingFaces.buffer] : [])] };
@@ -251,15 +235,10 @@ const methods = {
   async thickness() {
     if (!current) throw Error('No model is built yet.');
     // (The body may be built again while the engine measures: keep the answer only for the body it is about.)
-    const mesh = current;
+    const mesh = current, engine = engineNow('Measuring the wall');
     let w = walls;
     if (!w) {
-      const engine = nativeEngine();
-      try {
-        w = engine ? new Float32Array((await engine.query('walls', mesh)).buffers[0]) : wallThickness(mesh);
-      } catch {
-        w = wallThickness(mesh);
-      }
+      w = new Float32Array((await engine.query('walls', mesh)).buffers[0]);
       if (current === mesh) walls = w;
     }
     return { value: copy(w), transfer: (v: Float32Array) => [v.buffer] };
@@ -267,20 +246,33 @@ const methods = {
   // The wall by its surface, and where it is thinner than the printer makes.
   async wallSpots({ min }: WorkerArgs['wallSpots']) {
     if (!current) throw Error('No model is built yet.');
-    const engine = nativeEngine();
-    if (!engine) throw Error(`Measuring the wall needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    const engine = engineNow('Measuring the wall');
     return (await engine.query('wallspots', current, { min })).value;
   },
-  // Chassis and Tyres: the tyres measured against the body (without its posts), in the engine; none without it.
-  async tyrefit(args: WorkerArgs['tyrefit']) {
+  // The chassis's file, kept for the questions about it (the last few: one that was changed back is still there).
+  setChassis({ id, mesh }) {
+    ctx.chassis.delete(id);
+    ctx.chassis.set(id, mesh);
+    while (ctx.chassis.size > 4) ctx.chassis.delete(ctx.chassis.keys().next().value!);
+    return null;
+  },
+  // The body as it will be printed against the whole chassis: what is too close, each tyre, how far it has to go up.
+  async clearance({ ask }) {
     if (!current) throw Error('No model is built yet.');
-    const engine = nativeEngine();
-    if (!engine) return null;
-    return (await engine.query('tyrefit', body ?? current, args)).value;
+    const engine = chassisEngine(), mesh = current;
+    const r = await withChassis(engine, ctx.chassis, ask, async () => {
+      const q = await engine.query('clearance', mesh, ask);
+      return { ...q, gone: !!(q.value as EngineClearance).gone };
+    });
+    const v = clearanceFrom(r.value as EngineClearance, new Uint8Array(r.buffers[0]!));
+    return { value: v, transfer: () => [v.faces.buffer] };
+  },
+  async tyrefit({ mode, chassis, down }) {
+    if (!current) throw Error('No model is built yet.');
+    return (await chassisEngine().query('tyrefit', current, { ...chassis, mode, ...(down != null ? { down } : {}) })).value;
   },
   // A question for the engine about the body as built; none without it.
   async engineQuery({ name, params }: WorkerArgs['engineQuery']) {
-    if (!current) throw Error('No model is built yet.');
     if (!current) throw Error('No model is built yet.');
     const engine = nativeEngine();
     if (!engine) return null;
@@ -297,15 +289,15 @@ const methods = {
     try {
       const r = await engine.query('arches', mesh);
       return finishArches(mesh, (r.value as { arches: Arch[] }).arches);
-    } catch {
+    } catch (e) {
+      if ((e as { stopped?: boolean }).stopped) throw e;
       return findArches(mesh);
     }
   },
   // The Glass panel (src/glasspanel.ts). The car is looked at once, as the Windows step left it; the
   // questions after that only name it, and the engine works on what it kept.
   async glass({ ask, params }) {
-    const engine = nativeEngine();
-    if (!engine) throw Error(`Making the glass needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    const engine = engineNow('Making the glass');
     if (!current || !source || !lastSteps) throw Error('No model is built yet.');
     const send = (name: string, mesh: Mesh, p: object) => engine.query(`glass${name}`, mesh, p) as Promise<{ value: Record<string, unknown>; buffers: ArrayBuffer[] }>;
     let r;
@@ -322,7 +314,7 @@ const methods = {
       r = await send(ask, mesh, params);
       glassCar = { car: String(r.value.car), mesh, params };
     } else {
-      const mesh = ask === 'goes' ? current : EMPTY_MESH();
+      const mesh = ask === 'goes' ? current : NOTHING;
       r = await send(ask, mesh, params);
       // (The engine keeps the last two cars: an older one is looked at again.)
       if (r.value.gone && glassCar && glassCar.car === (params as { car?: string }).car) {
@@ -370,7 +362,7 @@ const methods = {
     const now = uncut(lastSteps!), key = (s: Step) => wayKey([s]);
     let same = 0;
     while (same < was.length && same < now.length && key(was[same]!) === key(now[same]!)) same++;
-    const old = await wayOf(was), next = await wayOf(now);
+    const old = await wayOf(was, engine), next = await wayOf(now, engine);
     const over = [...old.slice(same).reverse(), ...next.slice(same + 1, -1), to];
     // A Scale that was put in has grown them already, but one that is switched off or on has not: they lie on the old body one way or the other.
     const f = evenScale(now) / evenScale(was), back = (p: Vec3) => p.map((v) => v / f) as Vec3;
@@ -393,10 +385,10 @@ const methods = {
   },
   async lampFit({ params }) {
     const engine = lampsEngine();
-    return (await engine.query('lampfit', (await beforeLamps()).mesh, { ...params, ...(ctx.around ? { around: ctx.around } : {}) })).value as FitAnswer;
+    return (await engine.query('lampfit', (await beforeLamps(engine)).mesh, params, { others: besideLamps() })).value as FitAnswer;
   },
   async lampGlass({ params }) {
-    const engine = lampsEngine(), r = await engine.query('lampglass', (await beforeLamps()).mesh, params), answer = r.value as GlassAnswer;
+    const engine = lampsEngine(), r = await engine.query('lampglass', (await beforeLamps(engine)).mesh, params), answer = r.value as GlassAnswer;
     const P = new Float32Array(r.buffers[0]!), I = new Uint32Array(r.buffers[1]!);
     let v = 0, t = 0;
     const meshes = answer.parts.map((p): Mesh => {
@@ -408,13 +400,12 @@ const methods = {
     return { value: { answer, meshes }, transfer: () => meshes.flatMap((m) => [m.positions.buffer, m.indices.buffer]) };
   },
   async lampCut({ params }) {
-    const engine = lampsEngine(), { mesh, tape } = await beforeLamps();
-    const r = await engine.step('lamps', { ...params, ...(ctx.around ? { around: ctx.around } : {}) }, tape, mesh);
+    const engine = lampsEngine(), { mesh, tape } = await beforeLamps(engine);
+    const r = await engine.step('lamps', params, tape, mesh, besideLamps());
     return { value: { positions: r.positions, indices: r.indices, info: (r.info ?? null) as LampsInfo | null }, transfer: (m: Mesh) => [m.positions.buffer, m.indices.buffer] };
   },
   setAround({ mesh }) {
-    // (Three digits: it goes to the engine as text.)
-    ctx.around = mesh && { positions: Array.from(mesh.positions, (x) => Math.round(x * 1000) / 1000), indices: Array.from(mesh.indices) };
+    ctx.around = mesh;
     return null;
   },
   // An added part's file, read once and kept by its id.
@@ -427,15 +418,10 @@ const methods = {
   // Protect the outside.
   async skins() {
     if (!current) throw Error('No model is built yet.');
-    const mesh = current;
+    const mesh = current, engine = engineNow('Finding the outer skin');
     let s = skins;
     if (!s) {
-      const engine = nativeEngine();
-      try {
-        s = engine ? new Int8Array((await engine.query('skins', mesh)).buffers[0]) : classifySkins(mesh, rayCaster(mesh.positions, mesh.indices));
-      } catch {
-        s = classifySkins(mesh, rayCaster(mesh.positions, mesh.indices));
-      }
+      s = new Int8Array((await engine.query('skins', mesh)).buffers[0]);
       if (current === mesh) skins = s;
     }
     return { value: copy(s), transfer: (v: Int8Array) => [v.buffer] };
@@ -445,7 +431,7 @@ const methods = {
   async variant({ steps, fresh, scale }) {
     if (!source) throw Error('No model is loaded.');
     if (fresh) variantCache = new Map();
-    const around = ctx.around && scale !== 1 ? { ...ctx.around, positions: ctx.around.positions.map((v) => v * scale) } : ctx.around;
+    const around = ctx.around && scale !== 1 ? { ...ctx.around, positions: Float32Array.from(ctx.around.positions, (v) => v * scale) } : ctx.around;
     const built = await replayNative(source, steps, variantCache, { ...ctx, around }, nativeEngine(), await nativeSteps());
     const { results } = built;
     const { mesh } = await oneSolid(built.mesh);
@@ -471,11 +457,10 @@ const methods = {
   // How well the two sides match, and where the centre line fits best.
   async symmetry() {
     if (!current) throw Error('No model is built yet.');
-    const mesh = current;
+    const mesh = current, engine = engineNow('Checking the symmetry');
     let v = symmetryView;
     if (!v) {
-      const engine = await engineFor('symmetry');
-      v = engine ? ((await engine.query('symmetry', mesh)).value as SymmetryReport) : symmetryReport(mesh);
+      v = (await engine.query('symmetry', mesh)).value as SymmetryReport;
       if (current === mesh) symmetryView = v;
     }
     return v;
@@ -483,11 +468,9 @@ const methods = {
   // Make solid: which triangles would go (the inner skin), or why none.
   async solid() {
     if (!current) throw Error('No model is built yet.');
-    const mesh = current;
+    const mesh = current, engine = engineNow('Make solid');
     let v = solidView;
     if (!v) {
-      const engine = await engineFor('solidpreview');
-      if (!engine) throw Error(`Make solid needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
       const r = await engine.query('solidpreview', mesh);
       v = { ...(r.value as object), ...(r.buffers[0] ? { faces: new Uint8Array(r.buffers[0]) } : {}) } as SolidPreview;
       if (current === mesh) solidView = v;
@@ -498,42 +481,36 @@ const methods = {
   // the body as it is before the Hollow step (steps: the ones before it).
   async hollowPreview({ steps, wall }) {
     if (!source) throw Error('No model is loaded.');
-    const engine = nativeEngine();
-    let pv: SteppedHollowPreview;
-    if (engine) {
-      // With the engine, what it will do: the body as the engine builds it, each opening's
-      // block at each depth, and what the Wrap Hollow's wall does not take as the outer skin.
-      const { mesh } = await replayNative(source, steps, cache, ctx, engine, await nativeSteps());
-      const r = await engine.query('steppedpreview', mesh, { wall });
-      const v = r.value as { openings: (Omit<OpeningPreview, 'blocks'> & { blocks: Record<string, number> })[]; kept: number; removed: number; goes: number };
-      const b = r.buffers as ArrayBuffer[];
-      pv = {
-        openings: v.openings.map((o) => ({ ...o, blocks: Object.fromEntries(Object.entries(o.blocks).map(([d, i]) => [d, { positions: new Float32Array(b[i]), indices: new Uint32Array(b[i + 1]) }])) })),
-        goes: { positions: mesh.positions.slice(), indices: new Uint32Array(b[v.goes]) },
-        kept: v.kept,
-        removed: v.removed,
-      };
-    } else throw Error(`The stepped Hollow's preview needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    const engine = engineNow("The stepped Hollow's preview");
+    // What the engine will do: the body as the engine builds it, each opening's
+    // block at each depth, and what the Wrap Hollow's wall does not take as the outer skin.
+    const { mesh } = await replayNative(source, steps, cache, ctx, engine, await nativeSteps());
+    const r = await engine.query('steppedpreview', mesh, { wall });
+    const v = r.value as { openings: (Omit<OpeningPreview, 'blocks'> & { blocks: Record<string, number> })[]; kept: number; removed: number; goes: number };
+    const b = r.buffers as ArrayBuffer[];
+    const pv: SteppedHollowPreview = {
+      openings: v.openings.map((o) => ({ ...o, blocks: Object.fromEntries(Object.entries(o.blocks).map(([d, i]) => [d, { positions: new Float32Array(b[i]), indices: new Uint32Array(b[i + 1]) }])) })),
+      goes: { positions: mesh.positions.slice(), indices: new Uint32Array(b[v.goes]) },
+      kept: v.kept,
+      removed: v.removed,
+    };
     const buffers = (v: SteppedHollowPreview) => [v.goes.positions.buffer, v.goes.indices.buffer, ...v.openings.flatMap((o) => Object.values(o.blocks).flatMap((m) => [m!.positions.buffer, m!.indices.buffer]))];
     return { value: pv, transfer: buffers };
   },
   // The Master Hollow's windows, wheel arches and lower edge, on the body before it.
   async masterOpenings({ steps, params }) {
     if (!source) throw Error('No model is loaded.');
-    const engine = nativeEngine();
-    if (!engine) throw Error(`Finding the openings needs Anvil's engine, which is not running: ${engineState().why || 'restart Anvil.'}`);
+    const engine = engineNow('Finding the openings');
     const { mesh } = await replayNative(source, steps, cache, ctx, engine, await nativeSteps());
     return (await engine.query('masteropenings', mesh, params)).value;
   },
   // The final check's view of the export: joined into one solid when the engine runs.
   async oneSolid() {
     if (!current) throw Error('No model is built yet.');
-    const { mesh, info } = await oneSolid(current);
-    const stats = meshStats(mesh);
-    const closed = stats.openEdges === 0 && stats.faultyEdges === 0;
+    const engine = engineNow('Joining the pieces'), { mesh, info } = await oneSolid(current);
     // The file as a slicer reads it back (corners at the same spot joined).
-    const file = meshStats(asStl(mesh));
-    return { info, parts: stats.parts, volume: closed ? volume(mesh) : null, file: { parts: file.parts, openEdges: file.openEdges, faultyEdges: file.faultyEdges } };
+    const stats = await engine.about(mesh), file = await engine.about(asStl(mesh));
+    return { info, parts: stats.parts, volume: stats.volume ?? null, file: { parts: file.parts, openEdges: file.openEdges, faultyEdges: file.faultyEdges } };
   },
   // The body as it is exported: one solid when the engine runs.
   async solidMesh() {
@@ -549,16 +526,13 @@ const methods = {
   },
   async openings() {
     if (!current) throw Error('No model is built yet.');
-    const mesh = current;
+    const mesh = current, engine = engineNow('Finding the openings');
     let list = openings;
     if (!list) {
-      const engine = await engineFor('openings');
-      if (engine) {
-        const r = await engine.query('openings', mesh);
-        const all = new Float32Array(r.buffers[0]);
-        let at = 0;
-        list = (r.value as Omit<Opening, 'points'>[]).map((o) => ({ ...o, points: all.slice(at, (at += o.edges * 3)) }));
-      } else list = listOpenings(mesh);
+      const r = await engine.query('openings', mesh);
+      const all = new Float32Array(r.buffers[0]);
+      let at = 0;
+      list = (r.value as Omit<Opening, 'points'>[]).map((o) => ({ ...o, points: all.slice(at, (at += o.edges * 3)) }));
       if (current === mesh) openings = list;
     }
     return { value: list.map((o) => ({ ...o, points: copy(o.points) })), transfer: (v: Opening[]) => v.map((o) => o.points.buffer) };
@@ -566,21 +540,29 @@ const methods = {
 } satisfies { [M in WorkerMethod]: (args: WorkerArgs[M]) => unknown };
 
 // One method's answer: a value, or a value with buffers to hand over (Sent).
-type MethodOut = Partial<Sent<unknown>> | null | undefined;
+type MethodOut = (Partial<Sent<unknown>> & { back?: () => void }) | null | undefined;
 
 // The engine stopped on its own: the page closes this worker and starts a new
 // one (with a new engine) for the next job.
 whenEngineCloses((why) => postMessage({ engineClosed: why }));
+// A stopped job whose tool has not come to a place where it can stop: the engine is still at it (null: not any more).
+whenEngineLate((late) => postMessage({ late }));
 
 onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessagePort } | { noEngine: string } | { stop: number }>) => {
   // The desktop side's line to this worker's own native engine (engine-native/link.ts).
   if ('enginePort' in data) return attachEnginePort(data.enginePort);
   if ('noEngine' in data) return noEnginePort(data.noEngine);
   // Stop, for one job: it answers at once, and the engine keeps the body.
-  if ('stop' in data) return stopJob(data.stop);
+  if ('stop' in data) {
+    if (early.delete(data.stop)) return postMessage({ id: data.stop, error: 'Stopped.' });
+    if (done?.id === data.stop) done.back(), (done = null);
+    return stopJob(data.stop);
+  }
   const { id, method, args } = data;
   // (The line to the engine comes a moment after the worker starts: a job takes its engine at once, so it waits for that.)
+  early.add(id);
   await nativeSteps();
+  if (!early.delete(id)) return;
   // How far it is, for the page's progress bar: at most five times a second,
   // or when it starts on something new.
   let last = 0,
@@ -596,6 +578,7 @@ onmessage = async ({ data }: MessageEvent<WorkerRequest | { enginePort: MessageP
   onProgress(sink);
   try {
     const out = await asJob(id, () => (methods[method] as (args: WorkerArgs[WorkerMethod]) => MethodOut | Promise<MethodOut>)(args));
+    if (out?.back) done = { id, back: out.back };
     if (out && out.transfer) postMessage({ id, value: out.value }, out.transfer(out.value) as Transferable[]);
     else postMessage({ id, value: out });
   } catch (e) {

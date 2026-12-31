@@ -16,6 +16,7 @@
 #include <manifold/manifold.h>
 #include <nlohmann/json.hpp>
 
+#include "bodies.h"
 #include "bvh.h"
 #include "glass.h"
 #include "glassmesh.h"
@@ -71,10 +72,12 @@ struct Piece {
 };
 
 struct Car {
+  explicit Car(bodies::Kept b) : body(std::move(b)), mesh(body->mesh) {}
   std::string id;
-  Mesh mesh;
-  std::unique_ptr<RayCaster> cast;
-  std::unique_ptr<MeshBVH> near3;
+  const bodies::Kept body;
+  const Mesh& mesh;
+  std::shared_ptr<const RayCaster> cast;
+  std::shared_ptr<const MeshBVH> near3;
   double lo[3], hi[3], wall = 1;
   std::vector<Win> wins;
   std::vector<std::string> unread;  // windows whose outline says nothing: too small, or no ring

@@ -1,12 +1,14 @@
 'use strict';
 // Final check's row about the wall, from what the body is (finalcheck.ts and bodyKind of geometry/repair.ts).
-const { test }: typeof import('node:test') = require('node:test');
+const { test, after }: typeof import('node:test') = require('node:test');
 const assert: typeof import('node:assert/strict') = require('node:assert/strict');
 const { hasWall, wallLine }: typeof import('../src/finalcheck.ts') = require('../src/finalcheck.ts');
-const { bodyKind, checkModel }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
+const { bodyKind }: typeof import('../src/geometry/repair.ts') = require('../src/geometry/repair.ts');
+const { built, engineCheck, stopEngine }: import('./engine-test.cts').EngineTestModule = require('./engine-test.cts');
 const { box, shell }: import('./shapes.cts').ShapesModule = require('./shapes.cts');
 type Mesh = import('../src/geometry/types.ts').Mesh;
 type Facts = import('../src/finalcheck.ts').WallFacts;
+after(() => stopEngine());
 
 const line = (f: Partial<Facts>) => wallLine({ hollowed: false, kind: 'solid', wall: null, min: 0.6, process: 'resin', size: (v) => `${v} mm`, ...f });
 /** A block without its underside: one skin. */
@@ -37,11 +39,11 @@ test('a model that came as a shell has its wall measured like one from Hollow', 
   assert.match(line({ hollowed: true, wall: { count: 2, thinnest: 0.3, median: 1 } }).text, /^2 thin spots under the 0\.6 mm that resin prints well, the thinnest 0\.3 mm\. The rest is 1 mm\.$/);
 });
 
-test('what the body is does not change by what lies loose beside it', () => {
-  const kind = (m: Mesh) => { const c = checkModel(m), z = m.positions.filter((_, i) => i % 3 === 2); return [c.kind, bodyKind(c, Math.max(...z) - Math.min(...z))]; };
+test('what the body is does not change by what lies loose beside it', { skip: !built && 'engine not built' }, async () => {
+  const kind = async (m: Mesh) => { const c = await engineCheck(m), z = m.positions.filter((_, i) => i % 3 === 2); return [c.kind, bodyKind(c, Math.max(...z) - Math.min(...z))]; };
   const bits = [skin(80, 0.6), skin(130, 0.6)], blocks = [80, 130].map((at) => { const b = box(30, 12, 8, 3); return { positions: b.positions.map((v, i) => (i % 3 ? v : v + at)), indices: b.indices }; });
-  assert.deepEqual(kind(skin()), ['skin', 'skin']);
-  assert.deepEqual(kind(beside(skin(), ...bits)), ['many', 'skin']);
-  assert.deepEqual(kind(shell()), ['shell', 'shell']);
-  assert.deepEqual(kind(beside(box(60, 24, 16, 4), ...blocks)), ['many', 'solid']);
+  assert.deepEqual(await kind(skin()), ['skin', 'skin']);
+  assert.deepEqual(await kind(beside(skin(), ...bits)), ['many', 'skin']);
+  assert.deepEqual(await kind(shell()), ['shell', 'shell']);
+  assert.deepEqual(await kind(beside(box(60, 24, 16, 4), ...blocks)), ['many', 'solid']);
 });

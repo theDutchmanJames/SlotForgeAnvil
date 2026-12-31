@@ -6,6 +6,7 @@ import type { MeshStats, OrientParams, StepReport } from './engine.ts';
 import type { GlassAsk } from './glass.ts';
 import type { GrooveOptions } from './detail.ts';
 import type { Mesh, Vec3 } from './types.ts';
+import type { ChassisAsk } from './clearance.ts';
 import type { Step } from '../project.ts';
 import type { LaidOutline, LaidSpot } from '../engine-native/lay.ts';
 import type { OpeningChoice, SteppedTune } from './shellwall.ts';
@@ -24,13 +25,6 @@ export interface LampCut extends Mesh {
 export type { FitAnswer };
 
 /** What each method is sent (see call in main.ts): the method's name, and its arguments. */
-/** One tyre measured against the body: its gap (negative: into the body), where, and the closest point. */
-export interface TyreGap {
-  tyre: string;
-  gap: number | null;
-  at: [number, number, number];
-  where: string;
-}
 /** A thin spot in the wall: its size (mm²), its thinnest wall, a point in it and its box. */
 export interface WallSpot {
   area: number;
@@ -49,11 +43,11 @@ export interface WallSpots {
   /** The worst first (at most 60). */
   spots: WallSpot[];
 }
+/** Tyres that fit: the largest of each pair, or how far the body goes up (below 0: down) to stand as low as they clear. */
 export interface TyreFit {
-  gaps: TyreGap[];
-  front?: { diameter: number; width: number; inOut: number };
-  rear?: { diameter: number; width: number; inOut: number };
-  clearance?: number;
+  front?: { diameter: number };
+  rear?: { diameter: number };
+  up?: number;
 }
 
 export interface WorkerArgs {
@@ -73,8 +67,12 @@ export interface WorkerArgs {
   engineQuery: { name: string; params: object };
   /** The Master Hollow's openings, found on the body as these steps leave it (the steps before the Hollow). */
   masterOpenings: { steps: Step[]; params: object };
-  /** Chassis and Tyres (Anvil 2.0, the engine): each tyre's gap to the real body; the largest tyres or lowest ride that keep a gap. */
-  tyrefit: { mode: 'check' | 'largest' | 'lowest'; chassis: object; gap: number };
+  /** The largest tyres, or the lowest ride (at most `down` lower than now), that keep the gap from the real body. */
+  tyrefit: { mode: 'largest' | 'lowest'; chassis: ChassisAsk; down?: number };
+  /** The chassis's own file in its own frame, kept by its name for the two that follow and for Make room. */
+  setChassis: { id: string; mesh: Mesh };
+  /** The body measured against the whole chassis. */
+  clearance: { ask: ChassisAsk };
   /** A question for the engine about the glass (geometry/glass.ts, GlassAsks): each on the body it needs. */
   glass: { ask: GlassAsk; params: object };
   /** The car's windows (the engine's "windowset"). This and the next four work on the body before Hollow and before anything is cut. */
@@ -143,5 +141,5 @@ export interface BuiltShape {
   twins: Int32Array;
   original: Mesh;
   results: StepReport[];
-  stats: Omit<MeshStats, 'twins'> & { twins: undefined; volume?: number };
+  stats: Omit<MeshStats, 'twins'> & { twins: undefined; volume?: number; /** Its centre of weight. */ centre?: Vec3 };
 }

@@ -24,20 +24,20 @@
 #include <manifold/manifold.h>
 #include <manifold/polygon.h>
 #include <openvdb/openvdb.h>
-#include <openvdb/tools/LevelSetFilter.h>
 #include <openvdb/tools/MeshToVolume.h>
 #include <openvdb/tools/VolumeToMesh.h>
 #include <openvdb/tree/LeafManager.h>
-#include <tbb/parallel_for.h>
 
 #include "bvh.h"
 #include "fill.h"
 #include "mesh.h"
 #include "rays.h"
+#include "roundhollow.h"
 #include "openings.h"
 #include "queries.h"
 #include "skins.h"
 #include "steps.h"
+#include "stoplong.h"
 #include "tape.h"
 
 namespace anvil {
@@ -68,7 +68,7 @@ Manifold solidOfMesh(const Mesh& mesh) {
   gl.vertProperties.assign(mesh.pos.begin(), mesh.pos.end());
   gl.triVerts.assign(mesh.idx.begin(), mesh.idx.end());
   gl = gl.Merge();  // (it hands back the joined mesh)
-  Manifold m(gl);
+  Manifold m = solidFrom(gl);
   if (m.Status() != Manifold::Error::NoError || m.IsEmpty()) return Manifold();
   if (m.Volume() < 0) {
     for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
@@ -111,7 +111,7 @@ Manifold levelToSolid(openvdb::FloatGrid& grid, double iso) {
   for (const auto& q : quads) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(q[0]), uint64_t(q[1]), uint64_t(q[2]), uint64_t(q[0]), uint64_t(q[2]), uint64_t(q[3])});
   for (const auto& t : tris) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(t[0]), uint64_t(t[1]), uint64_t(t[2])});
   gl = gl.Merge();  // (it hands back the joined mesh)
-  Manifold m(gl);
+  Manifold m = solidFrom(gl);
   if (m.Status() != Manifold::Error::NoError) return Manifold();
   if (m.Volume() < 0) {
     for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
@@ -162,7 +162,7 @@ std::vector<uint8_t> seenFrom(const Mesh& mesh, const RayCaster& rc, const std::
       a0 = std::min(a0, dot(p, a)), a1 = std::max(a1, dot(p, a)), b0 = std::min(b0, dot(p, b)), b1 = std::max(b1, dot(p, b)), s0 = std::min(s0, dot(p, d));
     }
     const int W = int((a1 - a0) / step) + 2, H = int((b1 - b0) / step) + 2;
-    tbb::parallel_for(0, H, [&](int j) {
+    parallelFor(0, H, [&](int j) {
       for (int i = 0; i < W; ++i) {
         const double x = a0 + (i + 0.5) * step, y = b0 + (j + 0.5) * step;
         const V3 o{a[0] * x + b[0] * y + d[0] * (s0 - 1), a[1] * x + b[1] * y + d[1] * (s0 - 1), a[2] * x + b[2] * y + d[2] * (s0 - 1)};
@@ -189,7 +189,7 @@ void rasterise(const Mesh& m, const std::vector<uint8_t>* keep, const V3& o, dou
   // (several threads may mark the same cell: atomic flags, copied out at the end)
   std::vector<std::atomic<uint8_t>> mark(out.size());
   for (size_t q = 0; q < out.size(); ++q) mark[q].store(out[q], std::memory_order_relaxed);
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     if (keep && !(*keep)[f]) return;
     const float *a = &m.pos[size_t(m.idx[f * 3]) * 3], *b = &m.pos[size_t(m.idx[f * 3 + 1]) * 3], *c = &m.pos[size_t(m.idx[f * 3 + 2]) * 3];
     const double l = std::max({std::hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), std::hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]), std::hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2])});
@@ -212,7 +212,7 @@ std::vector<float> distanceTo(const std::vector<uint8_t>& seed, const Grid3& g) 
   std::vector<float> d(N);
   for (size_t p = 0; p < N; ++p) d[p] = seed[p] ? 0.f : INFINITY;
   const auto pass = [&](int len, size_t stride, size_t lines, const std::function<size_t(size_t)>& start) {
-    tbb::parallel_for(size_t(0), lines, [&](size_t L) {
+    parallelFor(size_t(0), lines, [&](size_t L) {
       std::vector<double> f(len), dd(len), z(len + 1);
       std::vector<int> v(len);
       const size_t s0 = start(L);
@@ -249,7 +249,7 @@ std::vector<float> distanceTo(const std::vector<uint8_t>& seed, const Grid3& g) 
   pass(nx, 1, size_t(ny) * nz, [&](size_t L) { return L * nx; });
   pass(ny, nx, size_t(nx) * nz, [&](size_t L) { return (L / nx) * sxy + (L % nx); });
   pass(nz, sxy, sxy, [&](size_t L) { return L; });
-  tbb::parallel_for(size_t(0), N, [&](size_t p) { d[p] = std::sqrt(d[p]); });
+  parallelFor(size_t(0), N, [&](size_t p) { d[p] = std::sqrt(d[p]); });
   return d;
 }
 // A closed surface round the cells where val > 0 (values at cell centres), by
@@ -272,7 +272,7 @@ Mesh isoSurface(const std::vector<float>& val, const Grid3& g, const V3& o, doub
   std::vector<std::vector<uint64_t>> part(size_t(std::max(0, nz - 1)));
   const size_t off[3] = {1, size_t(nx), sxy};
   const int perms[6][2] = {{0, 1}, {0, 2}, {1, 0}, {1, 2}, {2, 0}, {2, 1}};
-  tbb::parallel_for(0, std::max(0, nz - 1), [&](int k) {
+  parallelFor(0, std::max(0, nz - 1), [&](int k) {
     std::vector<uint64_t>& out = part[size_t(k)];
     const auto mid = [&](const std::array<size_t, 2>& e, int c) { return (at(e[0], c) + at(e[1], c)) / 2; };
     const auto tri = [&](const std::array<size_t, 2>& e1, const std::array<size_t, 2>& e2, const std::array<size_t, 2>& e3, const std::vector<size_t>& ins, const std::vector<size_t>& outs) {
@@ -324,14 +324,14 @@ Mesh isoSurface(const std::vector<float>& val, const Grid3& g, const V3& o, doub
   corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
   Mesh m;
   m.pos.resize(corners.size() * 3);
-  tbb::parallel_for(size_t(0), corners.size(), [&](size_t v) {
+  parallelFor(size_t(0), corners.size(), [&](size_t v) {
     const size_t a = size_t(corners[v] / N), b = size_t(corners[v] % N);
     // (Never right on a grid point: corners of different edges would meet there and pinch the surface.)
     const double va = vv(a), t = std::min(0.999, std::max(0.001, va / (va - vv(b))));
     for (int c = 0; c < 3; ++c) m.pos[v * 3 + c] = float(at(a, c) + (at(b, c) - at(a, c)) * t);
   });
   m.idx.resize(keys.size());
-  tbb::parallel_for(size_t(0), keys.size(), [&](size_t i) { m.idx[i] = uint32_t(std::lower_bound(corners.begin(), corners.end(), keys[i]) - corners.begin()); });
+  parallelFor(size_t(0), keys.size(), [&](size_t i) { m.idx[i] = uint32_t(std::lower_bound(corners.begin(), corners.end(), keys[i]) - corners.begin()); });
   return m;
 }
 Manifold gridSolid(const Mesh& m) {
@@ -339,7 +339,7 @@ Manifold gridSolid(const Mesh& m) {
   gl.numProp = 3;
   gl.vertProperties.assign(m.pos.begin(), m.pos.end());
   gl.triVerts.assign(m.idx.begin(), m.idx.end());
-  Manifold s(gl);
+  const Manifold s = solidFrom(gl);
   if (s.Status() != Manifold::Error::NoError) return Manifold();
   return s;
 }
@@ -351,7 +351,7 @@ std::vector<uint8_t> boxDilate(const std::vector<uint8_t>& src, const Grid3& g, 
   for (const auto& [stride, len] : axes) {
     std::vector<uint8_t> next(cur.size(), 0);
     const size_t lines = cur.size() / len;
-    tbb::parallel_for(size_t(0), lines, [&](size_t L) {
+    parallelFor(size_t(0), lines, [&](size_t L) {
       const size_t base = stride == 1 ? L * len : stride == size_t(g.nx) ? (L / g.nx) * sxy + (L % g.nx) : L;
       std::vector<int> pre(len + 1, 0);
       for (int t = 0; t < len; ++t) pre[t + 1] = pre[t] + (cur[base + t * stride] ? 1 : 0);
@@ -479,7 +479,7 @@ BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const 
   // The blocks: each outline (grown by most of a pixel, so it covers every sealed
   // spot) pushed along its view from in front of the car to its depth.
   std::vector<Manifold> blocks(ops.size());
-  tbb::parallel_for(size_t(0), ops.size(), [&](size_t i) {
+  parallelFor(size_t(0), ops.size(), [&](size_t i) {
     const Opening& o = ops[i];
     std::vector<Manifold> ps;
     for (const auto& part : o.parts) {
@@ -487,7 +487,7 @@ BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const 
       if (cs.IsEmpty()) continue;
       ps.push_back(Manifold::Extrude(cs.ToPolygons(), part.deep - o.from + 0.3).Transform(o.toWorld(o.from)));
     }
-    blocks[i] = ps.empty() ? Manifold() : Manifold::BatchBoolean(ps, manifold::OpType::Add);
+    blocks[i] = ps.empty() ? Manifold() : finished(Manifold::BatchBoolean(ps, manifold::OpType::Add));
   });
   // The skin seen across an opening stays, a wall (and a bit) deep, past its mouth.
   int guardedBlocks = 0;
@@ -516,14 +516,16 @@ BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const 
       std::vector<openvdb::Vec3s> pts(mesh.vertexCount());
       for (size_t v = 0; v < pts.size(); ++v) pts[v] = openvdb::Vec3s(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2]);
       const auto xf = openvdb::math::Transform::createLinearTransform(vox);
-      auto grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(*xf, pts, tris, {}, float((T + 0.3) / vox + 3));
+      StopVdb stop;
+      auto grid = openvdb::tools::meshToUnsignedDistanceField<openvdb::FloatGrid>(stop, *xf, pts, tris, {}, float((T + 0.3) / vox + 3));
+      stopPoint();
       const Manifold G = levelToSolid(*grid, T + 0.3);
       if (G.IsEmpty()) continue;
       for (size_t i : members) {
         const Opening& o = ops[i];
         const Manifold beyond = G.TrimByPlane(vec3(o.d[0], o.d[1], o.d[2]), dot(o.d, o.origin) + o.mouth);
         if (beyond.IsEmpty()) continue;
-        blocks[i] = blocks[i] - beyond;
+        blocks[i] = finished(blocks[i] - beyond);
         ++guardedBlocks;
       }
     }
@@ -534,7 +536,7 @@ BlockSet blocksOf(const Mesh& mesh, const nlohmann::json& list, double T, const 
     for (const auto& s : tape) spots.push_back(Manifold::Sphere(s.r).Translate(vec3(s.at[0], s.at[1], s.at[2])));
     const Manifold spot = Manifold::BatchBoolean(spots, manifold::OpType::Add);
     for (auto& b : blocks)
-      if (!b.IsEmpty()) b = b - spot;
+      if (!b.IsEmpty()) b = finished(b - spot);
   }
   return {std::move(ops), std::move(blocks), guardedBlocks};
 }
@@ -574,7 +576,7 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
   std::vector<Manifold> live;
   for (const auto& b : blocks)
     if (!b.IsEmpty()) live.push_back(b);
-  Manifold cut = live.empty() ? R : R - Manifold::BatchBoolean(live, manifold::OpType::Add);
+  Manifold cut = finished(live.empty() ? R : R - Manifold::BatchBoolean(live, manifold::OpType::Add));
   // Pieces the cuts set free go, listed: of each piece the wall had, only its
   // biggest remainder stays (an inside wall the blocks cut loose is no part of the body).
   nlohmann::json loose = nlohmann::json::array(), looseAt = nlohmann::json::array();
@@ -587,7 +589,7 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
         for (size_t i = 0; i < parts.size(); ++i) {
           double best = 0;
           for (size_t k = 0; k < before.size(); ++k) {
-            const double v = (parts[i] ^ before[k]).Volume();
+            const double v = finished(parts[i] ^ before[k]).Volume();
             if (v > best) best = v, owner[i] = int(k);
           }
         }
@@ -604,13 +606,13 @@ StepOut applySteppedWrap(const Mesh& mesh, const nlohmann::json& params, const T
         loose.push_back(parts[i].Volume());
         looseAt.push_back({(bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2});
       }
-      cut = Manifold::BatchBoolean(keep, manifold::OpType::Add);
+      cut = finished(Manifold::BatchBoolean(keep, manifold::OpType::Add));
     }
   }
   // 4. The checks: every opening empty; the outside where it was (away from the cuts).
   int blockLeft = 0;
   for (const auto& b : blocks)
-    if (!b.IsEmpty() && (cut ^ b).Volume() > 1e-3) ++blockLeft;
+    if (!b.IsEmpty() && finished(cut ^ b).Volume() > 1e-3) ++blockLeft;
   Mesh out = meshOfSolid(cut);
   double skinKept = 1;
   {
@@ -693,7 +695,7 @@ StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape);
 StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
-  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const auto lap = [&](const char* what) { stopPoint(), times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
   const double wall = params.value("wall", 1.0);
   if (!(wall > 0)) throw StepError("Enter a wall thickness above 0.");
   // A model that is already a thin open shell (a scan, a game rip) is built the Scan
@@ -841,7 +843,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     const double z = 1 - 2 * (i + 0.5) / 96, r = std::sqrt(std::max(0.0, 1 - z * z)), an = i * 2.399963229728653;
     skyDirs.push_back({r * std::cos(an), r * std::sin(an), z});
   }
-  tbb::parallel_for(size_t(0), F, [&](size_t f) {
+  parallelFor(size_t(0), F, [&](size_t f) {
     const V3 a = P(mesh.idx[f * 3]), c1 = P(mesh.idx[f * 3 + 1]), c2 = P(mesh.idx[f * 3 + 2]);
     const V3 e1{c1[0] - a[0], c1[1] - a[1], c1[2] - a[2]}, e2{c2[0] - a[0], c2[1] - a[1], c2[2] - a[2]};
     const V3 nn = cross(e1, e2);
@@ -914,7 +916,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     for (const size_t f : innerListed)
       if (f < F) listed.push_back(f);
     std::vector<uint8_t> seesSky(listed.size(), 0);
-    tbb::parallel_for(size_t(0), listed.size(), [&](size_t i) {
+    parallelFor(size_t(0), listed.size(), [&](size_t i) {
       const size_t f = listed[i];
       const V3 a = P(mesh.idx[f * 3]), c1 = P(mesh.idx[f * 3 + 1]), c2 = P(mesh.idx[f * 3 + 2]);
       const V3 nn = unit(cross({c1[0] - a[0], c1[1] - a[1], c1[2] - a[2]}, {c2[0] - a[0], c2[1] - a[1], c2[2] - a[2]}));
@@ -975,7 +977,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       return x;
     };
     for (size_t t = 0; t < keepSide.size(); ++t) sideOf[key3(keepT[t * 3], keepT[t * 3 + 1], keepT[t * 3 + 2])] = keepSide[t];
-    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    parallelFor(size_t(0), N, [&](size_t c) {
       if (dS[c] > bandC) return;
       const V3 p = centre(c);
       const auto r = skinTree.closestPointToPoint(p, (bandC + 1) * h);
@@ -1013,7 +1015,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       const double z = 1 - 2 * (i + 0.5) / 96, r = std::sqrt(std::max(0.0, 1 - z * z)), an = i * 2.399963229728653;
       dirs.push_back({r * std::cos(an), r * std::sin(an), z});
     }
-    tbb::parallel_for(size_t(0), F, [&](size_t f) {
+    parallelFor(size_t(0), F, [&](size_t f) {
       if (side[f]) return;  // (the clay's own outer skin is measured already)
       const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
       V3 nn = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
@@ -1047,7 +1049,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       dV = distanceTo(seenCells, g);
       // in front of a seen face (on its sky side), close to it: not inside
       const MeshBVH seenTree(mesh.pos, seenT);
-      tbb::parallel_for(size_t(0), N, [&](size_t c) {
+      parallelFor(size_t(0), N, [&](size_t c) {
         if (dV[c] > Rc / h + 2 || outsideC(c)) return;
         const V3 p = centre(c);
         const auto r = seenTree.closestPointToPoint(p, Rc + 2 * h);
@@ -1062,7 +1064,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   }
   const auto isOut = [&](size_t c) { return (outsideC(c) || frontOfSeen[c]) && !filled[c]; };
   std::vector<float> field(N);
-  tbb::parallel_for(size_t(0), N, [&](size_t c) {
+  parallelFor(size_t(0), N, [&](size_t c) {
     field[c] = isOut(c) || open[c] || dS[c] > bandC ? -3.f
                : behind[c] ? float(std::min(3.0, std::min(dS[c] * h - 0.05, wallAt(c) + h - dS[c] * h) / h))
                            : float(-std::min(3.0, dS[c] + 0.2));
@@ -1102,6 +1104,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       if (!sd) continue;
       const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
       V3 nn = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+      if (f % 4096 == 0) stopPoint();
       const double l = std::sqrt(dot(nn, nn));
       if (l < 1e-6) continue;  // (a needle of a face: no wedge)
       const double sg = sd > 0 ? 1 : -1;
@@ -1147,8 +1150,8 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
       std::vector<Manifold> groups;
       const size_t per = 3000;
       for (size_t i = 0; i < pieces.size(); i += per)
-        groups.push_back(Manifold::BatchBoolean(std::vector<Manifold>(pieces.begin() + i, pieces.begin() + std::min(pieces.size(), i + per)), manifold::OpType::Add));
-      wedgeAll = groups.size() == 1 ? groups[0] : Manifold::BatchBoolean(groups, manifold::OpType::Add);
+        groups.push_back(finished(Manifold::BatchBoolean(std::vector<Manifold>(pieces.begin() + i, pieces.begin() + std::min(pieces.size(), i + per)), manifold::OpType::Add)));
+      wedgeAll = groups.size() == 1 ? groups[0] : finished(Manifold::BatchBoolean(groups, manifold::OpType::Add));
       inside = inside - wedgeAll;
     }
   }
@@ -1167,6 +1170,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     const RayCaster rcm(mesh.pos, mesh.idx);
     std::vector<std::pair<size_t, V3>> picked;
     for (size_t f = 0; f < F; ++f) {
+      if (f % 4096 == 0) stopPoint();
       if (!side[f]) continue;
       const V3 a = P(mesh.idx[f * 3]), b = P(mesh.idx[f * 3 + 1]), c = P(mesh.idx[f * 3 + 2]);
       V3 nn = cross({b[0] - a[0], b[1] - a[1], b[2] - a[2]}, {c[0] - a[0], c[1] - a[1], c[2] - a[2]});
@@ -1185,7 +1189,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     }
     if (!picked.empty() && picked.size() <= 10000) {
       std::vector<Manifold> slabs(picked.size());
-      tbb::parallel_for(size_t(0), picked.size(), [&](size_t i) {
+      parallelFor(size_t(0), picked.size(), [&](size_t i) {
         const auto& [f, nv] = picked[i];
         std::vector<vec3> pts;
         for (int k = 0; k < 3; ++k) {
@@ -1205,12 +1209,12 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   }
   lap("solid");
   // The cavity: further than the wall from the outer skin, never into the clay's outside.
-  tbb::parallel_for(size_t(0), N, [&](size_t c) {
+  parallelFor(size_t(0), N, [&](size_t c) {
     field[c] = !skin && dC[c] <= Rc + 0.5 && !filled[c] && !(shellModel && behind[c]) ? -3.f : float(std::max(-3.0, std::min(3.0, (dS[c] * h - wallAt(c)) / h)));
   });
   // ...and never within the wall of a face seen from outside (see seenSky above).
   if (seenFaces) {
-    tbb::parallel_for(size_t(0), N, [&](size_t c) {
+    parallelFor(size_t(0), N, [&](size_t c) {
       if (dV[c] * h < wallAt(c) + h) field[c] = std::min(field[c], float(std::max(-3.0, (dV[c] * h - wallAt(c)) / h)));
     });
   }
@@ -1219,7 +1223,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     const int passes = std::max(1, int(std::round(smooth * wall / h)));
     std::vector<float> a = field, b2(N);
     for (int pass = 0; pass < passes; ++pass) {
-      tbb::parallel_for(size_t(0), N, [&](size_t c) {
+      parallelFor(size_t(0), N, [&](size_t c) {
         const int i = int(c % nx), j = int((c / nx) % ny), k = int(c / sxy);
         double s2 = a[c] * 2;
         int m = 2;
@@ -1240,7 +1244,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   Manifold cavity = gridSolid(cavMesh);
   if (cavity.IsEmpty() && !cavMesh.idx.empty()) throw StepError("The hollow did not come out as one closed solid: try another clay size or detail.");
   lap("cavity solid");
-  if (params.value("simplify", false)) cavity = cavity.Simplify(1e-3);
+  if (params.value("simplify", false)) cavity = simplified(cavity, 1e-3);
   lap("cavity");
   // The wheel arches, cut right across to the centre line.
   const RayCaster rc(mesh.pos, mesh.idx);
@@ -1250,13 +1254,13 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
   std::vector<Manifold> away{cavity};
   for (const auto& b : bs.blocks)
     if (!b.IsEmpty()) away.push_back(b);
-  Manifold cut = solid - Manifold::BatchBoolean(away, manifold::OpType::Add);
+  Manifold cut = finished(solid - Manifold::BatchBoolean(away, manifold::OpType::Add));
   // Under masking tape the body stays exactly as it was.
   if (!tape.empty() && !body.IsEmpty()) {
     std::vector<Manifold> spots;
     for (const auto& s : tape) spots.push_back(Manifold::Sphere(s.r).Translate(vec3(s.at[0], s.at[1], s.at[2])));
     const Manifold spot = Manifold::BatchBoolean(spots, manifold::OpType::Add);
-    cut = (cut - spot) + (body ^ spot);
+    cut = finished((cut - spot) + (body ^ spot));
   }
   lap("cut");
   // Nothing under the car's lowest point, and no loose crumbs; a small loose bit
@@ -1299,7 +1303,7 @@ StepOut applyClayNative(const Mesh& mesh, const nlohmann::json& params, const Ta
     kept.swap(seenParts);
   }
   const int loose = int(parts.size() - kept.size());
-  const Manifold shell = Manifold::BatchBoolean(kept, manifold::OpType::Add);
+  const Manifold shell = finished(Manifold::BatchBoolean(kept, manifold::OpType::Add));
   lap("done");
   StepOut out;
   out.mesh = meshOfSolid(shell);
@@ -1383,7 +1387,7 @@ StepOut applyClassicJoin(const Mesh& mesh) {
       loose.push_back(p.Volume());
       looseAt.push_back({(bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2});
     }
-    m = Manifold::BatchBoolean(keep, manifold::OpType::Add);
+    m = finished(Manifold::BatchBoolean(keep, manifold::OpType::Add));
   }
   out.mesh = meshOfSolid(m);
   // (A model the solid library splits up further than it came, overlapping thin sheets
@@ -1409,7 +1413,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   StepOut out;
   const auto t0 = std::chrono::steady_clock::now();
   nlohmann::json times = nlohmann::json::object();
-  const auto lap = [&](const char* what) { times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
+  const auto lap = [&](const char* what) { stopPoint(), times[what] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10) / 10; };
   Manifold body = solidOfMesh(mesh);
   if (body.IsEmpty()) return out;
   const double T = std::max(0.2, params.value("wall", 1.0));
@@ -1417,7 +1421,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   int joined = 0;
   {
     const Manifold fills = partJoins(mesh, params.value("joinGap", 0.5), joined);
-    if (!fills.IsEmpty()) body = body + fills;
+    if (!fills.IsEmpty()) body = finished(body + fills);
   }
   double thickest = T;
   if (params.contains("top") && params["top"].is_number()) thickest = std::max(thickest, params["top"].get<double>());
@@ -1440,20 +1444,76 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   // Inside › Smoothed (1) or Smoother (2): the hollow's corners and the outside's fine
   // detail rounded off by half a wall or a whole one (the wall grows there, never thins)
   const double roundR = params.contains("smooth") && params["smooth"].is_number() ? 0.5 * T * std::max(0.0, params["smooth"].get<double>()) : 0.0;
-  auto grid = openvdb::tools::meshToLevelSet<openvdb::FloatGrid>(*xf, pts, tris, float((thickest + 2 * roundR) / vox + 3));
+  // (outside the body only the points right beside it are looked at)
+  StopVdb stop;
+  auto grid = openvdb::tools::meshToSignedDistanceField<openvdb::FloatGrid>(stop, *xf, pts, tris, {}, 3.0f, float((thickest + roundR) / vox + 3));
+  stopPoint();
+  const auto side = roundR > 0 ? grid->deepCopy() : nullptr;  // (below 0: in the body)
   {
     openvdb::tree::LeafManager<openvdb::FloatTree> leaves(grid->tree());
-    leaves.foreach([&](openvdb::FloatTree::LeafNodeType& leaf, size_t) {
-      for (auto it = leaf.beginValueOn(); it; ++it) {
+    parallelFor(size_t(0), leaves.leafCount(), [&](size_t l) {
+      for (auto it = leaves.leaf(l).beginValueOn(); it; ++it) {
         const openvdb::Vec3d w = xf->indexToWorld(it.getCoord());
         it.setValue(float(*it + wallAtPoint(params, T, zlo, zhi, {w.x(), w.y(), w.z()})));
       }
     });
-  }
-  if (roundR > 0) {  // the hollow opened by a ball: shrunk, then grown back
-    openvdb::tools::LevelSetFilter<openvdb::FloatGrid> filter(*grid);
-    filter.offset(float(roundR));
-    filter.offset(float(-roundR));
+    // An old shell (the model already hollow) has no room for a hollow in its thin material, and its
+    // wall goes the other way (the Wrap wall, its outside the model's skin). Rounding only makes
+    // the hollow smaller, so what is too small now can be left at once.
+    double room = 0;
+    for (auto it = grid->cbeginValueAll(); it; ++it)
+      if (*it < 0) room += double(it.getVoxelCount());
+    if (room * vox * vox * vox < 0.95 * params.value("solidShare", 0.25) * body.Volume()) return StepOut{};
+    if (roundR > 0) {
+      // the hollow's corners rounded by a ball that rolls in it
+      const MeshBVH skin(mesh.pos, mesh.idx);
+      const double most = thickest + roundR + 6 * vox;
+      struct Unclear {
+        openvdb::Coord at;
+        double g;
+      };
+      std::vector<std::vector<Unclear>> unclear(leaves.leafCount());
+      const auto flat = grid->deepCopy();
+      parallelFor(size_t(0), leaves.leafCount(), [&](size_t l) {
+        const auto sides = side->getConstAccessor();
+        const auto at = [&](const V3& p, double) {
+          const auto hit = skin.closestPointToPoint(p, most);
+          const bool in = sides.getValue(xf->worldToIndexCellCentered(openvdb::Vec3d(p[0], p[1], p[2]))) < 0;
+          const double d = hit ? hit->distance : most;
+          WallSpot s{(in ? d : -d) - wallAtPoint(params, T, zlo, zhi, p), {0, 0, 0}};
+          if (hit && d > 1e-9)
+            for (int k = 0; k < 3; ++k) s.up[k] = (in ? 1 : -1) * (p[k] - hit->point[k]) / d;
+          return s;
+        };
+        for (auto it = leaves.leaf(l).beginValueOn(); it; ++it) {
+          const double g = -double(*it);
+          if (g <= -2 * vox || g >= roundR) continue;
+          const openvdb::Vec3d w = xf->indexToWorld(it.getCoord());
+          const V3 p{w.x(), w.y(), w.z()};
+          bool clear = true;
+          const double deep = depthRounded(p, at(p, 0), roundR, vox, 3 * vox, at, [&] {
+            clear = false;
+            return 0.0;
+          });
+          if (clear) it.setValue(float(-deep));
+          else unclear[l].push_back({it.getCoord(), g});
+        }
+      });
+      std::vector<openvdb::Coord> round;
+      for (size_t l = 0; l < unclear.size(); ++l)
+        if (!unclear[l].empty()) round.push_back(leaves.leaf(l).origin());
+      if (!round.empty()) {
+        std::vector<openvdb::Vec3s> sheet;  // the hollow as it is without the rounding
+        std::vector<openvdb::Vec3I> sheetT;
+        std::vector<openvdb::Vec4I> sheetQ;
+        openvdb::tools::volumeToMesh(*flat, sheet, sheetT, sheetQ, 0.0, params.value("adaptivity", 0.2));
+        stopPoint();
+        const BallGrid ball(round, sheet, sheetT, sheetQ, roundR, vox, [&](const openvdb::Coord& c) { return flat->tree().getValue(c) >= 0; });
+        parallelFor(size_t(0), leaves.leafCount(), [&](size_t l) {
+          for (const Unclear& u : unclear[l]) leaves.leaf(l).setValueOnly(u.at, float(-std::max(ball.depth(u.at, u.g), -3 * vox)));
+        });
+      }
+    }
   }
   lap("field");
   std::vector<openvdb::Vec3s> cp;
@@ -1466,7 +1526,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
   for (const auto& t : ct) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(t[0]), uint64_t(t[1]), uint64_t(t[2])});
   for (const auto& q : cq) gl.triVerts.insert(gl.triVerts.end(), {uint64_t(q[0]), uint64_t(q[1]), uint64_t(q[2]), uint64_t(q[0]), uint64_t(q[2]), uint64_t(q[3])});
   gl = gl.Merge();  // (it hands back the joined mesh)
-  Manifold cavity(gl);
+  Manifold cavity = solidFrom(gl);
   if (!cavity.IsEmpty() && cavity.Volume() < 0) {
     for (size_t t = 0; t < gl.triVerts.size(); t += 3) std::swap(gl.triVerts[t + 1], gl.triVerts[t + 2]);
     cavity = Manifold(gl);
@@ -1487,6 +1547,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
       SimplePolygon tri{{a[0], a[1]}, {b[0], b[1]}, {c[0], c[1]}};
       const double area = (double(b[0]) - a[0]) * (double(c[1]) - a[1]) - (double(b[1]) - a[1]) * (double(c[0]) - a[0]);
       if (std::fabs(area) < 1e-9) continue;
+      if (f % 4096 == 0) stopPoint();
       if (area < 0) std::reverse(tri.begin(), tri.end());
       feet.push_back(CrossSection(tri));
     }
@@ -1506,6 +1567,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
       run = CrossSection();
     };
     for (double z = cb.max.z; z > zlo - 1; z -= band) {
+      stopPoint();
       if (z <= cb.max.z && z >= cb.min.z) above = above + CrossSection(cavity.Slice(z));
       const CrossSection here = above ^ foot;
       const double z0 = std::max(zlo - 1, z - band - 0.01);
@@ -1525,7 +1587,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
     // modelled solid) would be a sealed bubble that traps resin, so it stays solid
     away.clear();
     if (!slabs.empty()) {
-      const Manifold under = Manifold::BatchBoolean(slabs, manifold::OpType::Add);
+      const Manifold under = finished(Manifold::BatchBoolean(slabs, manifold::OpType::Add));
       away.push_back(under);
       size_t sealed = 0;
       // (opened: at its lowest the hollow lies over the cut from below)
@@ -1542,7 +1604,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
     if (away.size() < 2) return StepOut{};
   }
   lap("underside");
-  Manifold m = away.empty() ? body : body - Manifold::BatchBoolean(away, manifold::OpType::Add);
+  Manifold m = away.empty() ? body : finished(body - Manifold::BatchBoolean(away, manifold::OpType::Add));
   lap("cut");
   // one piece: the biggest; small pieces seen from nowhere go, listed (as Classic's join)
   // specks the cut leaves (a paper-thin bit cut free) are no part of a print: they go
@@ -1552,7 +1614,7 @@ StepOut applyClassicOffset(const Mesh& mesh, const nlohmann::json& params) {
       std::vector<Manifold> keepP;
       for (auto& p : parts)
         if (p.Volume() >= params.value("speck", 0.5)) keepP.push_back(std::move(p));
-      if (!keepP.empty()) m = Manifold::BatchBoolean(keepP, manifold::OpType::Add);
+      if (!keepP.empty()) m = finished(Manifold::BatchBoolean(keepP, manifold::OpType::Add));
     }
   }
   const nlohmann::json sealedInfo = out.info.value("sealedLeft", nlohmann::json());
@@ -1648,13 +1710,13 @@ StepOut keepUnderTape(const Mesh& original, StepOut out, const Tape& tape) {
   std::vector<Manifold> spots;
   for (const auto& t : tape) spots.push_back(Manifold::Sphere(t.r, manifold::CircularQuality{48}).Translate(vec3(t.at[0], t.at[1], t.at[2])));
   const Manifold spot = Manifold::BatchBoolean(spots, manifold::OpType::Add);
-  Manifold kept = (result - spot) + (body ^ spot);
+  Manifold kept = finished((result - spot) + (body ^ spot));
   // crumbs the spot's edge cuts off (under half a cubic millimetre) go
   {
     std::vector<Manifold> parts = kept.Decompose(), big;
     for (auto& p : parts)
       if (p.Volume() >= 0.5) big.push_back(p);
-    if (!big.empty() && big.size() < parts.size()) kept = Manifold::BatchBoolean(big, manifold::OpType::Add);
+    if (!big.empty() && big.size() < parts.size()) kept = finished(Manifold::BatchBoolean(big, manifold::OpType::Add));
   }
   out.mesh = meshOfSolid(kept);
   {  // (a crumb joined to the body only at a corner is a surface of its own: it goes too)

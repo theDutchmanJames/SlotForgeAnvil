@@ -51,27 +51,8 @@ export interface LayAsk {
   glass?: readonly GlassOutline[];
 }
 
-const NOTHING = (): Mesh => ({ positions: new Float32Array(0), indices: new Uint32Array(0) });
-const names = new WeakMap<Mesh, string>();
-let named = 0;
-const nameOf = (m: Mesh) => names.get(m) ?? (names.set(m, `body ${++named}`), names.get(m)!);
-// The bodies that were sent. The engine keeps the last two: it says so when one is gone, and gets it again.
-const sent = new WeakSet<Mesh>();
-
-/** One question about a body: it is sent the first time, and named after that. */
-async function ask<T>(engine: EngineClient, query: string, mesh: Mesh, params: object): Promise<T & { gone?: string | true }> {
-  const car = nameOf(mesh);
-  if (sent.has(mesh)) {
-    const r = (await engine.query(query, NOTHING(), { ...params, car })).value as T & { gone?: string | true };
-    if (r.gone !== true && r.gone !== car) return r;
-  }
-  const r = (await engine.query(query, mesh, { ...params, car })).value as T & { gone?: string | true };
-  sent.add(mesh);
-  return r;
-}
-
 /** Points put on the body, the body under them, and how far outlines lie off it: what is asked of the three is answered. */
-export const layOn = (engine: EngineClient, mesh: Mesh, what: LayAsk): Promise<{ drape?: Vec3[]; under?: Vec3[]; off?: number[]; glass?: WindowGlass['glass'] }> => ask(engine, 'lay', mesh, what);
+export const layOn = async (engine: EngineClient, mesh: Mesh, what: LayAsk) => (await engine.query('lay', mesh, what)).value as { drape?: Vec3[]; under?: Vec3[]; off?: number[]; glass?: WindowGlass['glass'] };
 
 const sameNumbers = (a: Uint32Array, b: Uint32Array) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
 /**
@@ -98,14 +79,8 @@ export async function carryOver(engine: EngineClient, bodies: readonly Mesh[], o
   let now: Carried = { outlines: outlines.map((o) => ({ ...o, off: 0, edge: 0, how: 'stays', sure: true, why: '' })), spots: spots.map((s) => ({ ...s, off: 0, size: 1, sure: true })), turned: NOT_TURNED };
   if (!outlines.length && !spots.length) return now;
   for (let i = way.length > 1 ? 1 : 0; i < way.length; i++) {
-    const from = known ? way[Math.max(0, i - 1)]! : null, to = way[i]!, params = { from: from ? nameOf(from) : '', outlines: now.outlines.map(({ points, rounds, normal }) => ({ points, rounds, normal })), spots: now.spots.map(({ at, normal }) => ({ at, normal })) };
-    if (from) await layOn(engine, from, {});
-    let r = await ask<Omit<Carried, 'turned'> & { turned?: Turned }>(engine, 'carry', to, params);
-    if (r.gone && from) {
-      await layOn(engine, from, {});
-      r = await ask<Omit<Carried, 'turned'> & { turned?: Turned }>(engine, 'carry', to, params);
-    }
-    if (r.gone) throw Error('The engine did not keep the body the windows and lamps were made on. Build the car again.');
+    const from = known ? way[Math.max(0, i - 1)]! : null, to = way[i]!, params = { outlines: now.outlines.map(({ points, rounds, normal }) => ({ points, rounds, normal })), spots: now.spots.map(({ at, normal }) => ({ at, normal })) };
+    const r = (await engine.query('carry', to, params, from ? { others: { from } } : {})).value as Omit<Carried, 'turned'> & { turned?: Turned };
     const t = r.turned ?? NOT_TURNED, before = now.turned;
     // (What was in doubt on the way stays so.)
     now = {

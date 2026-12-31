@@ -41,6 +41,7 @@ StepOut applyRebuild(const Mesh& mesh, const nlohmann::json& params, const Tape&
 StepOut applyFloorExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyArchCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyGuideCutExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
+StepOut applyMakeRoom(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);  // makeroom.cpp
 StepOut applyChopExact(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyHammerNative(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);
 StepOut applyMakeSolid(const Mesh& mesh, const nlohmann::json& params, const Tape& tape);

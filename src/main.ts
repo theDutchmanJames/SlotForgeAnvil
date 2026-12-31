@@ -22,7 +22,7 @@ import collectionLight from './assets/slotforge-light.svg?inline';
 import { Viewport } from './viewport.ts';
 import { encodeSTL } from './geometry/stl-mesh.ts';
 import { encode3MFPacked, placeForPrint, trappedHollows } from './geometry/threemf.ts';
-import { AXES, bounds, encodeRuns, runCount } from './geometry/engine.ts';
+import { AXES, bounds, runCount } from './geometry/engine.ts';
 import { bodyKind } from './geometry/repair.ts';
 import { hasWall, wallLine } from './finalcheck.ts';
 import { partPieces } from './geometry/finish.ts';
@@ -34,7 +34,7 @@ import { INTERIOR_DEFAULTS, interiorPieces } from './geometry/interior.ts';
 import { OPTIONAL_STEPS, scaleStepsAfter, variantFactor, variantSteps } from './variants.ts';
 import { fitReport, frontRear, suggestChassis } from './geometry/chassis.ts';
 import { BLUEPRINT_AXES, bodyTopEdge, carInPicture } from './geometry/blueprintfit.ts';
-import { checkClearance, guideZone } from './geometry/clearance.ts';
+import { chassisAsk, guideZone, hitWords, roomFile } from './geometry/clearance.ts';
 import { flareBlows } from './geometry/arches.ts';
 import { fitPart, placePart, printLayout } from './geometry/chassisparts.ts';
 import { fileBox, readSTLMesh } from './geometry/stl-mesh.ts';
@@ -126,7 +126,8 @@ import type { ThemeKey } from './app-theme.ts';
 import type { Variant } from './variants.ts';
 import type { ChassisRow, Folder, ItemKind, PartRow, PostType as LibraryPostType } from './library-db.ts';
 import type { Mesh, Vec3 } from './geometry/types.ts';
-import type { LampCut, LampGlassMade, OneSolid, TyreFit, TyreGap, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
+import type { Asked } from './engine-native/link.ts';
+import type { LampCut, LampGlassMade, OneSolid, TyreFit, WallSpot, WallSpots, WorkerArgs, WorkerMethod, WorkerResponse } from './geometry/engine-messages.ts';
 import type { MeshStats, OrientAngles, OrientParams, ScaleParams, SliceParams } from './geometry/engine.ts';
 import type { Arch, Arches, ChassisPostSpot, ChassisStl } from './geometry/chassis.ts';
 import type { ChassisPlacement, GlassSet, HollowSet, LampSet as LampSetRow, WindowSizesSet } from './library-db.ts';
@@ -140,7 +141,7 @@ import type { GlassAsk, GlassAsks, KnownThing, PrintIn } from './geometry/glass.
 import type { EngineEdge, EngineWindow, FitAnswer, LampSet, LampsInfo, LampsParams, WindowGlass, WindowSet } from './geometry/trace.ts';
 import type { BandMade, CarWindow, LevelEdge, WindowsParams } from './geometry/windows.ts';
 import type { Cut, CutGlue, CutGlueTab, CutoffParams, SplitOptions } from './geometry/cutoff.ts';
-import type { ClearanceHit } from './geometry/clearance.ts';
+import type { ChassisAsk, ChassisFile, Clearance, ClearanceHit, MakeRoomParams, TyreOnBody } from './geometry/clearance.ts';
 import type { InteriorParams } from './geometry/interior.ts';
 import type { MountsParams, MountTab } from './geometry/mounts.ts';
 import type { ArrayMesh, PostSpot, PostsParams, PostStand, PostType, TabStand, TyreRoom } from './geometry/posts.ts';
@@ -162,8 +163,9 @@ import type { RebuildParams } from './geometry/rebuild.ts';
 import type { SymmetrizeParams } from './geometry/symmetry.ts';
 import type { SolidParams } from './geometry/solid.ts';
 import type { ScanSmoothParams } from './geometry/denoise.ts';
-import { DrawnArea } from './geometry/raise.ts';
-import type { RaiseMark, RaiseParams } from './geometry/raise.ts';
+import { DrawnArea, openingPlaces, partPlaces } from './geometry/drawnarea.ts';
+import type { AreaMark } from './geometry/drawnarea.ts';
+import type { RaiseParams } from './geometry/raise.ts';
 import { checkChop, chopMover } from './geometry/chop.ts';
 import type { ChopParams } from './geometry/chop.ts';
 import { VIEW_AXES, checkLineCut, cutLine, lineField } from './geometry/linecut.ts';
@@ -195,6 +197,7 @@ interface StepInfo {
   cell?: number;
   specks?: number;
   removed?: number;
+  parts?: number;
   inside?: number;
   closed?: number;
   moved?: number;
@@ -238,7 +241,7 @@ interface Build extends BuildResult {
   indices: Uint32Array;
   twins: Int32Array;
   original: Mesh;
-  stats: BuildStats & Omit<MeshStats, 'twins'>;
+  stats: BuildStats & Omit<MeshStats, 'twins'> & { centre?: Vec3 };
   results: BuildOutcome[];
 }
 /** What each of the geometry worker's methods answers (WorkerArgs in engine-messages.ts is what each is sent). */
@@ -252,7 +255,9 @@ interface EngineAnswers {
   thickness: Float32Array;
   wallSpots: WallSpots;
   arches: Arches;
-  tyrefit: TyreFit | null;
+  tyrefit: TyreFit;
+  setChassis: null;
+  clearance: Clearance;
   engineQuery: { value: unknown; numbers: Float32Array | null; bytes?: Uint8Array | null } | null;
   glass: GlassAsks[GlassAsk][1];
   findWindows: WindowSet;
@@ -308,6 +313,9 @@ interface Drag {
   mode: string;
   points: [number, number][];
   moved: boolean;
+  /** Where the mouse was at the last event, and the square eraser's corners there. */
+  last?: { clientX: number; clientY: number };
+  square?: [number, number][];
   strokes?: (SmoothStroke & { wall?: number })[];
   blows?: HammerBlow[];
   /** Soft move: where the drag took hold of the body, and how far it has carried it. */
@@ -346,6 +354,8 @@ interface StepLineParams {
   label?: string;
   parts?: number;
   faces?: number[] | null;
+  marks?: AreaMark[];
+  openings?: unknown[];
   patch?: string;
   mode: string;
   blend: number;
@@ -388,8 +398,6 @@ type Action = { act(v?: string | boolean): void }['act'];
 type PartParams = AddPartParams & { name: string; place: PartPlace };
 /** A text on the body, with what the Text panel shows of it. */
 type BodyText = TextItem & { label: string; font: string; height: number };
-/** The clearance check as the panel reads it (with the error when it could not be done). */
-type ClearanceNow = { faces: Uint8Array | null; parts: ClearanceHit[]; error?: string };
 /** Glue tabs of a slice or a split, as the panel works on them. */
 type Glue = Partial<GlueShape> & { on?: string; count?: number; tabs: CutGlueTab[] };
 /** What a Slice or a Cut off is about to do: the triangles that go and what share of the body that is, the glue tabs, and what is wrong. */
@@ -403,6 +411,8 @@ interface Lookup<T> {
   busy: boolean;
   /** The build it failed on. */
   failed?: number;
+  /** It did not fail: it was stopped. */
+  stopped?: boolean;
 }
 /** A step's settings as the panels build them: an object of that step type's params. */
 type ParamsOf = object;
@@ -562,6 +572,9 @@ interface Ui {
   section: { axis: 'x' | 'y' | 'z'; at: number; flip: boolean };
   brush: number;
   frontOnly: Record<string, boolean>;
+  /** The Eraser takes the inside of the wall along, and how thick that wall may be (mm). */
+  eraseWall?: boolean;
+  eraseWallMax?: number;
   /** Connected select: stop at edges sharper than this many degrees (one panel), or 0 for the whole part. */
   panelAngle: number;
   /** Anvil 2.0: Connected also stops at shut lines (the rolling ball's grooves). */
@@ -786,10 +799,12 @@ const QUIET = new Set<WorkerMethod>(['glass', 'lampFit', 'lampGlass', 'lampCut',
 function call<M extends WorkerMethod>(method: M, args?: WorkerArgs[M]): Promise<EngineAnswers[M]> {
   if (!worker) {
     worker = new EngineWorker();
-    worker.onmessage = ({ data }: MessageEvent<WorkerResponse | { engineClosed: string }>) => {
+    stoppedAs.clear();
+    worker.onmessage = ({ data }: MessageEvent<WorkerResponse | { engineClosed: string } | { late: Asked | null }>) => {
       // The engine stopped on its own: this worker (and its caches, which may hold
       // the failures) goes; the next job starts a new worker with a new engine.
       if ('engineClosed' in data) return engineStopped(data.engineClosed);
+      if ('late' in data) return engineLate(data.late);
       const job = jobs.get(data.id);
       if (!job) return;
       if (data.progress) {
@@ -853,35 +868,48 @@ function engineStopped(why: string) {
   w.terminate();
   worker = null;
   loaded = false;
+  engineLate(null);
   toast("Anvil's engine stopped. It starts again with the next build.", 'bad');
 }
 
-// Stop: the work in the geometry worker ends at once (the worker is closed;
-// a new one starts with the next job). The change that started a build is
-// taken back, and the body shown stays the last one built.
+// Stop: the jobs that run end at once, and nothing else: the engine, the body in it and the steps
+// that are built stay. The change that started a build is taken back, and the body shown stays the
+// last one built, with what is selected on it. Until the tool comes to a place where it can stop the
+// engine goes on with it (engineLate): Stop pressed again then ends the engine, and a new one starts.
 const STOPPED = 'Stopped.';
 const ENGINE_STOPPED = "Anvil's engine stopped";
 /** The work ended before there was an answer: Stop, or the engine stopped by itself, on this or on something before it. */
 const cutShort = (e: unknown) => (e as Error).message === STOPPED || (e as Error).message.startsWith(ENGINE_STOPPED);
-// Jobs the engine can stop by themselves (engine/src/stopjob.h): it and the body in it stay.
-const STOPPABLE = new Set<WorkerMethod>(['glass', 'findWindows', 'findLamps']);
-/** Stops the running jobs of these kinds, and nothing else. Each fails at once with STOPPED. */
+// Jobs whose own panel shows that they were stopped.
+const STOPPABLE = new Set<WorkerMethod>(['glass', 'findWindows', 'findLamps', 'clearance', 'tyrefit']);
+/** Stops the running jobs of these kinds, and nothing else: Anvil itself has no use for them any more. Each fails at once with STOPPED. */
 function stopJobs(...methods: WorkerMethod[]) {
-  for (const [id, job] of jobs) if (methods.includes(job.method)) worker?.postMessage({ stop: id });
+  for (const [id, job] of jobs) if (methods.includes(job.method)) stoppedAs.set(id, { method: job.method, pressed: false }), worker?.postMessage({ stop: id });
 }
 // How to take back the change whose build is running (a change: undo it;
 // Undo: redo it; Redo: undo it), so Stop can put the body back as it was.
 let takeBackBuild: 'undo' | 'redo' | null = null;
 // What the worker last said it was doing ("Step 3 of 4: Hollow: …").
 let lastWorkLabel = '';
+// What the engine still works on after Stop, on the bar: null when it is free.
+let lateWork: number | null = null,
+  lateName = '',
+  lateOn: Asked | null = null;
+// The jobs that were stopped, by their number. pressed: the user did it; else Anvil itself went on to something newer,
+// and then nobody is told to press Stop "again".
+const stoppedAs = new Map<number, { method: WorkerMethod; pressed: boolean }>();
+const latePressed = () => !!lateOn && stoppedAs.get(lateOn.job)?.pressed !== false;
+function engineLate(late: Asked | null) {
+  if (lateWork !== null) work.end(lateWork), (lateWork = null);
+  lateOn = late;
+  if (!late) return;
+  const step = late.op === 'step' && (STEP_NAMES[late.name] ?? late.name), name = step || (WORK_LABEL[stoppedAs.get(late.job)?.method as WorkerMethod] ?? 'This question');
+  lateName = step || 'the last question';
+  lateWork = work.start(latePressed() ? `${name}: cannot stop yet, and what you do next waits. Press Stop again to end the engine` : `${name}: this has to end first. What you do next waits for it`);
+}
 function stopWork() {
-  if (!worker || !jobs.size) return;
-  // (Anvil only looks for something: the body in the engine stays.)
-  if (!ui.busy && [...jobs.values()].every((job) => STOPPABLE.has(job.method))) {
-    stopJobs(...STOPPABLE);
-    toast('Stopped.');
-    return;
-  }
+  if (!worker || (!jobs.size && lateWork === null)) return;
+  const again = lateWork !== null && latePressed(), midBuild = ui.busy, quiet = [...jobs.values()].every((job) => STOPPABLE.has(job.method));
   const takeBack = ui.busy ? takeBackBuild : null;
   // Stopped while a body opens, nothing built yet: the step it was on is
   // switched off (undo switches it on again), so the rest of the body opens.
@@ -891,15 +919,36 @@ function stopWork() {
     const m = /^Step (\d+) of \d+/.exec(lastWorkLabel);
     off = m ? on[Number(m[1]) - 1] : on.length === 1 ? on[0] : undefined;
   }
-  buildToken++;
   stops++;
-  for (const job of jobs.values()) job.reject(Error(STOPPED)), work.end(job.work);
+  if (midBuild || again) buildToken++;
+  // (Start over, or another car that was being opened: the one that is shown is opened again, once this is over.)
+  const reopen = !building && result && [...jobs.values()].some((job) => job.method === 'load');
+  if (reopen) setTimeout(() => void (project && result && !loaded && !ui.busy && !building && rebuild()));
+  for (const [id, job] of jobs) {
+    // (A car that was being opened is there only by half.)
+    if (job.method === 'load') loaded = false;
+    worker.postMessage({ stop: id });
+    stoppedAs.set(id, { method: job.method, pressed: true });
+    job.reject(Error(STOPPED));
+    work.end(job.work);
+  }
   jobs.clear();
-  worker.terminate();
-  worker = null;
-  loaded = false;
+  // (Now the user wants an end to that too.)
+  if (!again && lateOn) stoppedAs.set(lateOn.job, { method: stoppedAs.get(lateOn.job)!.method, pressed: true }), engineLate(lateOn);
+  if (again) {
+    worker.terminate();
+    worker = null;
+    loaded = false;
+    engineLate(null);
+  } else if (!midBuild) {
+    toast('Stopped.');
+    if (!quiet) renderAll();
+    return;
+  }
   setBusy(false);
   takeBackBuild = null;
+  if (takeBack && wallShown && ui.look.thickness) actions.look!('thickness');
+  roomAsked = false;
   if (takeBack && project) {
     const snap = takeBack === 'undo' ? history.undo(snapshot(project)) : history.redo(snapshot(project));
     if (snap) {
@@ -907,6 +956,10 @@ function stopWork() {
       const at = ui.editStep;
       ui.editStep = null;
       chopStays(at);
+      // (The Hollow panel stays as it was set, for the next try: on its step, or on a new one.)
+      if (project.steps.some((s) => s.id === at && s.type === 'hollow')) ui.editStep = at;
+      else for (const o of [ui.hollow, ui.stepped, ui.master, ui.scanHollow, ui.wrap, ui.shell, ui.clay]) if (o?.for === at) o.for = null;
+      if (ui.stepped?.stage === 'check' && !ui.stepped.for) ui.stepped.stage = 'wall';
       scheduleSave();
     }
   }
@@ -918,9 +971,15 @@ function stopWork() {
     return;
   }
   toast(takeBack ? `Stopped. The body is back to how it was; ${takeBack === 'undo' ? 'Redo' : 'Undo'} brings the change back.` : 'Stopped.');
-  // The new worker has nothing yet: the body is built again from the model,
-  // as it was before the change (Stop again leaves the last body shown).
-  if (takeBack) rebuild();
+  // The car is again as the body shown was built: that body, and what is selected on it, stays. Else it is
+  // built, from the steps the engine did before (Stop again leaves the last body shown).
+  if (takeBack && loaded && result && quickKey() === shownKey && JSON.stringify(buildSteps()) === JSON.stringify(builtSteps)) {
+    builtKey = shownKey;
+    builtQuick = shapingQuick();
+    builtToken = buildToken;
+    renderAll();
+    applyHeat();
+  } else if (takeBack || (again && result)) rebuild();
   else renderAll();
 }
 
@@ -946,7 +1005,9 @@ const chopLeftOut = () => (!wholeCar && (chopOpen() || lineCutOpen() || shapeOpe
 const quickKey = () => `${shapingQuick()}:${chopLeftOut()}`;
 // The body as last built: with or without Hollow. When that should change, build again.
 let builtQuick = false,
-  builtKey = 'false:';
+  builtKey = 'false:',
+  // (of the body shown: a build that was stopped does not change it)
+  shownKey = 'false:';
 function syncQuick() {
   if (!project || !result || ui.busy) return;
   if (builtKey !== quickKey()) rebuild();
@@ -1129,6 +1190,8 @@ async function build(takeBack: 'undo' | 'redo' | null) {
     // (Another car was opened, or none is open now: nobody waits for this one.)
     over = () => token !== buildToken || !project || project.source !== from.source;
   takeBackBuild = takeBack;
+  // (What is being measured or looked for is about the body of before: the engine is free for this one at once.)
+  stopJobs('clearance', ...(Object.keys(lookups) as LookupName[]));
   builtQuick = shapingQuick();
   builtKey = quickKey();
   setBusy(true);
@@ -1156,10 +1219,12 @@ async function build(takeBack: 'undo' | 'redo' | null) {
     if (over()) return;
     result = r;
     builtToken = token;
+    shownKey = builtKey;
     builtSteps = sent;
     keepGround();
     selection = new Uint8Array(r.stats.triangles);
     selectedCount = 0;
+    wallShown = false;
     showResult(r);
     clearMeasure();
     // (The chassis stands on the height of the body, and that is known now: the lamps are cut again for it, once.)
@@ -1226,7 +1291,9 @@ const work = (() => {
     const age = performance.now() - Math.min(...[...items.values()].map((x) => x.since));
     if (age < 250) return;
     if (el.hidden) (el.hidden = false), (shownSince = performance.now());
-    $('#busy-label').textContent = `${it.label}…`;
+    // (Begun after a job that was stopped and has not ended yet: it stands still till then.)
+    const waits = lateWork !== null && it !== items.get(lateWork);
+    $('#busy-label').textContent = waits ? `${it.label}: waits for ${lateName} to end…` : `${it.label}…`;
     const secs = Math.floor(age / 1000);
     $('#busy-time').textContent = secs >= 1 ? `${secs} s` : '';
     const fill = $('#busy-fill');
@@ -1271,10 +1338,12 @@ const WORK_LABEL: Partial<Record<WorkerMethod, string>> = {
   openings: 'Finding the openings',
   check: 'Checking the model',
   thickness: 'Measuring the wall',
+  wallSpots: 'Looking for thin spots',
   oneSolid: 'Joining posts and parts into one solid',
   solidMesh: 'Joining posts and parts into one solid',
   arches: 'Finding the wheel arches',
   tyrefit: 'Measuring the tyres against the body',
+  clearance: 'Measuring the body against the chassis',
   engineQuery: 'Asking the engine',
   stand: 'Standing the chassis right',
   findWindows: 'Looking for the windows',
@@ -2399,7 +2468,7 @@ const aboutLen = (mm: number) => shortLen(mm, project!.units);
 // A step's warnings, as notes.
 // Details set below what the printer shows (see printsize.ts), from the Printing setting.
 const sizeNotes = (type: string, params: unknown) => sizeWarnings(type, params, printOf(), aboutLen).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
-const stepWarnings = (step: Step<object>) => (result!.results.find((r) => r.id === step.id)?.info?.warnings ?? []).map((w) => `<div class="note warn">${esc(w)}</div>`).join('');
+const stepWarnings = (step: Step<object>) => (result!.results.find((r) => r.id === step.id)?.info?.warnings ?? []).map((w) => `<div class="note warn">${inUnits(esc(w))}</div>`).join('');
 
 function cutoffParams() {
   const s = ui.cutoff;
@@ -2685,7 +2754,7 @@ function panelSelect() {
     ${
       ui.pointer === 'connected'
         ? `<label class="chk"><input type="checkbox" data-field="panel-only" ${ui.panelAngle > 0 ? 'checked' : ''}>Stop at sharp edges: one panel</label>
-      <label class="chk"><input type="checkbox" data-field="shut-lines" ${ui.shutLines ? 'checked' : ''}>Stop at shut lines too</label>${ui.shutLines && !shutLineFaces() ? `<div class="hint">${shutLines.token === buildToken ? 'No shut lines were found on this body: the selection grows as without them.' : 'Finding the shut lines…'}</div>` : ''}
+      <label class="chk"><input type="checkbox" data-field="shut-lines" ${ui.shutLines ? 'checked' : ''}>Stop at shut lines too</label>${ui.shutLines && !shutLineFaces() ? `<div class="hint">${shutLines.token === buildToken ? 'No shut lines were found on this body: the selection grows as without them.' : shutLines.stopped === buildToken ? 'Stopped, so the shut lines are not looked for. Tick it again to look.' : 'Finding the shut lines…'}</div>` : ''}
       <div class="hint">Stop at shut lines: the selection also stops at the panel lines the engine finds (a ball rolled over the outside, as Panel lines does), so a bonnet ends at its shut line even where the panels meet smoothly.</div>
       <label class="chk"><input type="checkbox" data-field="front-only" ${ui.frontOnly.connected ? 'checked' : ''}>Only surfaces facing me</label>
       ${ui.panelAngle > 0 ? `<div class="f">Sharper than<div class="row"><input type="range" data-field="panel-angle" min="5" max="60" step="1" value="${ui.panelAngle}"><span class="mono" id="panel-angle-val">${ui.panelAngle}°</span></div></div><div class="hint">Click a bonnet, a door or a roof: the selection stops at its shut lines and creases. A lower angle stops at softer edges.</div>` : ''}`
@@ -2699,7 +2768,7 @@ function panelSelect() {
     <span class="seg">${tools.map(([t, n]) => `<button data-act="pointer" data-v="${t}" class="${pointer === t ? 'on' : ''}">${n}</button>`).join('')}</span>
     ${S('tool', 'Tool', pointer ? tools.find(([t]) => t === pointer)![1]!.toLowerCase() : '', tool)}
     ${S('selection', 'Selection', '', selection, { open: true })}
-    ${project!.protect !== false ? '<div class="hint">Protect the outside is on: only the inside of the body can be selected.</div>' : ''}
+    ${protectActive() ? '<div class="hint">Protect the outside is on: only the inside of the body can be selected.</div>' : ''}
     <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Delete, leave open</button>
       <button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount ? '' : ' disabled'}>Delete and patch</button></div>
     ${about('<div class="hint">Patching closes the hole with a surface that bends with its edge, for a lump or badge you want gone.</div>')}`;
@@ -2751,16 +2820,20 @@ function panelStepDone(editing?: Step<never>) {
     <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
 }
 
-function panelStepInfo(editing: Step<DeleteParams>) {
-  return `${head('Delete selection', `This step deletes ${runCount(editing.params.faces).toLocaleString()} triangles.`)}
+function panelStepInfo(editing?: Step<DeleteParams>) {
+  // (Undo took it away while it was open.)
+  if (!editing) return panelStepDone();
+  return `${head(editing.params.pieces ? 'Remove parts' : 'Delete selection', `This step ${editing.params.pieces ? 'removes' : 'deletes'} ${esc(stepLine(editing as unknown as Step, result?.results.find((r) => r.id === editing.id)?.info as StepInfo | undefined).replace(/ · \d+ warnings?$/, '').replace(/ removed$/, ''))}.`)}
+    ${stepWarnings(editing)}
+    ${editing.params.wall ? wallMaxField('step-wall-max', editing.params.wallMax ?? ERASE_WALL) : ''}
     <div class="note">To change what it deletes, switch it off or remove it, then select again.</div>
     <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
 }
 
 // ------------------------------------------------------------ repair panels
 
-const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', thicken: 'paint', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lamps: 'lamps', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
-const STEP_MENU: Record<string, string> = { unaxle: 'chassis', thicken: 'shell', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lamps: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
+const STEP_PANEL: Record<string, string> = { bodyshape: 'bodyshape', orient: 'orient', scale: 'scale', slice: 'slice', cutoff: 'cutoff', delete: 'stepinfo', printable: 'stepdone', unaxle: 'stepdone', thicken: 'paint', raise: 'raise', chop: 'chop', linecut: 'linecut', addshape: 'addshape', tube: 'tube', stamp: 'stamp', round: 'round', repair: 'fix', fill: 'openings', solid: 'solid', rebuild: 'rebuild', symmetrize: 'symmetry', panellines: 'panellines', text: 'text', interior: 'interior', lamps: 'lamps', reduce: 'reduce', scansmooth: 'scansmooth', guidecut: 'clearance', makeroom: 'clearance', mounts: 'tabs', unpost: 'unpost', floor: 'floor', hollow: 'hollow', hammer: 'hammer', stretch: 'stretch', arches: 'arches', archflare: 'archflare', posts: 'posts', windows: 'windows', smooth: 'smooth', addpart: 'addpart', tape: 'tape' };
+const STEP_MENU: Record<string, string> = { unaxle: 'chassis', thicken: 'shell', bodyshape: 'shape', windows: 'windows', smooth: 'shape', addpart: 'shape', orient: 'scale', scale: 'scale', slice: 'shape', cutoff: 'shape', delete: 'shape', raise: 'shape', chop: 'shape', linecut: 'shape', addshape: 'shape', tube: 'shape', stamp: 'shape', round: 'shape', printable: 'repair', repair: 'repair', fill: 'repair', solid: 'repair', rebuild: 'repair', symmetrize: 'repair', panellines: 'shape', text: 'shape', interior: 'shell', lamps: 'windows', reduce: 'repair', scansmooth: 'repair', floor: 'shell', hollow: 'shell', hammer: 'shell', stretch: 'chassis', arches: 'chassis', archflare: 'chassis', guidecut: 'chassis', makeroom: 'chassis', mounts: 'posts', posts: 'posts', unpost: 'posts' };
 
 // Results the worker works out on request, kept until the shape changes.
 const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
@@ -2777,7 +2850,7 @@ const lookups: { [K in LookupName]: Lookup<EngineAnswers[K]> } = {
 function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
   const l = lookups[name];
   if (l.token === buildToken) return l.value;
-  // (Not loaded: after Stop the engine has no body until it is built again, so there is nothing to ask.)
+  // (Not loaded: a new engine has no body until it is built again, so there is nothing to ask.)
   if (loaded && l.failed !== buildToken && !l.busy && !ui.busy && result) {
     l.busy = true;
     const token = buildToken;
@@ -2790,6 +2863,7 @@ function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
       .catch((e: Error) => {
         // (Not asked again until the next build: it would fail the same way.)
         l.failed = token;
+        l.stopped = cutShort(e);
         toast(e.message, 'bad');
       })
       .finally(() => {
@@ -2806,6 +2880,12 @@ function lookup<K extends LookupName>(name: K): EngineAnswers[K] | null {
       });
   }
   return null;
+}
+
+/** A tool is opened: what was stopped while Anvil looked for it, is looked for again. */
+function lookAgain() {
+  for (const l of Object.values(lookups)) if (l.stopped) (l.failed = undefined), (l.stopped = false);
+  shutLines.stopped = -1;
 }
 
 const KINDS = [
@@ -2936,7 +3016,8 @@ function panelOpenings(editing?: Step<FillParams>) {
   ui.fillMode ??= 'smooth';
   ui.fillDensity ??= 'match';
   if (editing) {
-    return `${head('Close openings', `This step closes ${editing.params.loops.length} opening${editing.params.loops.length === 1 ? '' : 's'} (${editing.params.mode}).`)}
+    return `${head('Close openings', `This step closes ${(editing.params.openings ?? editing.params.loops ?? []).length} opening${(editing.params.openings ?? editing.params.loops ?? []).length === 1 ? '' : 's'} (${editing.params.mode}).`)}
+      ${stepWarnings(editing)}
       <div class="note">To close different openings, remove this step and choose again.</div>
       <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
   }
@@ -4117,7 +4198,7 @@ function wallStatus() {
   let dot = 'no';
   if (w) {
     parts.push(`<span class="sb"><span class="dot ${w.count ? 'w' : 'ok'}"></span><b>Wall</b>${fmtLen(w.median, u)}${w.count ? ` · ${w.count} thin spot${w.count === 1 ? '' : 's'}` : ''}</span>`);
-  } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'not measured' : { shell: 'not measured', skin: 'none', solid: 'not hollowed' }[bodyIs() ?? 'solid']}</span>`);
+  } else parts.push(`<span class="sb"><span class="dot no"></span><b>Wall</b>${hollowStep() ? 'not measured' : { shell: 'not measured', skin: 'none', solid: 'not hollowed' }[bodyIs() ?? 'shell']}</span>`);
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[p.material].density;
     dot = 'ok';
@@ -4126,6 +4207,14 @@ function wallStatus() {
   return parts.join('');
 }
 
+
+// A Hollow is built: its wall in colours. (When it is stopped the car goes back to plain, as it was.)
+let wallShown = false;
+function showWall() {
+  if (ui.look.thickness) return;
+  actions.look!('thickness');
+  wallShown = true;
+}
 
 // ------------------------------------------------------------ hammer
 
@@ -4405,7 +4494,8 @@ const stood = new WeakMap<ArrayBuffer, Stood>(),
 function onceTurned<T>(key: unknown, ask: () => Promise<T>): Promise<T> {
   const now = (standing.get(key) as Promise<T> | undefined) ?? ask().finally(() => {
     standing.delete(key);
-    if (project && !ui.busy) renderPanel(), drawGhost();
+    // (The status bar and the line on the car wait for it too: the body is measured against it now.)
+    if (project && !ui.busy) renderPanel(), drawGhost(), renderStatus(), renderFitBar(['chassis', 'tyres', 'arches', 'archflare', 'stretch'].includes(ui.panel));
   });
   standing.set(key, now);
   return now;
@@ -4759,7 +4849,7 @@ function panelChassis() {
     ${S('move', 'Move the chassis', `${fmtLen(front, u, 1)} behind the nose`, `<div class="hint">Moves the whole chassis under the body: axles, tyres, its STL, its parts and its post spots together.</div>
       ${nudgeRow('Front axle behind the nose', 'frontFromNose', front, 'Chassis forward', 'Chassis back')}
       ${nudgeRow('Body above the track', 'clearance', c.clearance, 'Body lower on the chassis', 'Body higher on the chassis')}
-      <div class="row"><button class="btn sm ghost" data-act="fit-lowest"${tyreGaps() ? '' : ' disabled title="Needs the engine"'}>Lowest that clears</button></div>
+      <div class="row"><button class="btn sm ghost" data-act="fit-lowest"${tyresNow() ? '' : ' disabled title="Measuring the tyres"'}>Lowest that clears</button></div>
       ${(() => { const a2 = lookup('arches'); return a2 && frontRear(a2)[0]; })() ? '<div class="row"><button class="btn sm ghost" data-act="ch-to-arch">Front axle to the front arch</button></div>' : ''}`, { open: true })}
     ${S('stl', 'Chassis STL', hasStl ? esc(c.stl!.fileName) : 'none', `${
       hasStl
@@ -4839,30 +4929,35 @@ function panelTyres() {
     u = project!.units;
   if (!c) return panelChassis();
   const a = lookups.arches.token === buildToken ? lookups.arches.value : null;
-  const r = a ? fitReport(c, a) : null;
+  const r = a ? fitReport(c, a, tyresNow()) : null;
   const card = (key: 'front' | 'rear') => {
     const t = c[key];
     const along = key === 'front' ? 0 : c.wheelbase;
-    const note = r
-      ? r[key].stickOut > 0.05
-        ? `<span style="color:var(--warn)">Outer width ${fmtLen(r[key].outer * 2, u)} · ${fmtLen(r[key].stickOut, u)} outside the body</span>`
-        : `Outer width ${fmtLen(r[key].outer * 2, u)} · ${fmtLen(-r[key].stickOut, u)} inside the body`
-      : '';
+    const out = r?.[key].stickOut;
+    const note = !r
+      ? ''
+      : !r.measured
+        ? `Outer width ${fmtLen(r[key].outer * 2, u)} · ${clear.error ? 'not measured' : 'measuring…'}`
+        : out == null
+          ? `Outer width ${fmtLen(r[key].outer * 2, u)} · an open wheel, no wing over it`
+          : out > 0.05
+            ? `<span style="color:var(--warn)">Outer width ${fmtLen(r[key].outer * 2, u)} · ${fmtLen(out, u)} outside the wing</span>`
+            : `Outer width ${fmtLen(r[key].outer * 2, u)} · ${fmtLen(-out, u)} under the wing`;
     return `<div class="g3"><span class="fx">Along (X)${key === 'front' ? `<span class="num" style="color:var(--muted)">0<small>start</small></span>` : chField('rearAlong', along)}</span>
         <span class="fx">In/out (Y)${chField(`${key}.inOut`, t.inOut)}</span>
         <span class="fx">Height (Z)<span class="num" style="color:var(--muted)">auto</span></span></div>
       <div class="g2"><span class="fx">Diameter${chField(`${key}.diameter`, t.diameter)}</span><span class="fx">Width${chField(`${key}.width`, t.width)}</span></div>
       <span class="muted" style="font-size:11.5px">${note}</span>${gapLine(key)}
-      <div class="row"><button class="btn sm ghost" data-act="fit-largest" data-v="${key}"${tyreGaps() ? '' : ' disabled title="Needs the engine"'}>Largest that fits</button></div>`;
+      <div class="row"><button class="btn sm ghost" data-act="fit-largest" data-v="${key}"${tyresNow() ? '' : ' disabled title="Measuring the tyres"'}>Largest that fits</button></div>`;
   };
   // The pair's gaps to the body, measured (the engine).
   function gapLine(key: 'front' | 'rear') {
-    const g = (tyreGaps() ?? []).filter((t) => t.tyre.startsWith(key));
+    const g = (tyresNow() ?? []).filter((t) => t.key.startsWith(key));
     if (!g.length) return '';
-    return `<div class="hint" style="margin-top:4px">Gap to the body, measured: ${g.map((t) => `${t.tyre.split(' ')[1]} ${t.gap == null ? 'nothing near' : `<b style="color:var(${t.gap < clearGap() ? '--warn' : '--ok'})">${fmtLen(t.gap, u, 2)}</b>, ${t.where}`}`).join('; ')}.</div>`;
+    return `<div class="hint" style="margin-top:4px">Gap to the body, measured: ${g.map((t) => `${t.tyre.split(' ')[1]} ${t.gap == null ? 'nothing near' : `<b style="color:var(${t.gap < clearGap() - 0.01 ? '--warn' : '--ok'})">${fmtLen(t.gap, u, 2)}</b>, ${t.where}`}`).join('; ')}.</div>`;
   }
   const sum = (key: 'front' | 'rear') =>
- `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${r && r[key].stickOut > 0.05 ? ' · sticks out' : ''}`;
+ `${fmtLen(c[key].diameter, u, 1)} × ${fmtLen(c[key].width, u, 1)}${(r?.[key].stickOut ?? 0) > 0.05 ? ' · sticks out' : ''}`;
   return `${head('Tyres', 'Each pair moves together and stays mirrored.')}
     ${axleNote(a)}
     ${S('front', 'Front pair', sum('front'), card('front'))}${S('rear', 'Rear pair', sum('rear'), card('rear'), { open: true })}
@@ -4870,37 +4965,14 @@ function panelTyres() {
     ${about('<div class="hint">Along is measured from the front axle, so the rear pair\'s value is the wheelbase.</div>', '<div class="hint"><b>Largest that fits</b> makes the pair as large as it can be where it is, keeping the gap set under Clearance: the diameter grows (or shrinks) from the track up; the width stays as you set it. At most 1.6 times as big as now.</div>')}`;
 }
 
-// Chassis and Tyres, Anvil 2.0: each tyre measured against the real body in
-// the engine, for this build and this chassis (null until it answers, and
-// without the engine, when the arch guesses in fitReport stand).
-const tyreFitCache: { key: string; value: TyreFit | null; busy: boolean } = { key: '', value: null, busy: false };
-function tyreGaps(): TyreGap[] | null {
-  const c = project?.chassis;
-  if (!c || !result) return null;
-  const key = `${buildToken}|${JSON.stringify([c.frontX, c.wheelbase, c.clearance, c.front, c.rear, clearGap()])}`;
-  if (tyreFitCache.key === key) return tyreFitCache.value?.gaps ?? null;
-  if (!tyreFitCache.busy && !ui.busy) {
-    tyreFitCache.busy = true;
-    call('tyrefit', { mode: 'check', chassis: c, gap: clearGap() })
-      .then((v) => (tyreFitCache.value = v))
-      .catch(() => (tyreFitCache.value = null))
-      .finally(() => {
-        tyreFitCache.key = key;
-        tyreFitCache.busy = false;
-        renderFitBar(['chassis', 'tyres', 'arches', 'stretch'].includes(ui.panel));
-        renderStatus();
-        if (['chassis', 'tyres'].includes(ui.panel)) renderPanel();
-      });
-  }
-  return null;
-}
+// Each tyre as it was measured on the body (null: not measured yet).
+const tyresNow = (): TyreOnBody[] | null => clearanceNow()?.tyres ?? null;
 // The tyre that comes closest to the body, if it comes within the gap to keep.
-function tightestTyre(): TyreGap | null {
-  const g = tyreGaps();
-  const close = (g ?? []).filter((t) => t.gap != null && t.gap < clearGap() - 1e-3).sort((a, b) => a.gap! - b.gap!);
+function tightestTyre(): TyreOnBody | null {
+  const close = (tyresNow() ?? []).filter((t) => t.gap != null && t.gap < clearGap() - 0.01).sort((a, b) => a.gap! - b.gap!);
   return close[0] ?? null;
 }
-const gapWords = (t: TyreGap, u: Project['units']) => (t.gap! < 0 ? `runs ${fmtLen(-t.gap!, u, 2)} into the body` : `comes within ${fmtLen(t.gap!, u, 2)} of the body`);
+const gapWords = (t: TyreOnBody, u: Project['units']) => (t.gap! < 0 ? `runs ${fmtLen(-t.gap!, u, 2)} into the body` : `comes within ${fmtLen(t.gap!, u, 2)} of the body`);
 
 // Axle ends that are part of the model, standing in its wheel wells right where the chassis's axles go.
 const axleArches = (a: Arches | null | undefined) => (a?.arches ?? []).filter((q) => q.axle);
@@ -4918,22 +4990,26 @@ async function newFittingChassis(a: Arches) {
   let measured = false;
   try {
     // (With the model's own axle ends in the way nothing of a real size fits: the start from the arches then.)
-    const big = axleArches(a).length ? null : await call('tyrefit', { mode: 'largest', chassis: c, gap });
+    const ask = () => chassisAsk({ ...c, gap }, bodyBottom() - c.clearance);
+    const big = axleArches(a).length ? null : await call('tyrefit', { mode: 'largest', chassis: ask() });
     if (big?.front && big.rear) {
-      const pair = (p: { diameter: number; width: number; inOut: number }) => ({ diameter: downTenth(p.diameter), width: round(p.width, 1), inOut: round(p.inOut, 2) });
-      c = { ...c, front: { ...c.front, ...pair(big.front) }, rear: { ...c.rear, ...pair(big.rear) } };
-      const low = await call('tyrefit', { mode: 'lowest', chassis: c, gap });
-      if (low?.clearance != null) c = { ...c, clearance: Math.ceil(low.clearance * 20) / 20 };
+      c = { ...c, front: { ...c.front, diameter: downTenth(big.front.diameter) }, rear: { ...c.rear, diameter: downTenth(big.rear.diameter) } };
+      const low = await call('tyrefit', { mode: 'lowest', chassis: ask(), down: c.clearance - LOWEST_RIDE });
+      if (low.up != null) c = { ...c, clearance: upTo(c.clearance + low.up) };
       measured = true;
     }
-  } catch {
-    // (Without the engine: the start from the arches, as before.)
+  } catch (e) {
+    toast((e as Error).message, 'bad');
   }
   commit(() => (project!.chassis = c), false);
   ui.look.chassis = true;
   drawGhost();
   toast(measured ? 'A chassis that fits this body: tyres as large as the arches and wells allow, measured on the body, and the body as low as they clear. Change any number to match yours.' : 'A chassis that fits this body. Change any number to match yours.');
 }
+
+// The least Anvil puts under a body, and a height rounded up, so it still clears.
+const LOWEST_RIDE = 0.3;
+const upTo = (mm: number) => Math.ceil(mm * 20 - 1e-6) / 20;
 
 // One plain sentence on the car about what does not fit, with the ways out.
 function renderFitBar(show: boolean) {
@@ -4945,9 +5021,9 @@ function renderFitBar(show: boolean) {
   }
   const c = project!.chassis,
     u = project!.units,
-    r = fitReport(c, a),
-    // (The tyres are measured by themselves.)
-    hits = clearanceNow().parts.filter((p) => !/tyre/i.test(p.label)).map((p) => p.label.toLowerCase());
+    now = clearanceNow(),
+    r = fitReport(c, a, now?.tyres),
+    hits = (now?.parts ?? []).filter((p) => p.kind !== 'tyre');
   let html = '';
   if (r.problems.includes('wheelbase')) {
     const longer = r.wheelbaseOff! > 0;
@@ -4959,13 +5035,12 @@ function renderFitBar(show: boolean) {
       <div class="acts"><button class="btn primary sm" data-act="fit-front">Line it up</button></div>`;
   } else {
     const wide = (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-wide`));
-    const gaps = tyreGaps(),
-      tight = tightestTyre();
-    // Measured on the body (the engine) when it can be; else the arch guess.
-    const tall = gaps ? null : (['front', 'rear'] as const).find((k) => r.problems.includes(`${k}-tall`));
-    if (wide)
-      html = `<div><b>The ${wide} tyres stick out ${fmtLen(r[wide].stickOut, u)} on each side.</b><br><span class="muted">Body ${fmtLen((frontRear(a)[wide === 'front' ? 0 : 1]?.halfWidth ?? 0) * 2, u)} wide there · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
-        <div class="acts"><button class="btn primary sm" data-act="fit-in" data-v="${wide}">Move tyres in ${fmtLen(r[wide].stickOut + 0.1, u, 1)}</button><button class="btn ghost sm" data-act="widen-fit">Widen the body</button></div>`;
+    const tight = tightestTyre(),
+      out = wide ? r[wide].stickOut! : 0;
+    if (!now) html = `<div><b>${clear.error ? 'The body is not measured against the chassis.' : 'Measuring the body against the chassis…'}</b>${clear.error ? `<br><span class="muted">${esc(clear.error)}</span>` : ''}</div>`;
+    else if (wide)
+      html = `<div><b>The ${wide} tyres stick out ${fmtLen(out, u)} on each side.</b><br><span class="muted">The wings are ${fmtLen((r[wide].outer - out) * 2, u)} wide over them · tyres span ${fmtLen(r[wide].outer * 2, u)}</span></div>
+        <div class="acts"><button class="btn primary sm" data-act="fit-in" data-v="${wide}">Move tyres in ${fmtLen(out + 0.1, u, 1)}</button><button class="btn ghost sm" data-act="widen-fit">Widen the body</button></div>`;
     else if (tight && tight.gap! < 0 && frontRear(a)[tight.tyre.startsWith('front') ? 0 : 1]?.axle)
       html = `<div><b>The model’s own axle ends stand where your wheels go.</b><br><span class="muted">They are part of the body: take them out, then the tyres can be checked.</span></div>
         <div class="acts"><button class="btn primary sm" data-act="unaxle">Remove axle ends</button></div>`;
@@ -4973,18 +5048,17 @@ function renderFitBar(show: boolean) {
       const pair = tight.tyre.startsWith('front') ? 'front' : 'rear';
       html = `<div><b>The ${tight.tyre} tyre ${gapWords(tight, u)}, ${tight.where}.</b><br><span class="muted">Measured on the body · gap to keep ${fmtLen(clearGap(), u)}</span></div>
         <div class="acts"><button class="btn primary sm" data-act="fit-largest" data-v="${pair}">Largest ${pair} tyres that fit</button><button class="btn ghost sm" data-act="fit-lowest">Lowest ride that clears</button><button class="btn ghost sm" data-act="arch-cut" data-v="${pair}">Cut the arch round the tyre</button></div>`;
-    } else if (tall)
-      html = `<div><b>The ${tall} tyres reach into the top of the arch.</b></div>
-        <div class="acts"><button class="btn primary sm" data-act="fit-small" data-v="${tall}">Fit the tyres under the arch</button><button class="btn ghost sm" data-act="arch-cut" data-v="${tall}">Cut the arch round the tyre</button></div>`;
-    else if (hits.length)
-      html = `<div><b>The body hits the ${hits.join(' and the ')}.</b><br><span class="muted">The tyres fit.</span></div>
+    } else if (hits.length)
+      html = `<div><b>The body hits ${hitWords(hits)}.</b><br><span class="muted">The tyres fit.</span></div>
         <div class="acts"><button class="btn primary sm" data-act="tool" data-v="clearance">Show me</button></div>`;
-    else html = `<div><b style="color:var(--ok)">Body and chassis fit.</b><br><span class="muted">Arches line up with the axles; ${gaps ? `the tyres clear the body by ${fmtLen(Math.min(...gaps.map((g) => g.gap ?? Infinity)), u, 2)} or more (measured)` : 'tyres clear the body'}.</span></div>`;
+    else {
+      const least = Math.min(...now.tyres.map((t) => t.gap ?? Infinity));
+      html = `<div><b style="color:var(--ok)">Body and chassis fit.</b><br><span class="muted">Arches line up with the axles${Number.isFinite(least) ? `; the tyres clear the body by ${fmtLen(least, u, 2)} or more (measured)` : ''}.</span></div>`;
+    }
   }
-  // (Measured on the body, a tyre's fit is the measurement's, not the arch guess.)
-  const bad = (tyreGaps() ? r.problems.filter((p) => !p.endsWith('tall')) : r.problems).length > 0 || !!tightestTyre() || hits.length > 0;
-  bar.innerHTML = `${icon(bad ? 'warn' : 'check')}${html}`;
-  bar.classList.toggle('ok', !bad);
+  const bad = r.problems.length > 0 || hits.length > 0 || !!clear.error;
+  bar.innerHTML = `${icon(bad ? 'warn' : now ? 'check' : 'ghost')}${html}`;
+  bar.classList.toggle('ok', !bad && !!now);
   bar.hidden = false;
 }
 
@@ -4993,18 +5067,19 @@ function chassisStatus() {
   if (!c) return '<span class="sb"><span class="dot no"></span><b>Chassis</b>none yet</span>';
   const a = lookup('arches');
   if (!a) return `<span class="sb"><span class="dot no"></span><b>Chassis</b>${esc(c.name)}</span>`;
-  const r = fitReport(c, a),
-    u = project!.units;
-  let text = 'fits';
+  const now = clearanceNow(),
+    r = fitReport(c, a, now?.tyres),
+    u = project!.units,
+    tight = tightestTyre();
+  let text = now ? 'fits' : clear.error ? 'not measured' : 'measuring…';
   if (r.problems.includes('wheelbase')) text = `wheelbase ${fmtLen(Math.abs(r.wheelbaseOff!), u)} too ${r.wheelbaseOff! > 0 ? 'long' : 'short'}`;
   else if (r.problems.some((p) => p.endsWith('wide'))) text = 'tyres stick out';
-  else if (tyreGaps() ? tightestTyre() : r.problems.some((p) => p.endsWith('tall'))) text = tyreGaps() ? `${tightestTyre()!.tyre} tyre ${tightestTyre()!.gap! < 0 ? 'into the body' : 'too close'}` : 'tyres too tall';
-  else if (clearanceNow().parts.length) {
+  else if (tight) text = `${tight.tyre} tyre ${tight.gap! < 0 ? 'into the body' : 'too close'}`;
+  else if (now?.parts.length) {
     text = 'touches the body';
     r.problems.push('clearance');
   }
-  const measured = tyreGaps() ? r.problems.filter((p) => !p.endsWith('tall')) : r.problems;
-  return `<span class="sb"><span class="dot ${measured.length || (tyreGaps() && tightestTyre()) ? 'w' : 'ok'}"></span><b>Chassis</b>${text}</span>`;
+  return `<span class="sb"><span class="dot ${r.problems.length ? 'w' : now ? 'ok' : 'no'}"></span><b>Chassis</b>${text}</span>`;
 }
 
 
@@ -5013,58 +5088,144 @@ function chassisStatus() {
 // Room to keep between the body and every part of the chassis.
 const clearGap = () => project!.chassis?.gap ?? 0.5;
 
-// The check, kept until the body, the chassis or the gap changes.
-let clearCache: { key: string | null; value: ClearanceNow | null } = { key: null, value: null };
-function clearanceNow(): ClearanceNow {
-  const c = project?.chassis;
-  if (!c || !result) return { faces: null, parts: [] };
-  // Body mounts on the chassis are meant to touch the body: left out.
-  const mesh = chassisMeshPlaced(true);
-  const posts = postsStep()?.enabled ? postsStep()!.params : null;
-  const key = JSON.stringify([buildToken, { ...c, parts: undefined }, groundZ(), mesh ? chassisMeshKey(true) : null, posts?.posts, posts?.type?.outer, tabsStep()?.params.tabs]);
-  if (clearCache.key === key) return clearCache.value!;
-  // Where a post meets the chassis is meant to touch: leave those spots out.
-  const reach = posts ? (posts.type?.outer ?? 3) / 2 + (posts.type?.fillet ?? 0) + 0.5 : 0;
-  const spots = posts?.posts ?? [];
-  // Tabs are made to touch the chassis too.
-  const tabs = tabsStep()?.params;
-  const tabSpots = (tabs?.tabs ?? []).map((t) => ({ x: t.x, side: t.side, half: (tabs![t.kind as keyof TabSizes]?.width ?? 6) / 2 + 0.5 }));
-  const skip = spots.length || tabSpots.length
-    ? (x: number, y: number) => spots.some((p) => Math.hypot(x - p.x, y - p.y) < reach) || tabSpots.some((t) => Math.abs(x - t.x) < t.half && Math.sign(y) === t.side)
-    : null;
-  let value: ClearanceNow;
-  try {
-    value = checkClearance({ positions: result!.positions, indices: result!.indices }, c, groundZ(), { gap: clearGap(), mesh, skip });
-  } catch (e) {
-    value = { faces: null, parts: [], error: (e as Error).message };
+// The chassis's own file with the parts on it that have to clear the body, in its own frame, and its name for the engine:
+// the same file has the same name on every computer. null: there is none (or it is still being turned, chassisBase).
+let fileCache: { key: string; bytes: ArrayBuffer | null; file: { id: string; mesh: Mesh } } | null = null;
+const byteMarks = new WeakMap<ArrayBuffer, string>();
+function bytesMark(bytes: ArrayBuffer): string {
+  let m = byteMarks.get(bytes);
+  if (!m) {
+    const b = new Uint8Array(bytes);
+    let a = 5381, c = 52711;
+    for (let i = 0; i < b.length; i++) (a = Math.imul(a, 33) ^ b[i]!), (c = Math.imul(c, 31) ^ b[i]!);
+    byteMarks.set(bytes, (m = `${b.length.toString(36)}-${(a >>> 0).toString(36)}${(c >>> 0).toString(36)}`));
   }
-  clearCache = { key, value };
-  return value;
+  return m;
+}
+function chassisFile() {
+  const base = chassisBase();
+  if (!base) return null;
+  // (Body mounts are meant to touch the body: left out.)
+  const c = project!.chassis!, on = (c.parts ?? []).filter((p) => p.on !== false && p.fit && !p.mount && chassisPartMesh(p)?.turned);
+  const key = JSON.stringify([c.stl!.origin, on.map((p) => [p.id, p.fit, p.stl.length])]);
+  if (fileCache?.key !== key || fileCache.bytes !== meshCache.bytes) {
+    const parts = fittedParts(true), mesh = parts.length ? joinMeshes([base, ...parts]) : base;
+    fileCache = { key, bytes: meshCache.bytes, file: { id: shortMark(JSON.stringify([bytesMark(meshCache.bytes!), c.stl!.origin, on.map((p) => [shortMark(p.stl), p.fit])])), mesh } };
+  }
+  return fileCache.file;
+}
+/** Its file goes to the worker once; the engine keeps it, and is only told where it stands. */
+const chassisSent: { to: Worker | null; ids: Set<string> } = { to: null, ids: new Set() };
+async function sendChassis() {
+  await chassisStands();
+  const f = project?.chassis && chassisFile();
+  if (!f || (chassisSent.to === worker && chassisSent.ids.has(f.id))) return;
+  await call('setChassis', { id: f.id, mesh: f.mesh });
+  if (chassisSent.to !== worker) (chassisSent.to = worker), chassisSent.ids.clear();
+  chassisSent.ids.add(f.id);
+}
+/** The chassis as it stands now, for the engine. null: its file, or a part on it, is still being turned. */
+function chassisNow(): ChassisAsk | null {
+  const c = project!.chassis!, f = c.stl && project!.chassisMesh ? chassisFile() : null;
+  if (!f && c.stl && project!.chassisMesh && meshCache.bytes !== project!.chassisMesh.bytes) return null;
+  if (f && (c.parts ?? []).some((p) => p.on !== false && p.fit && !p.mount && partFile(p).raw && partFile(p).by !== meshCache.bytes)) return null;
+  const at = f && stlToCar(c)(0, 0, 0), file: ChassisFile | null = f && { id: f.id, at: at!, ...(c.stl!.flip ? { flip: true } : {}) };
+  // Where a post or a tab meets the chassis is meant to touch.
+  const posts = postsStep()?.enabled ? postsStep()!.params : null, reach = posts ? (posts.type?.outer ?? 3) / 2 + (posts.type?.fillet ?? 0) + 0.5 : 0, tabs = tabsStep()?.params;
+  return chassisAsk({ ...c, gap: clearGap() }, groundZ(), {
+    file,
+    spots: (posts?.posts ?? []).map((p) => ({ x: p.x, y: p.y, r: reach })),
+    tabs: (tabs?.tabs ?? []).map((t) => ({ x: t.x, side: t.side, half: (tabs![t.kind as keyof TabSizes]?.width ?? 6) / 2 + 0.5 })),
+  });
+}
+
+// The body measured against the chassis in the engine: one answer for the line on the car, the status bar, Tyres,
+// Clearance and Final check. null until it is there. It is asked again when the body, the chassis or the gap
+// changes; a newer question ends the one before it.
+const clear: { key: string; asked: string; at: string; value: Clearance | null; error: string | null } = { key: '', asked: '', at: '', value: null, error: null };
+const NOT_MEASURED = 'Stopped. Anvil measures again when the body or the chassis changes.';
+// Make room was pressed: how it came out is told once the new body is measured.
+let roomAsked = false;
+function clearanceNow(): Clearance | null {
+  if (!project?.chassis || !result) return null;
+  const ask = chassisNow();
+  if (!ask) return null;
+  const at = JSON.stringify(ask), key = `${buildToken}|${at}`;
+  if (clear.key === key) return clear.value;
+  // (After Stop, or when the engine stopped, it has no body: that is built again as soon as the chassis moves.)
+  if (!loaded && !ui.busy && !building) {
+    if (clear.at === at) clear.error = NOT_MEASURED;
+    else (clear.at = at), (clear.error = null), void rebuild();
+    return null;
+  }
+  if (clear.asked !== key && loaded && !ui.busy) void measureClearance(key, ask);
+  if (clear.error) clear.error = null;
+  return null;
+}
+async function measureClearance(key: string, ask: ChassisAsk) {
+  clear.asked = key;
+  clear.at = JSON.stringify(ask);
+  stopJobs('clearance');
+  let value: Clearance | null = null,
+    error: string | null = null;
+  try {
+    if (ask.file) await sendChassis();
+    if (clear.asked !== key) return;
+    value = await call('clearance', { ask });
+  } catch (e) {
+    error = (e as Error).message === STOPPED ? NOT_MEASURED : (e as Error).message;
+  }
+  // (Another question came after this one.)
+  if (clear.asked !== key) return;
+  Object.assign(clear, { key, value, error, asked: '' });
+  if (!project || !result) return;
+  if (roomAsked && value) (roomAsked = false), roomMade(value);
+  renderFitBar(['chassis', 'tyres', 'arches', 'archflare', 'stretch'].includes(ui.panel));
+  renderStatus();
+  if (['chassis', 'tyres', 'clearance', 'stretch', 'final'].includes(ui.panel)) renderPanel();
+}
+
+// ------------------------------------------------------------ Make room
+
+const roomStep = () => project!.steps.find((s) => s.type === 'makeroom') as unknown as Step<MakeRoomParams> | undefined;
+const roomParams = (): MakeRoomParams | null => {
+  const ask = chassisNow();
+  return ask && { ...ask, minWall: PRINT_WALLS[printOf().process].min };
+};
+/** The room is made for the chassis as it stands now: what still touches is not for the inside to give. */
+const roomDone = () => {
+  const s = roomStep(), p = s?.enabled ? roomParams() : null;
+  return !!p && JSON.stringify(s!.params) === JSON.stringify(p);
+};
+const roomInfo = () => result!.results.find((r) => r.id === roomStep()?.id)?.info as { removed?: number; why?: string } | undefined;
+/** Why Make room took nothing, in words ('' when it did). */
+function roomWhy(): string {
+  const info = roomInfo();
+  if (!info || (info.removed ?? 0) > 0) return '';
+  return info.why ? 'There is no inside to take from yet. Hollow the body first (Shell › Hollow), then make room.' : 'There was nothing to take from the inside.';
+}
+const upWords = (v: Clearance) => `The body must still go up ${fmtLen(Math.ceil(v.up * 100 - 1e-6) / 100, project!.units, 2)}`;
+function roomMade(v: Clearance) {
+  const s = roomStep(), made = s && result!.results.find((r) => r.id === s.id), took = (made?.info as { removed?: number } | undefined)?.removed ?? 0, u = project!.units;
+  // (A step that failed is told by the build.)
+  if (made?.state !== 'ok') return;
+  // (How far a solid body would have to go up helps nobody.)
+  if (roomInfo()?.why) return toast(roomWhy(), 'bad');
+  const taken = took > 0 ? `Took ${u === 'in' ? `${round(took / 16387.064, 4)} in³` : `${round(took, 1)} mm³`} from the inside. ` : `${roomWhy()} `;
+  toast(taken + (v.up > 0 ? `${upWords(v)} to clear the chassis.` : v.parts.length ? 'The model’s own wheels still stand where the tyres go.' : 'Nothing touches the chassis now.'), v.up > 0 ? 'bad' : undefined);
 }
 
 function clearFix(p: ClearanceHit) {
-  const u = project!.units;
   if (p.kind === 'tyre') return `<button class="btn sm" data-act="clear-arch" data-v="${p.pair}">Cut the ${p.pair} arches round the tyres</button>`;
   if (p.kind === 'guide') return '<button class="btn sm" data-act="clear-guide">Cut room for the guide</button>';
-  const hollow = hollowStep();
-  if (!hollow) return '<span class="muted" style="font-size:12px">Thinning the wall here works through Shell › Hollow (it builds the wall afresh from the outside, also on a body that is hollow already): add that, then thin here.</span>';
-  const min = PRINT_WALLS[printOf().process].min;
-  if (hollow.params.wall - p.depth < min)
-    return `<span class="muted" style="font-size:12px">Too deep to thin away: the wall would be ${fmtLen(Math.max(hollow.params.wall - p.depth, 0), u)}. Raise the body on the chassis, or move the chassis.</span>`;
-  // Thinned here already and still touching: it is the outside of the body or
-  // the edge of an opening, which thinning cannot move.
-  const done = (hollow.params.strokes ?? []).some((s) => Math.hypot(...s.at.map((x, k) => x - p.at[k])) < s.radius * 0.7 && s.wall <= thinTo(p) + 1e-6);
-  if (done)
-    return '<span class="muted" style="font-size:12px">Already thinned here. What still touches is the outside of the body or the edge of an opening: raise the body on the chassis, or move the chassis.</span>';
-  return `<button class="btn sm" data-act="clear-thin" data-v="${p.key}">Thin the wall here to ${fmtLen(thinTo(p), u, 2)}</button>`;
+  return '';
 }
-
-// The wall to thin to at a chassis hit: a little more than the hit is deep,
-// as the thinning fades out towards the edge of the spot; never under the minimum.
-function thinTo(p: ClearanceHit) {
-  const min = PRINT_WALLS[printOf().process].min;
-  return round(Math.max(min, hollowStep()!.params.wall - p.depth * 1.5 - 0.1), 2);
-}
+const HIT_WORDS: Record<ClearanceHit['kind'], string> = {
+  tyre: 'In the way of the tyre.',
+  guide: 'In the room the guide swings in.',
+  chassis: 'Touching the chassis.',
+  wheels: 'Wheels that are part of the model, where your tyres go. Take them out with Repair › Parts.',
+};
 
 function panelClearance(editing?: Step<GuideCutParams>) {
 
@@ -5075,24 +5236,39 @@ function panelClearance(editing?: Step<GuideCutParams>) {
     return `${head('Guide room', `This step cuts a round notch for the guide, ${fmtLen(editing.params.r, u, 1)} round, under the nose.`)}
       <div class="note">To change it, set the guide room under Chassis › Clearance and cut room for the guide again: this step is updated.</div>
       <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
+  if (editing?.type === 'makeroom')
+    return `${head('Make room', 'This step takes the inside of the body away where the chassis needs it. The outside stays as it is.')}
+      ${roomWhy() ? `<div class="note warn">${roomWhy()}</div>` : ''}${stepWarnings(editing)}
+      <div class="note">It is made for the chassis as it stood then. When the chassis has moved, make room again under Chassis › Clearance: this step is updated.</div>
+      <div class="row"><button class="btn ghost sm" data-act="stop-edit">Done</button></div>`;
   if (!c)
     return `${head('Clearance', 'Checks that the body clears the tyres, the guide and the chassis.')}<div class="note warn">Set up a chassis first.</div>
       <button class="btn sm" data-act="tool" data-v="chassis">${icon('ghost')}Chassis</button>`;
   const r = clearanceNow();
-  const mesh = !!chassisMeshPlaced();
-  const rows = r.parts
-    .map(
-      (p) => `<div class="pair"><div class="ph"><span class="dot bad"></span><b>${p.label}</b><span class="lock">${fmtLen(p.depth, u, 2)} too close</span></div>
-        <span class="muted" style="font-size:11.5px">${p.corners.toLocaleString()} corner${p.corners === 1 ? '' : 's'} of the body ${p.kind === 'guide' ? 'in the room the guide swings in' : p.kind === 'tyre' ? 'in the way of the tyre' : 'touching the chassis'}.</span>
-        <div class="row">${clearFix(p)}</div></div>`,
-    )
+  const mesh = !!(c.stl && project!.chassisMesh);
+  const rows = (r?.parts ?? [])
+    .map((p) => {
+      const fix = clearFix(p);
+      return `<div class="pair"><div class="ph"><span class="dot bad"></span><b>${p.label}</b>${p.kind === 'wheels' ? '' : `<span class="lock">${fmtLen(p.depth, u, 2)} too close</span>`}</div>
+        <span class="muted" style="font-size:11.5px">${HIT_WORDS[p.kind]}</span>${fix ? `<div class="row">${fix}</div>` : ''}</div>`;
+    })
     .join('');
+  const min = fmtLen(PRINT_WALLS[printOf().process].min, u, 2);
+  const room = !r?.up
+    ? ''
+    : roomDone() && roomInfo()?.why
+      ? `<div class="note warn">${roomWhy()}</div>`
+      : roomDone()
+      ? `<div class="note warn"><b>${upWords(r)}.</b><br>${roomWhy() || `What still touches is the outside of the body, or wall that is ${min} already.`} Raise it under Chassis › Move the chassis.</div>`
+      : `<div class="row"><button class="btn primary sm" data-act="make-room">Make room</button></div>
+        <div class="hint">Takes from the inside only: the outside stays as it is, and at least ${min} of wall is left. Without it the body must go up ${fmtLen(Math.ceil(r.up * 100 - 1e-6) / 100, u, 2)}.</div>`;
   const g = guideZone(c, groundZ());
   return `${head('Clearance', `Shows in red where the body comes closer than the gap to the ${mesh ? 'chassis file' : 'deck'}, the tyres or the guide.`)}
     ${S('room', 'Room', `${fmtLen(clearGap(), u)} gap · guide ${fmtLen(g.r, u, 1)}`, `<div class="g2"><span class="fx">Gap to keep${chField('gap', clearGap())}</span>
       <span class="fx">Guide room round${chField('guideRadius', g.r)}</span>
       <span class="fx">Guide room height${chField('guideHeight', g.top - groundZ())}</span></div>`)}
-    ${r.error ? `<div class="note bad">${esc(r.error)}</div>` : r.parts.length ? rows : `<div class="note ok"><b>The body clears the chassis.</b><br>Tyres, guide and ${mesh ? 'chassis' : 'deck'} stay ${fmtLen(clearGap(), u)} or more away.</div>`}
+    ${!r ? (clear.error ? `<div class="note bad">${esc(clear.error)}</div>` : '<div class="note">Measuring the body against the chassis…</div>') : r.parts.length ? `${room}${rows}` : `<div class="note ok"><b>The body clears the chassis.</b><br>Tyres, guide and ${mesh ? 'chassis' : 'deck'} stay ${fmtLen(clearGap(), u)} or more away.</div>`}
+    ${roomStep()?.enabled ? stepWarnings(roomStep()!) : ''}${r?.parts.length ? axleNote(lookup('arches')) : ''}
     <div class="hint">${mesh ? 'Checked against your chassis STL.' : 'No chassis STL: checked against the deck from your numbers. Load the STL under Chassis to check the motor, gears and magnet too.'}</div>
     ${about('<div class="hint">Where the posts meet the chassis is left out.</div>')}`;
 }
@@ -5150,7 +5326,7 @@ function fitPlan() {
   if (!c || !a || a.arches.length !== 2) return null;
   ui.fit ??= { wb: 'stretch', widen: 'wings' };
   const o = ui.fit,
-    r = fitReport(c, a),
+    r = fitReport(c, a, tyresNow()),
     b = result!.stats.bounds;
   const off = r.wheelbaseOff ?? 0;
   const k = o.wb === 'scale' && Math.abs(off) > 0.05 ? c.wheelbase / r.bodyWheelbase! : 1;
@@ -5158,8 +5334,7 @@ function fitPlan() {
   if (Math.abs(off) > 0.05 && o.wb === 'stretch') steps.push({ type: 'stretch', params: { axis: 'x', amount: round(-off, 3), ...stretchZone(a), where: stretchOptions().where } });
   if (k !== 1) steps.push({ type: 'scale', params: { factor: round(k, 5) } });
   // The tyres against the body at its new size (scaling makes the body wider or narrower too).
-  const ends = frontRear(a);
-  const stick = Math.max(0, ...(['front', 'rear'] as const).map((key, i) => (ends[i]?.open ? 0 : r[key].outer - (ends[i]?.halfWidth ?? b.size[1] / 2) * k)));
+  const stick = Math.max(0, ...(['front', 'rear'] as const).map((key) => (r[key].stickOut == null ? 0 : r[key].outer - (r[key].outer - r[key].stickOut) * k)));
   const widen = stick > 0.05 && o.widen !== 'leave' ? round(stick * 2 + 0.2, 2) : 0;
   // (the arches where the steps before put them: a stretch moves the rear one, past its zone, by its amount)
   const stretched = Math.abs(off) > 0.05 && o.wb === 'stretch';
@@ -5184,10 +5359,10 @@ function fitSection() {
     ? `<div class="f">The width<div class="hint">The tyres stick out ${fmtLen(p.stick, u)} on each side${o.wb === 'scale' && p.k !== 1 ? ' at the new size' : ''}.</div>
       <span class="seg"><button data-act="fit-widen" data-v="wings" class="${o.widen === 'wings' ? 'on' : ''}">Widen the wings</button><button data-act="fit-widen" data-v="whole" class="${o.widen === 'whole' ? 'on' : ''}">The whole body</button><button data-act="fit-widen" data-v="middle" class="${o.widen === 'middle' ? 'on' : ''}">The middle</button><button data-act="fit-widen" data-v="leave" class="${o.widen === 'leave' ? 'on' : ''}">Leave it</button></span>
       <div class="hint">${o.widen === 'leave' ? 'The tyres stay sticking out.' : `${fmtLen(p.widen, u)} wider (${pct(p.widen / (p.size[1] * p.k))}): ${o.widen === 'wings' ? 'the wings round the arches come out as flares; the cabin stays.' : o.widen === 'middle' ? 'a strip down the middle; the sides keep their shape.' : 'everything by the same share.'}`}</div></div>`
-    : '<div class="hint">The tyres stay inside the body.</div>';
+    : `<div class="hint">${p.r.measured ? 'The tyres stay inside the body.' : clear.error ? 'The tyres are not measured.' : 'Measuring the tyres against the body…'}</div>`;
   const line = p.moveChassis ? `<div class="hint">Then the chassis is lined up with the front arch (front axle at ${fmtLen(p.frontX, u, 1)}).</div>` : '';
   return S('fit', 'Fit to my chassis', p.steps.length || p.moveChassis ? `${p.steps.length} change${p.steps.length === 1 ? '' : 's'}` : 'fits', `${wb}${wd}${line}
-    <div class="row"><button class="btn primary sm" data-act="fit-chassis"${p.steps.length || p.moveChassis ? '' : ' disabled'}>Fit</button></div>`, { open: true });
+    <div class="row"><button class="btn primary sm" data-act="fit-chassis"${p.r.measured && (p.steps.length || p.moveChassis) ? '' : ' disabled'}>Fit</button></div>`, { open: true });
 }
 
 function stretchOptions() {
@@ -5720,14 +5895,14 @@ function lineOptions(editing?: Step<PanelLineOptions>) {
   ui.plines ??= { depth: PRINT_WALLS[printOf().process].min * 0.6, radius: 0.5, min: 0.03, onlySel: false, profile: 'v', width: 0.4, shortest: 3 };
   if (editing && ui.plinesFor !== editing.id) {
     ui.plinesFor = editing.id;
-    Object.assign(ui.plines, { depth: editing.params.depth, radius: editing.params.radius, min: editing.params.min, onlySel: !!editing.params.faces, profile: editing.params.profile ?? 'v', width: editing.params.width ?? 0.4, shortest: editing.params.shortest ?? 3 });
+    Object.assign(ui.plines, { depth: editing.params.depth, radius: editing.params.radius, min: editing.params.min, onlySel: !!(editing.params.marks ?? editing.params.faces), profile: editing.params.profile ?? 'v', width: editing.params.width ?? 0.4, shortest: editing.params.shortest ?? 3 });
   }
   return ui.plines!;
 }
 
-/** The engine has the body that is shown. (While it is built, and after Stop, there is nothing to ask about.) */
+/** The engine has the body that is shown. (While it is built, and in a new engine, there is nothing to ask about.) */
 const bodyThere = () => !!result && loaded && !ui.busy;
-/** Nobody works on it either: Anvil was stopped while it only looked for something. */
+/** Nobody works on it either: the engine was ended while it only looked for something. */
 const bodyGone = () => !!result && !loaded && !ui.busy;
 // The grooves found with these settings, worked out by the worker (for the red preview).
 let grooveView: { key: string | null; value: { faces: Uint8Array | null; count: number; error?: string } | null; busy: boolean } = { key: null, value: null, busy: false };
@@ -6576,14 +6751,14 @@ function smoothOptions() {
 }
 // Brush strokes go into the last step when it is a Smooth step with the
 // same settings; otherwise a new one is added at the end.
-function addSmooth({ strokes = [], faces = null, facesOf }: { strokes?: SmoothStroke[]; faces?: number[] | null; facesOf?: number }) {
+function addSmooth({ strokes = [], marks }: { strokes?: SmoothStroke[]; marks?: AreaMark[] }) {
   const o = smoothOptions();
   const params = { strength: o.strength, keepEdges: o.keepEdges, protect: protectActive() };
   commit(() => {
     const last = project!.steps.at(-1) as Step<SmoothParams & { strokes: SmoothStroke[] }> | undefined;
-    const same = last?.type === 'smooth' && last.enabled && !last.params.faces && !faces && (['strength', 'keepEdges', 'protect'] as const).every((k) => last.params[k] === params[k]);
+    const same = last?.type === 'smooth' && last.enabled && !last.params.faces && !last.params.marks && !marks && (['strength', 'keepEdges', 'protect'] as const).every((k) => last.params[k] === params[k]);
     if (same) last!.params = { ...last!.params, strokes: [...last!.params.strokes, ...strokes] };
-    else project!.steps.push({ id: newId(), type: 'smooth', enabled: true, params: { ...params, strokes, faces, ...(faces && facesOf ? { facesOf } : {}) } });
+    else project!.steps.push({ id: newId(), type: 'smooth', enabled: true, params: { ...params, strokes, ...(marks ? { marks } : {}) } });
   });
 }
 function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
@@ -6600,7 +6775,7 @@ function smoothAt(e: PointerEvent, hit = viewport.pick(e)) {
 // ------------------------------------------------------------ masking tape
 
 // The steps that leave what is taped alone (see TAPE_CUTS and TAPE_HOLDS in engine.js).
-const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'lamps', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'slice', 'cutoff', 'floor', 'posts', 'mounts', 'text', 'stamp', 'panellines'];
+const TAPE_AWARE = ['windows', 'arches', 'guidecut', 'makeroom', 'lamps', 'hollow', 'delete', 'smooth', 'scansmooth', 'hammer', 'raise', 'chop', 'linecut', 'addshape', 'tube', 'addpart', 'interior', 'slice', 'cutoff', 'floor', 'posts', 'mounts', 'text', 'stamp', 'panellines'];
 function tapeOptions() {
   ui.tape ??= { mode: 'tape', radius: round(Math.hypot(...result!.stats.bounds.size) * 0.02, 1) };
   return ui.tape;
@@ -6801,7 +6976,7 @@ function panelSmooth(editing?: Step<SmoothParams & { strokes: SmoothStroke[] }>)
   const diag = Math.hypot(...result!.stats.bounds.size);
   const brushing = ui.pointer === 'smooth';
   if (editing)
-    return `${head('Smooth', `This step smooths ${editing.params.faces ? `${runCount(editing.params.faces).toLocaleString()} selected triangles` : `${editing.params.strokes.length} brush spots`}, strength ${editing.params.strength}${editing.params.keepEdges ? ', sharp edges kept' : ''}${editing.params.protect ? ', outside protected' : ''}.`)}
+    return `${head('Smooth', `This step smooths ${editing.params.marks ? 'the area you selected' : editing.params.faces ? `${runCount(editing.params.faces).toLocaleString()} selected triangles` : `${editing.params.strokes.length} brush spots`}, strength ${editing.params.strength}${editing.params.keepEdges ? ', sharp edges kept' : ''}${editing.params.protect ? ', outside protected' : ''}.`)}
       <div class="note">To smooth differently, switch it off or remove it and smooth again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
   return `${head('Smooth', 'Brush over the body to smooth it, or smooth what you selected.')}
     ${S(
@@ -6908,6 +7083,12 @@ const ERASERS: [string, string, string][] = [
   ['face', 'Faces', 'Click triangles one by one.'],
   ['connected', 'One panel', 'Click a panel: it stops at its sharp edges.'],
 ];
+/** How thick a wall the Eraser goes through, to start with (mm). */
+const ERASE_WALL = 5;
+/** The Eraser takes the inside of the wall along. (With Protect the outside on it stays on the inside.) */
+const erasesWall = () => !!ui.eraseWall && !protectActive();
+const eraseWallMax = () => ui.eraseWallMax ?? ERASE_WALL;
+const wallMaxField = (field: string, mm: number) => `<div class="f">Goes through a wall of up to<div class="row">${numField(field, round(toUnits(mm, project!.units), project!.units === 'mm' ? 2 : 3), project!.units, 'any', 'min="0"')}</div><span class="hint">Measured the way you look. Where the body is thicker, the cut ends about as deep as beside it.</span></div>`;
 function panelEraser() {
   const u = project!.units;
   const on = ERASERS.find(([t]) => t === ui.pointer);
@@ -6922,9 +7103,11 @@ function panelEraser() {
     ${facingKey ? `<label class="chk"><input type="checkbox" data-field="front-only" ${facing ? 'checked' : ''}>Only surfaces facing me</label>` : ''}
     <div><div class="big-num" data-count="sel">${selectedCount.toLocaleString()}</div><div class="hint">triangles picked${project!.mirror ? ', mirrored across the centre line' : ''}</div></div>
     <div class="row"><button class="btn sm" data-act="sel-grow"${selectedCount ? '' : ' disabled'}>Grow</button><button class="btn sm" data-act="sel-shrink"${selectedCount ? '' : ' disabled'}>Shrink</button><button class="btn sm ghost" data-act="sel-clear">Clear</button></div>
-    <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Erase, leave open</button><button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount ? '' : ' disabled'}>Erase and patch</button></div>
+    <div class="row"><button class="btn primary sm" data-act="sel-delete"${selectedCount ? '' : ' disabled'}>${icon('trash')}Erase, leave open</button><button class="btn sm" data-act="sel-delete" data-v="smooth"${selectedCount && !erasesWall() ? '' : ' disabled'}>Erase and patch</button></div>
+    <label class="chk"><input type="checkbox" data-field="erase-wall" ${erasesWall() ? 'checked' : ''}${protectActive() ? ' disabled' : ''}>Through the whole wall</label>
+    ${erasesWall() ? wallMaxField('erase-wall-max', eraseWallMax()) : ''}
     ${protectActive() ? '<div class="hint">Protect outside is on: only the inside of the body can be picked. Switch it off (on the left) to erase on the outside.</div>' : ''}
-    ${about('<div class="hint">Erasing takes away only the triangles you pick, so on a hollowed body it opens one skin. To open a window right through the wall with a clean edge, use <b>Windows</b>. For a headlight or a taillight, use <b>Lamps</b>.</div>', '<div class="row"><button class="btn sm ghost" data-act="tool" data-v="windows">Go to Windows…</button></div>')}`;
+    ${about('<div class="hint">Erasing takes away only what you see of the area, up to the line you drew, so on a hollowed body it opens one skin. Tick <b>Through the whole wall</b> for an opening right through it: it is cut straight on, the way you look, so look straight at the wall. The other side of the car stays whole. To open a window right through the wall with a clean edge, use <b>Windows</b>. For a headlight or a taillight, use <b>Lamps</b>.</div>', '<div class="row"><button class="btn sm ghost" data-act="tool" data-v="windows">Go to Windows…</button></div>')}`;
 }
 
 // ------------------------------------------------------------ raise or sink
@@ -6933,8 +7116,8 @@ function panelEraser() {
 const drawnArea = new DrawnArea();
 /** A length of this tool. In inches three decimals: with fewer, half the settings read the same. */
 const raiseLen = (v: number, digits: number) => fmtLen(v, project!.units, project!.units === 'in' ? 3 : digits);
-/** What the engine says of it, in the project's units. */
-const raiseSays = (html: string) => (project!.units === 'in' ? html.replace(/(\d+(?:\.\d+)?) mm(?![\w³])/g, (_, v: string) => fmtLen(Number(v), 'in', 3)) : html);
+/** What the engine says of a step, in the project's units. */
+const inUnits = (html: string) => (project!.units === 'in' ? html.replace(/(\d+(?:\.\d+)?) mm(?![\w³])/g, (_, v: string) => fmtLen(Number(v), 'in', 3)) : html);
 function raiseOptions() {
   ui.raise ??= { out: true, by: 0.5, soft: 2 };
   return ui.raise;
@@ -6945,10 +7128,10 @@ function panelRaise(editing?: Step<RaiseParams>) {
     u = project!.units;
   if (editing)
     return `${head('Raise or sink', `This step moves ${(editing.params.area ? editing.params.area.length / 9 : runCount(editing.params.faces ?? [])).toLocaleString()} triangles ${editing.params.by >= 0 ? 'out' : 'in'} by ${raiseLen(Math.abs(editing.params.by), 2)}${editing.params.soft ? `, with a ${raiseLen(editing.params.soft, 1)} soft edge` : ''}.`)}
-      ${raiseSays(madeWarnings('raise', editing))}
+      ${madeWarnings('raise', editing)}
       <div class="note">To change it, undo or remove the step, then select and raise again.</div><button class="btn ghost sm" data-act="stop-edit">Done</button>`;
   return `${head('Raise or sink', 'Select an area first, then push it out or in: a bonnet bulge, side skirts, a lip, or a recess for a number plate.')}
-    ${raiseSays(madeWarnings('raise'))}
+    ${madeWarnings('raise')}
     ${S(
       'how',
       'How far',
@@ -7209,7 +7392,7 @@ async function chopApply() {
 }
 // A new chop goes before these: the wall and everything fitted to the body.
 // After the hammer and Raise, whose strokes are kept as places on the body.
-const CHOP_BEFORE = new Set(['floor', 'hollow', 'arches', 'guidecut', 'windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
+const CHOP_BEFORE = new Set(['floor', 'hollow', 'arches', 'guidecut', 'makeroom', 'windows', 'posts', 'mounts', 'lamps', 'panellines', 'text', 'interior', 'addpart']);
 
 // ------------------------------------------------------------ cut along a line
 
@@ -7729,7 +7912,8 @@ function snapPoints() {
   const token = buildToken;  // (the build they were found on, not whatever is current when they come)
   call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 2, points: true } })
     .then((r) => ((grooveSnap.points = r?.numbers ?? null), (grooveSnap.key = token)))
-    .catch(() => ((grooveSnap.points = null), (grooveSnap.key = token)))
+    // (Stopped: looked for again at the next click.)
+    .catch((e: Error) => cutShort(e) || ((grooveSnap.points = null), (grooveSnap.key = token)))
     .finally(() => {
       grooveSnap.busy = false;
       if (ui.panel === 'linecut') renderPanel();
@@ -7915,20 +8099,6 @@ function panelAddPart(editing?: Step<PartParams>) {
 
 // ------------------------------------------------------------ final check
 
-// Centre of the solid (its weight centre), from the closed body.
-function centreOfMass() {
-  const p = result!.positions, t = result!.indices;
-  let V = 0;
-  const c = [0, 0, 0];
-  for (let f = 0; f < t.length; f += 3) {
-    const a = t[f] * 3, b = t[f + 1] * 3, d = t[f + 2] * 3;
-    const v = (p[a] * (p[b + 1] * p[d + 2] - p[b + 2] * p[d + 1]) - p[a + 1] * (p[b] * p[d + 2] - p[b + 2] * p[d]) + p[a + 2] * (p[b] * p[d + 1] - p[b + 1] * p[d])) / 6;
-    V += v;
-    for (let k = 0; k < 3; k++) c[k] += (v * (p[a + k] + p[b + k] + p[d + k])) / 4;
-  }
-  return V ? c.map((x) => x / V) : null;
-}
-
 // The checks before printing, in their groups. Final check shows them; the top
 // bar's Final check button shows the verdict (what is left to fix, to look at).
 // (title and text are plain text: names from a project file go in them.)
@@ -8014,16 +8184,18 @@ function finalRows(): FinalRow[] {
   const c = project!.chassis;
   if (!c) row('warn', 'Chassis fit', 'No chassis set, so the fit is not checked.', 'chassis', 'Set up');
   else {
-    const a = lookup('arches');
+    const a = lookup('arches'),
+      cl = clearanceNow();
     if (!a) row('wait', 'Chassis fit', 'Checking…');
+    else if (!cl) row(clear.error ? 'warn' : 'wait', 'Chassis fit', clear.error ? `Not measured. ${clear.error}` : 'Measuring…', 'chassis', 'Look');
     else {
-      const r = fitReport(c, a);
-      if (r.problems.length) row('bad', 'Chassis fit', `${r.problems.map((p) => ({ wheelbase: 'wheelbase', 'front-wide': 'front tyres stick out', 'rear-wide': 'rear tyres stick out', 'front-tall': 'front tyres too tall', 'rear-tall': 'rear tyres too tall' })[p] ?? p).join(', ')}.`, 'chassis');
+      const r = fitReport(c, a, cl.tyres);
+      if (r.problems.length) row('bad', 'Chassis fit', `${r.problems.map((p) => ({ wheelbase: 'wheelbase', 'front-wide': 'front tyres stick out', 'rear-wide': 'rear tyres stick out', 'front-close': 'front tyres too close to the body', 'rear-close': 'rear tyres too close to the body' })[p] ?? p).join(', ')}.`, r.problems.includes('wheelbase') ? 'chassis' : 'tyres');
       else row('ok', 'Chassis fit', `${c.name}: arches and tyres line up.`);
     }
     row(c.clearance >= 0.5 ? 'ok' : 'warn', 'Ground clearance', c.clearance < 0 ? `The body hangs ${fmtLen(-c.clearance, u)} below the track.` : `The body is ${fmtLen(c.clearance, u)} above the track.`, 'chassis', 'Change');
-    const cl = clearanceNow();
-    if (cl.parts.length) row('bad', 'Clearance', `The body hits the ${cl.parts.map((p) => p.label.toLowerCase()).join(', ')}.`, 'clearance', 'Show me');
+    if (!cl) row(clear.error ? 'warn' : 'wait', 'Clearance', clear.error ? `Not measured. ${clear.error}` : 'Measuring…', 'clearance', 'Look');
+    else if (cl.parts.length) row('bad', 'Clearance', `The body hits ${hitWords(cl.parts)}.${cl.up > 0 && roomDone() ? ` ${upWords(cl)}.` : ''}`, 'clearance', 'Show me');
     else row('ok', 'Clearance', `Tyres, guide and chassis clear the body by ${fmtLen(clearGap(), u)} or more.`);
   }
   const ps = postsStep();
@@ -8076,7 +8248,7 @@ function finalRows(): FinalRow[] {
   grp = 'Weight';
   if (s.volume) {
     const g = (s.volume / 1000) * MATERIALS[pr.material].density;
-    const cg = centreOfMass();
+    const cg = s.centre;
     let where = '';
     if (cg && c) {
       const share = ((cg[0] - c.frontX) / c.wheelbase) * 100;
@@ -8144,6 +8316,7 @@ function stepDetail(step: Step, info: StepInfo | undefined) {
   return info?.taped ? `${line} · tape kept` : line;
 }
 
+const warned = (info: StepInfo | undefined) => (info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '');
 function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'tape') {
     const n = (step.params as { spots?: TapeSpot[] }).spots?.length ?? 0;
@@ -8199,8 +8372,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     return p.split
       ? `split off, ${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${info ? ` · ${info.pins} pin${info.pins === 1 ? '' : 's'}` : ''}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`
       : `${p.cuts.length} cut${p.cuts.length === 1 ? '' : 's'}${p.mirror ? ', mirrored' : ''}${p.open ? ' · left open' : ''}${info?.changed ? ` · ${info.changed.toLocaleString()} triangles off` : ''}`;
-  if (step.type === 'delete')
-    return p.label === 'parts' ? `${p.parts} part${p.parts === 1 ? '' : 's'} removed` : `${runCount(p.faces!).toLocaleString()} triangles${p.patch === 'smooth' || p.patch === 'curve' ? ' · patched' : ''}`;
+  if (step.type === 'delete') {
+    const told = info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '';
+    return (p.label === 'parts' ? `${info?.parts ?? p.parts} part${(info?.parts ?? p.parts) === 1 ? '' : 's'} removed` : `${p.marks ? 'the area you picked' : `${runCount(p.faces ?? []).toLocaleString()} triangles`}${p.wall ? ', through the wall' : ''}${p.patch === 'smooth' || p.patch === 'curve' ? ' · patched' : ''}`) + told;
+  }
   if (step.type === 'repair') {
     if (!info) return 'clean up faults';
     const bits = [
@@ -8227,9 +8402,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
     const n = (k: string) => p.tabs.filter((t) => t.kind === k).length;
     return [[n('screw'), 'screw tab'], [n('clip'), 'clip'], [n('afx'), 'AFX mount']].filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(', ') + (info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : '');
   }
+  if (step.type === 'makeroom') return info?.removed ? `${u === 'in' ? `${round(info.removed / 16387.064, 4)} in³` : `${round(info.removed, 1)} mm³`} from the inside${warned(info)}` : 'nothing taken';
   if (step.type === 'guidecut') return `${fmtLen(p.r, u, 1)} round${project!.chassis ? `, ${fmtLen(p.top - groundZ(), u, 1)} high` : ''}${info && !info.removed ? ' · nothing in the way' : ''}${info?.walls ? ' · wall closed' : ''}`;
   if (step.type === 'smooth')
-    return `${p.faces ? `${runCount(p.faces).toLocaleString()} selected triangles` : `${p.strokes.length} brush spot${p.strokes.length === 1 ? '' : 's'}`} · strength ${p.strength}${p.protect ? ' · inside only' : ''}`;
+    return `${p.marks ? 'the area you selected' : p.faces ? `${runCount(p.faces).toLocaleString()} selected triangles` : `${p.strokes.length} brush spot${p.strokes.length === 1 ? '' : 's'}`} · strength ${p.strength}${p.protect ? ' · inside only' : ''}`;
   if (step.type === 'addpart') return `${esc(p.name)} · ${p.join ? 'joined' : 'its own print'}${p.place?.pair ? ' · a pair' : ''}`;
   if (step.type === 'windows') {
     const warned = onceEach((info?.warnings ?? []) as string[]).length;
@@ -8242,7 +8418,7 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'unpost') return `${info?.removed ?? 0} post${info?.removed === 1 ? '' : 's'} gone${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'lamps') return `${info ? madeCount(info as unknown as LampsInfo) : p.lamps.length} made${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
   if (step.type === 'interior') return `tray at ${fmtLen(p.z, u, 1)}${p.driver ? ' · driver' : ''} · ${p.mount === 'joined' ? 'joined' : 'clip-in'}${info?.warnings?.length ? ` · ${info.warnings.length} warning${info.warnings.length === 1 ? '' : 's'}` : ''}`;
-  if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
+  if (step.type === 'panellines') return `${fmtLen(p.depth, u, 2)} deep${p.marks || p.faces ? ' · in the selection' : ''}${info ? ` · ${info.moved!.toLocaleString()} points` : ''}`;
   if (step.type === 'text') return p.texts.map((t) => `${esc(t.label)}${t.mode === 'cut' ? ' cut in' : ' raised'}`).join(', ');
   if (step.type === 'symmetrize') {
     const q = step.params as { keep: string; at?: number; turn?: number; tilt?: number };
@@ -8252,7 +8428,10 @@ function stepLine(step: Step, info: StepInfo | undefined) {
   if (step.type === 'rebuild') return `${fmtLen(p.cell, u, 2)} grid${(p as unknown as { gap?: number }).gap ? ` · gaps up to ${fmtLen((p as unknown as { gap: number }).gap, u, 2)} closed` : ''}${info ? ` · ${info.triangles!.toLocaleString()} triangles` : ''}`;
   if (step.type === 'solid')
     return `${info ? (info.removed ? `${info.removed.toLocaleString()} triangles of the inside removed` : `${info.closed ?? 0} opening${info.closed === 1 ? '' : 's'} closed`) : 'made solid'}${p.bottom != null ? ` · flat bottom at ${fmtLen(p.bottom, u)}` : ''}`;
-  if (step.type === 'fill') return `${p.loops.length} opening${p.loops.length === 1 ? '' : 's'} · ${p.mode}`;
+  if (step.type === 'fill') {
+    const n = info?.closed ?? (p.openings ?? p.loops ?? []).length;
+    return `${n} opening${n === 1 ? '' : 's'} · ${p.mode}${warned(info)}`;
+  }
   if (step.type === 'scansmooth') return `strength ${p.strength}, within ${fmtLen(p.tolerance, u, 3)}${p.edges ? `, rims within ${fmtLen(p.rim ?? p.tolerance * 4, u, 2)}` : ''}`;
   if (step.type === 'reduce')
     return info ? `${info.after!.toLocaleString()} of ${info.before!.toLocaleString()} triangles · within ${fmtLen(info.moved!, u, 3)}` : `keep ${Math.round(p.target * 100)}%`;
@@ -8273,7 +8452,7 @@ function renderSteps() {
         if (!matchesStep(s, editor.search)) return '';
         const r = states.get(s.id);
         const cls = [ui.editStep === s.id ? 'on' : '', s.enabled ? '' : 'off', r?.state === 'error' ? 'error' : ''].join(' ');
-        const detail = r?.state === 'error' ? r.error : stepDetail(s, r?.info);
+        const detail = r?.state === 'error' ? inUnits(r.error ?? '') : stepDetail(s, r?.info);
         const name = s.type === 'delete' && s.params.label === 'parts' ? 'Remove parts' : (STEP_NAMES[s.type] ?? s.type);
         return `<div class="sp ${cls}" data-act="edit-step" data-v="${s.id}" title="${esc(detail)}"><span class="n">${i + 2}</span>
           <span class="t">${s.editor?.name ? esc(stepName(s)) : name}${s.editor?.notes ? ` <span class="muted" title="${esc(s.editor.notes)}">· note</span>` : ''}<small>${esc(detail)}</small></span>
@@ -8416,7 +8595,8 @@ function setPointer(tool: string) {
 // an inside (after Hollow). Then selections and smoothing leave the outer skin alone.
 const protectActive = () => project!.protect !== false && project!.steps.some((s) => s.type === 'hollow' && s.enabled) && !builtQuick;
 
-function applyFaces(faces: Iterable<number>, mode: string, mark: RaiseMark | null = null, stroke: object | null = null) {
+/** mark: what was drawn to pick them (null: One panel, Grow and Shrink go by the triangles). stroke: the drag it belongs to. */
+function applyFaces(faces: Iterable<number>, mode: string, mark: AreaMark | null = null, stroke: object | null = null) {
   if (!selection) return;
   const was = selectedCount;
   let outer: Int8Array | null = null;
@@ -8425,22 +8605,26 @@ function applyFaces(faces: Iterable<number>, mode: string, mark: RaiseMark | nul
     if (!outer) return toast('Finding the outside of the body… try again in a moment.');
   }
   if (mode === 'replace') selection!.fill(0);
-  const v = mode === 'remove' ? 0 : 1;
+  const v = mode === 'remove' ? 0 : 1, got: number[] = [];
   for (const f of faces) {
     if (outer && outer[f] === 1) continue;
     selection![f] = v;
+    got.push(f);
     if (project!.mirror) {
       const m = viewport.mirrorOf(f);
-      if (m >= 0 && !(outer && outer[m] === 1)) selection![m] = v;
+      if (m >= 0 && !(outer && outer[m] === 1)) (selection![m] = v), got.push(m);
     }
   }
   selectionChanged();
-  // (What leaves out the skin, or is cut open to look inside, takes less than was drawn.)
-  drawnArea.add(mode, outer || viewport.clipping.length ? null : mark && { ...mark, ...(mode === 'remove' ? { off: true } : {}), ...(project!.mirror ? { both: true } : {}) }, was, selectedCount, stroke);
+  const clip = viewport.clipping[0];
+  drawnArea.add(mode, mark && { ...mark, ...(mode === 'remove' ? { off: true } : {}), ...(project!.mirror ? { both: true } : {}), ...(outer ? { inside: true } : {}), ...(clip ? { clip: [...clip.normal.toArray(), clip.constant] } : {}) }, was, selectedCount, stroke, got);
 }
-/** The line of the lasso, as it lies before the user. */
-function lassoMark(points: [number, number][]): RaiseMark | null {
-  if (!ui.frontOnly.lasso) return null;
+/** The area that is selected, as a step keeps it: what was drawn, not which triangles were red. */
+const pickedArea = () => drawnArea.all(selectedCount, selection!, result!);
+/** From where the user looks. (seen: only what he can see from there.) */
+const viewMark = (seen: boolean): AreaMark => ({ view: viewport.viewDirection().toArray(), ...(viewport.camera === viewport.perspective ? { eye: viewport.camera.position.toArray() } : {}), ...(seen ? {} : { through: true }) });
+/** A line drawn on the screen, as it lies before the user. */
+function lassoMark(points: [number, number][], seen: boolean): AreaMark | null {
   const through = viewport.controls.target.toArray() as Vec3, line: number[] = [];
   let last: [number, number] | null = null;
   for (const [x, y] of points) {
@@ -8449,7 +8633,7 @@ function lassoMark(points: [number, number][]): RaiseMark | null {
     if (!p) return null;
     line.push(...p), (last = [x, y]);
   }
-  return line.length < 9 ? null : { line, view: viewport.viewDirection().toArray(), ...(viewport.camera === viewport.perspective ? { eye: viewport.camera.position.toArray() } : {}) };
+  return line.length < 9 ? null : { line, ...viewMark(seen) };
 }
 
 function selectionChanged() {
@@ -8459,7 +8643,7 @@ function selectionChanged() {
   viewport.paintSelection(selection);
   const count = $('#sel-count');
   if (count) count.textContent = n.toLocaleString();
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-grow"], [data-act="sel-shrink"], [data-act="raise-apply"]')) b.disabled = !n;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-act="sel-delete"], [data-act="smooth-sel"], [data-act="sel-grow"], [data-act="sel-shrink"], [data-act="raise-apply"]')) b.disabled = !n || (b.dataset.act === 'sel-delete' && !!b.dataset.v && erasesWall());
   for (const el of document.querySelectorAll('[data-count="sel"]')) el.textContent = n.toLocaleString();
   for (const b of document.querySelectorAll<HTMLButtonElement>('#panel [data-act="tool"][data-v="smooth"]')) b.disabled = !n;
   renderStatus();
@@ -8480,15 +8664,16 @@ function faceNormal(f: number): Vec3 {
 // with facing, only triangles turned towards the view (not round the edge of
 // a thin panel onto its underside).
 // Panel to its shut lines (Anvil 2.0): the faces on the shut lines the engine's rolling ball finds, for this build.
-const shutLines: { token: number; faces: Uint8Array | null; busy: boolean } = { token: -1, faces: null, busy: false };
+// stopped: the build it was stopped on, so that nobody is told there are none.
+const shutLines: { token: number; faces: Uint8Array | null; busy: boolean; stopped: number } = { token: -1, faces: null, busy: false, stopped: -1 };
 function shutLineFaces(): Uint8Array | null {
   if (shutLines.token === buildToken) return shutLines.faces;
-  if (!shutLines.busy && bodyThere()) {
+  if (!shutLines.busy && shutLines.stopped !== buildToken && bodyThere()) {
     shutLines.busy = true;
     const token = buildToken;
     call('engineQuery', { name: 'panelgrooves', params: { radius: 0.5, min: 0.03, shortest: 3 } })
       .then((r) => ((shutLines.faces = r?.bytes ?? null), (shutLines.token = token)))
-      .catch(() => ((shutLines.faces = null), (shutLines.token = token)))
+      .catch((e: Error) => (cutShort(e) ? (shutLines.stopped = token) : ((shutLines.faces = null), (shutLines.token = token))))
       .finally(() => ((shutLines.busy = false), renderPanel()));
   }
   return null;
@@ -8545,18 +8730,17 @@ function growSelection(grow: boolean) {
     }
   }
   applyFaces(out, grow ? 'add' : 'remove');
+  drawnArea.only(selection!, selectedCount);
 }
 
 function deleteSelected(patch?: string) {
   if (!selectedCount) return toast('Select something first.');
-  const faces: number[] = [];
-  for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
+  const wall = ui.panel === 'eraser' && erasesWall();
   // ('curve': Anvil 2.0's patch that carries the panel's curve across; 'smooth' in an
   // older project is Anvil 1's soap film, and replays as that)
-  // (facesOf: how many triangles the body had, so a change before this step is noticed)
-  const params = { faces: encodeRuns(faces), facesOf: selection!.length, ...(patch === 'smooth' ? { patch: 'curve' } : {}) };
+  const params = { marks: pickedArea(), ...(wall ? { wall, wallMax: eraseWallMax() } : patch === 'smooth' ? { patch: 'curve' } : {}) } as unknown as StepParams;
   commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params }));
-  toast(`Deleted ${faces.length.toLocaleString()} triangles${patch === 'smooth' ? ' and patched the hole' : ''}. Undo or switch the step off to bring them back.`);
+  toast(`Deleted the area${wall ? ', through the wall' : patch === 'smooth' ? ' and patched the hole' : ''}. Undo or switch the step off to bring it back.`);
 }
 
 // ------------------------------------------------------------ measuring
@@ -8797,6 +8981,8 @@ canvas.addEventListener('pointermove', (e) => {
     if (drag) brushAt(e, hit);
   }
   if (ui.pointer === 'square' && drag) squareAt(e);
+  // (A quick stroke: also the places between this event and the one before.)
+  const along = (radius: number, hit: PickHit | null) => strokeTo(e, radius, hit);
   if (ui.pointer === 'rect' && drag) {
     // The box from where the press began to here.
     const [x0, y0] = drag.points[0]!;
@@ -8807,7 +8993,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (ui.pointer === 'paint') {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, paintRadius());
-    if (drag) paintAt(e, hit);
+    if (drag) for (const h of along(paintRadius(), hit)) paintAt(e, h);
   }
   if (ui.pointer === 'hammer') {
     const hit = viewport.pick(e);
@@ -8825,18 +9011,18 @@ canvas.addEventListener('pointermove', (e) => {
   if (ui.pointer === 'smooth') {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, smoothOptions().radius);
-    if (drag) smoothAt(e, hit);
+    if (drag) for (const h of along(smoothOptions().radius, hit)) smoothAt(e, h);
   }
   if (ui.pointer === 'round') {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, roundOptions().radius);
     roundEdgesAt(hit);
-    if (drag) roundAt(e, hit);
+    if (drag) for (const h of along(roundOptions().radius, hit)) roundAt(e, h);
   }
   if (ui.pointer === 'tape' && tapeBrush()) {
     const hit = viewport.pick(e);
     viewport.brushRing(hit, tapeOptions().radius);
-    if (drag) tapeAt(e, hit);
+    if (drag) for (const h of along(tapeOptions().radius, hit)) tapeAt(e, h);
   }
   if (!drag) return;
   if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
@@ -8856,12 +9042,14 @@ canvas.addEventListener('pointerup', (e) => {
   drag = null;
   if (ui.pointer === 'lasso') {
     $('#lasso polyline').setAttribute('points', '');
-    if (d.points.length > 2) applyFaces(viewport.facesInPolygon(d.points, ui.frontOnly.lasso), d.mode, lassoMark(d.points));
+    const seen = ui.frontOnly.lasso! || ui.panel === 'raise';
+    if (d.points.length > 2) applyFaces(viewport.facesInPolygon(d.points, seen), d.mode, lassoMark(d.points, seen));
     return;
   }
   if (ui.pointer === 'rect') {
     $('#lasso polyline').setAttribute('points', '');
-    if (d.points.length === 4) applyFaces(viewport.facesInPolygon(d.points, ui.frontOnly.rect !== false), d.mode);
+    const seen = ui.frontOnly.rect !== false;
+    if (d.points.length === 4) applyFaces(viewport.facesInPolygon(d.points, seen), d.mode, lassoMark(d.points, seen));
     return;
   }
   if (ui.pointer === 'paint') {
@@ -9112,14 +9300,43 @@ function squareAt(e: PointerEvent) {
   const a = viewport.screenOf(p), b = viewport.screenOf(p.map((x, k) => x + right[k]! * ui.brush) as Vec3);
   const h = Math.max(2, Math.hypot(b.x - a.x, b.y - a.y));
   const pts: [number, number][] = [[e.clientX - h, e.clientY - h], [e.clientX + h, e.clientY - h], [e.clientX + h, e.clientY + h], [e.clientX - h, e.clientY + h]];
-  applyFaces(viewport.facesInPolygon(pts, ui.frontOnly.square !== false), drag!.mode);
+  // (Swept from where it was: a quick drag leaves no gaps.)
+  const last = drag!.last ?? { clientX: drag!.x, clientY: drag!.y };
+  if (drag!.square && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < Math.max(1, h * 0.1)) return;
+  const all = drag!.square ? hullOf([...drag!.square, ...pts]) : pts, seen = ui.frontOnly.square !== false;
+  (drag!.square = pts), (drag!.last = { clientX: e.clientX, clientY: e.clientY });
+  applyFaces(viewport.facesInPolygon(all, seen), drag!.mode, lassoMark(all, seen), drag);
+}
+/** The outline round some points on the screen. */
+function hullOf(points: [number, number][]): [number, number][] {
+  const all = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (l: [number, number][]) => {
+    const out: [number, number][] = [];
+    for (const p of l) {
+      while (out.length > 1 && (out.at(-1)![0] - out.at(-2)![0]) * (p[1] - out.at(-2)![1]) - (out.at(-1)![1] - out.at(-2)![1]) * (p[0] - out.at(-2)![0]) <= 0) out.pop();
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  return [...half(all), ...half(all.reverse())];
+}
+/** Where a stroke went since the last event: places every half brush radius, so that a quick one has no gaps. */
+function strokeTo(e: { clientX: number; clientY: number }, radius: number, hit: PickHit | null): PickHit[] {
+  const from = drag!.last ?? { clientX: drag!.x, clientY: drag!.y };
+  drag!.last = { clientX: e.clientX, clientY: e.clientY };
+  return viewport.between(from, e, radius / 2, hit);
 }
 
 function brushAt(e: PointerEvent, hit = viewport.pick(e)) {
-  if (!hit) return;
-  const faces = viewport.facesInSphere(hit.point, ui.brush, ui.frontOnly.brush! || ui.panel === 'raise');
-  const front = ui.frontOnly.brush! || ui.panel === 'raise';
-  applyFaces(faces, drag!.mode, front ? { at: hit.point.toArray(), r: ui.brush, view: viewport.viewDirection().toArray() } : null, drag);
+  const front = ui.frontOnly.brush! || ui.panel === 'raise', places = strokeTo(e, ui.brush, hit);
+  if (!places.length) return;
+  const faces = new Set<number>();
+  for (const h of places) {
+    const some = viewport.facesInSphere(h.point, ui.brush, front);
+    // (A brush smaller than the triangle it is on: that one.)
+    for (const f of some.length ? some : [h.face]) faces.add(f);
+  }
+  applyFaces(faces, drag!.mode, { at: places.flatMap((h) => h.point.toArray()), r: ui.brush, ...viewMark(front) }, drag);
 }
 
 // ------------------------------------------------------------ actions
@@ -9279,6 +9496,7 @@ const actions: Record<string, Action> = {
 
   tool(v: string) {
     editor.stopPreview();
+    lookAgain();
     masterFrom = false;
     ui.panel = v;
     // (Chop opens the Chop that is there: a second one is asked for in its panel.)
@@ -9322,7 +9540,7 @@ const actions: Record<string, Action> = {
   look(v: string) {
     ui.look[v] = !ui.look[v];
     if (v === 'original') viewport.setShowOriginal(ui.look.original);
-    if (v === 'thickness') applyHeat();
+    if (v === 'thickness') lookAgain(), applyHeat();
     if (v === 'chassis') {
       drawGhost();
       renderFitBar(ui.panel === 'chassis' || ui.panel === 'tyres');
@@ -9645,11 +9863,9 @@ const actions: Record<string, Action> = {
   'parts-apply'() {
     const c = lookup('check');
     if (!c || !ui.partsDrop?.size) return;
-    const faces: number[] = [];
-    for (let f = 0; f < c.partOf.length; f++) if (ui.partsDrop!.has(c.partOf[f])) faces.push(f);
-    const parts = ui.partsDrop!.size;
+    const pieces = partPlaces(result!, c.partOf, ui.partsDrop), parts = pieces.length;
     ui.editStep = null;
-    commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params: { faces: encodeRuns(faces), facesOf: c.partOf.length, label: 'parts', parts } }));
+    commit(() => project!.steps.push({ id: newId(), type: 'delete', enabled: true, params: { pieces, label: 'parts', parts } as unknown as StepParams }));
     ui.partsDrop = null;
   },
   'loop-close'(v: string) {
@@ -9673,7 +9889,7 @@ const actions: Record<string, Action> = {
   'fill-apply'() {
     const list = lookup('openings');
     if (!list || !ui.closeLoops!.size) return;
-    addOrUpdateStep('fill', { loops: [...ui.closeLoops!].sort((a, b) => a - b), mode: ui.fillMode, density: ui.fillDensity ?? 'match', count: list.length });
+    addOrUpdateStep('fill', { openings: openingPlaces(list, ui.closeLoops!), mode: ui.fillMode, density: ui.fillDensity ?? 'match' });
     ui.closeLoops = new Set();
   },
   'var-add'() {
@@ -9699,14 +9915,11 @@ const actions: Record<string, Action> = {
   },
   'pl-apply'() {
     const o = lineOptions();
-    let faces = null;
-    if (o.onlySel && selectedCount) {
-      const list: number[] = [];
-      for (let f = 0; f < selection!.length; f++) if (selection![f]) list.push(f);
-      faces = encodeRuns(list);
-    }
-    const params = { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...(faces ? { faces, facesOf: selection!.length } : {}), profile: o.profile, width: round(o.width, 3), shortest: round(o.shortest, 2), backing: true, minWall: PRINT_WALLS[printOf().process].min };
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'panellines');
+    // (Changed without a new selection: the step keeps the area it has.)
+    const { marks, faces, facesOf } = (editing?.params ?? {}) as { marks?: AreaMark[]; faces?: number[]; facesOf?: number };
+    const area = !o.onlySel ? {} : selectedCount ? { marks: pickedArea() } : marks ? { marks } : faces ? { faces, facesOf } : {};
+    const params = { depth: round(o.depth, 3), radius: round(o.radius, 3), min: round(o.min, 4), ...area, profile: o.profile, width: round(o.width, 3), shortest: round(o.shortest, 2), backing: true, minWall: PRINT_WALLS[printOf().process].min };
     if (editing) return addOrUpdateStep('panellines', params);
     commit(() => {
       const step = { id: newId(), type: 'panellines', enabled: true, params: params as StepParams };
@@ -10007,7 +10220,7 @@ const actions: Record<string, Action> = {
   },
   async 'ms-apply'() {
     if (ui.busy || masterWaits) return;
-    const editing = masterEditing(), from = project, at = ui.editStep;
+    const editing = masterEditing(), from = project, at = ui.editStep, stopped = stops;
     // The user's answers in Windows first: a tick here that has not heard them says nothing.
     masterWaits = true;
     renderPanel();
@@ -10016,6 +10229,7 @@ const actions: Record<string, Action> = {
     const heard = winPanel.list() ?? (await winPanel.known(undefined, true));
     masterWaits = false;
     if (project !== from) return;
+    if (stops !== stopped) return renderPanel();  // (Stop ended the search: no Hollow either)
     if (ui.busy || ui.editStep !== at || !masterOpen()) return renderPanel(), toast('Master Hollow was not started, for you went on to something else.');
     const o = masterOptions();
     if (heard) hearWindows(o, heard);
@@ -10025,6 +10239,7 @@ const actions: Record<string, Action> = {
     const first = await winPanel.known({ ...(project!.windows ?? newChoices()), strip: params.strip ?? null, keepStrips: params.keepStrips ?? [] }, true);
     masterWaits = false;
     if (project !== from) return;
+    if (stops !== stopped) return renderPanel();
     if (ui.busy || ui.editStep !== at || !masterOpen()) return renderPanel(), toast('Master Hollow was not started, for you went on to something else.');
     const said = first && readMaster(first, params), list = said && winPanel.listWith(said);
     addOrUpdateStep('hollow', { ...params, ...(list && params.openWindows ? masterWindows(list) : {}) }, () => {
@@ -10037,7 +10252,7 @@ const actions: Record<string, Action> = {
     });
     o.for = ui.editStep;
     masterTold = windowsSay();
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   'scanh-detail'(v: string) {
     scanHollowOptions().detail = v === 'fine' ? 'fine' : 'normal';
@@ -10048,7 +10263,7 @@ const actions: Record<string, Action> = {
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
     addOrUpdateStep('hollow', { method: 'scan', wall: o.wall, chassis: shellChassis(), ...(o.closeThin ? { closeThin: round(o.wall * 0.6, 3) } : {}), detail: o.detail === 'fine' ? o.wall / 10 : o.wall / 6, strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   'wrap-detail'(v: string) {
     wrapOptions().detail = v as WrapUi['detail'];
@@ -10067,21 +10282,21 @@ const actions: Record<string, Action> = {
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
     addOrUpdateStep('hollow', { method: 'field', wall: o.wall, chassis: shellChassis(), ...(o.detail === 'fine' ? { detail: o.wall / 16 } : {}), ...(o.thin === 'thicken' ? { thinParts: 'thicken' } : {}), ...(o.shell !== 'auto' ? { thinShell: o.shell } : {}), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   'shell-apply'() {
     const o = shellOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
     addOrUpdateStep('hollow', { method: 'shell', wall: o.wall, chassis: shellChassis(), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   'clay-apply'() {
     const o = clayOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
     addOrUpdateStep('hollow', { method: 'clay', wall: o.wall, ...(o.clay !== CLAY_USUAL ? { clay: o.clay } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), ...(o.smooth ? { smooth: o.smooth } : {}), ...(o.arches ? {} : { arches: false }), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.for = ui.editStep;
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   'sh-apply'() {
     const o = steppedOptions();
@@ -10090,33 +10305,35 @@ const actions: Record<string, Action> = {
     addOrUpdateStep('hollow', { method: 'stepped', wall: o.wall, ...(Object.keys(choices).length ? { openings: choices } : {}), ...tuneOf(o.tune), strokes: editing?.params.strokes ?? [], ...(editing?.params.top != null ? { top: editing.params.top } : {}) });
     o.stage = 'check';
     o.for = ui.editStep;
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   'hollow-apply'() {
     const o = hollowOptions();
     const editing = project!.steps.find((s) => s.id === ui.editStep && s.type === 'hollow');
     addOrUpdateStep('hollow', { wall: o.wall, top: o.lighten ? o.top : null, strokes: editing?.params.strokes ?? [], ...(o.clean ? { clean: true } : {}), ...(o.detail !== 'normal' ? { detail: o.detail } : {}), ...(o.smooth ? { smooth: o.smooth } : {}) });
-    if (!ui.look.thickness) actions.look('thickness');
+    showWall();
   },
   async 'fit-largest'(v?: string) {
     const c = project!.chassis;
     if (!c) return;
-    const r = await call('tyrefit', { mode: 'largest', chassis: c, gap: clearGap() }).catch((e: Error) => (toast(e.message, 'bad'), null));
-    if (!r?.front || !r.rear) return;
+    const ask = chassisNow();
+    const r = ask && (await call('tyrefit', { mode: 'largest', chassis: ask }).catch((e: Error) => (toast(e.message, 'bad'), null)));
+    if (!r?.front || !r.rear || !project?.chassis) return;
     const keys: ('front' | 'rear')[] = v === 'front' || v === 'rear' ? [v] : ['front', 'rear'];
     const u = project!.units;
     const was = keys.map((k) => `${fmtLen(c[k].diameter, u, 1)} × ${fmtLen(c[k].width, u, 1)}`);
     commit(() => {
-      for (const k of keys) project!.chassis![k] = { ...project!.chassis![k], diameter: downTenth(r[k]!.diameter), width: round(r[k]!.width, 1), inOut: round(r[k]!.inOut, 2) };
+      for (const k of keys) project!.chassis![k] = { ...project!.chassis![k], diameter: downTenth(r[k]!.diameter) };
     }, false);
-    toast(`${keys.map((k, i) => `${k === 'front' ? 'Front' : 'Rear'} tyres ${was[i]} → ${fmtLen(downTenth(r[k]!.diameter), u, 1)} × ${fmtLen(round(r[k]!.width, 1), u, 1)}`).join('; ')}: the largest that keep ${fmtLen(clearGap(), u)} from the body.`);
+    toast(`${keys.map((k, i) => `${k === 'front' ? 'Front' : 'Rear'} tyres ${was[i]} → ${fmtLen(downTenth(r[k]!.diameter), u, 1)} × ${fmtLen(c[k].width, u, 1)}`).join('; ')}: the largest that keep ${fmtLen(clearGap(), u)} from the body.`);
   },
   async 'fit-lowest'() {
     const c = project!.chassis;
     if (!c) return;
-    const r = await call('tyrefit', { mode: 'lowest', chassis: c, gap: clearGap() }).catch((e: Error) => (toast(e.message, 'bad'), null));
-    if (r?.clearance == null) return;
-    const ride = Math.ceil(r.clearance * 20) / 20;
+    const ask = chassisNow();
+    const r = ask && (await call('tyrefit', { mode: 'lowest', chassis: ask, down: c.clearance - LOWEST_RIDE }).catch((e: Error) => (toast(e.message, 'bad'), null)));
+    if (r?.up == null || !project?.chassis) return;
+    const ride = upTo(c.clearance + r.up);
     commit(() => (project!.chassis = { ...project!.chassis!, clearance: ride }), false);
     toast(`The body ${fmtLen(ride, project!.units, 2)} above the track: the lowest at which all four tyres keep ${fmtLen(clearGap(), project!.units)} from it.`);
   },
@@ -10146,18 +10363,8 @@ const actions: Record<string, Action> = {
   'fit-in'(v: 'front' | 'rear') {
     commit(() => {
       const t = project!.chassis![v];
-      const r = fitReport(project!.chassis!, lookup('arches')!);
-      project!.chassis = { ...project!.chassis!, [v]: { ...t, inOut: round(t.inOut - r[v].stickOut - 0.1, 2) } };
-    }, false);
-  },
-  'fit-small'(v: 'front' | 'rear') {
-    commit(() => {
-      const a = lookup('arches')!;
-      const arch = frontRear(a)[v === 'front' ? 0 : 1];
-      if (!arch) return;
-      const ground = a.bounds.min[2] - project!.chassis!.clearance;
-      const t = project!.chassis![v];
-      project!.chassis = { ...project!.chassis!, [v]: { ...t, diameter: round(arch.top - ground - 0.4, 1) } };
+      const out = fitReport(project!.chassis!, lookup('arches')!, tyresNow())[v].stickOut;
+      if (out != null) project!.chassis = { ...project!.chassis!, [v]: { ...t, inOut: round(t.inOut - out - 0.1, 2) } };
     }, false);
   },
   'lib-save'() {
@@ -10339,9 +10546,9 @@ const actions: Record<string, Action> = {
   },
   'widen-fit'() {
     const a = lookup('arches');
-    const r = a && fitReport(project!.chassis!, a);
-    if (!r) return;
-    const out = Math.max(r.front.stickOut, r.rear.stickOut, 0);
+    const r = a && fitReport(project!.chassis!, a, tyresNow());
+    if (!r?.measured) return;
+    const out = Math.max(r.front.stickOut ?? 0, r.rear.stickOut ?? 0, 0);
     addBeforeHollow('stretch', widenParams(round(out * 2 + 0.2, 2), stretchOptions().widen, a));
   },
   'stretch-apply'(v: string) {
@@ -10388,11 +10595,12 @@ const actions: Record<string, Action> = {
   },
   'stretch-fill'(v: string) {
     const a = lookup('arches');
-    const r = a && project!.chassis && fitReport(project!.chassis!, a);
+    const r = a && project!.chassis && fitReport(project!.chassis!, a, tyresNow());
     if (!r) return;
+    if (v === 'y' && !r.measured) return toast('Anvil is still measuring the tyres against the body.');
     const o = stretchOptions();
     if (v === 'x' && r.bodyWheelbase!) o.length = round(-r.wheelbaseOff!, 2);
-    if (v === 'y') o.width = round(Math.max(r.front.stickOut, r.rear.stickOut, 0) * 2 + 0.2, 2);
+    if (v === 'y') o.width = round(Math.max(r.front.stickOut ?? 0, r.rear.stickOut ?? 0, 0) * 2 + 0.2, 2);
     renderPanel();
   },
   'arch-pick'(v: 'front' | 'rear') {
@@ -10459,16 +10667,25 @@ const actions: Record<string, Action> = {
     ui.editStep = null;
     toast(existing ? 'Updated the room for the guide.' : 'Cut room for the guide.');
   },
-  'clear-thin'(key: string) {
-    const p = clearanceNow().parts.find((x) => x.key === key);
-    const step = hollowStep();
-    if (!p || !step) return;
-    const wall = thinTo(p);
-    const spot = { at: p.at.map((x) => round(x, 3)), radius: round(p.radius * 1.5 + 1, 2), wall };
-    const strokes = [spot];
-    if (project!.mirror && Math.abs(spot.at[1]) > spot.radius * 0.25) strokes.push({ ...spot, at: [spot.at[0], -spot.at[1], spot.at[2]] });
-    addStrokes(strokes);
-    toast(`Thinned the wall to ${fmtLen(wall, project!.units, 2)} where the chassis touches.`);
+  // The inside taken away where the chassis needs it: one step, always the last, made for the chassis as it stands now.
+  async 'make-room'() {
+    if (!project?.chassis || ui.busy) return;
+    const from = project;
+    try {
+      await sendChassis();
+    } catch (e) {
+      return cutShort(e) ? undefined : toast((e as Error).message, 'bad');
+    }
+    const params = project === from ? roomParams() : null, file = chassisFile();
+    if (!params) return;
+    // (That chassis stays with the project: the room can always be made again, also when another one is set by then.)
+    if (params.file && file) project!.parts = { ...project!.parts, [roomFile(file.id)]: { fileName: 'chassis.stl', bytes: encodeSTL(file.mesh).buffer as ArrayBuffer } };
+    ui.editStep = null;
+    roomAsked = true;
+    commit(() => {
+      const was = roomStep(), step = { id: was?.id ?? newId(), type: 'makeroom', enabled: true, params: params as unknown as StepParams };
+      project!.steps = [...project!.steps.filter((s) => s.type !== 'makeroom'), step];
+    });
   },
   'arch-flare'() {
     const o = archOptions();
@@ -10515,10 +10732,8 @@ const actions: Record<string, Action> = {
   },
   'smooth-sel'() {
     if (!selectedCount) return;
-    const faces: number[] = [];
-    for (let f = 0; f < selection!.length; f++) if (selection![f]) faces.push(f);
-    addSmooth({ faces: encodeRuns(faces), facesOf: selection!.length });
-    toast(`Smoothing ${faces.length.toLocaleString()} triangles…`);
+    addSmooth({ marks: pickedArea() });
+    toast('Smoothing the area…');
   },
   'ap-load'() {
     $('#part-file').click();
@@ -11717,7 +11932,7 @@ document.addEventListener('change', (e) => {
     return renderPanel();
   } else if (f === 'shut-lines') {
     ui.shutLines = (e.target as HTMLInputElement).checked;
-    if (ui.shutLines) shutLineFaces();
+    if (ui.shutLines) (shutLines.stopped = -1), shutLineFaces();
     return renderPanel();
   } else if (f === 'lc-follow') {
     lcFollow = (e.target as HTMLInputElement).checked;
@@ -11739,6 +11954,16 @@ document.addEventListener('change', (e) => {
   } else if (f === 'smooth-edges') {
     smoothOptions().keepEdges = (e.target as HTMLInputElement).checked;
     return;
+  } else if (f === 'erase-wall') {
+    ui.eraseWall = (e.target as HTMLInputElement).checked;
+    renderPanel();
+    return;
+  } else if (f === 'erase-wall-max' || f === 'step-wall-max') {
+    const most = fromUnits(v, project!.units), step = project!.steps.find((s) => s.id === ui.editStep && s.type === 'delete') as Step<DeleteParams> | undefined;
+    if (!(most > 0) || most > 200) toast(`Enter how thick a wall it may go through: up to ${fmtLen(200, project!.units, 0)}.`, 'bad');
+    else if (f === 'erase-wall-max') ui.eraseWallMax = most;
+    else if (step) return commit(() => (step.params.wallMax = most));
+    return renderPanel();
   } else if (f === 'front-only') ui.frontOnly[ui.pointer] = (e.target as HTMLInputElement).checked;
   else if (f === 'panel-only') {
     ui.panelAngle = (e.target as HTMLInputElement).checked ? 25 : 0;

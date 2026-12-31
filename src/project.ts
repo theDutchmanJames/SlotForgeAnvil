@@ -4,6 +4,7 @@
 import { cleanGuide, type GuideState } from './guide.ts';
 import type { Variant } from './variants.ts';
 import type { Chassis } from './geometry/chassis.ts';
+import { roomFile } from './geometry/clearance.ts';
 import { cleanGlass, type GlassChoices } from './geometry/glass.ts';
 import { cleanChoices, type WindowChoices } from './geometry/windowlist.ts';
 import { cleanLampChoices, cleanLampsStep, type LampChoices } from './geometry/lamplist.ts';
@@ -169,8 +170,10 @@ export const FORMAT = 'slotforge-anvil-project';
 // Version 12 is Anvil 2.2's: Arch extensions, Remove posts, Remove axle ends, and windows rounded by a radius.
 // Version 13 adds Thicken, the Master Hollow, and windows with a rounding for each corner or a level edge for the glass.
 // Version 14 adds how the car's glass is made, which an older Anvil would lose.
-// Version 15 adds the lamps made in one step (glass, LEDs, lenses, paint marks), which an older Anvil would skip.
+// Version 15 adds the lamps made in one step (glass, LEDs, lenses, paint marks) and Make room, which an older Anvil would skip.
 export const VERSION = 15;
+// (15 too: areas, parts and openings kept by their place, of which an older Anvil would find nothing.)
+const placed = (s: Step) => (s.type !== 'raise' && !!s.params.marks) || (s.type === 'delete' && !!s.params.pieces) || (s.type === 'fill' && !!s.params.openings);
 const after22 = (s: Step) => s.type === 'thicken' || (s.type === 'hollow' && s.params.method === 'master') || (s.type === 'windows' && (!!s.params.seat || (!!s.params.band && !(s.params.band as { off?: boolean }).off) || ((s.params.windows ?? []) as { rounds?: number[]; band?: boolean }[]).some((w) => w.band || w.rounds?.some((r) => r > 0))));
 const anvil22 = (s: Step) =>
   s.type === 'unpost' ||
@@ -197,7 +200,7 @@ const anvil2 = (s: Step) => {
 const newHammer = (s: Step) => s.type === 'hammer' && ((s.params.blows ?? []) as { kind?: string }[]).some((b) => !['in', 'out', 'planish'].includes(b.kind!));
 const glassUsed = (s: Step) => s.type === 'windows' && ((s.params.windows ?? []) as { glass?: string; depth: number; thick: number }[]).some((w) => (w.glass && w.glass !== 'inside') || w.depth > 0 || w.thick > 0);
 export const fileVersion = (p: Pick<Project, 'steps'> & { glass?: GlassChoices | null; lamps?: LampChoices | null }) =>
-  p.lamps || p.steps.some((s) => s.type === 'lamps') ? 15 : p.glass ? 14 : p.steps.some(after22) ? 13 : p.steps.some(anvil22)
+  p.lamps || p.steps.some((s) => s.type === 'lamps' || s.type === 'makeroom') || p.steps.some(placed) ? 15 : p.glass ? 14 : p.steps.some(after22) ? 13 : p.steps.some(anvil22)
     ? 12
     : p.steps.some(anvil2)
     ? 11
@@ -274,6 +277,7 @@ export const STEP_NAMES: Record<string, string> = {
   stretch: 'Stretch',
   arches: 'Wheel arches',
   guidecut: 'Guide room',
+  makeroom: 'Make room',
   posts: 'Posts',
   mounts: 'Tabs',
   unpost: 'Remove posts',
@@ -399,6 +403,8 @@ function fromBase64(text: string) {
   return out;
 }
 
+// The files the steps need. (A chassis that Make room was made for stays in memory for Undo, and is saved only while that step is there.)
+const filesOf = (p: Project) => Object.fromEntries(Object.entries(p.parts ?? {}).filter(([id]) => !id.startsWith(roomFile('')) || p.steps.some((s) => s.type === 'makeroom' && roomFile((s.params.file as { id?: string } | undefined)?.id ?? '') === id)));
 export function encodeProjectFile(p: Project) {
   return JSON.stringify({
     format: FORMAT,
@@ -412,7 +418,7 @@ export function encodeProjectFile(p: Project) {
     glass: p.glass ?? null,
     variants: p.variants ?? [],
     blueprints: Object.fromEntries(Object.entries(p.blueprints ?? {}).map(([v, b]) => [v, { ...b, bytes: undefined, data: toBase64(new Uint8Array(b!.bytes)) }])),
-    parts: Object.fromEntries(Object.entries(p.parts ?? {}).map(([id, f]) => [id, { fileName: f.fileName, stl: toBase64(new Uint8Array(f.bytes)) }])),
+    parts: Object.fromEntries(Object.entries(filesOf(p)).map(([id, f]) => [id, { fileName: f.fileName, stl: toBase64(new Uint8Array(f.bytes)) }])),
     chassisMesh: p.chassisMesh ? { fileName: p.chassisMesh.fileName, stl: toBase64(new Uint8Array(p.chassisMesh.bytes)) } : null,
     source: { fileName: p.source.fileName, stl: toBase64(new Uint8Array(p.source.bytes)) },
     steps: p.steps,
@@ -471,7 +477,7 @@ const DB = 'slotforge-anvil-bodies',
   BODIES = 'bodies',
   LIST = 'list';
 export const bodyId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, glass: p.glass ?? null, lamps: p.lamps ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: p.parts ?? {}, source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
+const record = (p: Project) => ({ name: p.name, units: p.units, mirror: p.mirror, protect: p.protect !== false, print: p.print, chassis: p.chassis ?? null, chassisMesh: p.chassisMesh ?? null, glass: p.glass ?? null, lamps: p.lamps ?? null, variants: p.variants ?? [], blueprints: p.blueprints ?? {}, parts: filesOf(p), source: p.source, steps: p.steps, windows: p.windows ?? null, guide: p.guide });
 const sizeOf = (p: Project) => (p.source?.bytes?.byteLength ?? 0) + Object.values(p.parts ?? {}).reduce((n, f) => n + (f.bytes?.byteLength ?? 0), 0) + (p.chassisMesh?.bytes?.byteLength ?? 0);
 // The light record Home shows.
 export function listing(id: string, p: Project, extra: Partial<BodyListing> = {}): BodyListing {

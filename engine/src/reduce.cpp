@@ -7,6 +7,7 @@
 
 #include "mesh.h"
 #include "steps.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -186,6 +187,7 @@ StepOut applyReduce(const Mesh& mesh, const nlohmann::json& params, const Tape&)
   double worst = 0;
   std::array<double, 3> p;
   while (faces > goal && heap.size()) {
+    stopPoint();
     const auto [cost, e] = heap.pop();
     const uint32_t a = e.a, b = e.b;
     if (stamp[a] != e.sa || stamp[b] != e.sb) continue;

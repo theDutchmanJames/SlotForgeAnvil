@@ -48,6 +48,7 @@
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
 
+#include "bodies.h"
 #include "glass.h"
 #include "glassmesh.h"
 #include "intersect.h"
@@ -56,6 +57,7 @@
 #include "queries.h"
 #include "rays.h"
 #include "steps.h"
+#include "stopjob.h"
 #undef near
 #undef far
 
@@ -544,6 +546,11 @@ class Memo {
     return now;
   }
 
+  size_t bytes() const {
+    const std::lock_guard<std::mutex> hold(gate);
+    return sum;
+  }
+
  private:
   static constexpr size_t kMost = size_t(300) << 20;
   struct Item {
@@ -569,32 +576,24 @@ struct Wheel {
   double x, z, r;      // its middle and the arch round it
   double from, to;     // from the middle of the car, on both sides
 };
-/** What is asked again and again of the same model: its rays, its wheel arches, and what was found at its lamps. Kept from
- *  one call to the next. */
+/** What is asked again and again of the same model: its rays, its wheel arches, and what was found at its lamps. Kept with
+ *  the body from one call to the next. */
 struct Model {
-  Mesh mesh;
-  std::optional<RayCaster> cast;
+  std::shared_ptr<const RayCaster> cast;
   json arches;
   Memo known;
-  static std::shared_ptr<const Model> of(const Mesh& m) {
-    static std::shared_ptr<const Model> last;  // (the engine answers one request at a time)
-    if (last && last->mesh.pos == m.pos && last->mesh.idx == m.idx) return last;
-    last.reset();
-    auto now = std::make_shared<Model>();
-    now->mesh = m;
-    tbb::parallel_invoke([&] { now->cast.emplace(now->mesh.pos, now->mesh.idx); }, [&] { now->arches = findArchesNew(now->mesh, json::object()).value.value("arches", json::array()); });
-    return last = now;
+  static std::shared_ptr<const Model> of(const bodies::Body& b) {
+    return b.with<Model>("lamps", [&] {
+      auto now = std::make_shared<Model>();
+      tbb::parallel_invoke([&] { now->cast = b.rays(); }, [&] { now->arches = findArchesNew(b.mesh, json::object()).value.value("arches", json::array()); });
+      return now;
+    }, [](const Model& m) { return m.known.bytes(); });
   }
 };
 class Body {
  public:
-  Body(const Mesh& m, const Mesh* around, double wheelWide) : model(Model::of(m)), mesh(model->mesh), cast(*model->cast), known(model->known) {
-    if (around && !around->idx.empty()) {
-      Key k;
-      k << "chassis" << std::string(reinterpret_cast<const char*>(around->pos.data()), around->pos.size() * 4) << std::string(reinterpret_cast<const char*>(around->idx.data()), around->idx.size() * 4);
-      beside = known.of<Chassis>(k, k.s.size() * 3, [&] { return Chassis(*around); });
-      others_ << double(beside->no);
-    }
+  Body(const Mesh& m, const bodies::Kept& around, double wheelWide) : kept(bodies::of(m)), model(Model::of(*kept)), beside(around), besideCast(around ? around->rays() : nullptr), mesh(kept->mesh), cast(*model->cast), known(model->known) {
+    if (around) others_ << double(around->number);
     others_ << wheelWide;
     const Bounds b = boundsOf(m.pos);
     bottom = b.min[2];
@@ -606,14 +605,11 @@ class Body {
   }
 
  private:
-  std::shared_ptr<const Model> model;
+  const bodies::Kept kept;
+  const std::shared_ptr<const Model> model;
   // The chassis, on the car.
-  struct Chassis {
-    std::shared_ptr<const Mesh> mesh;
-    std::shared_ptr<const RayCaster> cast;
-    uint64_t no;
-    explicit Chassis(const Mesh& m) : mesh(std::make_shared<const Mesh>(m)), cast(std::make_shared<const RayCaster>(mesh->pos, mesh->idx)), no(number()) {}
-  };
+  const bodies::Kept beside;
+  const std::shared_ptr<const RayCaster> besideCast;
   Key others_;
 
  public:
@@ -677,7 +673,7 @@ class Body {
   }
   // From p along d: how far it is to the chassis or a wheel.
   double others(const V3& p, const V3& d, const char** what = nullptr) const {
-    double far = beside ? beside->cast->first(p, d) : kInf;
+    double far = besideCast ? besideCast->first(p, d) : kInf;
     if (what && std::isfinite(far)) *what = "chassis";
     for (const Wheel& w : wheels)
       if (const double t = reach(w, p, d); t < far) {
@@ -696,7 +692,6 @@ class Body {
   }
 
  private:
-  std::shared_ptr<const Chassis> beside;
   std::vector<Wheel> wheels;
   // How far along d from p a wheel begins; 0 in it.
   static double reach(const Wheel& w, const V3& p, const V3& d) {
@@ -2250,6 +2245,7 @@ Mesh pieceOf(const Manifold& solid) {
   };
   std::mt19937 dice(7);
   for (int turn = 0; turn < 24 && !faces.empty(); ++turn) {
+    stopPoint();
     Mesh trial = out;
     const double by = std::array<double, 4>{5e-4, 5e-5, 1e-3, 2e-3}[size_t(turn % 4)];
     std::vector<uint8_t> in(out.faceCount(), 0);
@@ -2667,7 +2663,7 @@ std::vector<uint8_t> settle(const Body& body, std::vector<Lamp>& lamps, const st
   for (size_t i = 0; i < n; ++i)
     for (size_t j = i + 1; j < n; ++j)
       if (near(i, j)) needs[i] = needs[j] = 1;
-  tbb::parallel_for(size_t(0), n, [&](size_t i) {
+  parallelFor(size_t(0), n, [&](size_t i) {
     if (needs[i] && rank(lamps[i]) < 9) make(i);
   }, tbb::simple_partitioner());
   // (one under tape is not cut, so nothing gives way to it)
@@ -3046,6 +3042,7 @@ bool cutAll(const Mesh& mesh, const Memo& known, std::vector<Job>& jobs, double 
   const size_t F = mesh.faceCount();
   std::vector<int> of(F);
   for (bool again = true; again;) {
+    stopPoint();
     again = false;
     for (size_t i = 0; i < jobs.size() && !again; ++i)
       for (size_t j = i + 1; j < jobs.size() && !again; ++j)
@@ -3142,24 +3139,26 @@ double middleOf(const Mesh& mesh) {
   return (b.min[0] + b.max[0]) / 2;
 }
 json rounded(double v) { return std::round(v * 100) / 100; }
-Mesh aroundOf(const json& params) {
+/** The chassis, on the car: {body: its number}, or its mesh as text. Null: none. */
+bodies::Kept aroundOf(const json& params) {
+  if (const bodies::Kept b = bodies::named(params, "around")) return b;
   Mesh m;
   const json around = partOf(params, "around"), pos = listOf(around, "positions"), idx = listOf(around, "indices");
-  if (pos.empty() || idx.empty() || pos.size() % 3 || idx.size() % 3) return m;
+  if (pos.empty() || idx.empty() || pos.size() % 3 || idx.size() % 3) return nullptr;
   // (one that is damaged is left out, whole)
   for (const json& x : pos)
-    if (!x.is_number() || !std::isfinite(x.get<float>())) return Mesh();
+    if (!x.is_number() || !std::isfinite(x.get<float>())) return nullptr;
     else m.pos.push_back(x.get<float>());
   for (const json& x : idx)
-    if (!x.is_number_integer() || x.get<int64_t>() < 0 || x.get<int64_t>() >= int64_t(pos.size() / 3)) return Mesh();
+    if (!x.is_number_integer() || x.get<int64_t>() < 0 || x.get<int64_t>() >= int64_t(pos.size() / 3)) return nullptr;
     else m.idx.push_back(x.get<uint32_t>());
-  return m;
+  return bodies::keep(std::move(m));
 }
 /** All the lamps of a step, ready to be cut: what is added and taken off for each, and its notes. One with nothing to take off
  *  is not made. kept: what lies under tape. */
 std::vector<Lamp> planAll(const Body& body, const std::vector<const json*>& todo, double midX, const Sizes& z, const Manifold& kept) {
   std::vector<Lamp> lamps(todo.size());
-  tbb::parallel_for(size_t(0), todo.size(), [&](size_t i) { lamps[i] = lampOf(body, *todo[i], midX, z); }, tbb::simple_partitioner());
+  parallelFor(size_t(0), todo.size(), [&](size_t i) { lamps[i] = lampOf(body, *todo[i], midX, z); }, tbb::simple_partitioner());
   pairUp(lamps);
   const std::vector<uint8_t> out = settle(body, lamps, todo, z, kept);
   const auto drop = [](Lamp& a, const char* why) {
@@ -3243,8 +3242,7 @@ StepOut applyLamps(const Mesh& mesh, const json& params, const Tape& tape) {
     return false;
   };
   if (std::none_of(asked.begin(), asked.end(), cuts)) return {mesh, info};
-  const Mesh around = aroundOf(params);
-  const Body body(mesh, &around, z.wheel);
+  const Body body(mesh, aroundOf(params), z.wheel);
   const std::shared_ptr<const std::optional<Mesh>> closed = body.known.of<std::optional<Mesh>>(Key() << "closed", mesh.pos.size() * 4 + mesh.idx.size() * 4, [&] { return closedOf(mesh); });
   if (!*closed) {
     info["notClosed"] = true;
@@ -3282,7 +3280,7 @@ StepOut applyLamps(const Mesh& mesh, const json& params, const Tape& tape) {
   Mesh out;
   bool cut = false;
   for (const double wide : {0.5, 1.0, 3.0, 0.0})
-    if (!cut) cut = cutAll(**closed, body.known, jobs, wide, crumbs, out);
+    if (stopPoint(); !cut) cut = cutAll(**closed, body.known, jobs, wide, crumbs, out);
   if (!cut) throw StepError("The lamps could not be cut. Undo the last lamp and try again.");
   info["crumbs"] = crumbs;
   return {std::move(out), info};
@@ -3331,18 +3329,17 @@ QueryOut lampGlass(const Mesh& mesh, const json& params) {
   return r;
 }
 
-/** "lampfit": what goes in each lamp, before anything is cut. params: {sizes, leds: [{key, d, length, collar, collarLong}], lamps (as the step has them; aim, tilt and whole count), around: {positions, indices} (the chassis, on the car)}.
+/** "lampfit": what goes in each lamp, before anything is cut. params: {sizes, leds: [{key, d, length, collar, collarLong}], lamps (as the step has them; aim, tilt and whole count), around: {body} (the chassis, on the car)}.
  *  Each answer comes from the very plan the step cuts by; its notes are the ones the step would give. With together: true the lamps are
  *  also planned beside each other, as the step does, and each has made, led and notes of its own.
  *  lamps [{id, off, hole, floor, solid, wall, size, round, across, area, see, lens: {largest}, leds: [{key, glass, bare, glow: {verdict: fits, tight, no; why: wide, behind, shows, off, hole, solid; notes; meets: wheel, chassis, body (when behind); left (20 at most), deep, tip, dir}}]}]. */
 QueryOut lampFit(const Mesh& mesh, const json& params) {
   const Sizes z(partOf(params, "sizes"));
-  const Mesh around = aroundOf(params);
-  const Body body(mesh, &around, z.wheel);
+  const Body body(mesh, aroundOf(params), z.wheel);
   const double midX = middleOf(mesh);
   const json asked = listOf(params, "lamps");
   std::vector<Lamp> found(asked.size());
-  tbb::parallel_for(size_t(0), asked.size(), [&](size_t n) { found[n] = lampOf(body, asked[n], midX, z); }, tbb::simple_partitioner());
+  parallelFor(size_t(0), asked.size(), [&](size_t n) { found[n] = lampOf(body, asked[n], midX, z); }, tbb::simple_partitioner());
   pairUp(found);
   // (behind a glass it is the outline as it is when it has given way to the lamps beside it, as far as those are asked with it)
   std::vector<Lamp> glazed = found;

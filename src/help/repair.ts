@@ -135,12 +135,14 @@ export default [
   <li><b>Freehand</b> draw round an area.</li>
   <li><b>Faces</b> click triangles one by one.</li>
   <li><b>One panel</b> click a panel: it stops at its sharp edges (<b>Sharper than</b>).</li>
-  <li><b>Only surfaces facing me</b> leaves the side turned away from you alone.</li>
+  <li><b>Only surfaces facing me</b> takes only what you can see from where you look.</li>
   <li>Hold <b>Shift</b> to add and <b>Alt</b> to take away. <b>Grow</b> and <b>Shrink</b> fine-tune the edge.</li>
+  <li>The red triangles show roughly where; the edge is cut along the line you drew.</li>
+  <li><b>Through the whole wall</b> cuts an opening right through the wall, straight on, the way you look: look straight at it. A brush cuts square to the wall instead. The other side of the car stays whole. <b>Goes through a wall of up to</b> sets how thick that wall may be. Small bits that would hang loose, and edges too thin to print, go along.</li>
   <li><b>Erase, leave open</b> takes the triangles away and leaves the hole. <b>Erase and patch</b> closes it with a patch that carries the curve of the surface round it across.</li>
 </ul>
 <p>Each erase is a step in the Steps list: undo it or switch it off to bring the triangles back. With <b>Mirror</b> on, both sides are erased.</p>
-<p class="help-tip"><b>Tip:</b> the eraser opens only the skin you pick. To open a window right through the wall with a clean edge, use <b>Windows</b>. For a headlight, a taillight or an LED, use <b>Windows › Lamps</b>.</p>`,
+<p class="help-tip"><b>Tip:</b> the eraser opens only the skin you pick, unless <b>Through the whole wall</b> is on. To open a window with a frame for its glass, use <b>Windows</b>. For a headlight, a taillight or an LED, use <b>Windows › Lamps</b>.</p>`,
   },
   {
     id: 'reduce',

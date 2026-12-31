@@ -8,12 +8,6 @@ export interface EdgePairs {
   twins: Int32Array;
   crowded: number;
 }
-/** Loose parts: part[f] = the part of triangle f; sizes[id] = triangles in part id. */
-export interface Parts {
-  part: Int32Array;
-  sizes: number[];
-}
-
 export const next = (e: number) => (e % 3 === 2 ? e - 2 : e + 1);
 export const faceOf = (e: number) => Math.floor(e / 3);
 
@@ -105,117 +99,6 @@ function pairAround(group: number[], indices: ArrayLike<number>, p: ArrayLike<nu
   return pairs;
 }
 
-// Loose parts: triangles connected through paired edges.
-export function partsOf(faceCount: number, twins: ArrayLike<number>): Parts {
-  const part = new Int32Array(faceCount).fill(-1);
-  const sizes: number[] = [];
-  const stack: number[] = [];
-  for (let f = 0; f < faceCount; f++) {
-    if (part[f] >= 0) continue;
-    const id = sizes.length;
-    let n = 0;
-    part[f] = id;
-    stack.push(f);
-    while (stack.length) {
-      const g = stack.pop()!;
-      n++;
-      for (let e = g * 3; e < g * 3 + 3; e++) {
-        const t = twins[e];
-        if (t < 0) continue;
-        const h = faceOf(t);
-        if (part[h] < 0) {
-          part[h] = id;
-          stack.push(h);
-        }
-      }
-    }
-    sizes.push(n);
-  }
-  return { part, sizes };
-}
-
-// Triangles with a repeated corner, and triangles that exist twice.
-// Same-way doubles keep one copy; opposite doubles cancel out.
-export function cleanFaces(indices: ArrayLike<number>): { indices: Uint32Array; collapsed: number; doubled: number } {
-  const keep = new Uint8Array(indices.length / 3).fill(1);
-  let collapsed = 0,
-    doubled = 0;
-  const seen = new Map<string, number>();
-  for (let f = 0; f < keep.length; f++) {
-    const a = indices[f * 3], b = indices[f * 3 + 1], c = indices[f * 3 + 2];
-    if (a === b || b === c || a === c) {
-      keep[f] = 0;
-      collapsed++;
-      continue;
-    }
-    const s = [a, b, c].sort((x, y) => x - y);
-    const key = `${s[0]},${s[1]},${s[2]}`;
-    const other = seen.get(key);
-    if (other === undefined) {
-      seen.set(key, f);
-      continue;
-    }
-    // Same turning direction if b follows a in the other triangle too.
-    const o = [indices[other * 3], indices[other * 3 + 1], indices[other * 3 + 2]];
-    const i = o.indexOf(a);
-    const same = o[(i + 1) % 3] === b;
-    keep[f] = 0;
-    doubled++;
-    if (!same && keep[other]) {
-      keep[other] = 0;
-      doubled++;
-    }
-  }
-  const out: number[] = [];
-  for (let f = 0; f < keep.length; f++) if (keep[f]) out.push(indices[f * 3], indices[f * 3 + 1], indices[f * 3 + 2]);
-  return { indices: Uint32Array.from(out), collapsed, doubled };
-}
-
-// Turn every triangle of a part the same way as its neighbours.
-// Returns a flip flag per triangle (1 = reverse it).
-export function consistentFlips(indices: ArrayLike<number>, twins: ArrayLike<number>): { flip: Uint8Array; changed: number } {
-  const n = indices.length / 3;
-  const flip = new Uint8Array(n),
-    seen = new Uint8Array(n);
-  let changed = 0;
-  const stack: number[] = [];
-  for (let root = 0; root < n; root++) {
-    if (seen[root]) continue;
-    seen[root] = 1;
-    stack.push(root);
-    const members: number[] = [];
-    while (stack.length) {
-      const f = stack.pop()!;
-      members.push(f);
-      for (let e = f * 3; e < f * 3 + 3; e++) {
-        const t = twins[e];
-        if (t < 0) continue;
-        const g = faceOf(t);
-        // Consistent neighbours run along the shared edge in opposite directions.
-        const sameDir = indices[e] === indices[t];
-        const want = flip[f] ^ (sameDir ? 1 : 0);
-        if (!seen[g]) {
-          seen[g] = 1;
-          flip[g] = want;
-          stack.push(g);
-        }
-      }
-    }
-    // Keep the majority as they are.
-    const flipped = members.reduce((s, f) => s + flip[f], 0);
-    if (flipped * 2 > members.length) for (const f of members) flip[f] ^= 1;
-    for (const f of members) changed += flip[f];
-  }
-  return { flip, changed };
-}
-
-export function applyFlips(indices: ArrayLike<number>, flip: ArrayLike<number>): Uint32Array {
-  const out = Uint32Array.from(indices);
-  for (let f = 0; f < flip.length; f++)
-    if (flip[f]) [out[f * 3 + 1], out[f * 3 + 2]] = [out[f * 3 + 2], out[f * 3 + 1]];
-  return out;
-}
-
 // Openings: closed chains of open half-edges, as vertex lists that run the
 // way a patch should run to fit its neighbours. Deterministic order.
 export function boundaryLoops(indices: ArrayLike<number>, twins: ArrayLike<number>): number[][] {
@@ -271,14 +154,4 @@ export function joinMeshes(list: readonly { positions: ArrayLike<number>; indice
     pi += m.indices.length;
   }
   return { positions, indices };
-}
-
-export function loopLength(positions: ArrayLike<number>, loop: readonly number[]): number {
-  let s = 0;
-  for (let i = 0; i < loop.length; i++) {
-    const a = loop[i] * 3,
-      b = loop[(i + 1) % loop.length] * 3;
-    s += Math.hypot(positions[a] - positions[b], positions[a + 1] - positions[b + 1], positions[a + 2] - positions[b + 2]);
-  }
-  return s;
 }

@@ -19,19 +19,21 @@
 
 #include <tbb/parallel_for.h>
 
+#include "drawnarea.h"
 #include "mesh.h"
 #include "rays.h"
 #include "skins.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "tapetouch.h"
 
 namespace anvil {
 
 namespace {
 using V3 = std::array<double, 3>;
-}
 
-StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+// only: the triangles of the area that was picked, on a body cut along its line (none: all of it).
+StepOut smoothed(const Mesh& mesh, const nlohmann::json& params, const Tape& tape, const std::vector<uint8_t>* only) {
   const auto num = [&](const char* k, double dflt) {
     if (!params.is_object() || !params.contains(k)) return dflt;
     return params[k].is_number() ? params[k].get<double>() : NAN;
@@ -105,6 +107,7 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
   const double sr2 = keepEdges ? 2 * 0.35 * 0.35 : 2 * 0.9 * 0.9, ss2 = 2 * spacing * spacing;
   std::vector<V3> M = N, out(F);
   for (int r = 0; r < rounds * 2; ++r) {
+    stopPoint();
     tbb::parallel_for(size_t(0), F, [&](size_t f) {
       V3 s = {0, 0, 0};
       for (uint32_t g : ff[f]) {
@@ -123,7 +126,7 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
   std::vector<double> allow(V, tolerance);
   // The brush Smooth (Shape): only what was brushed (soft towards the brush's
   // edge) or selected moves; the rest is held.
-  if (params.contains("strokes") || params.contains("faces")) {
+  if (params.contains("strokes") || only) {
     std::vector<double> w(V, 0.0);
     if (params.contains("strokes") && params["strokes"].is_array())
       for (const auto& st : params["strokes"]) {
@@ -135,14 +138,13 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
           if (d2 < r * r) w[v] = std::max(w[v], (1 - d2 / (r * r)) * (1 - d2 / (r * r)));
         }
       }
-    if (params.contains("faces") && params["faces"].is_array()) {
-      const auto& fr = params["faces"];
-      for (size_t i = 0; i + 1 < fr.size(); i += 2) {
-        const size_t a = fr[i].get<size_t>(), n = fr[i + 1].get<size_t>();
-        if (a + n > F) throw StepError("This step no longer matches the model, because an earlier step changed it.");
-        for (size_t f2 = a; f2 < a + n; ++f2)
-          for (int k = 0; k < 3; ++k) w[T[f2 * 3 + k]] = 1;
-      }
+    if (only) {
+      // (A corner on the line stays: with it a triangle outside of the area would tilt.)
+      std::vector<uint8_t> beside(V, 0);
+      for (size_t e = 0; e < T.size(); ++e)
+        if (!(*only)[e / 3]) beside[T[e]] = 1;
+      for (size_t e = 0; e < T.size(); ++e)
+        if ((*only)[e / 3] && !beside[T[e]]) w[T[e]] = 1;
     }
     for (size_t v = 0; v < V; ++v) allow[v] = tolerance * w[v];
   }
@@ -170,6 +172,7 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
   int refused = 0;
   const auto guard = [&](const std::vector<V3>& before) {
     for (int pass = 0; pass < 6; ++pass) {
+      stopPoint();
       faces();
       std::vector<uint8_t> back(V);
       int bad = 0;
@@ -225,6 +228,7 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
   // 2. Corners follow the cleaned facings, all at once.
   std::vector<V3> nextP(V);
   for (int r = 0; r < rounds * 4; ++r) {
+    stopPoint();
     faces();
     tbb::parallel_for(size_t(0), V, [&](size_t v) {
       nextP[v] = P[v];
@@ -256,6 +260,15 @@ StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const
     most = std::max(most, d);
   }
   return {std::move(outMesh), {{"moved", moved}, {"most", most}, {"mean", V ? sum / V : 0.0}, {"creasePoints", rimPoints}, {"refused", refused}, {"restored", 0}}};
+}
+}  // namespace
+
+StepOut applyScanSmoothNew(const Mesh& mesh, const nlohmann::json& params, const Tape& tape) {
+  if (!params.is_object() || !drawn::given(params)) return smoothed(mesh, params, tape, nullptr);
+  const drawn::Laid area = drawn::lay(mesh, params);
+  StepOut out = smoothed(area.mesh, params, tape, &area.in);
+  out.info["picked"] = std::count(area.in.begin(), area.in.end(), uint8_t(1));
+  return out;
 }
 
 }  // namespace anvil

@@ -175,6 +175,14 @@ test('what is in the way behind a lamp is told, and it is left as it is', { skip
   const body = await hollow(), wall = await client.mesh(await client.union(await hulls([box([NOSE + 5, -20, 6], [NOSE + 9, 20, 19])])));
   const around = { positions: Array.from(wall.positions), indices: Array.from(wall.triangles) }, f = (await fits(body, [lamp('led')], { around }))[0]!.leds[0]!.bare;
   assert.deepEqual([f.verdict, f.why, f.meets], ['no', 'behind', 'chassis']);
+  // Named by its number, as the app does it: the same answers and the same cut. Without it, or with it further back, another answer.
+  const chassis: Body = { positions: Float32Array.from(wall.positions), indices: wall.triangles }, back: Body = { positions: chassis.positions.map((v, i) => (i % 3 ? v : v + 60)), indices: chassis.indices };
+  const ask = { sizes: {}, leds: [LED], lamps: [lamp('led')] }, by = async (around?: Body) => (await client.query('lampfit', body, ask, around ? { others: { around } } : {})).value;
+  assert.deepEqual(await by(chassis), (await client.query('lampfit', body, { ...ask, around })).value);
+  assert.notDeepEqual(await by(chassis), await by());
+  assert.deepEqual(await by(back), await by());
+  const step = { sizes: {}, lamps: [lamp('led')] }, one = await client.step('lamps', step, [], body, { around: chassis }), two = await client.step('lamps', { ...step, around }, [], body);
+  assert.deepEqual([one.info, Buffer.from(one.positions.buffer)], [two.info, Buffer.from(two.positions.buffer)]);
 });
 
 test('an LED on a door where no lamp is', { skip }, async () => {

@@ -23,6 +23,7 @@
 
 #include "bvh.h"
 #include "mastergrid.h"
+#include "stoplong.h"
 #include "winding.h"
 
 #undef near  // (Windows' own headers, which TBB brings along)
@@ -95,7 +96,7 @@ std::vector<Tangle> tangles(const Mesh& m) {
   };
   const uint32_t F = uint32_t(m.faceCount());
   std::vector<Box> box(F);
-  tbb::parallel_for(uint32_t(0), F, [&](uint32_t f) {
+  parallelFor(uint32_t(0), F, [&](uint32_t f) {
     box[f].f = f;
     for (int k = 0; k < 3; ++k) {
       const float a = m.pos[size_t(m.idx[size_t(f) * 3]) * 3 + k], b = m.pos[size_t(m.idx[size_t(f) * 3 + 1]) * 3 + k], c = m.pos[size_t(m.idx[size_t(f) * 3 + 2]) * 3 + k];
@@ -104,7 +105,7 @@ std::vector<Tangle> tangles(const Mesh& m) {
   });
   tbb::parallel_sort(box.begin(), box.end(), [](const Box& a, const Box& b) { return a.lo[0] != b.lo[0] ? a.lo[0] < b.lo[0] : a.f < b.f; });
   std::vector<std::vector<Tangle>> part((F + 1023) / 1024);
-  tbb::parallel_for(size_t(0), part.size(), [&](size_t c) {
+  parallelFor(size_t(0), part.size(), [&](size_t c) {
     const auto cornersOf = [&](uint32_t f) { return std::array<Vec, 3>{cornerOf(m, m.idx[size_t(f) * 3]), cornerOf(m, m.idx[size_t(f) * 3 + 1]), cornerOf(m, m.idx[size_t(f) * 3 + 2])}; };
     const auto edgeThrough = [&](uint32_t f, uint32_t g, const std::array<Vec, 3>& s, const std::array<Vec, 3>& t, Vec& at) {
       const uint32_t *u = &m.idx[size_t(f) * 3], *v = &m.idx[size_t(g) * 3];
@@ -215,7 +216,7 @@ Healed healOnce(const Manifold& body, const Mesh& m, const Trouble& trouble, dou
     }
     std::vector<uint8_t> ok(all.size());
     const double step = 0.008 * cell;
-    tbb::parallel_for(size_t(0), all.size(), [&](size_t i) {
+    parallelFor(size_t(0), all.size(), [&](size_t i) {
       const Vec p = (all[i].a + all[i].b + all[i].c) * (1.0 / 3), n = all[i].n * step;
       ok[i] = (round.at(arr(p + n)) > 0.5) != (round.at(arr(p - n)) > 0.5);
     });
@@ -249,7 +250,7 @@ Healed healOnce(const Manifold& body, const Mesh& m, const Trouble& trouble, dou
     groups.push_back(std::move(group));
   }
   std::vector<Manifold> made(groups.size()), boxes, wider;
-  tbb::parallel_for(size_t(0), groups.size(), [&](size_t n) {
+  parallelFor(size_t(0), groups.size(), [&](size_t n) {
     const std::vector<Cell>& group = groups[n];
     Cell lo = group[0], hi = group[0];
     for (const Cell& c : group)
@@ -296,7 +297,7 @@ Healed healOnce(const Manifold& body, const Mesh& m, const Trouble& trouble, dou
     wider.push_back(Manifold::Cube({cell + 2 * over, cell + 2 * over, cell + 2 * over}).Translate(at - manifold::vec3(over)));
   }
   Manifold b = body - Manifold::BatchBoolean(boxes, manifold::OpType::Add);
-  b = b + (Manifold::BatchBoolean(made, manifold::OpType::Add).Simplify(0.1 * h) ^ Manifold::BatchBoolean(wider, manifold::OpType::Add));
+  b = finished(b + (finished(Manifold::BatchBoolean(made, manifold::OpType::Add)).Simplify(0.1 * h) ^ Manifold::BatchBoolean(wider, manifold::OpType::Add)));
   out.solid = b;
   return out;
 }
@@ -421,7 +422,7 @@ void untangle(Mesh& m, const Trouble& trouble, double reach) {
       spots.push_back({k.lowOf(i) - e, k.highOf(i) + e});
     }
     std::vector<uint8_t> near(k.f.size(), 0);
-    tbb::parallel_for(uint32_t(0), uint32_t(k.f.size()), [&](uint32_t i) {
+    parallelFor(uint32_t(0), uint32_t(k.f.size()), [&](uint32_t i) {
       const Vec lo = k.lowOf(i), hi = k.highOf(i);
       for (const auto& s : spots)
         if (lo.x <= s[1].x && hi.x >= s[0].x && lo.y <= s[1].y && hi.y >= s[0].y && lo.z <= s[1].z && hi.z >= s[0].z) {
@@ -447,6 +448,7 @@ void untangle(Mesh& m, const Trouble& trouble, double reach) {
   };
   std::set<uint32_t> open(todo.begin(), todo.end());
   for (int round = 0; round < 24 && !open.empty(); ++round) {
+    stopPoint();
     const std::vector<uint32_t> now(open.begin(), open.end());
     open.clear();
     for (uint32_t i : now) {

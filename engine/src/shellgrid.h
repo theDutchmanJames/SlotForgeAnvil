@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <tbb/parallel_for.h>
+#include "stopjob.h"
 
 namespace anvil {
 namespace shellgrid {
@@ -59,7 +59,7 @@ inline std::vector<float> distanceTo(Seed seed, const Grid& G) {
   const int nx = G.nx, ny = G.ny, nz = G.nz;
   const size_t sxy = G.sxy;
   const auto pass = [&](int len, size_t stride, const std::vector<size_t>& starts) {
-    tbb::parallel_for(size_t(0), starts.size(), [&](size_t si) {
+    parallelFor(size_t(0), starts.size(), [&](size_t si) {
       std::vector<double> f(len), d(len), z(len + 1);
       std::vector<int> v(len);
       const size_t s0 = starts[si];
@@ -158,6 +158,7 @@ inline void isoSurface(const std::vector<float>& val, const Grid& G, std::vector
   for (int k = 0; k < nz - 1; ++k)
     for (int j = 0; j < ny - 1; ++j)
       for (int i = 0; i < nx - 1; ++i) {
+        if (!i && !j) stopPoint();
         const size_t g0 = (size_t(k) * ny + j) * nx + i, g7 = g0 + 1 + nx + sxy;
         int inside = 0;
         for (size_t g : {g0, g0 + 1, g0 + nx, g0 + 1 + nx, g0 + sxy, g0 + 1 + sxy, g0 + nx + sxy, g7})

@@ -27,6 +27,7 @@
 #include "mesh.h"
 #include "rays.h"
 #include "steps.h"
+#include "stopjob.h"
 
 namespace anvil {
 
@@ -68,7 +69,7 @@ struct Side {
     const int n = 240;
     x0 = b.min[0], dx = b.size[0] / n;
     std::vector<double> w(n, -INFINITY);
-    tbb::parallel_for(0, n, [&](int i) {
+    parallelFor(0, n, [&](int i) {
       for (int k = 0; k < 90; ++k) w[i] = std::max(w[i], out(x0 + (i + 0.5) * dx, b.min[2] + 0.6 * b.size[2] * (k + 0.5) / 90));
     });
     // (The middle of each spot and its neighbours: a mirror or a handle says nothing of the panel.)
@@ -290,11 +291,12 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
   const RayCaster cast(mesh.pos, mesh.idx);
   const double far = std::max(std::fabs(b.min[1]), std::fabs(b.max[1])) + 5;
   Side sides[2] = {{cast, 1, far}, {cast, -1, far}};
-  for (Side& s : sides) s.measure(b);
+  for (Side& s : sides) stopPoint(), s.measure(b);
   nlohmann::json warnings = nlohmann::json::array(), made = nlohmann::json::array();
   std::vector<Manifold> adds, cuts, offs;
 
   for (const auto& arch : params["arches"]) {
+    stopPoint();
     if (!arch.value("on", true)) continue;
     const std::string name = arch.value("name", std::string("arch"));
     const double x0 = arch["x"].get<double>(), width = arch["width"].get<double>(), top = arch["top"].get<double>();
@@ -454,7 +456,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       if (params.value("clear", true)) {
         const double step = 0.2, D = 0.075 * b.size[0], look = std::max(1.0, 0.012 * b.size[0]), enough = std::max(0.4, 0.006 * b.size[0]);
         std::vector<std::array<double, 4>> at(n, {NAN, NAN, NAN, 0});
-        tbb::parallel_for(size_t(0), n, [&](size_t i) {
+        parallelFor(size_t(0), n, [&](size_t i) {
           const double low = foot[st[i].p[0] < q.c[0] ? 0 : 1] + 0.05;
           if (st[i].p[1] < low) return;
           std::vector<double> y;
@@ -534,7 +536,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       {
         std::vector<double> most(n);
         const double look = std::max(0.8, 0.012 * b.size[0]), least = std::max(0.3 * band, std::min(band, sh.thick + 0.3));
-        tbb::parallel_for(size_t(0), n, [&](size_t i) {
+        parallelFor(size_t(0), n, [&](size_t i) {
           most[i] = st[i].w;
           if (st[i].n[1] < 0.2) return;  // the feet: beside the arch, not over it
           const auto at = [&](double d) {
@@ -611,7 +613,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       const size_t K = section(band).size();
       std::vector<std::vector<double>> panel(n, std::vector<double>(K, NAN));
       const double deep = std::max(0.08 * b.size[1], 1.5);
-      tbb::parallel_for(size_t(0), n, [&](size_t i) {
+      parallelFor(size_t(0), n, [&](size_t i) {
         const auto k = section(st[i].w);
         for (size_t j = 0; j < K; ++j) {
           const double d = std::max(k[j].t * st[i].w, 0.25);
@@ -641,7 +643,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       std::vector<std::vector<double>> even = panel;
       {
         const int h = std::max(4, (int)std::lround(1.2 / (st.back().s / (n - 1))));
-        tbb::parallel_for(size_t(0), K, [&](size_t j) {
+        parallelFor(size_t(0), K, [&](size_t j) {
           std::vector<double> v(n), w(n);
           for (size_t i = 0; i < n; ++i) v[i] = panel[i][j];
           for (int i = 0; i < (int)n; ++i) {
@@ -665,7 +667,7 @@ StepOut applyArchFlare(const Mesh& mesh, const nlohmann::json& params, const Tap
       std::vector<std::vector<double>> bed = even;
       if (sh.flange > 0) {
         const int h = std::max(3, (int)std::lround(0.8 / (st.back().s / (n - 1))));
-        tbb::parallel_for(size_t(0), K, [&](size_t j) {
+        parallelFor(size_t(0), K, [&](size_t j) {
           std::vector<double> v(n), w(n);
           for (int i = 0; i < (int)n; ++i) {
             for (int g = -h; g <= h; ++g) { const size_t a = std::clamp(i + g, 0, (int)n - 1); w[i] = std::max(w[i], std::clamp(panel[a][j] - even[a][j], 0.0, 0.4)); }

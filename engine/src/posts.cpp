@@ -41,6 +41,7 @@
 #include "protocol.h"
 #include "rays.h"
 #include "steps.h"
+#include "stopjob.h"
 #include "tapesolid.h"
 #include "workbody.h"
 
@@ -409,6 +410,7 @@ Joined join(const work::Body& body, std::vector<Part>& parts) {
   Joined j;
   std::vector<size_t> good;
   for (size_t i = 0; i < parts.size(); ++i) {
+    stopPoint();
     Part& p = parts[i];
     // (On a skin its hole is made in it by itself: the air under the skin counts as solid while the work takes.)
     if (p.skin && !p.holes.empty()) {
