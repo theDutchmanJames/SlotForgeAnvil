@@ -353,6 +353,41 @@ CabinRoll rolled(Car& car, const Ask& q) {
     for (size_t c = 0; c < N; ++c)
       if (there(r.h[c])) r.h[c] -= 1.15f * by[c];
   }
+  // The sheet shows every tooth of the map's cells on a steep edge: evened out, and a little lower, evenly for a
+  // millimetre round it, where that would take room from the body.
+  {
+    const double sigma = 0.3;
+    const Heights was = r.h;
+    Heights part(N), sum(N), over(N, 0);
+    for (size_t c = 0; c < N; ++c) part[c] = there(was[c]) ? 1.f : 0.f, sum[c] = there(was[c]) ? was[c] : 0.f;
+    soften(g, part, sigma), soften(g, sum, sigma);
+    parallelFor(size_t(0), N, [&](size_t c) {
+      if (there(was[c])) r.h[c] = sum[c] / part[c];
+    });
+    parallelFor(0, g.ny, [&](int j) {
+      for (int i = 0; i < g.nx; ++i) {
+        const size_t c = g.at(i, j), l = g.at(std::max(i - 1, 0), j), e = g.at(std::min(i + 1, g.nx - 1), j), u = g.at(i, std::max(j - 1, 0)), d = g.at(i, std::min(j + 1, g.ny - 1));
+        if (!there(was[c]) || !there(was[l]) || !there(was[e]) || !there(was[u]) || !there(was[d])) continue;
+        const double sx = (r.h[e] - r.h[l]) / (2 * g.g), sy = (r.h[d] - r.h[u]) / (2 * g.g), lean = std::sqrt(1 + sx * sx + sy * sy);
+        over[c] = float(std::max(0.0, (r.h[c] - was[c]) / lean - 0.1 * q.room) * std::min(lean, 3.0));
+      }
+    });
+    Heights wide(N);
+    const int n = int(1.0 / g.g);
+    for (int pass = 0; pass < 2; ++pass) {
+      parallelFor(0, g.ny, [&](int j) {
+        for (int i = 0; i < g.nx; ++i) {
+          float m = 0;
+          for (int d = -n; d <= n; ++d) m = std::max(m, over[pass ? g.at(i, std::clamp(j + d, 0, g.ny - 1)) : g.at(std::clamp(i + d, 0, g.nx - 1), j)]);
+          wide[g.at(i, j)] = m;
+        }
+      });
+      over = wide;
+    }
+    soften(g, over, 0.5);
+    for (size_t c = 0; c < N; ++c)
+      if (there(r.h[c])) r.h[c] -= over[c];
+  }
   // How deep each window's glass comes, and where something small of the body dents it.
   for (size_t k = 0; k < wins.size(); ++k) {
     const Win& w = *wins[k];
