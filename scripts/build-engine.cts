@@ -6,6 +6,7 @@
 // Pass --arch=x64 or --arch=arm64 on macOS to build for the other processor.
 const { execFileSync }: typeof import('node:child_process') = require('node:child_process');
 const fs: typeof import('node:fs') = require('node:fs');
+const os: typeof import('node:os') = require('node:os');
 const path: typeof import('node:path') = require('node:path');
 
 const root = path.join(__dirname, '..', 'engine');
@@ -23,7 +24,9 @@ const configure = ['-S', root, '-B', build, '-DCMAKE_BUILD_TYPE=Release'];
 if (process.platform === 'darwin') configure.push(`-DCMAKE_OSX_ARCHITECTURES=${arch === 'x64' ? 'x86_64' : 'arm64'}`, '-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0');
 if (process.platform === 'win32') configure.push('-A', arch === 'arm64' ? 'ARM64' : 'x64');
 cmake(configure);
-cmake(['--build', build, '--config', 'Release', '--parallel']);
+// A number, or make starts every file at once; about 3 GB for each.
+const jobs = Math.max(1, Math.min(os.cpus().length, Math.floor(os.totalmem() / 3e9)));
+cmake(['--build', build, '--config', 'Release', '--parallel', String(jobs)]);
 
 const built = [path.join(build, 'Release', exe), path.join(build, exe)].find(p => fs.existsSync(p));
 if (!built) throw new Error(`The engine build finished but ${exe} was not found in ${build}.`);

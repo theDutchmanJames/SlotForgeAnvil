@@ -58,7 +58,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # The engine's libraries (oneTBB, Manifold, OpenVDB) build from source: the Mac
     # builds them twice (both processors), so it gets time, and they are cached.
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -66,12 +66,15 @@ jobs:
           - runner: ubuntu-24.04
             platform: linux
             arch: x64
+            jobs: 3
           - runner: ubuntu-24.04-arm
             platform: linux
             arch: arm64
+            jobs: 3
           - runner: macos-15
             platform: mac
             arch: universal
+            jobs: 2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -93,11 +96,18 @@ jobs:
       # Anvil's native geometry engine (engine/), built with CMake and linked
       # in; packaging puts it in the app. The Mac app is universal, so the
       # engine is built for both processors (electron-builder joins them).
-      - name: Cache the engine's libraries
-        uses: actions/cache@v4
+      - name: Look for a built engine
+        id: engine
+        uses: actions/cache/restore@v4
         with:
           path: engine/build
           key: engine-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('engine/CMakeLists.txt', 'scripts/build-engine.cts') }}
+      # Without a number, make starts every file at once and the runner runs out of memory (v2.3.0 and older tags).
+      - name: Build a few files at a time
+        run: |
+          sed -i.bak "s/'--config', 'Release', '--parallel'\]/'--config', 'Release', '--parallel', '${{ matrix.jobs }}']/" scripts/build-engine.cts
+          rm -f scripts/build-engine.cts.bak
+          grep -n -- "--parallel" scripts/build-engine.cts
       - name: Build the native engine (Linux)
         if: matrix.platform == 'linux'
         run: npm run engine
@@ -106,8 +116,19 @@ jobs:
         run: |
           npm run engine -- --arch=arm64
           npm run engine -- --arch=x64
+      # Kept at once, so a fault further on does not cost the whole build again.
+      - name: Keep the built engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: engine/build
+          key: ${{ steps.engine.outputs.cache-primary-key }}
+      # The whole set takes hours on these runners and runs before a release on Windows: here the page's tests, and
+      # engine tests that go through each library once.
       - name: Unit tests
-        run: npm test
+        run: |
+          long='engine-native|engine-core|adds-core|cuts-core|details-core|posts-core|lampcut|windowopen|windowedge|windowguess|depthview|windowlay|gluetabs|squish-core|clearance|drawnarea-core|masterhollow'
+          node --test --test-concurrency=2 $(ls tests/*.test.cts desktop/*.test.cts | grep -vE "/($long)\.test\.cts")
       - name: Build the app page
         run: npm run build
       - name: Start the desktop app (macOS)
